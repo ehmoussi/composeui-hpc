@@ -257,11 +257,15 @@ class SharedMachine:
         cores: tuple[int, ...],
         user: Optional[str] = None,
     ) -> Machine:
-        """Return the machine, with the personal settings the user fills in after an import."""
+        """Return the machine, with the personal settings the user fills in after an import.
+
+        ``user`` goes into an ``ssh`` address only, in place of any user name already there.
+        """
         address = self.address
-        if address is not None and user:
-            prefix = _SSH_URI if address.startswith(_SSH_URI) else ""
-            address = f"{prefix}{user}@{address[len(prefix) :]}"
+        if address is not None and user and self.kind is MachineKind.ssh:
+            host = address_without_user(address)
+            prefix = _SSH_URI if host.startswith(_SSH_URI) else ""
+            address = f"{prefix}{user}@{host[len(prefix) :]}"
         shared = attrs.asdict(self, recurse=False)
         return Machine(**{**shared, "address": address, "workspace": workspace, "cores": cores})
 
@@ -321,10 +325,20 @@ def choose(machine: Machine, environment: Optional[Environment] = None) -> Machi
     )
 
 
-def match_choice(
-    choice: MachineChoice,
-    machines: Iterable[Machine],
-) -> tuple[Machine, Optional[Environment]] | None:
+@attrs.frozen
+class ChoiceMatch:
+    """The machine and environment found for a study's choice.
+
+    ``host_differs`` is true when the machine was found by name only, on another host than the
+    study's: the app asks the user before it runs there.
+    """
+
+    machine: Machine
+    environment: Optional[Environment]
+    host_differs: bool = False
+
+
+def match_choice(choice: MachineChoice, machines: Iterable[Machine]) -> ChoiceMatch | None:
     """Find a study's machine and environment among ``machines``, which may be another user's.
 
     The machine is found by host, then by name; among machines with the same host, the one
@@ -350,7 +364,11 @@ def match_choice(
         for env in found.environments
         if choice.version is not None and env.version == choice.version
     ]
-    return found, next(iter(by_name or by_version), None)
+    return ChoiceMatch(
+        machine=found,
+        environment=next(iter(by_name or by_version), None),
+        host_differs=choice.host is not None and found not in same_host,
+    )
 
 
 def diff_machine(old: Machine, new: Machine) -> set[str]:
