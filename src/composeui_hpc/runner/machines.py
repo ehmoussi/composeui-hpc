@@ -1,4 +1,4 @@
-"""The machines of ``machines.json``: loaded, checked, saved, exported and imported."""
+"""The machines of ``machines.json``: loaded, saved, shared, and found again from a study."""
 
 from __future__ import annotations
 
@@ -173,3 +173,58 @@ def import_machine(text: str) -> SharedMachine:
         msg = "This file holds a local machine, which can't be imported: every app has one."
         raise MachinesError(msg)
     return shared
+
+
+@attrs.frozen
+class MachineChoice:
+    """The machine and environment a study chose, as it saves them to find them elsewhere.
+
+    The host has no user name, so the choice reads the same on a colleague's computer.
+    """
+
+    machine: str
+    host: Optional[str] = None
+    environment: Optional[str] = None
+    version: Optional[str] = None
+
+
+def choose(machine: Machine, environment: Optional[Environment] = None) -> MachineChoice:
+    """Return what a study saves of its choice of ``machine`` and ``environment``."""
+    return MachineChoice(
+        machine=machine.name,
+        host=None if machine.address is None else address_without_user(machine.address),
+        environment=None if environment is None else environment.name,
+        version=None if environment is None else environment.version,
+    )
+
+
+def match_choice(
+    choice: MachineChoice,
+    machines: Iterable[Machine],
+) -> tuple[Machine, Optional[Environment]] | None:
+    """Find a study's machine and environment among ``machines``, which may be another user's.
+
+    The machine is found by host, then by name; among machines with the same host, the one
+    with the same name is preferred. The environment is found by name, then by version.
+    Return ``None`` when no machine matches, and no environment when none matches.
+    """
+    machines = tuple(machines)
+    same_host = [
+        machine
+        for machine in machines
+        if choice.host is not None
+        and machine.address is not None
+        and address_without_user(machine.address) == choice.host
+    ]
+    same_name = [machine for machine in machines if machine.name == choice.machine]
+    both = [machine for machine in same_host if machine in same_name]
+    found = next(iter(both or same_host or same_name), None)
+    if found is None:
+        return None
+    by_name = [env for env in found.environments if env.name == choice.environment]
+    by_version = [
+        env
+        for env in found.environments
+        if choice.version is not None and env.version == choice.version
+    ]
+    return found, next(iter(by_name or by_version), None)
