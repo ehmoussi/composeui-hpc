@@ -285,6 +285,9 @@ A machine, in JSON:
   app. Web users choose among its machines.
 - The same variable works on the desktop, for an installation script that sets machines up for
   everyone.
+- Two apps can edit `machines.json` at once. Each edit is applied to the file as it is now,
+  under a lock on `machines.json.lock`, so one app's edit doesn't erase another's. A file the
+  app can't write beside, such as the administrator's, is read without the lock.
 
 **Editing:**
 
