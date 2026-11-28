@@ -1,4 +1,4 @@
-"""The domain model: machines, environments and run states, as frozen ``attrs`` classes."""
+"""The domain model: machines, environments, resources and run states, as ``attrs`` classes."""
 
 from __future__ import annotations
 
@@ -6,9 +6,12 @@ import enum
 import secrets
 from datetime import datetime, timezone
 from pathlib import PurePosixPath
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 import attrs
+
+if TYPE_CHECKING:
+    from collections.abc import Set as AbstractSet
 
 
 class MachineKind(enum.Enum):
@@ -45,6 +48,48 @@ class Machine:
     remove_after_retrieval: bool = True
     workspace_warn_gb: int = 100
     environments: tuple[Environment, ...] = ()
+
+
+class UnsupportedResourcesError(ValueError):
+    """A request sets resources that the machine's provider can't apply."""
+
+    def __init__(self, fields: tuple[str, ...]) -> None:
+        """Keep the names of the fields that can't be applied."""
+        super().__init__(
+            f"This machine can't apply these resources: {', '.join(fields)}. "
+            "Remove them from the request, or run on another machine.",
+        )
+        self.fields = fields
+
+
+_optional_positive = attrs.validators.optional(attrs.validators.gt(0))
+
+
+@attrs.frozen
+class Resources:
+    """What a run may use: its threads and MPI ranks, its memory, its time.
+
+    ``ranks`` is 0 for a program without MPI. ``None`` sets no limit.
+    """
+
+    threads: int = attrs.field(default=1, validator=attrs.validators.ge(1))
+    ranks: int = attrs.field(default=0, validator=attrs.validators.ge(0))
+    memory_mb: Optional[int] = attrs.field(default=None, validator=_optional_positive)
+    time_limit_s: Optional[int] = attrs.field(default=None, validator=_optional_positive)
+
+    def check(self, supported: AbstractSet[str]) -> None:
+        """Raise ``UnsupportedResourcesError`` for each field set but not in ``supported``.
+
+        A field left at its default is never refused. A field set but not supported is refused,
+        not dropped: the run would otherwise run without the limit that was asked for.
+        """
+        refused = tuple(
+            field.name
+            for field in attrs.fields(Resources)
+            if field.name not in supported and getattr(self, field.name) != field.default
+        )
+        if refused:
+            raise UnsupportedResourcesError(refused)
 
 
 class ExecutionState(enum.Enum):

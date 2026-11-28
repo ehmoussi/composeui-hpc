@@ -1,4 +1,4 @@
-"""Run IDs read as the time a run started, sort in that order, and stay apart in one second."""
+"""Run IDs sort by start time, and resources a machine can't apply are refused, not dropped."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from composeui_hpc.runner.model import new_run_id
+from composeui_hpc.runner.model import Resources, UnsupportedResourcesError, new_run_id
 
 STARTED = datetime(2026, 11, 28, 14, 25, 1, tzinfo=timezone.utc)
 
@@ -38,3 +38,33 @@ def test_a_naive_time_is_refused_for_a_run_id() -> None:
     """A time without a timezone gives no UTC prefix, so it is refused."""
     with pytest.raises(ValueError, match="timezone"):
         new_run_id(datetime(2026, 11, 28, 14, 25, 1))  # noqa: DTZ001 (the refused input)
+
+
+def test_resources_set_but_not_supported_are_all_refused() -> None:
+    """Every field set but not supported is named, not only the first one found."""
+    resources = Resources(threads=4, memory_mb=8000, time_limit_s=3600)
+
+    with pytest.raises(UnsupportedResourcesError, match="memory_mb, time_limit_s") as caught:
+        resources.check({"threads"})
+
+    assert caught.value.fields == ("memory_mb", "time_limit_s")
+
+
+@pytest.mark.parametrize(
+    ("resources", "supported"),
+    [
+        (Resources(threads=4), {"threads"}),
+        (Resources(threads=1, ranks=0), set()),
+        (
+            Resources(threads=4, ranks=2, memory_mb=8000, time_limit_s=3600),
+            {"threads", "ranks", "memory_mb", "time_limit_s"},
+        ),
+    ],
+    ids=["unsupported-left-unset", "defaults-given-explicitly", "all-supported"],
+)
+def test_resources_that_the_machine_can_apply_pass_the_check(
+    resources: Resources,
+    supported: set[str],
+) -> None:
+    """A field passes when it is supported, or when it keeps its default and asks nothing."""
+    resources.check(supported)

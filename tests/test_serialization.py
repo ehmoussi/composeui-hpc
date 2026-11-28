@@ -15,6 +15,7 @@ from composeui_hpc.runner.model import (
     ExecutionState,
     Machine,
     MachineKind,
+    Resources,
     RunState,
 )
 
@@ -223,3 +224,30 @@ def test_a_file_without_a_valid_format_version_is_unreadable(text: str, message:
         serialization.from_versioned_json(text, Machine)
 
     assert not isinstance(caught.value, serialization.NewerFormatError)
+
+
+@pytest.mark.parametrize(
+    "resources",
+    [Resources(threads=4, ranks=2, memory_mb=8000, time_limit_s=3600), Resources()],
+    ids=["full", "defaults"],
+)
+def test_resources_round_trip_through_json_text(resources: Resources) -> None:
+    """Resources come back equal, limits set or left as ``None``."""
+    assert serialization.from_json(serialization.to_json(resources), Resources) == resources
+
+
+def test_resources_are_read_from_their_stored_form() -> None:
+    """The keys and units are the stored format: megabytes of memory, seconds of time."""
+    text = json.dumps({"threads": 4, "memory_mb": 8000, "time_limit_s": 3600})
+
+    assert serialization.from_json(text, Resources) == Resources(
+        threads=4,
+        memory_mb=8000,
+        time_limit_s=3600,
+    )
+
+
+def test_resources_with_zero_threads_are_unreadable() -> None:
+    """A stored value the model refuses, such as zero threads, makes the file unreadable."""
+    with pytest.raises(serialization.UnreadableError, match="invalid value"):
+        serialization.from_json('{"threads": 0}', Resources)
