@@ -1,0 +1,1085 @@
+# composeui-hpc
+
+**Status:** draft plan, nothing built.
+**Date:** 2026-11-28 (fourth version).
+**Package:** `composeui-hpc`, import `composeui_hpc`. The name and the "companion" status are
+the ComposeUI maintainer's decision.
+
+> Run a computation on another machine from a ComposeUI app, follow it, close the app, and find
+> it again when the study opens: on a Linux machine over SSH, in WSL, on this computer, and later
+> on a cluster's scheduler.
+
+**History of this plan:**
+
+1. A first draft, written without ComposeUI's source, designed again what ComposeUI already has.
+2. The second version drew the frontier with ComposeUI and planned SLURM first.
+3. This version follows the first real user: Code_Aster Studio's plan "Running studies on other
+   machines over SSH" (`research/ssh-runner-plan.md` in that repository). That plan needs plain
+   Linux machines, WSL and detached local runs first, and puts schedulers later. Most of what it
+   builds is not specific to code_aster: it is this companion's generic layer.
+4. This version makes the companion a library of its own, built in its own repository. Code_Aster
+   Studio is one use case among others: it no longer builds the code first for the companion to
+   extract later. The companion's own example app drives the API (section 20), and Python 3.9 is
+   supported, like ComposeUI (section 4).
+
+## Contents
+
+1. [Goal and scope](#1-goal-and-scope)
+2. [The frontier with ComposeUI](#2-the-frontier-with-composeui)
+3. [The frontier with the apps](#3-the-frontier-with-the-apps)
+4. [Two layers](#4-two-layers)
+5. [What the companion uses from ComposeUI](#5-what-the-companion-uses-from-composeui)
+6. [Domain model](#6-domain-model)
+7. [Machines and environments](#7-machines-and-environments)
+8. [Transports](#8-transports)
+9. [Providers](#9-providers)
+10. [The run folder](#10-the-run-folder)
+11. [Sending and retrieving](#11-sending-and-retrieving)
+12. [Where the runs are recorded](#12-where-the-runs-are-recorded)
+13. [The life of a run](#13-the-life-of-a-run)
+14. [Views](#14-views)
+15. [Security](#15-security)
+16. [Tests](#16-tests)
+17. [Packaging](#17-packaging)
+18. [First version](#18-first-version)
+19. [Later stages](#19-later-stages)
+20. [Order of the work](#20-order-of-the-work)
+21. [Open questions](#21-open-questions)
+22. [References](#22-references)
+
+## 1. Goal and scope
+
+A scientific app built with ComposeUI often starts a computation that takes hours: a finite
+element solve, a CFD run, a training. Today `Job.run_process` runs it on this computer, and the
+computation ends with the app. The companion runs it elsewhere, detached from the app, and finds
+it again.
+
+| In scope | Out of scope |
+| --- | --- |
+| A computation on a Linux machine over SSH, in WSL, or detached on this computer | Installing the solver on a machine: its administrator's job |
+| Sending its inputs, following it, cancelling it, retrieving its outputs | A scheduler or a workflow engine of our own |
+| Caps on time, memory and cores, and core bookings between one user's apps | Booking cores between people (a booking site does it) |
+| Finding the runs again after a restart, and from another computer | Replacing MPI or a scientific library |
+| SLURM and other schedulers, behind the same interface (second stage) | Multi-user web deployment with per-person accounts (needs a login) |
+| Views: machines, test connection, run table, transfers, stored runs | Widgets that ComposeUI should own (see section 2) |
+
+The first target is one user, on Qt first, then the web with one service account.
+
+## 2. The frontier with ComposeUI
+
+**The rule:** if an app with no remote machine needs it, it belongs in ComposeUI. What knows a
+machine, a transport, a scheduler or a run folder belongs in the companion.
+
+### What ComposeUI adds (in its `ROADMAP.md`)
+
+| ComposeUI item | Horizon | What the companion does with it |
+| --- | --- | --- |
+| Repeating jobs | Next | Checks machines and schedulers every N seconds, with a backoff; restarted by `loaded` |
+| Services of the app | Next | One checker per machine for the whole process, shared by the web sessions |
+| Following a log file | Next | Local logs; remote logs use the transport's stream (section 8) |
+| Points added to a series | Next | Draws a solver's residual live |
+| A folder browser | Next | Shows a run's output folder, with download |
+| Programs that outlive the app | To research | Maybe not needed: the companion's local transport detaches runs (section 9) |
+| Catalogs of a library | Next | Ships the translations of its views' text, which the app's catalogs can override |
+
+### What the companion asks ComposeUI for
+
+These are generic too, so they are ComposeUI's, not the companion's. Code_Aster Studio raised them
+first, as requests #33 to #38 of its `composeui-requests.md`:
+
+| Need | Used by the companion for |
+| --- | --- |
+| A system notification, on the desktop and in the browser | A run ended, or needs the user |
+| Copy a text to the clipboard | The commands of the key help, "Copy diagnostic" |
+| Ask before the window closes, on the app's condition | Runs going or waiting |
+| Know when a list opens | Checking the machines when the selector opens |
+| An item shown but not selectable, with its reason | A machine that doesn't answer |
+| A step-by-step dialog | "Add a machine" (ComposeUI's "A wizard" item) |
+
+A task that waits without holding a thread, and tasks restarted on reopen, are ComposeUI's
+"Repeating jobs". Until it lands, the companion uses a `Task` that loops with a sleep.
+
+## 3. The frontier with the apps
+
+**The rule:** what any app that runs a solver elsewhere needs goes in the companion. What knows
+one solver stays in the app. The companion never names a solver, a solver's file format or an
+app's folder layout.
+
+| Goes in the companion | Stays in the app | Example: Code_Aster Studio |
+| --- | --- | --- |
+| `Transport`: OpenSSH, WSL and local, error kinds and their help | The solver's command and its options | `run_aster`, `--wrkdir` |
+| A detached run: wrapper script, `pid`, `exit_code`, `state` | The solver's input files and their path mapping | The export file |
+| Following a remote log from byte N, reconnecting | Checks of the inputs' content | The `.comm` absolute-path warning |
+| Caps: `timeout`, `systemd-run`, `taskset`, the MPI binding variables | The solver versions the app was tested with, and how to read one | `TESTED_VERSIONS` |
+| Core bookings under `flock` on the machine | Installing the solver | `install-solvers.sh` |
+| Sending and retrieving: exclusions, sizes, space, queue per machine, checks, `.partial` | Where results go, and what is done with them | `aster_runs/<run-id>/`, rewriting `result.json` |
+| The content-hash cache | The app's exclusion patterns | The study's profile |
+| Machines and environments, export and import, Test connection's generic checks | The solver's checks (a hook of Test connection) | `run_aster` and `mpiexec` |
+| The remote run's files with a format version, stored runs, takeover | The app's history and results views | The history, the results view |
+| `remote.log` | What a diagnostic adds about the app | The request and the app's version |
+| The fake `ssh` and `wsl.exe`, the `sshd` test image, a fake solver for its own tests | A fake of its own solver | The fake `run_aster` |
+
+An app plugs into the companion through three hooks:
+
+- **The command** to run, with its environment: `python3 solver.py case.json` in the companion's
+  example, `run_aster run/study.export` in Code_Aster Studio.
+- **A version probe** for an environment: a command whose output is the solver's version.
+- **Extra checks** for Test connection, such as "the solver's program exists".
+
+**Use cases check the API.** Each use case's needs are written down as a short sketch: Code_Aster
+Studio, a plain Python script, and later a solver of another kind, such as an OpenFOAM case. A
+public API comes in when the example app needs it, or when it serves more than one use case.
+
+## 4. Two layers
+
+An app's own runner, such as Code_Aster Studio's `aster_runner`, never imports the app's UI,
+and a command line or a test must run without a UI. So the companion has two layers:
+
+| Layer | Package | Depends on | Holds |
+| --- | --- | --- | --- |
+| Runner | `composeui_hpc.runner` | `attrs`, `cattrs` | Domain model, machines, transports, providers, the run folder, transfers, bookings, the worker side |
+| App | `composeui_hpc.app` (`ui` extra) | ComposeUI | The run records in a `SqliteDatabase`, the jobs that drive the runner, the views |
+
+- The runner layer imports nothing from the app layer, and nothing from ComposeUI. A test checks
+  it.
+- An app's runner, a script or a command line uses the runner layer alone.
+- The worker module (section 19) is the exception: it imports only the standard library, because
+  it runs on compute nodes, inside the solver's own Python.
+- JSON for the files the app writes, not TOML: Python has no TOML writer, and `tomllib` needs
+  Python 3.11.
+- **Python 3.9 and later**, every version that ComposeUI supports. CI runs the oldest and the
+  newest. The `attrs` classes that `cattrs` reads use `Optional[...]`, not `X | None`, which
+  `cattrs` can't evaluate on 3.9.
+
+## 5. What the companion uses from ComposeUI
+
+The app layer uses these as they are:
+
+| Need | ComposeUI today |
+| --- | --- |
+| Blocking calls without freezing the UI | `Jobs.start`, `Task` (one run at a time), `JobSlots` |
+| Results on the main thread | A job's `finished`, `Job.report_progress`, `Job.call_on_main_thread` |
+| A command's output streamed | `Job.run_process`: the transport's `ssh` or `wsl.exe` process, followed like a local one |
+| Versioned storage | `SqliteDatabase` with `schema_version` and `migrations` |
+| Storage for every session | `shared(...)` database of a `DatabaseModel`, with a `location` |
+| Storage in the study | `per_session(...)` database, saved and opened with the study |
+| Views that follow the stored runs | The `changed` signals of database writes, `SqliteSource`, `SourceTableView` |
+| Restart after New and Open | `MainView.loaded`, after `Model.loaded` |
+| Stop on study switch and close | `Jobs` cancels running jobs on New, Open and closing the app |
+| No double submission | A `Task` runs once at a time; `start_latest` for refreshes |
+| Logs, state, progress | `ConsoleView` (`max_lines`), `LogView`, `MetricView`, `ProgressBarView` |
+| Forms and dialogs | Form rows, `FormView`, `FormDialogView`, `ContentDialogView`, `OkCancelDialogView` |
+| Lists to choose files | `CheckListView`, `SourceTableView`, `FolderPathInputView` |
+| Downloads on the web | `DownloadView` |
+| In-app messages | `MainView.notify` |
+
+ComposeUI is pre-alpha: these names can change in any release before 1.0. The companion pins a
+range of ComposeUI versions, and its CI runs against the lowest and the latest of the range.
+
+## 6. Domain model
+
+Frozen `attrs` classes in the runner layer, serialized with `cattrs`, with no ComposeUI import.
+
+| Class | Holds |
+| --- | --- |
+| `Machine` | Name, kind (`local`, `ssh`, `wsl`, later `slurm`), address, workspace, settings (section 7) |
+| `Environment` | Name, path, setup lines, the version read by the app's probe |
+| `Resources` | Cores (threads × ranks), memory, time; nodes, tasks and GPUs for schedulers |
+| `Command` | The program and its arguments as a list, never one shell string |
+| `RunRequest` | Machine, environment, command, resources, inputs, exclusions, parameters: frozen at Run |
+| `Run` | A stable ID, its request, the computer that started it |
+| `Attempt` | One start of a run: its number, its effective request, its remote folder, its provenance |
+| `RunRef` | Machine, remote folder, and for a scheduler its job ID and submission time |
+| `RunState` | The four states below, with the native state, reason, exit code and observation time |
+
+A "Run again on…" makes a new run from an old run's request, on another machine or environment.
+A retry with more memory adds an `Attempt`. Neither changes the first run.
+
+A `Resources` field that a provider ignores is refused when the request is checked, not dropped.
+
+### Workloads
+
+| Workload | Purpose | When |
+| --- | --- | --- |
+| `Command` | A program and its arguments | First version |
+| `Script` | An existing Python or shell script | Early |
+| `BatchScript` | An existing, trusted `sbatch` script, sent as it is | With SLURM |
+| `PythonCall` | An importable Python function, run through Submitit, not a protocol of our own | Later |
+| `MPICommand` | A program started by `mpiexec`, `srun` or `mpirun`, with the ranks of the resources | Later |
+| `Container` | A program in an Apptainer image, with its bind mounts | Later |
+
+### States, kept apart
+
+A computation can succeed while fetching its results fails. It can run on while the app has
+lost its connection. So a run has four states, each with its own values:
+
+| State | Values |
+| --- | --- |
+| Execution | `waiting_for_cores`, `submitting`, `unknown`, `pending`, `running`, `completed`, `failed`, `canceled`, `timeout`, `out_of_memory`, `machine_stopped` |
+| Transfer | `waiting_to_send`, `sending`, `sent`, `waiting_to_retrieve`, `retrieving`, `retrieved`, `partly_retrieved`, `failed`, `destination_missing` |
+| Connection | `connected`, `reconnecting`, `lost` |
+| Request | none, `cancel_requested` |
+
+- The native state, its reason, the exit code and the time of the observation stay readable
+  beside the normalized execution state.
+- A view shows "completed, results not retrieved" or "running, last seen 10 min ago", never one
+  merged state.
+- `pending` is a scheduler's queue. `waiting_for_cores` is the companion's own queue on a plain
+  machine (section 9).
+- `machine_stopped`: the process is gone and no exit code was written, such as after a reboot.
+- Schedulers also requeue, suspend and preempt jobs: the provider maps these to `pending` or
+  `running`, and keeps the native state.
+- Each transfer shows its bytes: "Sending: 120 / 450 MB".
+
+### Provenance
+
+Each attempt records what is needed to understand its result later:
+
+- The effective request, and the machine's settings without personal or secret values, so that a
+  later edit of the machine doesn't rewrite the history.
+- The effective environment: setup lines, Python environment, variables (secret values left out
+  or masked), the version read by the probe.
+- The cores, the caps applied, and those that couldn't be (memory without `systemd-run`).
+- The code's revision and a container's digest, when they can be read.
+
+A recorded environment helps to reproduce a result. It doesn't guarantee it.
+
+## 7. Machines and environments
+
+A machine, in JSON:
+
+```json
+{
+  "name": "server",
+  "kind": "ssh",
+  "ssh": "user@server.example.org",
+  "workspace": "/scratch/user/my-app",
+  "tmpdir": "/tmp",
+  "cores": "0-15",
+  "compress": true,
+  "send_confirm_mb": 2048,
+  "retrieve_choose_mb": 2048,
+  "remove_after_retrieval": true,
+  "workspace_warn_gb": 100,
+  "environments": [
+    {"name": "stable", "path": "/opt/solver/18.1.0", "setup": ""},
+    {"name": "dev", "path": "/home/user/venvs/solver-dev", "setup": "module load openmpi/4.1"}
+  ]
+}
+```
+
+- `kind` is `local`, `ssh` or `wsl`. `local` is always there.
+- `ssh` is anything `ssh` accepts, so a `Host` alias of `~/.ssh/config` works, with its
+  `ProxyJump`, port and key.
+- `cores` is a list in `taskset` syntax (`0-15`, `0-7,32-39`). Required for a remote machine.
+- An environment's `setup` lines run before anything else in it: `module load …`, `source …`.
+- The app's version probe reads each environment's version when the machine is tested. Versions,
+  `nproc` and the tools found are cached with the machine; a change at the next test is shown.
+- Environment names are unique per machine. Two environments may have the same version.
+
+**Where machines are kept:**
+
+- Desktop: `machines.json` in the user's config folder, written by the Machines screen and
+  editable by hand. The app names the folder.
+- Web: a file named by an environment variable, written by the administrator, read-only for the
+  app. Web users choose among its machines.
+- The same variable works on the desktop, for an installation script that sets machines up for
+  everyone.
+
+**Editing:**
+
+- Removing a machine, or changing its address, workspace or kind, is refused while it has runs
+  going, waiting, or not completely retrieved. The message lists them.
+- Everything else can change at any time, and applies to runs that haven't started yet.
+- **Export** writes a machine's shared settings: the address without the user name, environments
+  with their setup, tmpdir, compression, limits. It leaves out the user name, workspace and cores.
+- **Import** reads such a file. The user fills in the personal settings, then Test connection
+  runs.
+
+**A study's choice** saves the machine's name and host (without the user name), and the
+environment's name and version. On another computer, the machine is found by host, then by name;
+the environment by name, then by version. Nothing matches: the app says so and selects `local`.
+
+## 8. Transports
+
+A transport runs commands and moves files. It doesn't schedule:
+
+```python
+class Transport(Protocol):
+    def run(self, command: Sequence[str], *, timeout: float) -> Completed: ...
+    def stream(self, command: Sequence[str]) -> Sequence[str]: ...  # the argv to stream with
+    def send_tar(self, files: Iterable[LocalFile], destination: PurePosixPath) -> None: ...
+    def receive_tar(self, files: Sequence[PurePosixPath], destination: Path) -> None: ...
+```
+
+`stream` gives the command line to run, so that the app layer runs it with `Job.run_process`,
+which streams, cancels and times out.
+
+### OpenSSH, as a process
+
+The system's `ssh`, not a Python library:
+
+```
+ssh -o BatchMode=yes -o ControlMaster=auto -o ControlPath=<dir>/%C -o ControlPersist=60
+    -o ServerAliveInterval=15 -o ServerAliveCountMax=4 [-C] <target> -- <command>
+```
+
+- **Why OpenSSH:** the user's `~/.ssh/config` exactly, with its aliases and `ProxyJump`; the
+  user's agent; `ControlMaster` for the many short commands of a run; no dependency.
+- **`BatchMode=yes`:** never a prompt. A key with a passphrase works through an agent; the app
+  never asks for it. Host keys are never accepted for the user.
+- **`ControlMaster`** isn't available on Windows' OpenSSH: there each command opens its own
+  connection, slower but working.
+- **`-C`** when the machine's `compress` is on.
+- **Commands** are built with `shlex.quote`. Remote paths are `PurePosixPath`, whatever the
+  client's OS.
+- **Errors are sorted into kinds**, each with its help: login refused, key locked (no agent),
+  unknown host key, changed host key, name not found, timeout, connection refused.
+
+### WSL and local
+
+- **WSL:** `wsl.exe -d <distro> --exec sh -c '<command>'` instead of `ssh`. Tar streams go through
+  its standard input and output. The workspace is inside WSL's own disk, not `/mnt/c/…`, which
+  is much slower.
+- **Local:** `subprocess` on this computer, with no staging: the run starts in the app's folder.
+
+### Test connection
+
+Checks in order, stopping at the first failure:
+
+1. `ssh` exists on this computer (Windows: "Install the OpenSSH client from Optional features").
+   For WSL: WSL is installed, the distribution exists and starts.
+2. The login works.
+3. The machine is Linux, and has `tar`, `taskset`, `timeout`, `setsid`, `flock` and GNU `tail`.
+4. The cores in the list exist (`/sys/devices/system/cpu/online`).
+5. The workspace exists or can be made, can be written to, and its free space. Same for `tmpdir`.
+6. Each environment, after its setup: its `python`, and the app's version probe.
+7. The app's extra checks.
+8. Whether `systemd-run --user --scope` works. If not, a warning: "Memory is not capped on this
+   machine."
+
+When it succeeds: "ready: 64 cores, stable — 18.1.0, dev — 18.1.0". When it fails, it shows what
+to do:
+
+| Failure | Help shown |
+| --- | --- |
+| Login refused | Make a key (`ssh-keygen -t ed25519`), install it (`ssh-copy-id <target>`, or the Windows command), test again |
+| Key locked by a passphrase | Linux: `ssh-add` once per session. Windows: start the "OpenSSH Authentication Agent" service, then `ssh-add` |
+| Unknown host key | Connect once in a terminal, `ssh <target>`, check and accept the key |
+| Changed host key | Ask the machine's administrator before removing the old key (`ssh-keygen -R <host>`) |
+| Name not found, timeout | Check the name, the network or VPN, and `~/.ssh/config` |
+| Missing tool | Which tool, and that the machine's administrator must install it |
+| Missing environment | The path tried, the setup's output |
+
+Each command in the help has a copy button (ComposeUI request: clipboard). On the web, the help
+names the service account and shows its public key, for the administrator.
+
+## 9. Providers
+
+A provider starts, follows and cancels runs on a machine, through its transport:
+
+```python
+class Provider(Protocol):
+    def check(self, request: RunRequest) -> None: ...
+    def start(self, attempt: Attempt) -> RunRef: ...
+    def states(self, refs: Sequence[RunRef]) -> dict[RunRef, RunState]: ...  # one call for all
+    def cancel(self, ref: RunRef) -> None: ...
+```
+
+Each call blocks, and runs in a ComposeUI job, never on the main thread. Each command has a
+timeout.
+
+### Plain machine (first version)
+
+For `local`, `ssh` and `wsl` machines. Nothing is installed on the machine: no service, no open
+port. The companion writes a wrapper, `run.sh`, for each run:
+
+- `cd` into the run's working folder, `run/` (section 10).
+- Run the environment's `setup` lines.
+- Set `OMP_NUM_THREADS`, `TMPDIR` to the machine's `tmpdir`, and the environment's `bin` first on
+  `PATH`.
+- Start the app's command under the caps:
+
+  ```
+  timeout --kill-after=30 <time limit> \
+    [systemd-run --user --scope -p MemoryMax=<total> --] \
+      taskset -c <the run's cores> <command>
+  ```
+
+- Write the output to the run's log, then the exit code to `exit_code` with a `trap` on exit,
+  and `state`.
+
+It starts detached, so that it doesn't depend on the connection:
+
+```
+ssh <target> "setsid nohup sh <dir>/run.sh </dev/null >/dev/null 2>&1 & echo \$!"
+```
+
+- **The end:** the run has ended when `exit_code` exists. The process gone without `exit_code`
+  is `machine_stopped`.
+- **Cancel:** `kill -TERM -- -<pgid>`, then `KILL` after a grace. Killing the local `ssh` alone
+  doesn't stop the remote run.
+- **Following:** `tail -c +<N> -F --pid=<pid> <log>`, streamed with `Job.run_process`. N is the
+  number of bytes already received. A dropped stream shows "Connection lost, reconnecting…" and
+  starts again from N: every 5 s at first, then up to every minute.
+
+### Caps
+
+- **Cores.** `taskset -c` on the whole process tree: OpenMP threads and MPI ranks inherit it. The
+  wrapper turns off the MPI library's own binding (`OMPI_MCA_hwloc_base_binding_policy=none`, and
+  the MPICH equivalent), so that the ranks stay on the run's cores. A test reads each rank's
+  `Cpus_allowed_list` in `/proc`. Binding each rank to its own cores comes later, only if measured
+  faster.
+- **Time.** `timeout`, with the app's limit, then `KILL` 30 s later. The state is `timeout`.
+- **Memory.** Only with `systemd-run --user --scope -p MemoryMax=`, a cap on the whole run. Killed
+  for memory, the run is `out_of_memory`. Where `systemd-run --user` doesn't work, memory isn't
+  capped, and Test connection and the views say so. `prlimit --as` isn't used: it caps virtual
+  memory, which MPI and BLAS reserve generously, and kills healthy runs.
+
+### Core bookings
+
+Between people, cores are booked outside the app. The companion keeps one user's runs from
+overlapping, across all their apps and computers:
+
+- Bookings are kept on the machine, per account, in a file outside the workspace
+  (`~/.local/state/<app>/bookings.json`).
+- Each booking: the run's folder, its cores, its `pid`, the computer, the time.
+- The app books in one command, under `flock` on the file: it reads the bookings, frees the stale
+  ones (process gone, or `exit_code` written), and writes its new booking. Two apps can't book the
+  same cores.
+- A run takes `threads × max(ranks, 1)` cores of the machine's list, the lowest free ones.
+- A run that doesn't fit is `waiting_for_cores`, in its app's queue for that machine. The app
+  tries again when one of its runs ends, and every 30 s.
+  - Each time cores free up, the waiting runs that fit start, in line order: a small run may pass
+    a big one, so that cores aren't left idle. The queue shows how long each run has waited.
+  - "Start next" moves a waiting run to the front.
+  - Between two apps, the first to find free cores gets them.
+  - A run bigger than the whole list is refused at Run.
+- On `local`, no core list: a slot count, as ComposeUI's `JobSlots`.
+
+### SLURM (second stage)
+
+The scheduler replaces the wrapper's start, `pid` and `kill`, and its queue replaces the core
+bookings. Start with the command-line tools, not PSI/J:
+
+- `sbatch --parsable` gives the ID. `squeue` follows active jobs. `sacct` gives the end of a job
+  that left the queue. `scancel` cancels.
+- The tools are small to wrap, and run through the same transports. Accounting delays and the
+  reuse of IDs need code of our own in either case.
+- PSI/J comes back as an optional provider (`psij` extra) for other schedulers.
+
+**Rules of the provider:**
+
+- **`sacct` decides the end.** A job that left `squeue` is asked to `sacct`. Neither knows it:
+  the state is `unknown`, never `completed` or `failed`.
+- **The exit code in a file**, as on a plain machine: written with a `trap`, never deleted on
+  read. `sacct` wins over it when both answer.
+- **A timeout on every command.** A timeout of `sbatch` makes the state `unknown`.
+- **Only our jobs.** `squeue -j <ids>` and `sacct -j <ids>`, not every job of the user.
+- **A bad line is skipped, not fatal.** It leaves its job's state as it was, and is logged.
+- **An error of the poll is a connection state.** It never changes an execution state.
+- **Timeout, out of memory and preemption keep their states.** `TO`, `OOM` and `PR` map to
+  `timeout`, `out_of_memory`, and `pending` (requeued) or `failed`, with the native state beside.
+- **Quoting by one rule.** Values go into the script through `shlex.quote` in an unquoted place,
+  never inside double quotes as well.
+
+**What the PSI/J spike found.** A read of `psij-python` 0.9.11 (2025-05-30, the latest on PyPI
+on 2026-11-26), its SLURM executor and its batch base. The code was read, not run on a cluster.
+
+| Finding | Where | Effect for us |
+| --- | --- | --- |
+| A job missing from `squeue` is `COMPLETED`; `sacct` isn't used. Only a non-zero exit-code file makes it `FAILED`, and the script writes that file only if it reaches its last line. | `_get_job_status`, `slurm.mustache` | A job killed by its time limit or memory, purged from `squeue` (`MinJobAge`, 300 s by default) while the app was closed, shows as completed after a re-attach |
+| An exception while running `squeue` marks every followed job `FAILED` at once, and stops following them. Three parse errors in a row do the same. | `_QueuePollThread._handle_poll_error` | A network or scheduler hiccup fails every job |
+| `squeue --me -t all` lists every job of the user. The parser `assert`s three columns and a known state and reason on each line. | `get_status_command`, `parse_status_output` | An unrelated job with an unexpected reason can break the parse; whether a reason holds a space in `-O` output is to check on a cluster |
+| `subprocess.run` has no timeout | `_run_command` | An `sbatch` or `squeue` that doesn't answer blocks the caller or the polling thread forever |
+| `TO`, `OOM` and `PR` all map to `FAILED`; only a message tells them apart | `_STATE_MAP` | Our separate states would be guessed from a message |
+| The exit-code file and the output file are deleted when first read, unless `keep_files` | `_read_aux_file` | A second reader, or a re-attach after a crash, gets no exit code |
+| Values go through `shlex.quote`, then inside double quotes in the template | `bash_escape`, `slurm.mustache` | A work folder with a space in its path breaks the script; no injection found, as `#SBATCH` lines aren't run by bash |
+| A daemon thread per executor polls every 30 s and calls the status callbacks on it | `_QueuePollThread` | A second poller beside ComposeUI's jobs |
+| `attach(job, native_id)` registers the ID with the poller and reads the exit-code file if it is there | `BatchSchedulerExecutor.attach` | The same idea as finding the runs again after Open |
+| `packaging<=25.0` and `psutil<=7.0.0` as upper bounds | PyPI metadata | Conflicts with the other libraries of an app |
+
+What to take from PSI/J without depending on it: the exit-code file, made reliable; the table of
+SLURM's pending reasons (`_REASONS_MAP`), to explain why a job waits; the launchers (`single`,
+`srun`, `mpirun`) for the later `MPICommand` workload.
+
+## 10. The run folder
+
+On a plain machine, **the run folder on the machine is the authority** on a run. The local record
+is an index of it (section 12). That is what lets another computer take a run over, and a newer
+app follow an older app's runs.
+
+```
+<workspace>/<run-id>/              web: <workspace>/<browser-id>/<run-id>/
+  inputs/         the copy of the input folder
+  external/       inputs from outside the input folder, if any
+  run/            the command's working folder and its log
+  run.sh          the wrapper
+  request.json    the request, the computer that started it, the cores, a format version
+  pid             the run's process group
+  exit_code       written when the command ends
+  state           sent | running | ended
+  retrieved       which files have been retrieved, and by which computer
+```
+
+- **Format versions.** `request.json`, `state` and the bookings carry a format version. A newer
+  app follows and retrieves runs started by an older one. An older app shows a run from a newer
+  one as "started by a newer version" and leaves it alone.
+- **The app names the folders' contents**: Code_Aster Studio's `run/` holds `study.export`,
+  `console.log` and `results/`.
+- **Files of a running run.** "Files on server" lists what the run has written so far. "Fetch a
+  copy" downloads one file into a `partial/` folder, marked as a snapshot with its time. The
+  final retrieval removes `partial/`.
+
+### Stored on a machine
+
+The Machines screen lists the run folders of each machine, read from their `request.json`,
+`state` and `retrieved`:
+
+- Remove one run, several, or all completely retrieved ones.
+- **Take over** a run started from another computer of the same user: follow it, cancel it, and
+  retrieve it into a folder the user chooses. It is then recorded on this computer too.
+- The workspace's total size, with a warning past the machine's `workspace_warn_gb`. Nothing is
+  deleted without a click.
+- **The remote copy** is removed once everything is retrieved, if the machine says so. Otherwise
+  "Remove remote copy". It is always kept while something isn't retrieved.
+- A remote copy that is gone shows "The remote copy no longer exists (perhaps retrieved from
+  another computer)", not an error.
+- **Web:** a "mine / all" switch. Any browser can act on any web run; a run started by another
+  browser is marked, and cancelling or removing it asks for confirmation. These limits prevent
+  mistakes, they don't protect (section 15).
+
+## 11. Sending and retrieving
+
+### Sending
+
+1. The list of files is made locally: the input folder, minus the default exclusions (the app's
+   output folders, `.git/`, `__pycache__/`, editor files), minus the app's own exclusions, plus
+   the inputs outside the folder, which go to `external/`.
+2. Checks before sending:
+   - inputs exist; links pointing inside the folder are kept, links pointing outside are refused
+     with their name;
+   - above the machine's `send_confirm_mb`, a dialog shows the total and the biggest files, and
+     asks to confirm; exclusions can be added from it;
+   - less free space in the workspace than the files refuses the run, with both sizes;
+   - the app's own checks (Code_Aster Studio: absolute paths in `.comm` files).
+3. One tar stream through the transport, with a byte counter.
+4. The app's files (Code_Aster Studio: the export with remote paths), `run.sh` and `request.json`.
+5. `state` becomes `sent`. The run then waits for its cores.
+
+- A dropped connection while sending: up to 3 retries from the start, with a growing delay, then
+  the run is `failed` with the reason, and the remote folder is removed.
+- Cancelling while sending or waiting removes the remote folder.
+
+### Retrieving
+
+- When the run has ended, the app lists the remote files with their sizes.
+- At or below the machine's `retrieve_choose_mb`, everything is retrieved. Above it, the user
+  ticks the files to retrieve; the app's always-retrieved files are ticked and locked. The others
+  stay on the machine, listed as "on server" with "Retrieve".
+- **Destination gone:** if the app's folder was moved or deleted since the run started, nothing
+  is retrieved automatically: "Retrieve into…" picks where. The remote copy is kept until then.
+- **Local space:** not enough refuses the retrieval, with "N GB needed, M GB free".
+- Written first into `.<run-id>.partial/`, then moved into place, so a failed download never
+  leaves a half-filled folder. The app decides what goes where (Code_Aster Studio: only the files
+  the run created or changed).
+- **Unpacked with `tarfile`'s `filter="data"`**, plus our own checks: no absolute path, no `..`,
+  no links pointing outside, names valid on the local OS (on Windows, `a:b.txt` is refused and
+  listed).
+- The remote `retrieved` file records what was retrieved, and by which computer.
+- A failure: 3 retries, then "Ended, results not retrieved", with the reason and "Retrieve
+  again". The remote copy is kept.
+
+### The queue per machine
+
+One transfer at a time per machine, in Run order: "waiting to send", "waiting to retrieve".
+Different machines transfer in parallel. Transfers under 5 MB don't wait.
+
+### Diagnosis: `remote.log`
+
+Each run's local folder gets `remote.log`: every command the companion ran through a transport,
+with its time, duration, exit code and error output, and the size of each transfer. No key and no
+environment values.
+
+## 12. Where the runs are recorded
+
+The app keeps a local record of each run, in a `shared` database in a file of its own:
+
+- **Written before anything is sent**, so that a crash never lets the app start the same run
+  twice. A `per_session` database is a scratch copy until the user saves the study: a run there
+  could be lost.
+- **An index of the machines' run folders**, not their authority (section 10). On Open, the app
+  reads the run folders of its unfinished runs and updates its record.
+- The study holds only the IDs of its runs, as study data.
+
+```python
+# illustrative: the names of composeui.core are real, the companion's are proposed
+from composeui.core.sqlitemodel import DatabaseModel, per_session, shared
+
+from composeui_hpc.app import RunRecords, runs_location
+
+
+class Model(DatabaseModel):
+    runs = shared(RunRecords, location=runs_location)  # every study, every session
+    study = per_session(Study)  # the app's own data, with the IDs of its runs
+```
+
+`RunRecords` is a `SqliteDatabase` with the tables `runs`, `attempts`, `states` (the last four
+states), `events` (state changes) and `files` (paths, sizes, where they are), and its
+`migrations`. Later stages add `metrics`, `campaigns` and `workflow_runs`. Large files stay in
+folders: the database holds their paths.
+
+An app with its own database, such as Code_Aster Studio, can keep its own record instead, and use
+the runner layer alone. Its `is_running` then asks the machine about a remote run, instead of
+marking it `unknown`.
+
+## 13. The life of a run
+
+### Run
+
+1. The user clicks Run. A `Task` runs the start, so that a second click does nothing.
+2. The machine must answer: a machine that doesn't refuses the run, with the reason and "Test
+   connection". No run is made.
+3. The request is checked: environment, resources, a run bigger than the core list.
+4. The run is recorded locally, then sent (section 11).
+5. It waits for its cores, then starts detached. On a scheduler, it is submitted.
+6. On the main thread, the study adds the run's ID. The database's `changed` signal updates the
+   run table.
+
+### Follow
+
+- The run's log is streamed, from byte N after a reconnection.
+- One checking job per machine reads the states of its unfinished runs in one command: `state`,
+  `exit_code`, and whether `pid` is alive. On a scheduler, `squeue` and `sacct`.
+- It writes only the states that changed. Each command has a timeout. A failed check changes the
+  connection state, never the execution state.
+
+### Find the runs again after Open
+
+1. You close the app. Its jobs are cancelled. The remote runs go on.
+2. You open the study the next day. `loaded` fires.
+3. Its callback reads the study's run IDs, reads their run folders, and starts the checking jobs
+   again.
+4. Runs still going are shown running, and their log is followed again from byte 0.
+5. Runs ended while the app was closed are retrieved, or wait for the user's file choice, with a
+   notification.
+6. Waiting runs come back in their order, already sent, and start when cores are free. Nothing
+   starts while the app is closed.
+
+Closing the app with runs going or waiting says so: they go on, or resume on reopen (ComposeUI
+request: asking before the window closes).
+
+### Local runs, detached
+
+With the local transport, a local run goes through `run.sh` like a remote one, without staging,
+so that it survives the app too. The caps apply locally. ComposeUI's "Programs that outlive the
+app" may then be unnecessary: an app that needs it uses the companion.
+
+### Recovery rules
+
+| Case | Behavior |
+| --- | --- |
+| The machine doesn't answer at Run | Run refused, with the reason; no run made |
+| The connection drops while sending | 3 retries from the start, then `failed`, and the remote folder removed |
+| The connection drops while following | Connection `reconnecting`, then `lost`; the stream restarts from byte N; the execution state stays |
+| The process is gone without `exit_code` | `machine_stopped`: "the machine stopped during the run" |
+| `sbatch` gave no answer | `unknown`. Look for the job by its name and the run's folder before any retry. Not found: the user decides |
+| A job ID used again by the cluster | A `RunRef` matches only with its submission time too |
+| `sacct` not set up on the cluster | The end state is `unknown`, said so in the view, never `failed` |
+| Out of memory, timeout | Their own states, with the native reason |
+| Cancel at the end of the run | The exit code, or the state `sacct` gives, wins |
+| A state older than the one stored | Dropped |
+| Retrieving failed | Transfer `failed`, retried alone; the execution state stays `completed` |
+| The destination folder is gone | Transfer `destination_missing`; "Retrieve into…" |
+| The app crashed | The local record and the run folders are on disk; Open finds the runs again |
+| A run from a newer app | "Started by a newer version", left alone |
+
+## 14. Views
+
+Compositions of ComposeUI's views, in `composeui_hpc.app.views`, behind the `ui` extra:
+
+- **`MachinesScreen`**: the machines, add (step by step), edit with its rules, remove, test,
+  export, import, and the runs stored on each machine.
+- **`TestConnection`**: the checks and their help, with copy buttons.
+- **`MachineSelector`**: machines with their state (reachable, not reachable with the reason,
+  checking), checked when the list opens; then the environments, `stable — 18.1.0`, with a
+  warning for a version the app wasn't tested with.
+- **`RunTable`**: a `SourceTableView` over the run records, filtered to the study's runs, with
+  the machine, the phase, the cores and the connection.
+- **`RunDetails`**: the request, the attempts, the four states and the native state, with Cancel,
+  Retry and "Run again on…".
+- **`RunLog`**: a `ConsoleView` of the run's log, with "Connection lost, reconnecting…".
+- **`TransferDialogs`**: the size confirmation before sending, and the file choice before
+  retrieving.
+- **`RemoteFiles`**: the files left on the machine, with "Retrieve", and "Fetch a copy" for a
+  running run.
+- **`SubmissionPreview`**: `run.sh` or the `sbatch` script before it is sent.
+
+They are checked on Qt, Textual and the web, as ComposeUI's own views are.
+
+- **No plugin system is needed for them.** Each one is a component, as in ComposeUI's "Structure
+  an app": a subclass of an existing view, with child views and signals of its own. The app
+  imports them: nothing is registered or discovered.
+- **Their text is translated by the companion's catalogs**, through ComposeUI's "Catalogs of a
+  library" item. Until it lands, an app that is translated puts the companion's text in its own
+  catalogs.
+- **A new widget, which no composition can build, is ComposeUI's work**, through its "A renderer
+  extension contract" item. The only candidate here is the workflow graph of section 19, which
+  ComposeUI's "A workflow diagram" item covers.
+
+## 15. Security
+
+The first target is one trusted user, and a web app with one service account. These rules hold
+from the first version:
+
+- **A run runs any code it is sent**, such as a solver's Python input, as the user's account, or
+  the service account on the web.
+- **Commands built from lists.** Remote commands are built with `shlex.quote`. Resources and
+  options are checked before they reach a command.
+- **Trusted inputs said so.** Setup lines and a batch script run as given: the API names them as
+  trusted, and the preview shows them.
+- **No stored secrets.** Keys stay in the user's `~/.ssh`. The companion never reads, copies or
+  stores them. Passwords, keys and tokens never go in a machine file, a study, a log or the
+  database.
+- **Host keys are never accepted by the companion.** `BatchMode=yes` never prompts.
+- **Private run folders.** Run folders on the machine are made readable by the account only
+  (`umask 077`, mode 700), since inputs may hold clients' data. The workspace is checked for it.
+- **Names coming back are checked** before anything is written locally (section 11).
+- **No pickle.** Results are never read with `pickle` or another format that runs code.
+- **Folders of their own.** The companion never deletes a folder it didn't make, and deletes
+  nothing without a cleanup rule that the user set or a click.
+- **Bounds everywhere.** Polling, command timeouts, retries and log buffers have limits.
+- **No surprise run.** A change of a parameter never starts a run. Only an action of the user
+  does.
+- **Failures kept apart.** A failed transfer is not a failed computation (section 6).
+
+**The web app's service account:**
+
+- A dedicated account on each machine, with access only to its workspace.
+- Its key and `known_hosts` are mounted read-only into the container. `ssh` uses them through a
+  generated `ssh_config`.
+- Any input that the web app runs locally can read that key. So its line in `authorized_keys`
+  is restricted to the server:
+  `from="<server's address>",no-agent-forwarding,no-port-forwarding,no-X11-forwarding`.
+- Without a web login, anyone who can open the web app can use the machines as the service
+  account. The per-browser views only prevent mistakes. Real limits come with a login: users,
+  access control, ownership of runs per user, separate credentials, quotas.
+
+## 16. Tests
+
+| Level | What it covers |
+| --- | --- |
+| Unit | Requests, machines, core lists, state changes, events, file lists, tar checks |
+| Transport | The fake `ssh` and `wsl.exe`: each error kind, a locked key, a drop after N bytes, timeouts |
+| Provider contract | Start, states, cancel, take over: the same tests on each provider |
+| Records | Migrations, recovery after a restart, writes from two threads, uncertain submissions |
+| ComposeUI | Updates on the main thread, New and Open, closing the app, the UI staying responsive, on Qt, Textual and the web |
+| End to end | A real `sshd`, a real run, its caps; later a real SLURM |
+
+- **The fake `ssh`:** a script put first on `PATH`. It ignores the target and the options, and
+  runs the command with `sh -c` in a temporary folder that plays the machine. A test makes it
+  fail in a given way. A fake `wsl.exe` works the same way. With a fake solver, they
+  cover everything but the caps, without a network.
+- **The `sshd` image:** Debian, OpenSSH server, the tools, `systemd` for `--user` scopes or not,
+  and a test key. It runs the end-to-end tests: a real run, sequential, OpenMP and MPI, each
+  process's cores checked; a run killed by `timeout`; one killed by the memory cap; `TMPDIR`
+  honored; a run followed by a second app instance. Marked, so that they're skipped without it.
+- **A SLURM in a container** runs the SLURM provider's contract tests. It doesn't replace a test
+  on a real cluster: accounting, file systems and policies differ between sites.
+- **The cases found so far**, each a test:
+  - two apps booking at once never get the same cores; a stale booking is freed; a small run
+    passes a big one; "Start next";
+  - the app closed and reopened in each phase; the process killed without `exit_code`;
+  - a second app instance takes a run over and retrieves it; the first then shows "remote copy no
+    longer exists";
+  - a SLURM job that timed out and was purged from `squeue` while the app was closed, with no
+    exit-code file: `sacct` gives `timeout`; without `sacct`, `unknown`;
+  - a `squeue` that fails once, or hangs past its timeout: the connection changes, the jobs keep
+    their states;
+  - a line of `squeue` that doesn't parse: its job keeps its state, the others are updated;
+  - two readers of the same exit-code file: both get the exit code.
+- **Windows:** the client-side tests (paths, names, tar, help texts) run on Windows in CI.
+- **The runner layer imports nothing from ComposeUI:** a test checks it. The worker module
+  imports only the standard library: a test checks it too.
+
+**Before a release:**
+
+- Lint, type checks and tests pass in CI.
+- Each provider passes the contract tests, and its docs list what it doesn't support.
+- The runner layer imports and runs without ComposeUI.
+- Each extra installs and imports alone.
+- The views work on Qt, Textual and the web.
+- A provider is called stable only after tests on real machines.
+
+## 17. Packaging
+
+### Which libraries
+
+**The rule:** use a library for a hard problem whose state we don't need to own. Write our own
+code where the state is the product: what was sent, what the run is doing, what the app shows.
+
+| Part | Choice | Why |
+| --- | --- | --- |
+| Runner layer | `attrs` and `cattrs`, no ComposeUI | Apps' runners, scripts and command lines use it without a UI (section 4) |
+| App layer | ComposeUI, with its `attrs` and `cattrs` | The records and views are built on it |
+| SSH | The system's OpenSSH, as a process | `~/.ssh/config`, the agent and `ControlMaster` exactly; security code that is never our own; testable with a fake `ssh` |
+| SLURM provider | Our own, no dependency | Its behavior in failures is the product, and PSI/J's differs (section 9) |
+| Python functions as workloads | Submitit | Running a pickled function on a node and returning its result is hard to get right |
+| Schedulers other than SLURM | PSI/J, with our provider's rules around it | We have no PBS, LSF or Flux cluster to test our own code on |
+| Default folder of the run records | `platformdirs`, or a folder that the app names | Small and stable; the choice is open (section 21) |
+
+A library comes in an extra, for the stage that needs it, never in the base. A new library is
+checked before it comes in: its last release, its upper bounds on other libraries (PSI/J caps
+`packaging` and `psutil`), and its Python versions against ComposeUI's.
+
+### Extras
+
+| Extra | Contents |
+| --- | --- |
+| (base) | The runner layer: machines, transports, the plain-machine provider, transfers, bookings |
+| `ui` | The app layer: records, jobs and views on ComposeUI |
+| `submitit` | Python functions as workloads |
+| `psij` | Schedulers other than SLURM |
+| `all` | Every extra that is supported |
+
+The SLURM provider needs no extra. The companion uses the same tools as ComposeUI: uv, Ruff, mypy
+in strict mode, pytest.
+
+### Layout
+
+A layout to grow into, made a module at a time as the stages need it:
+
+```text
+composeui-hpc/
+├── pyproject.toml
+├── README.md, CHANGELOG.md, LICENSE
+├── src/composeui_hpc/
+│   ├── runner/          # no ComposeUI
+│   │   ├── model.py     # machines, environments, requests, runs, states
+│   │   ├── machines.py  # the JSON files, export and import, core lists
+│   │   ├── transport/   # ssh, wsl, local, error kinds and help
+│   │   ├── providers/   # plain machine, slurm, later psij and submitit
+│   │   ├── runfolder.py # run.sh, request.json, state, format versions
+│   │   ├── transfers.py # file lists, tar streams and their checks, the queue
+│   │   ├── bookings.py  # cores under flock
+│   │   ├── check.py     # Test connection
+│   │   └── worker.py    # report_progress, report_metrics
+│   ├── app/             # ComposeUI (`ui` extra)
+│   │   ├── records.py   # RunRecords
+│   │   ├── jobs.py      # the jobs that drive the runner
+│   │   └── views/
+│   └── cli.py
+├── examples/            # a small solver: local, over SSH, in WSL
+├── tests/               # unit, transport, contract, records, composeui, end_to_end
+│   └── fake/            # ssh, wsl.exe, a fake solver
+└── docs/
+```
+
+## 18. First version
+
+The first version is the smallest one that an app can run real computations with, on a plain
+machine over SSH and on this computer:
+
+- The runner layer: machines and environments, the OpenSSH and local transports, Test
+  connection, the plain-machine provider with `run.sh`, the caps, the core bookings, sending and
+  retrieving with their checks, the run folder with format versions, stored runs and takeover,
+  `remote.log`.
+- The app layer: `RunRecords`, the jobs that drive the runner, the views of section 14.
+- The rules of section 15, and the tests of section 16 but SLURM's.
+- The example app: a fake solver run locally and over SSH, with the three hooks. It can be made
+  to fail, run long or use too much memory.
+
+**Done when**, against the `sshd` image and on each backend:
+
+1. The user adds a machine; Test connection tells exactly what to fix for each failure kind.
+2. A run is sent, pinned to its cores, followed live, and can be cancelled.
+3. Its results are retrieved, with the file choice above the limit, and never half-written.
+4. The user closes the app during each phase, opens the study again, and finds the run: still
+   running, or ended and retrieved, with no second run.
+5. A dropped connection shows as a connection state, never as a failed run.
+6. A second app instance takes a run over and retrieves it.
+7. Two apps never book the same cores.
+
+Not in the first version: WSL, the content-hash cache, SLURM, and the stages of section 19.
+
+## 19. Later stages
+
+Each stage starts with its plan, checked against real users' needs. The detail below is a
+starting point, not a decision.
+
+### WSL
+
+A `wsl` machine kind and its transport (section 8): staging, `run.sh` with the time and memory
+caps, detached runs, following, cancel, retrieving, `remote.log`. No core list: a slot count. No
+compression and no size dialogs: same disk. No takeover: one computer. Test connection checks WSL
+and the distribution, then steps 3, 5, 6, 7 and 8.
+
+### Reusing unchanged files
+
+A cache per input folder on the machine, files stored by content hash. Before sending, the app
+lists sizes and hashes; the machine says which it already has; only the others are sent. The
+run's input folder is made of hard links into the cache. The cache is trimmed by age and by a
+size limit per machine.
+
+### SLURM
+
+The provider of section 9, through the same transports, with a `BatchScript` workload and
+SLURM's options (partition, account, QoS, constraint) in the machine's settings. Later fields of
+`Resources`: a GPU type, an exclusive allocation, temporary storage and CPU affinity.
+
+### Environments
+
+Beyond setup lines: Environment Modules or Lmod, conda environments, an Apptainer image and its
+bind mounts.
+
+```python
+environment = Environment(
+    name="fem",
+    path="/home/user/venvs/fem",
+    setup="module load gcc openmpi petsc",
+    variables={"OMP_NUM_THREADS": "4"},
+)
+```
+
+### Progress and metrics from the solver
+
+A scheduler knows the job's state, not how far the solver is. The worker side reports it:
+
+```python
+from composeui_hpc.runner.worker import report_metrics, report_progress
+
+for i in range(iterations):
+    solver.step()
+    report_progress(current=i + 1, total=iterations, message="Solving thermal system")
+    report_metrics(step=i + 1, residual=solver.residual)
+```
+
+- `composeui_hpc.runner.worker` imports only the standard library: it runs on compute nodes.
+- It appends lines of JSON to a file in the run folder. The app reads it through the transport's
+  stream, and draws the metrics live (ComposeUI's "Points added to a series").
+- Several MPI ranks can write without breaking each other's lines: a file per rank, or rank 0
+  alone.
+- For solvers that only write text, a parser protocol reads progress, warnings and metrics from
+  their logs:
+
+  ```python
+  class ProgressParser(Protocol):
+      def parse(self, line: str) -> ProgressEvent | None: ...
+  ```
+
+- Unknown progress is shown as unknown. A percentage is never guessed from the time spent.
+- The number of metrics kept and the update rate have limits.
+
+### Sweeps and campaigns
+
+```python
+sweep = ParameterSweep.grid(temperature=[300, 350, 400], pressure=[1.0, 2.0, 3.0])
+campaign = submit_sweep(template=simulation, parameters=sweep, machine="server", max_concurrent=4)
+```
+
+- Grids, and lists of explicit combinations.
+- A stable ID for the campaign and for each of its runs.
+- On a plain machine, the core bookings limit the runs at once. On SLURM, job arrays when the
+  cluster allows them; else a bounded number of submissions at once.
+- The campaign's state from its runs' states, and each run's details.
+- Cancel the campaign, and retry the failed runs only.
+- Results gathered in a table, to compare parameters and results.
+- Later, sampling and optimization libraries that choose the next parameters.
+
+The campaign is the companion's. A SLURM array is one way to submit it, not its identity.
+
+### Workflows
+
+Dependent steps, such as mesh, then three simulations, then postprocessing, then a report:
+
+```mermaid
+flowchart TD
+    G[Geometry] --> M[Mesh generation]
+    M --> C[Coarse simulation]
+    M --> N[Medium simulation]
+    M --> F[Fine simulation]
+    C --> P[Postprocessing]
+    N --> P
+    F --> P
+    P --> R[Report]
+```
+
+Start with SLURM's own dependencies. For caching and complex scheduling, follow a workflow
+engine, such as Parsl or Snakemake, and show its runs. The companion never becomes a workflow
+engine itself.
+
+### A command line
+
+The runner layer's API, for scripts, batches and diagnosis:
+
+```bash
+composeui-hpc machines
+composeui-hpc check server
+composeui-hpc run request.json --machine server --env stable [--detach]
+composeui-hpc runs server
+composeui-hpc logs <run-id> --follow
+composeui-hpc cancel <run-id>
+composeui-hpc retrieve <run-id>
+```
+
+It reads the same machine files. Its runs show in the app's records. `check` masks secrets in
+its report.
+
+### Other schedulers, per-person accounts
+
+- PBS, LSF or Flux through PSI/J, and Submitit for Python functions, only when a user asks and
+  a machine is available to test on.
+- Per-person accounts in the web app, once ComposeUI has users: each person mapped to their own
+  `user@host`. The transport doesn't change.
+- Cores read from a booking site, if one has an API.
+
+## 20. Order of the work
+
+**A library of its own, driven by its example.** The companion is built here, in its own
+repository, with its own example app and tests. It doesn't wait for an app to build the code
+first. The use cases (section 3) check each step's API; they don't decide it alone.
+
+1. Agree on the companion's name and frontiers with the ComposeUI maintainer.
+2. The runner layer, a step at a time, each with its tests: the domain model, machines, the local
+   transport, the run folder and the plain-machine provider with the example's fake solver, then
+   the fake `ssh` and the OpenSSH transport, Test connection, sending and retrieving, the core
+   bookings, and the `sshd` image. The steps are in `docs/implementation-guide.md`.
+3. Once a remote run works from a script, the first use cases try it: Code_Aster Studio's
+   runner uses the runner layer, through the three hooks. What they find changes the API before
+   it is called stable.
+4. The app layer: `RunRecords`, the jobs and the views, in the example app, on the three backends.
+5. Move the checking loops to ComposeUI's "Repeating jobs" and "Services of the app" when they
+   land.
+6. The stages of section 19, one at a time: WSL and the cache, then SLURM. Each one starts when a
+   use case needs it.
+
+## 21. Open questions
+
+- **Unpacking on old patch releases.** `tarfile`'s extraction filters (`filter="data"`) exist
+  from Python 3.9.17, 3.10.12 and 3.11.4. The companion supports 3.9 (section 4). Its own checks
+  always run, and on an older patch release it refuses to retrieve, without an unsafe fallback.
+  To decide: is the refusal acceptable, or should the companion check each member itself
+  thoroughly enough to unpack without the filter?
+- **`systemd-run --user`** needs a user session (`loginctl enable-linger`) on some machines. How
+  many have it decides how often memory is capped.
+- **Waiting between two apps** isn't first in, first out: the first app to find free cores gets
+  them. Fine while one person rarely runs from two computers at once.
+- **Notifications on the web** need the tab open, without a service worker.
+- **Where `runs_location` points.** A folder of the user's data, or beside the study. The first
+  keeps the runs when a study is copied; the second moves them with it.
+- **License.** MIT, as ComposeUI, unless the maintainer prefers another.
+
+## 22. References
+
+- A use case: Code_Aster Studio, "Running studies on other machines over SSH",
+  `research/ssh-runner-plan.md`
+- [OpenSSH `ssh_config`](https://man.openbsd.org/ssh_config)
+- [`tarfile` extraction filters](https://docs.python.org/3/library/tarfile.html#extraction-filters)
+- [SLURM commands](https://slurm.schedmd.com/man_index.html)
+- [SLURM job state codes](https://slurm.schedmd.com/job_state_codes.html)
+- [SLURM accounting (`sacct`)](https://slurm.schedmd.com/sacct.html)
+- [SLURM job arrays](https://slurm.schedmd.com/job_array.html)
+- [PSI/J](https://github.com/ExaWorks/psij-python)
+- [Submitit](https://github.com/facebookincubator/submitit)
+- [Parsl](https://parsl-project.org/)
+- [Snakemake](https://snakemake.github.io/)

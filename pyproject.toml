@@ -1,0 +1,74 @@
+[build-system]
+requires = ["setuptools>=80", "setuptools-scm[simple]>=9.2"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "composeui-hpc"
+dynamic = ["version"]
+description = "Run ComposeUI apps' computations on other machines, detached, and find them again"
+readme = "README.md"
+authors = [
+    { name = "El Hadi Moussi", email = "50993404+ehmoussi@users.noreply.github.com" },
+]
+requires-python = ">=3.9"
+dependencies = ["attrs>=26.1.0", "cattrs>=25.3.0"]
+
+[project.optional-dependencies]
+ui = ["composeui @ git+https://github.com/ehmoussi/composeui.git@main"]
+
+[project.scripts]
+composeui-hpc = "composeui_hpc.cli:main"
+
+[dependency-groups]
+dev = [
+    "mypy>=1.19.1",
+    "pytest>=8.4.2",
+    "pytest-cov>=7.1.0",
+    "pytest-xdist>=3.8.0",
+    "ruff>=0.17.6",
+]
+
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = ["D203", "D213", "COM812", "CPY001"]
+
+[tool.ruff.lint.isort]
+# Every module postpones annotation evaluation (enforced by I002, added by `make lint`).
+required-imports = ["from __future__ import annotations"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["PLR2004", "S101"]
+
+
+[tool.mypy]
+strict = true
+warn_unused_configs = false
+strict_bytes = true
+local_partial_types = true
+warn_unreachable = true
+disallow_any_unimported = true
+enable_error_code = [
+    "deprecated",
+    "exhaustive-match",
+    "explicit-override",
+    "ignore-without-code",
+    "possibly-undefined",
+    "redundant-expr",
+    "redundant-self",
+    "truthy-bool",
+    "truthy-iterable",
+]
+
+[[tool.mypy.overrides]]
+# a test asserts a view's value, changes the view, then asserts it again: mypy keeps the
+# first assert's narrowing, so the second looks unreachable or never equal. ty, which also
+# checks the tests, doesn't narrow on a class held in a variable: the cast it needs is
+# redundant for mypy
+module = ["tests.*"]
+warn_unreachable = false
+strict_equality = false
+disable_error_code = ["redundant-cast"]
