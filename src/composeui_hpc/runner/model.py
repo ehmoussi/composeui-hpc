@@ -1,4 +1,4 @@
-"""The domain model: machines, environments, resources and run states, as ``attrs`` classes."""
+"""The domain model: machines, environments, runs and their states, as ``attrs`` classes."""
 
 from __future__ import annotations
 
@@ -90,6 +90,68 @@ class Resources:
         )
         if refused:
             raise UnsupportedResourcesError(refused)
+
+
+@attrs.frozen
+class Command:
+    """A program and its arguments, kept as a list and never joined into one shell string."""
+
+    program: str = attrs.field(validator=attrs.validators.min_len(1))
+    arguments: tuple[str, ...] = ()
+
+
+@attrs.frozen
+class RunRequest:
+    """What to run, where and with what: frozen when the user clicks Run.
+
+    ``machine`` and ``environment`` are names. ``input_folder`` and ``external_inputs`` are
+    paths on this computer, kept as text because this computer may run Windows.
+    ``exclusions`` are patterns of files in the input folder that are not sent.
+    """
+
+    machine: str
+    environment: str
+    command: Command
+    input_folder: str
+    resources: Resources = Resources()
+    external_inputs: tuple[str, ...] = ()
+    exclusions: tuple[str, ...] = ()
+
+
+@attrs.frozen
+class Run:
+    """A run: its stable ID, its request, and the computer that started it."""
+
+    id: str
+    request: RunRequest
+    computer: str
+
+
+@attrs.frozen
+class Attempt:
+    """One start of a run: its number from 1, its effective request, its folder on the machine.
+
+    A retry, such as with more memory, adds an attempt and leaves the earlier ones unchanged.
+    """
+
+    run_id: str
+    number: int = attrs.field(validator=attrs.validators.ge(1))
+    request: RunRequest
+    folder: PurePosixPath
+
+
+@attrs.frozen
+class RunRef:
+    """Where to find a started run: its machine and folder, and on a scheduler its job.
+
+    A scheduler can give a job ID again to a later job, so a reference with a job ID also
+    holds the time of the submission.
+    """
+
+    machine: str
+    folder: PurePosixPath
+    job_id: Optional[str] = None
+    submitted_at: Optional[datetime] = None
 
 
 class ExecutionState(enum.Enum):

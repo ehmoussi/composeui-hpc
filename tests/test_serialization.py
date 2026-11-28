@@ -11,11 +11,16 @@ import pytest
 
 from composeui_hpc.runner import serialization
 from composeui_hpc.runner.model import (
+    Attempt,
+    Command,
     Environment,
     ExecutionState,
     Machine,
     MachineKind,
     Resources,
+    Run,
+    RunRef,
+    RunRequest,
     RunState,
 )
 
@@ -251,3 +256,103 @@ def test_resources_with_zero_threads_are_unreadable() -> None:
     """A stored value the model refuses, such as zero threads, makes the file unreadable."""
     with pytest.raises(serialization.UnreadableError, match="invalid value"):
         serialization.from_json('{"threads": 0}', Resources)
+
+
+FULL_REQUEST = RunRequest(
+    machine="server",
+    environment="dev",
+    command=Command(program="python3", arguments=("solver.py", "case one.json", "--fail=$X")),
+    input_folder="C:\\Users\\user\\cases\\beam",
+    resources=Resources(threads=4, ranks=2, memory_mb=8000, time_limit_s=3600),
+    external_inputs=("D:\\meshes\\beam.med",),
+    exclusions=("results/", "*.tmp"),
+)
+MINIMAL_REQUEST = RunRequest(
+    machine="local",
+    environment="stable",
+    command=Command(program="solver"),
+    input_folder="/home/user/cases/beam",
+)
+RUN_FOLDER = PurePosixPath("/scratch/user/my-app/20261128-142501-3f9a2c7e")
+
+
+@pytest.mark.parametrize(
+    "obj",
+    [
+        FULL_REQUEST,
+        MINIMAL_REQUEST,
+        Run(id="20261128-142501-3f9a2c7e", request=FULL_REQUEST, computer="laptop-7"),
+        Attempt(
+            run_id="20261128-142501-3f9a2c7e", number=2, request=FULL_REQUEST, folder=RUN_FOLDER
+        ),
+        RunRef(machine="local", folder=RUN_FOLDER),
+        RunRef(
+            machine="cluster",
+            folder=RUN_FOLDER,
+            job_id="4242",
+            submitted_at=datetime(2026, 11, 28, 15, 25, 1, tzinfo=PARIS_WINTER),
+        ),
+    ],
+    ids=["request-full", "request-minimal", "run", "attempt", "ref-plain", "ref-scheduler"],
+)
+def test_a_run_object_round_trips_through_a_versioned_file(obj: object) -> None:
+    """Runs, their requests, attempts and references come back equal from a stored file."""
+    text = serialization.to_versioned_json(obj)
+
+    assert serialization.from_versioned_json(text, type(obj)) == obj
+
+
+def test_an_attempt_is_read_from_its_stored_form() -> None:
+    """The keys of an attempt and of its nested request are the format of ``request.json``."""
+    text = json.dumps(
+        {
+            "format_version": 1,
+            "run_id": "20261128-142501-3f9a2c7e",
+            "number": 1,
+            "request": {
+                "machine": "server",
+                "environment": "dev",
+                "command": {"program": "python3", "arguments": ["solver.py", "case.json"]},
+                "input_folder": "/home/user/cases/beam",
+                "resources": {"threads": 4, "memory_mb": 8000},
+                "exclusions": ["results/"],
+            },
+            "folder": "/scratch/user/my-app/20261128-142501-3f9a2c7e",
+        },
+    )
+
+    assert serialization.from_versioned_json(text, Attempt) == Attempt(
+        run_id="20261128-142501-3f9a2c7e",
+        number=1,
+        request=RunRequest(
+            machine="server",
+            environment="dev",
+            command=Command(program="python3", arguments=("solver.py", "case.json")),
+            input_folder="/home/user/cases/beam",
+            resources=Resources(threads=4, memory_mb=8000),
+            exclusions=("results/",),
+        ),
+        folder=RUN_FOLDER,
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda data: data["request"]["command"].update(program=""),
+        lambda data: data.update(number=0),
+    ],
+    ids=["empty-program", "attempt-zero"],
+)
+def test_an_attempt_with_a_refused_value_is_unreadable(
+    change: Callable[[dict[str, Any]], object],
+) -> None:
+    """An empty program or an attempt numbered 0 makes the stored attempt unreadable."""
+    attempt = Attempt(
+        run_id="20261128-142501-3f9a2c7e", number=1, request=MINIMAL_REQUEST, folder=RUN_FOLDER
+    )
+    data = json.loads(serialization.to_versioned_json(attempt))
+    change(data)
+
+    with pytest.raises(serialization.UnreadableError, match="invalid value"):
+        serialization.from_versioned_json(json.dumps(data), Attempt)
