@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import enum
-from datetime import datetime
+import secrets
+from datetime import datetime, timezone
 from pathlib import PurePosixPath
 from typing import Optional
 
@@ -93,3 +94,15 @@ class RunState:
     native: Optional[str] = None
     reason: Optional[str] = None
     exit_code: Optional[int] = None
+
+
+def new_run_id(now: datetime) -> str:
+    """Return a new run ID, such as ``20261128-142501-3f9a2c7e``: the UTC time, then random hex.
+
+    IDs sort in the order of their times and read well in a listing of the workspace. The
+    random part keeps two runs started in the same second apart.
+    """
+    if now.tzinfo is None:
+        msg = f"A run ID needs a time with a timezone: {now.isoformat()}"
+        raise ValueError(msg)
+    return f"{now.astimezone(timezone.utc):%Y%m%d-%H%M%S}-{secrets.token_hex(4)}"
