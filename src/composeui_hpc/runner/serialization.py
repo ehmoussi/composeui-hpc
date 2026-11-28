@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from pathlib import PurePosixPath
-from typing import TypeVar
+from typing import Callable, TypeVar, get_args, get_origin
 
+import attrs
 import cattrs
+from cattrs.cols import homogenous_tuple_structure_factory
 from cattrs.gen import make_dict_structure_fn, make_dict_unstructure_fn, override
 from cattrs.v import format_exception
 
@@ -69,14 +71,60 @@ def _unstructure_cores(value: tuple[int, ...] | None) -> str | None:
     return None if value is None else format_cores(value)
 
 
+def _structure_str(value: object, _: type) -> str:
+    if not isinstance(value, str):
+        msg = f"expected text, not {value!r}"
+        raise TypeError(msg)
+    return value
+
+
+def _structure_bool(value: object, _: type) -> bool:
+    if not isinstance(value, bool):
+        msg = f"expected true or false, not {value!r}"
+        raise TypeError(msg)
+    return value
+
+
+def _structure_int(value: object, _: type) -> int:
+    if not isinstance(value, int) or isinstance(value, bool):
+        msg = f"expected a whole number, not {value!r}"
+        raise TypeError(msg)
+    return value
+
+
+def _is_homogeneous_tuple(cls: object) -> bool:
+    return get_origin(cls) is tuple and get_args(cls)[1:] == (Ellipsis,)
+
+
+def _strict_tuple_hook(cls: type) -> Callable[[object, type], tuple[object, ...]]:
+    structure = homogenous_tuple_structure_factory(cls, CONVERTER)
+
+    def hook(value: object, cls: type) -> tuple[object, ...]:
+        # cattrs would read any iterable: "module load x" would become one line per character.
+        if not isinstance(value, list):
+            msg = f"expected a list, not {value!r}"
+            raise TypeError(msg)
+        result: tuple[object, ...] = structure(value, cls)
+        return result
+
+    return hook
+
+
 def _format_exception(exc: BaseException, cls: type | None) -> str:
-    # cattrs says only "invalid value" for a ValueError: its own message says what to fix.
-    if isinstance(exc, ValueError) and str(exc):
+    # cattrs replaces the message of a ValueError or TypeError: it says what to fix.
+    if isinstance(exc, (ValueError, TypeError)) and str(exc):
         return str(exc)
+    if isinstance(exc, AttributeError):
+        return "expected a JSON object"  # cattrs reads an object's keys
     return format_exception(exc, cls)
 
 
 CONVERTER = cattrs.Converter(forbid_extra_keys=True)
+# cattrs would call str(), bool() and int() on any value: "false" would read as True.
+CONVERTER.register_structure_hook(str, _structure_str)
+CONVERTER.register_structure_hook(bool, _structure_bool)
+CONVERTER.register_structure_hook(int, _structure_int)
+CONVERTER.register_structure_hook_factory(_is_homogeneous_tuple, _strict_tuple_hook)
 CONVERTER.register_unstructure_hook(PurePosixPath, str)
 CONVERTER.register_structure_hook(PurePosixPath, _structure_path)
 CONVERTER.register_unstructure_hook(datetime, _unstructure_datetime)
@@ -116,6 +164,9 @@ def _load(text: str) -> object:
 
 
 def _structure(data: object, cls: type[T]) -> T:
+    if attrs.has(cls) and not isinstance(data, dict):
+        msg = f"expected a JSON object, not {type(data).__name__}"
+        raise UnreadableError(msg)
     try:
         return CONVERTER.structure(data, cls)
     except cattrs.BaseValidationError as exc:
