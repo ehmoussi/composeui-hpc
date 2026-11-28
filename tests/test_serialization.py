@@ -185,3 +185,41 @@ def test_a_naive_time_is_refused_on_read() -> None:
 
     with pytest.raises(serialization.UnreadableError, match="observed_at"):
         serialization.from_json(text, RunState)
+
+
+def test_a_versioned_file_round_trips_with_its_format_version_first() -> None:
+    """A stored file starts with ``format_version``, and reads back as the object it holds."""
+    text = serialization.to_versioned_json(SSH_MACHINE)
+
+    assert next(iter(json.loads(text).items())) == ("format_version", 1)
+    assert serialization.from_versioned_json(text, Machine) == SSH_MACHINE
+
+
+def test_a_file_from_a_newer_version_is_refused_before_its_other_keys() -> None:
+    """A newer format is reported as such, even when the newer version also added keys."""
+    data = json.loads(serialization.to_versioned_json(SSH_MACHINE))
+    data.update(format_version=2, colour="red")
+
+    with pytest.raises(serialization.NewerFormatError, match="newer version") as caught:
+        serialization.from_versioned_json(json.dumps(data), Machine)
+
+    assert caught.value.version == 2
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ('{"name": "local"}', "format_version"),
+        ('{"format_version": 0, "name": "local"}', "format_version"),
+        ('{"format_version": true, "name": "local"}', "format_version"),
+        ('{"format_version": "1", "name": "local"}', "format_version"),
+        ('[{"format_version": 1}]', "JSON object"),
+    ],
+    ids=["missing", "zero", "true", "text", "not-an-object"],
+)
+def test_a_file_without_a_valid_format_version_is_unreadable(text: str, message: str) -> None:
+    """A file whose format version can't be read is unreadable, not from a newer version."""
+    with pytest.raises(serialization.UnreadableError, match=message) as caught:
+        serialization.from_versioned_json(text, Machine)
+
+    assert not isinstance(caught.value, serialization.NewerFormatError)
