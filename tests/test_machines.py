@@ -10,7 +10,14 @@ import attrs
 import pytest
 
 from composeui_hpc.runner import serialization
-from composeui_hpc.runner.machines import MachinesError, load_machines, save_machines
+from composeui_hpc.runner.machines import (
+    MachinesError,
+    address_without_user,
+    export_machine,
+    import_machine,
+    load_machines,
+    save_machines,
+)
 from composeui_hpc.runner.model import Environment, Machine, MachineKind
 
 if TYPE_CHECKING:
@@ -159,3 +166,82 @@ def test_a_file_from_a_newer_version_is_reported_as_such(tmp_path: Path) -> None
 
     with pytest.raises(serialization.NewerFormatError):
         load_machines(path, LOCAL)
+
+
+SHARED = attrs.evolve(
+    CALCUL,
+    address="jdupont@server.example.org",
+    workspace=PurePosixPath("/scratch/jdupont/my-app"),
+    cores=(4, 5, 6, 7),
+    compress=False,
+    send_confirm_mb=512,
+    environments=(
+        Environment(
+            name="dev",
+            path=PurePosixPath("/opt/solver/dev"),
+            setup=("module load openmpi/4.1",),
+            version="18.2.0",
+        ),
+    ),
+)
+
+
+def test_an_export_leaves_out_the_user_name_workspace_and_cores() -> None:
+    """What a colleague receives has the shared settings and nothing personal."""
+    text = export_machine(SHARED)
+
+    assert "jdupont" not in text
+    stored = json.loads(text)
+    assert "workspace" not in stored
+    assert "cores" not in stored
+    assert stored["address"] == "server.example.org"
+    assert stored["compress"] is False
+    assert stored["environments"][0]["setup"] == ["module load openmpi/4.1"]
+
+
+@pytest.mark.parametrize(
+    ("machine", "user"),
+    [
+        (SHARED, "jdupont"),
+        (attrs.evolve(SHARED, address="ssh://jdupont@server:2222"), "jdupont"),
+        (attrs.evolve(SHARED, address="server"), None),
+        (UBUNTU, None),
+    ],
+    ids=["user-at-host", "ssh-uri", "host-alias", "wsl"],
+)
+def test_an_imported_machine_completed_by_the_user_is_the_exported_one(
+    machine: Machine,
+    user: str | None,
+) -> None:
+    """Importing, then filling in the user name, workspace and cores, gives the machine back."""
+    shared = import_machine(export_machine(machine))
+
+    assert machine.cores is not None
+    completed = shared.to_machine(workspace=machine.workspace, cores=machine.cores, user=user)
+
+    assert completed == machine
+
+
+@pytest.mark.parametrize(
+    ("address", "expected"),
+    [
+        ("user@server.example.org", "server.example.org"),
+        ("server", "server"),
+        ("ssh://user@server:2222", "ssh://server:2222"),
+        ("ssh://server", "ssh://server"),
+    ],
+    ids=["user-at-host", "alias", "ssh-uri", "ssh-uri-without-user"],
+)
+def test_an_address_loses_only_its_user_name(address: str, expected: str) -> None:
+    """The host, a ``Host`` alias, a port and the ``ssh://`` form are kept."""
+    assert address_without_user(address) == expected
+
+
+def test_the_local_machine_is_neither_exported_nor_imported() -> None:
+    """Every app has its own local machine: sharing one is refused both ways."""
+    with pytest.raises(MachinesError, match="can't be exported"):
+        export_machine(LOCAL)
+
+    text = export_machine(CALCUL).replace('"kind": "ssh"', '"kind": "local"')
+    with pytest.raises(MachinesError, match="can't be imported"):
+        import_machine(text)

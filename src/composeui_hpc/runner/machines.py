@@ -1,14 +1,15 @@
-"""The machines of ``machines.json``: loaded, checked and saved."""
+"""The machines of ``machines.json``: loaded, checked, saved, exported and imported."""
 
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING
+from pathlib import PurePosixPath
+from typing import TYPE_CHECKING, Optional
 
 import attrs
 
 from composeui_hpc.runner import serialization
-from composeui_hpc.runner.model import Machine, MachineKind
+from composeui_hpc.runner.model import Environment, Machine, MachineKind
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -97,3 +98,78 @@ def save_machines(path: Path, machines: Iterable[Machine]) -> None:
         # Without fsync, a crash after the move can leave an empty file on some file systems.
         os.fsync(file.fileno())
     temporary.replace(path)
+
+
+_SSH_URI = "ssh://"
+
+
+def address_without_user(address: str) -> str:
+    """Return an ``ssh`` address without its user name: ``user@server`` gives ``server``.
+
+    An ``ssh://user@host:port`` address keeps its form: ``ssh://host:port``.
+    """
+    prefix = _SSH_URI if address.startswith(_SSH_URI) else ""
+    return prefix + address[len(prefix) :].rpartition("@")[2]
+
+
+@attrs.frozen
+class SharedMachine:
+    """A machine's settings that colleagues can share: no user name, workspace or cores.
+
+    The export copies these fields only, so a field added to ``Machine`` stays out of exports
+    until it is added here.
+    """
+
+    name: str
+    kind: MachineKind
+    tmpdir: PurePosixPath
+    address: Optional[str] = None
+    compress: bool = True
+    send_confirm_mb: int = 2048
+    retrieve_choose_mb: int = 2048
+    remove_after_retrieval: bool = True
+    workspace_warn_gb: int = 100
+    environments: tuple[Environment, ...] = ()
+
+    def to_machine(
+        self,
+        *,
+        workspace: PurePosixPath,
+        cores: tuple[int, ...],
+        user: Optional[str] = None,
+    ) -> Machine:
+        """Return the machine, with the personal settings the user fills in after an import."""
+        address = self.address
+        if address is not None and user:
+            prefix = _SSH_URI if address.startswith(_SSH_URI) else ""
+            address = f"{prefix}{user}@{address[len(prefix) :]}"
+        shared = attrs.asdict(self, recurse=False)
+        return Machine(**{**shared, "address": address, "workspace": workspace, "cores": cores})
+
+
+def export_machine(machine: Machine) -> str:
+    """Write a machine's shared settings as JSON text, for a colleague to import.
+
+    The user name, the workspace and the cores are left out: they are personal. Raise
+    ``MachinesError`` for the local machine, which every app already has.
+    """
+    if machine.kind is MachineKind.local:
+        msg = "The local machine can't be exported: every app already has one."
+        raise MachinesError(msg)
+    shared = {field.name: getattr(machine, field.name) for field in attrs.fields(SharedMachine)}
+    if machine.address is not None:
+        shared["address"] = address_without_user(machine.address)
+    return serialization.to_versioned_json(SharedMachine(**shared))
+
+
+def import_machine(text: str) -> SharedMachine:
+    """Read a machine exported by ``export_machine``.
+
+    Raise ``UnreadableError`` for text that isn't such a machine, ``NewerFormatError`` for one
+    written by a newer version, and ``MachinesError`` for a local machine.
+    """
+    shared = serialization.from_versioned_json(text, SharedMachine)
+    if shared.kind is MachineKind.local:
+        msg = "This file holds a local machine, which can't be imported: every app has one."
+        raise MachinesError(msg)
+    return shared
