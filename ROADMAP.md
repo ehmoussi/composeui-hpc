@@ -280,7 +280,8 @@ A machine, in JSON:
 **Where machines are kept:**
 
 - Desktop: `machines.json` in the user's config folder, written by the Machines screen and
-  editable by hand. The app names the folder.
+  editable by hand. The app names the folder. The file carries a format version, as the run
+  folder's files do (section 10): an older app leaves a newer app's file alone.
 - Web: a file named by an environment variable, written by the administrator, read-only for the
   app. Web users choose among its machines.
 - The same variable works on the desktop, for an installation script that sets machines up for
