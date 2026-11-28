@@ -1,0 +1,193 @@
+---
+name: state-machines
+description: "Use before adding, changing or reviewing a state machine in composeui-hpc, explicit or implicit: code that holds state over time, even when nobody calls it one. Signs: a run's execution, transfer, connection or request state; a file of the run folder (state, pid, exit_code, retrieved) that another process reads; a detached process, a stream or a check that ends later than the code that started it; start, cancel, retry, take over or find again after Open; a booking under flock; a queue of runs or transfers; a partial folder moved into place; a format version; a ComposeUI job or Task that drives the runner. Also when fixing a bug in such code."
+---
+
+# State Machines
+
+The companion's work is a set of state machines that run in several places at once. A run lives
+in its run folder on the machine, in the local record, in a ComposeUI job, and in the view. Each
+place sees the run at another moment. A late event, a dropped connection or a second computer
+then takes the path that the normal case had, unless someone decided what it does.
+
+ROADMAP §6 keeps four states apart: execution, transfer, connection and request. The provider's
+native state stays beside them. Each one is its own state machine. A bug often comes from an
+event of one machine that changes another, such as a failed check that marks a run `failed`.
+
+Use this procedure when a change adds or alters state of this kind. To decide, ask: can the
+result be wrong because of when an event arrives, which one comes first, or which process sees
+it? If not, stop here: a pure function, such as the parsing of a core list, does not need a
+table.
+
+**The lists below are not exhaustive.** The signs, the kinds and the answers are starting points,
+from the design (ROADMAP §6, §9 to §13) and from the bugs found so far. The method is the table:
+a case that no list names is the one to look for. Do not stop because every item here is checked.
+
+## Find the state machine
+
+Look for these signs in the code that the change touches:
+
+- **A state enum, or fields that change together,** such as `ExecutionState`, `TransferState`,
+  `ConnectionState`, the request's `cancel_requested`, and the `observed_at` of a `RunState`.
+- **A file that another process writes or reads:** `state`, `pid`, `exit_code`, `retrieved`,
+  `request.json`, `bookings.json`. The writer and the reader do not share a lock, unless the code
+  takes one (`flock`).
+- **Work that ends later than its start:** a detached `run.sh`, a `tail -F` stream, a checking job
+  per machine, a transfer, a retry with a growing delay, a ComposeUI job's thread.
+- **Pairs:** send and remove the remote folder, book and free cores, start and cancel, write to
+  `.<run-id>.partial/` and move into place.
+- **Counters and offsets:** the byte N of the log after a reconnection, an attempt's number, the
+  number of retries, the bytes of a transfer.
+- **A queue that more than one actor changes:** the runs `waiting_for_cores` and "Start next",
+  the transfer queue per machine, the bookings of two apps.
+- **Identity that can repeat:** a SLURM job ID that the cluster uses again, a `pid` after a
+  reboot, a run folder that another computer took over or removed.
+- **Versions:** a file written by a newer or an older companion (format versions, ROADMAP §10).
+- **An app-layer path that loads state again:** Open (`loaded`), New, an app closed while its
+  runs go on, an app that crashed. Each one is an event for every run that the study names.
+
+## Write the table
+
+Do these steps before you write the code, and keep the table in your notes or in the review.
+
+1. **Name the states,** also those that nobody wrote down: "sent, not booked", "ended, results
+   not retrieved", "cancel asked, process still alive", "taken over by another computer".
+2. **List the events, also those in an unusual order:** a cancel while sending, a cancel at the
+   end of the run, an `exit_code` written between two reads, a check that times out, a state older
+   than the one stored, a second app that books at the same moment, a reboot, the app closed in
+   the middle of a step, a second click on Run.
+3. **Cross every state with every event.** Each cell needs one of four answers: do it (say what),
+   ignore it, refuse it, or "cannot happen", naming what guarantees that. An empty cell is a bug
+   that has not happened yet. So is a "cannot happen" that no code guarantees: on another machine,
+   only a lock, an atomic rename or a file written last can guarantee an order.
+   Keep the table small: merge the states that answer every event alike, and the events that
+   every state answers alike. Add a row back when two of them differ.
+4. **List what must never be true together:** two runs on the same cores, a remote copy removed
+   while a file is not retrieved, a run started twice after a crash, a dropped connection shown as
+   a failed run.
+
+For example, a run on a plain machine, in part (ROADMAP §9, §11, §13):
+
+| State | Cancel | `exit_code` appears | Process gone, no `exit_code` | Check fails |
+| --- | --- | --- | --- | --- |
+| Sending | Stop, remove the remote folder | Cannot happen: `run.sh` has not started | Cannot happen: no `pid` yet | Retry the send, up to 3 times |
+| `waiting_for_cores` | Remove the remote folder, leave the queue | Cannot happen: `run.sh` has not started | Cannot happen: no `pid` yet | Connection state only |
+| `running` | `TERM` to the group, `KILL` after a grace | Ended: the exit code decides the state | `machine_stopped` | Connection state only |
+| `running`, cancel asked | Ignore: already asked | The exit code wins over the cancel | `canceled` | Connection state only |
+| Ended | Ignore | Cannot happen: written once, never deleted | Ignore | Connection state only |
+
+The transfer state of an ended run is a table of its own: `waiting_to_retrieve`, `retrieving`,
+`retrieved`, `partly_retrieved`, `failed`, `destination_missing`, against a retry, a drop, the
+destination moved, and another computer that retrieves the same run. Write the table of the code
+in front of you.
+
+## Answers that often apply
+
+These are common answers, grouped by kind. Your table can need another one.
+
+### The four states
+
+- **A dropped connection is a connection state, never a failed run.** A check that fails or times
+  out changes `ConnectionState`. It leaves the execution state as it was (ROADMAP §6, §13).
+- **Not knowing is a state.** A run that no source can answer for is `unknown`, never `completed`
+  or `failed`: an `sbatch` without an answer, a job gone from `squeue` that `sacct` does not know.
+- **An observation older than the stored one is dropped.** Compare `observed_at` before you write.
+  A check that started before a cancel can answer after it.
+- **Write only what changed,** and keep the native state, its reason and the exit code beside the
+  normalized state.
+
+### Processes on the machine
+
+- **The run folder is the authority** (ROADMAP §10). The local record is an index of it. Read the
+  folder again before an action that the record alone would decide, such as a removal.
+- **Written last means done.** `exit_code` exists only when the command has ended: write it to a
+  temporary file, then rename it, so that a reader never sees half of it. A reader that finds
+  `exit_code` reads it before it decides; it never deletes it on read.
+- **"Cancel asked" is not "has stopped".** `cancel_requested` is a request state. The run ends when
+  `exit_code` appears or the process is gone. Until then, a check can still see it `running`.
+- **The end of a run and a cancel can cross.** The exit code, or the state that `sacct` gives,
+  wins over the cancel (ROADMAP §13).
+- **A `pid` or a job ID is not an identity alone.** A reboot reuses `pid`s; a cluster reuses job
+  IDs. Match a `RunRef` with its submission time, and a process with its run folder.
+- **Detached means detached from everything local.** A run that must survive the app starts with
+  `setsid nohup`, and nothing in it waits for the `ssh` that started it.
+
+### Bookings and queues
+
+- **One decision under one lock.** Read the bookings, free the stale ones and write the new one in
+  one command under `flock` (ROADMAP §9). A read, then a later write, lets two apps book the same
+  cores.
+- **Stale means proven gone:** the process is gone, or `exit_code` is written. A booking that the
+  app cannot check, such as during a lost connection, stays.
+- **A queue keeps its order across a restart.** Waiting runs come back after Open in their order,
+  already sent. Nothing starts while the app is closed.
+
+### Transfers and files
+
+- **Write beside, then move.** Retrieved files go to `.<run-id>.partial/`, then into place. A
+  failure or a cancel leaves no half-filled folder, and reports no success.
+- **Each remote copy has one owner at each moment.** It is removed only when everything is
+  retrieved, and only by the computer that holds the run. Another computer may have taken the run
+  over or retrieved it: a remote copy that is gone is a state, not an error.
+- **A retry starts from a known point.** A send restarts from the start; a log stream restarts
+  from byte N, counted in bytes. A retry has a bound and a growing delay.
+- **A file from a newer version is left alone.** Read the format version first; "Started by a newer
+  version" is a state, not a parse error.
+
+### The app layer and ComposeUI
+
+- **A blocking call runs in a ComposeUI job, never on the main thread.** The job hands its result to
+  the main thread. Check, on the main thread, that the run and the session it reports to still
+  exist.
+- **Closing the app cancels its jobs, not its runs.** A canceled checking job leaves every run in
+  its last state. Open starts the checking again.
+- **A `Task` makes a second click do nothing,** but a second app, or a second computer, can still
+  act on the same run. The run folder must refuse what the app cannot.
+- **Record before you send.** The local record is written before anything leaves the computer, so
+  that a crash never lets the app start the same run twice (ROADMAP §12).
+
+## Prove it
+
+Ask the user before you add or change a test, as `AGENTS.md` requires. Follow the `test-audit`
+skill: each test must fail without the fix, for the intended reason.
+
+- **Drive each order through the fake `ssh`, `wsl.exe` and solver** of `tests/fake/`. A fake that
+  fails in a given way, at a given byte, makes a drop or a timeout happen at the exact step.
+- **Hold a run in a state with a gate,** such as a fake solver that blocks until a file appears.
+  Check that the state was reached, make the other event happen, then release the gate in
+  `finally`. A fixed sleep does not prove the order (see "Waiting for work in another process" in
+  the `test-audit` skill).
+- **Hold a race with the real lock.** Hold `flock` from the test, check that the second booking
+  waits, then release it.
+- **A fake that several threads or processes call decides by its own input,** not by the order of
+  the calls. Give each call what its own run folder says. Compare what they record without its
+  order (`sorted(...)`), unless the test holds that order.
+- **Close and reopen the app in each phase:** sending, waiting, running, ended and not retrieved,
+  retrieving. Kill the process without `exit_code`. These are the cases of ROADMAP §16.
+- **Test an event against each state that it can reach,** not only the normal order.
+- **Use a `RuleBasedStateMachine` when states combine,** such as bookings on a fake clock, or a
+  run's execution and transfer states. See "Property-based tests (Hypothesis)" in the
+  `test-audit` skill.
+- **A cell answered "ignore" or "refuse" needs a test too.** It must fail if the guard goes away.
+
+## Make it explicit when it pays
+
+When the table has more than a few real states, or a bug came from a missing cell, say so in the
+review, and propose making the states explicit. This is a separate change, unless the fix needs
+it: a commit of its own. Such a change can:
+
+- Put the transition in one place, such as one function that takes the stored state and an
+  observation and returns the next state.
+- Replace flags that must agree with one field that holds the state, an `enum.Enum` with the
+  string values that the files store.
+- Add a state-machine test, which fails whether or not someone read this skill.
+
+## Report
+
+In a review or a pull request, say which state machine the change touches, which of the four
+states it is, and which cells it adds or changes. Say which orders of events you checked, and
+which you did not.
+
+Before you change what an existing path does, such as a check or a retrieval, find all its
+callers and check the change for each one. A behavior that looks wrong for one caller can be what
+another needs.
