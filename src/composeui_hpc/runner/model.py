@@ -1,8 +1,9 @@
-"""The domain model: machines and their environments, as frozen ``attrs`` classes."""
+"""The domain model: machines, environments and run states, as frozen ``attrs`` classes."""
 
 from __future__ import annotations
 
 import enum
+from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Optional
 
@@ -43,3 +44,52 @@ class Machine:
     remove_after_retrieval: bool = True
     workspace_warn_gb: int = 100
     environments: tuple[Environment, ...] = ()
+
+
+class ExecutionState(enum.Enum):
+    """Where a run's computation is, normalized across providers."""
+
+    waiting_for_cores = "waiting_for_cores"
+    submitting = "submitting"
+    unknown = "unknown"
+    pending = "pending"
+    running = "running"
+    completed = "completed"
+    failed = "failed"
+    canceled = "canceled"
+    timeout = "timeout"
+    out_of_memory = "out_of_memory"
+    machine_stopped = "machine_stopped"
+
+
+class TransferState(enum.Enum):
+    """Where the sending of a run's inputs or the retrieval of its results is."""
+
+    waiting_to_send = "waiting_to_send"
+    sending = "sending"
+    sent = "sent"
+    waiting_to_retrieve = "waiting_to_retrieve"
+    retrieving = "retrieving"
+    retrieved = "retrieved"
+    partly_retrieved = "partly_retrieved"
+    failed = "failed"
+    destination_missing = "destination_missing"
+
+
+class ConnectionState(enum.Enum):
+    """Whether the app reaches a run's machine. A lost connection never fails a run."""
+
+    connected = "connected"
+    reconnecting = "reconnecting"
+    lost = "lost"
+
+
+@attrs.frozen
+class RunState:
+    """One observation of a run's execution: the normalized state and what the provider read."""
+
+    execution: ExecutionState
+    observed_at: datetime
+    native: Optional[str] = None
+    reason: Optional[str] = None
+    exit_code: Optional[int] = None
