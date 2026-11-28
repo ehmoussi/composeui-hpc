@@ -34,7 +34,20 @@ line-length = 100
 
 [tool.ruff.lint]
 select = ["ALL"]
-ignore = ["D203", "D213", "COM812", "CPY001"]
+ignore = [
+    "D203",
+    "D213",
+    "COM812",
+    "CPY001",
+    # keep Optional[...] and Union[...]: cattrs evaluates the annotations of the attrs classes
+    # at runtime, and `X | None` fails there on Python 3.9
+    "UP007",
+    "UP045",
+]
+
+[tool.ruff.lint.flake8-type-checking]
+# field annotations are resolved at runtime
+runtime-evaluated-decorators = ["attrs.define", "attrs.frozen"]
 
 [tool.ruff.lint.isort]
 # Every module postpones annotation evaluation (enforced by I002, added by `make lint`).
