@@ -190,7 +190,7 @@ Frozen `attrs` classes in the runner layer, serialized with `cattrs`, with no Co
 | `Run` | A stable ID, its request, the computer that started it |
 | `Attempt` | One start of a run: its number, its effective request, its remote folder, its provenance |
 | `RunRef` | Machine, remote folder, and for a scheduler its job ID and submission time |
-| `RunState` | The four states below, with the native state, reason, exit code and observation time |
+| `RunState` | One observation of the execution state by a provider: the normalized state, the native state, reason, exit code and observation time. The transfer, connection and request states stay apart |
 
 A "Run again on…" makes a new run from an old run's request, on another machine or environment.
 A retry with more memory adds an `Attempt`. Neither changes the first run.

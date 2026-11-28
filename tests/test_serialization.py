@@ -3,13 +3,20 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from composeui_hpc.runner import serialization
-from composeui_hpc.runner.model import Environment, Machine, MachineKind
+from composeui_hpc.runner.model import (
+    Environment,
+    ExecutionState,
+    Machine,
+    MachineKind,
+    RunState,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -105,3 +112,76 @@ def test_an_unknown_key_is_refused(add_key: Callable[[dict[str, Any]], object]) 
 
     with pytest.raises(serialization.UnreadableError, match="colour"):
         serialization.from_json(json.dumps(data), Machine)
+
+
+PARIS_WINTER = timezone(timedelta(hours=1))
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        RunState(
+            execution=ExecutionState.out_of_memory,
+            observed_at=datetime(2026, 11, 28, 15, 25, 1, tzinfo=PARIS_WINTER),
+            native="OUT_OF_MEMORY",
+            reason="memory cap of 4 GB reached",
+            exit_code=137,
+        ),
+        RunState(
+            execution=ExecutionState.running,
+            observed_at=datetime(2026, 11, 28, 14, 25, 1, tzinfo=timezone.utc),
+        ),
+    ],
+    ids=["full-other-zone", "minimal-utc"],
+)
+def test_a_run_state_round_trips_through_json_text(state: RunState) -> None:
+    """A run state comes back equal, its time the same instant even from another zone."""
+    assert serialization.from_json(serialization.to_json(state), RunState) == state
+
+
+def test_a_run_state_is_read_from_its_stored_form() -> None:
+    """The enum strings and the ISO 8601 time with its offset are the stored format."""
+    text = json.dumps(
+        {
+            "execution": "machine_stopped",
+            "observed_at": "2026-11-28T14:25:01+00:00",
+            "native": "gone",
+        },
+    )
+
+    assert serialization.from_json(text, RunState) == RunState(
+        execution=ExecutionState.machine_stopped,
+        observed_at=datetime(2026, 11, 28, 14, 25, 1, tzinfo=timezone.utc),
+        native="gone",
+    )
+
+
+def test_a_run_state_is_written_with_its_time_in_utc() -> None:
+    """The stored time is UTC, so times written from computers in other zones compare as text."""
+    state = RunState(
+        execution=ExecutionState.completed,
+        observed_at=datetime(2026, 11, 28, 15, 25, 1, tzinfo=PARIS_WINTER),
+    )
+
+    stored = json.loads(serialization.to_json(state))
+
+    assert stored["observed_at"] == "2026-11-28T14:25:01+00:00"
+
+
+def test_a_naive_time_is_refused_on_write() -> None:
+    """A time without a timezone is not stored: as UTC it could be hours off."""
+    state = RunState(
+        execution=ExecutionState.completed,
+        observed_at=datetime(2026, 11, 28, 15, 25, 1),  # noqa: DTZ001 (the refused input)
+    )
+
+    with pytest.raises(ValueError, match="without a timezone"):
+        serialization.to_json(state)
+
+
+def test_a_naive_time_is_refused_on_read() -> None:
+    """A stored time without an offset is unreadable, and the error names its key."""
+    text = json.dumps({"execution": "completed", "observed_at": "2026-11-28T14:25:01"})
+
+    with pytest.raises(serialization.UnreadableError, match="observed_at"):
+        serialization.from_json(text, RunState)
