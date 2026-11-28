@@ -228,3 +228,15 @@ def match_choice(
         if choice.version is not None and env.version == choice.version
     ]
     return found, next(iter(by_name or by_version), None)
+
+
+def diff_machine(old: Machine, new: Machine) -> set[str]:
+    """Return the names of the fields that differ between two versions of a machine.
+
+    The app refuses some changes, such as of the address, while the machine has runs.
+    """
+    return {
+        field.name
+        for field in attrs.fields(Machine)
+        if getattr(old, field.name) != getattr(new, field.name)
+    }

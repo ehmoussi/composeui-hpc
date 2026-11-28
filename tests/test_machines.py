@@ -15,6 +15,7 @@ from composeui_hpc.runner.machines import (
     MachinesError,
     address_without_user,
     choose,
+    diff_machine,
     export_machine,
     import_machine,
     load_machines,
@@ -329,3 +330,11 @@ def test_a_choice_is_read_from_its_stored_form() -> None:
     )
 
     assert serialization.from_json(text, MachineChoice) == choose(MINE, STABLE)
+
+
+def test_a_diff_names_each_changed_field_and_only_those() -> None:
+    """A changed address and environment are named; an unchanged machine has no difference."""
+    edited = attrs.evolve(MINE, address="server-b.example.org", environments=(STABLE,))
+
+    assert diff_machine(MINE, edited) == {"address", "environments"}
+    assert diff_machine(MINE, attrs.evolve(MINE)) == set()
