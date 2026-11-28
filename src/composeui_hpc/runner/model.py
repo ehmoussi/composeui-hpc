@@ -6,7 +6,7 @@ import enum
 import secrets
 from datetime import datetime, timezone
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, NewType, Optional
 
 import attrs
 
@@ -92,6 +92,14 @@ class Resources:
             raise UnsupportedResourcesError(refused)
 
 
+LocalPath = NewType("LocalPath", str)
+"""A path on the computer that started a run, kept as the text it was written with.
+
+A ``Path`` read on another system changes: Windows writes ``/home/user/case`` back as
+``\\home\\user\\case``. Make it a ``Path`` only where the files are opened.
+"""
+
+
 @attrs.frozen
 class Command:
     """A program and its arguments, kept as a list and never joined into one shell string."""
@@ -105,16 +113,16 @@ class RunRequest:
     """What to run, where and with what: frozen when the user clicks Run.
 
     ``machine`` and ``environment`` are names. ``input_folder`` and ``external_inputs`` are
-    paths on this computer, kept as text because this computer may run Windows.
-    ``exclusions`` are patterns of files in the input folder that are not sent.
+    paths on the computer that started the run. ``exclusions`` are patterns of files in the
+    input folder that are not sent.
     """
 
     machine: str
     environment: str
     command: Command
-    input_folder: str
+    input_folder: LocalPath
     resources: Resources = Resources()
-    external_inputs: tuple[str, ...] = ()
+    external_inputs: tuple[LocalPath, ...] = ()
     exclusions: tuple[str, ...] = ()
 
 

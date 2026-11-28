@@ -15,6 +15,7 @@ from composeui_hpc.runner.model import (
     Command,
     Environment,
     ExecutionState,
+    LocalPath,
     Machine,
     MachineKind,
     Resources,
@@ -262,16 +263,16 @@ FULL_REQUEST = RunRequest(
     machine="server",
     environment="dev",
     command=Command(program="python3", arguments=("solver.py", "case one.json", "--fail=$X")),
-    input_folder="C:\\Users\\user\\cases\\beam",
+    input_folder=LocalPath("C:\\Users\\user\\cases\\beam"),
     resources=Resources(threads=4, ranks=2, memory_mb=8000, time_limit_s=3600),
-    external_inputs=("D:\\meshes\\beam.med",),
+    external_inputs=(LocalPath("D:\\meshes\\beam.med"),),
     exclusions=("results/", "*.tmp"),
 )
 MINIMAL_REQUEST = RunRequest(
     machine="local",
     environment="stable",
     command=Command(program="solver"),
-    input_folder="/home/user/cases/beam",
+    input_folder=LocalPath("/home/user/cases/beam"),
 )
 RUN_FOLDER = PurePosixPath("/scratch/user/my-app/20261128-142501-3f9a2c7e")
 
@@ -328,7 +329,7 @@ def test_an_attempt_is_read_from_its_stored_form() -> None:
             machine="server",
             environment="dev",
             command=Command(program="python3", arguments=("solver.py", "case.json")),
-            input_folder="/home/user/cases/beam",
+            input_folder=LocalPath("/home/user/cases/beam"),
             resources=Resources(threads=4, memory_mb=8000),
             exclusions=("results/",),
         ),
