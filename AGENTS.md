@@ -6,8 +6,9 @@ cluster's scheduler. The app follows the run, closes, and finds the run again wh
 opens. See `ROADMAP.md` for the plan and the design of each part, and
 `docs/implementation-guide.md` for the build order and what each step writes and tests.
 
-**Status:** early. The repository holds the layers' packages, a first domain model
-(`runner/model.py`) and the boundary test. Most of the layout below is planned, not built.
+**Status:** early. The repository holds the layers' packages, the domain model and its
+serialization (step 1), core lists, and their tests. Most of the layout below is planned, not
+built.
 
 ## Setup
 
@@ -48,9 +49,10 @@ implementation guide need it. Only the modules marked "built" exist today.
 ```
 src/composeui_hpc/
   runner/          # the runner layer: attrs and cattrs only, no ComposeUI (built: __init__.py)
-    model.py       # machines, environments, requests, runs, states (built: first classes)
-    serialization.py  # the one cattrs Converter and its hooks
-    machines.py    # machines.json, export and import, core lists
+    model.py       # machines, environments, requests, runs, states (built)
+    serialization.py  # the one cattrs Converter and its hooks, format versions (built)
+    cores.py       # core lists in taskset syntax: pure functions (built)
+    machines.py    # machines.json, export and import
     transport/     # ssh, wsl, local, error kinds and their help
     providers/     # plain machine, slurm, later psij and submitit
     runfolder.py   # run.sh, request.json, state, format versions

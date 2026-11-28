@@ -12,3 +12,6 @@ wheels/
 # coverage
 .coverage
 
+
+# Hypothesis examples database
+.hypothesis/

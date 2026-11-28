@@ -252,7 +252,7 @@ A machine, in JSON:
 {
   "name": "server",
   "kind": "ssh",
-  "ssh": "user@server.example.org",
+  "address": "user@server.example.org",
   "workspace": "/scratch/user/my-app",
   "tmpdir": "/tmp",
   "cores": "0-15",
@@ -262,15 +262,15 @@ A machine, in JSON:
   "remove_after_retrieval": true,
   "workspace_warn_gb": 100,
   "environments": [
-    {"name": "stable", "path": "/opt/solver/18.1.0", "setup": ""},
-    {"name": "dev", "path": "/home/user/venvs/solver-dev", "setup": "module load openmpi/4.1"}
+    {"name": "stable", "path": "/opt/solver/18.1.0", "setup": []},
+    {"name": "dev", "path": "/home/user/venvs/solver-dev", "setup": ["module load openmpi/4.1"]}
   ]
 }
 ```
 
 - `kind` is `local`, `ssh` or `wsl`. `local` is always there.
-- `ssh` is anything `ssh` accepts, so a `Host` alias of `~/.ssh/config` works, with its
-  `ProxyJump`, port and key.
+- `address` is, for an `ssh` machine, anything `ssh` accepts, so a `Host` alias of
+  `~/.ssh/config` works, with its `ProxyJump`, port and key.
 - `cores` is a list in `taskset` syntax (`0-15`, `0-7,32-39`). Required for a remote machine.
 - An environment's `setup` lines run before anything else in it: `module load …`, `source …`.
 - The app's version probe reads each environment's version when the machine is tested. Versions,
@@ -856,7 +856,8 @@ composeui-hpc/
 ├── src/composeui_hpc/
 │   ├── runner/          # no ComposeUI
 │   │   ├── model.py     # machines, environments, requests, runs, states
-│   │   ├── machines.py  # the JSON files, export and import, core lists
+│   │   ├── cores.py     # core lists in taskset syntax
+│   │   ├── machines.py  # the JSON files, export and import
 │   │   ├── transport/   # ssh, wsl, local, error kinds and help
 │   │   ├── providers/   # plain machine, slurm, later psij and submitit
 │   │   ├── runfolder.py # run.sh, request.json, state, format versions

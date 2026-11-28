@@ -8,6 +8,11 @@ from pathlib import PurePosixPath
 from typing import TypeVar
 
 import cattrs
+from cattrs.gen import make_dict_structure_fn, make_dict_unstructure_fn, override
+from cattrs.v import format_exception
+
+from composeui_hpc.runner.cores import CoreListError, format_cores, parse_cores
+from composeui_hpc.runner.model import Machine
 
 T = TypeVar("T")
 
@@ -51,11 +56,45 @@ def _structure_datetime(value: str, _: type) -> datetime:
     return result
 
 
+def _structure_cores(value: object, _: type) -> tuple[int, ...] | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        msg = f"expected a core list such as 0-7,32-39, not {value!r}"
+        raise CoreListError(msg)
+    return parse_cores(value)
+
+
+def _unstructure_cores(value: tuple[int, ...] | None) -> str | None:
+    return None if value is None else format_cores(value)
+
+
+def _format_exception(exc: BaseException, cls: type | None) -> str:
+    # cattrs says only "invalid value" for a ValueError: its own message says what to fix.
+    if isinstance(exc, ValueError) and str(exc):
+        return str(exc)
+    return format_exception(exc, cls)
+
+
 CONVERTER = cattrs.Converter(forbid_extra_keys=True)
 CONVERTER.register_unstructure_hook(PurePosixPath, str)
 CONVERTER.register_structure_hook(PurePosixPath, _structure_path)
 CONVERTER.register_unstructure_hook(datetime, _unstructure_datetime)
 CONVERTER.register_structure_hook(datetime, _structure_datetime)
+# machines.json keeps cores in taskset syntax, which is easier to edit by hand than a list.
+CONVERTER.register_structure_hook(
+    Machine,
+    make_dict_structure_fn(
+        Machine,
+        CONVERTER,
+        _cattrs_forbid_extra_keys=True,
+        cores=override(struct_hook=_structure_cores),
+    ),
+)
+CONVERTER.register_unstructure_hook(
+    Machine,
+    make_dict_unstructure_fn(Machine, CONVERTER, cores=override(unstruct_hook=_unstructure_cores)),
+)
 
 
 def to_json(obj: object) -> str:
@@ -72,7 +111,8 @@ def _structure(data: object, cls: type[T]) -> T:
     try:
         return CONVERTER.structure(data, cls)
     except cattrs.BaseValidationError as exc:
-        raise UnreadableError("; ".join(cattrs.transform_error(exc))) from exc
+        messages = cattrs.transform_error(exc, format_exception=_format_exception)
+        raise UnreadableError("; ".join(messages)) from exc
 
 
 def to_versioned_json(obj: object) -> str:
