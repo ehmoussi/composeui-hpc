@@ -30,8 +30,11 @@ def test_a_later_run_id_sorts_after_an_earlier_one() -> None:
 
 
 def test_run_ids_made_in_the_same_second_differ() -> None:
-    """The random part keeps runs started in the same second apart."""
-    assert len({new_run_id(STARTED) for _ in range(3)}) > 1
+    """The random part keeps runs started in the same second apart.
+
+    With 8 random hex digits, two of 20 IDs collide about once in 20 million runs.
+    """
+    assert len({new_run_id(STARTED) for _ in range(20)}) == 20
 
 
 def test_a_naive_time_is_refused_for_a_run_id() -> None:

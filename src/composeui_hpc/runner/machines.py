@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import sys
 from pathlib import PurePosixPath
@@ -11,6 +12,7 @@ from typing import TYPE_CHECKING, Optional
 import attrs
 
 from composeui_hpc.runner import serialization
+from composeui_hpc.runner.cores import CoreListError, format_cores, parse_cores
 from composeui_hpc.runner.model import Environment, Machine, MachineKind
 
 if TYPE_CHECKING:
@@ -20,13 +22,19 @@ if TYPE_CHECKING:
 if sys.platform == "win32":  # pragma: no cover (the Windows run of the tests covers it)
     import msvcrt
 
+    def _try_lock(fd: int) -> bool:
+        try:
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+        except OSError as exc:
+            if exc.errno != errno.EDEADLOCK:
+                raise
+            return False
+        return True
+
     def _lock(fd: int) -> None:
-        while True:
-            try:
-                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
-            except OSError:
-                continue  # LK_LOCK gives up after about 10 s: keep waiting, as flock does
-            return
+        # LK_LOCK gives up after about 10 s: keep waiting, as flock does.
+        while not _try_lock(fd):
+            pass
 
     def _unlock(fd: int) -> None:
         msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
@@ -53,7 +61,8 @@ class _MachinesFile:
 def check_machines(machines: Iterable[Machine]) -> None:
     """Raise ``MachinesError`` if two machines, or two environments of one machine, share a name.
 
-    Also raise it for a remote machine without cores: its runs need a core list.
+    Also raise it for a remote machine without an address or cores, and for cores that can't
+    be written as a core list and read back, such as none or a core above ``MAX_CORE``.
     """
     names: set[str] = set()
     for machine in machines:
@@ -61,9 +70,13 @@ def check_machines(machines: Iterable[Machine]) -> None:
             msg = f"Two machines are named {machine.name!r}. Give each machine its own name."
             raise MachinesError(msg)
         names.add(machine.name)
+        if machine.kind is not MachineKind.local and machine.address is None:
+            msg = f"The machine {machine.name!r} has no address. Give it the address to reach it."
+            raise MachinesError(msg)
         if machine.kind is not MachineKind.local and machine.cores is None:
             msg = f"The machine {machine.name!r} has no cores. Give it a core list, such as 0-15."
             raise MachinesError(msg)
+        _check_cores(machine)
         environments: set[str] = set()
         for environment in machine.environments:
             if environment.name in environments:
@@ -92,6 +105,16 @@ def _locked(path: Path) -> Iterator[None]:
         os.close(fd)
 
 
+def _check_cores(machine: Machine) -> None:
+    if machine.cores is None:
+        return
+    try:
+        parse_cores(format_cores(machine.cores))
+    except CoreListError as exc:
+        msg = f"The machine {machine.name!r} has cores that can't be saved: {exc}"
+        raise MachinesError(msg) from exc
+
+
 def load_machines(path: Path, local: Machine) -> tuple[Machine, ...]:
     """Read the machines saved in ``path``, after ``local``, which is never saved.
 
@@ -111,17 +134,25 @@ def load_machines(path: Path, local: Machine) -> tuple[Machine, ...]:
         return _read(path, local)
 
 
-def save_machines(path: Path, machines: Iterable[Machine]) -> None:
+def save_machines(path: Path, local: Machine, machines: Iterable[Machine]) -> None:
     """Replace the machines of ``path`` with ``machines``, leaving out the local machine.
 
     To change some machines and keep another app's changes to the others, use
-    ``update_machines``. Raise ``MachinesError``, before writing, for machines that break a rule.
+    ``update_machines``. Raise ``MachinesError``, before writing, for machines that break a
+    rule, also with ``local``, such as a remote machine named like it. Raise
+    ``NewerFormatError`` for a file written by a newer version, which is left alone. A file
+    that can't be read is replaced: a save is how to repair it.
     """
-    machines = tuple(machines)
-    check_machines(machines)
+    saved = _remote(machines)
+    check_machines((local, *saved))
     path.parent.mkdir(parents=True, exist_ok=True)
     with _locked(path):
-        _write(path, machines)
+        try:
+            _read(path, local)
+        except (serialization.UnreadableError, MachinesError) as exc:
+            if isinstance(exc, serialization.NewerFormatError):
+                raise
+        _write(path, saved)
 
 
 def update_machines(
@@ -138,10 +169,15 @@ def update_machines(
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     with _locked(path):
-        machines = tuple(change(_read(path, local)))
-        check_machines(machines)
-        _write(path, machines)
-    return (local, *(machine for machine in machines if machine.kind is not MachineKind.local))
+        saved = _remote(change(_read(path, local)))
+        check_machines((local, *saved))
+        _write(path, saved)
+    return (local, *saved)
+
+
+def _remote(machines: Iterable[Machine]) -> tuple[Machine, ...]:
+    """Return the machines to save: all but the local machine, which the app always adds."""
+    return tuple(machine for machine in machines if machine.kind is not MachineKind.local)
 
 
 def _read(path: Path, local: Machine) -> tuple[Machine, ...]:
@@ -149,6 +185,9 @@ def _read(path: Path, local: Machine) -> tuple[Machine, ...]:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return (local,)
+    except (OSError, UnicodeDecodeError) as exc:
+        msg = f"{path}: {exc}"
+        raise serialization.UnreadableError(msg) from exc
     try:
         saved = serialization.from_versioned_json(text, _MachinesFile).machines
     except serialization.NewerFormatError:
@@ -168,9 +207,8 @@ def _read(path: Path, local: Machine) -> tuple[Machine, ...]:
     return machines
 
 
-def _write(path: Path, machines: tuple[Machine, ...]) -> None:
+def _write(path: Path, saved: tuple[Machine, ...]) -> None:
     # Written beside the file, then moved over it: a reader or a crash never sees half a file.
-    saved = tuple(machine for machine in machines if machine.kind is not MachineKind.local)
     text = serialization.to_versioned_json(_MachinesFile(saved))
     temporary = path.with_name(f"{path.name}.tmp")
     with temporary.open("w", encoding="utf-8") as file:
@@ -247,11 +285,15 @@ def import_machine(text: str) -> SharedMachine:
     """Read a machine exported by ``export_machine``.
 
     Raise ``UnreadableError`` for text that isn't such a machine, ``NewerFormatError`` for one
-    written by a newer version, and ``MachinesError`` for a local machine.
+    written by a newer version, and ``MachinesError`` for a local machine or one without an
+    address.
     """
     shared = serialization.from_versioned_json(text, SharedMachine)
     if shared.kind is MachineKind.local:
         msg = "This file holds a local machine, which can't be imported: every app has one."
+        raise MachinesError(msg)
+    if shared.address is None:
+        msg = f"The machine {shared.name!r} has no address, so it can't be reached."
         raise MachinesError(msg)
     return shared
 

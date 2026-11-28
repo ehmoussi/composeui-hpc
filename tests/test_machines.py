@@ -65,7 +65,7 @@ def test_saved_machines_load_back_after_the_local_machine(tmp_path: Path) -> Non
     """The remote machines come back in their order, after ``local``, which isn't in the file."""
     path = tmp_path / "config" / "machines.json"
 
-    save_machines(path, [LOCAL, CALCUL, UBUNTU])
+    save_machines(path, LOCAL, [LOCAL, CALCUL, UBUNTU])
 
     stored = json.loads(path.read_text(encoding="utf-8"))
     assert stored["format_version"] == 1
@@ -84,9 +84,9 @@ def test_without_a_file_only_the_local_machine_is_loaded(tmp_path: Path) -> None
 def test_a_save_replaces_the_file_and_leaves_no_temporary_file(tmp_path: Path) -> None:
     """A second save replaces the machines of the first, and leaves no ``.tmp`` file."""
     path = tmp_path / "machines.json"
-    save_machines(path, [CALCUL, UBUNTU])
+    save_machines(path, LOCAL, [CALCUL, UBUNTU])
 
-    save_machines(path, [UBUNTU])
+    save_machines(path, LOCAL, [UBUNTU])
 
     assert load_machines(path, LOCAL) == (LOCAL, UBUNTU)
     assert sorted(child.name for child in tmp_path.iterdir()) == LOCKED_FILES
@@ -95,11 +95,11 @@ def test_a_save_replaces_the_file_and_leaves_no_temporary_file(tmp_path: Path) -
 def test_a_refused_save_leaves_the_file_as_it_was(tmp_path: Path) -> None:
     """Machines that break a rule are refused before anything is written."""
     path = tmp_path / "machines.json"
-    save_machines(path, [CALCUL])
+    save_machines(path, LOCAL, [CALCUL])
     before = path.read_bytes()
 
     with pytest.raises(MachinesError, match="Two machines are named 'server'"):
-        save_machines(path, [CALCUL, UBUNTU, CALCUL])
+        save_machines(path, LOCAL, [CALCUL, UBUNTU, CALCUL])
 
     assert path.read_bytes() == before
     assert sorted(child.name for child in tmp_path.iterdir()) == LOCKED_FILES
@@ -109,23 +109,39 @@ def test_a_refused_save_leaves_the_file_as_it_was(tmp_path: Path) -> None:
     ("machines", "message"),
     [
         ([CALCUL, CALCUL], "Two machines are named 'server'"),
-        ([LOCAL, LOCAL], "Two machines are named 'local'"),
+        ([attrs.evolve(CALCUL, name="local")], "Two machines are named 'local'"),
+        ([attrs.evolve(CALCUL, address=None)], "'server' has no address"),
+        ([attrs.evolve(CALCUL, cores=())], "'server' has cores that can't be saved"),
+        ([attrs.evolve(CALCUL, cores=(70000,))], "can't be saved: .*above 65535"),
         ([attrs.evolve(CALCUL, cores=None)], "'server' has no cores"),
         (
             [attrs.evolve(CALCUL, environments=CALCUL.environments * 2)],
             "two environments named 'stable'",
         ),
     ],
-    ids=["machine-twice", "local-twice", "remote-without-cores", "environment-twice"],
+    ids=[
+        "machine-twice",
+        "remote-named-like-local",
+        "remote-without-address",
+        "no-cores",
+        "core-too-high",
+        "remote-without-cores",
+        "environment-twice",
+    ],
 )
 def test_machines_that_break_a_rule_are_not_saved(
     tmp_path: Path,
     machines: list[Machine],
     message: str,
 ) -> None:
-    """Each rule of ``machines.json`` refuses the save with a message that names the machine."""
+    """Each rule refuses the save and the update, so no app writes a file that won't load."""
+    path = tmp_path / "machines.json"
     with pytest.raises(MachinesError, match=message):
-        save_machines(tmp_path / "machines.json", machines)
+        save_machines(path, LOCAL, machines)
+    with pytest.raises(MachinesError, match=message):
+        update_machines(path, LOCAL, lambda _: machines)
+
+    assert not path.exists()
 
 
 def _rename_to_local(data: dict[str, Any]) -> None:
@@ -161,7 +177,7 @@ def test_a_file_edited_by_hand_that_breaks_a_rule_names_the_file(
     ``None`` stands for a file that isn't JSON at all, such as one cut by a bad edit.
     """
     path = tmp_path / "machines.json"
-    save_machines(path, [CALCUL])
+    save_machines(path, LOCAL, [CALCUL])
     data = json.loads(path.read_text(encoding="utf-8"))
     if change is None:
         path.write_text(path.read_text(encoding="utf-8")[:40], encoding="utf-8")
@@ -358,13 +374,11 @@ OTHER = attrs.evolve(UBUNTU, name="debian", address="Debian")
 def test_an_update_changes_the_file_as_it_is_now(tmp_path: Path) -> None:
     """An edit applies to the file as another app left it, so that app's machine stays."""
     path = tmp_path / "machines.json"
-    save_machines(path, [CALCUL])
-    seen_by_this_app = load_machines(path, LOCAL)
-    save_machines(path, [CALCUL, UBUNTU])  # another app, meanwhile
+    save_machines(path, LOCAL, [CALCUL])
+    save_machines(path, LOCAL, [CALCUL, UBUNTU])  # another app, meanwhile
 
     saved = update_machines(path, LOCAL, lambda machines: (*machines, OTHER))
 
-    assert seen_by_this_app == (LOCAL, CALCUL)
     assert saved == (LOCAL, CALCUL, UBUNTU, OTHER)
     assert load_machines(path, LOCAL) == saved
 
@@ -394,7 +408,7 @@ def test_an_update_that_fails_leaves_the_file_as_it_was(
 ) -> None:
     """A change that raises, or that breaks a rule, writes nothing."""
     path = tmp_path / "machines.json"
-    save_machines(path, [CALCUL])
+    save_machines(path, LOCAL, [CALCUL])
     before = path.read_bytes()
 
     with pytest.raises(error):
@@ -411,7 +425,7 @@ def test_an_update_that_fails_leaves_the_file_as_it_was(
 def test_a_file_in_a_read_only_folder_is_read_without_a_lock(tmp_path: Path) -> None:
     """An administrator's ``machines.json``, beside which the app can't write, still loads."""
     folder = tmp_path / "admin"
-    save_machines(folder / "machines.json", [CALCUL])
+    save_machines(folder / "machines.json", LOCAL, [CALCUL])
     (folder / "machines.json.lock").unlink()
     folder.chmod(0o555)
     try:
@@ -466,7 +480,7 @@ def test_an_update_from_another_process_waits_for_the_lock(tmp_path: Path) -> No
     write over it, losing ``ubuntu``.
     """
     path = tmp_path / "machines.json"
-    save_machines(path, [CALCUL])
+    save_machines(path, LOCAL, [CALCUL])
     with _hold_lock(path):
         child = subprocess.Popen(  # noqa: S603 (the test's own Python and script)
             [sys.executable, "-c", _ADD_A_MACHINE, str(path)],
@@ -496,3 +510,43 @@ def test_an_update_from_another_process_waits_for_the_lock(tmp_path: Path) -> No
 
     names = [machine.name for machine in load_machines(path, LOCAL)]
     assert names == ["local", "server", "ubuntu", "added"]
+
+
+def test_a_save_leaves_a_file_from_a_newer_version_alone(tmp_path: Path) -> None:
+    """An older app doesn't replace a newer version's file and lose what it added."""
+    path = tmp_path / "machines.json"
+    newer = json.dumps({"format_version": 2, "machines": [], "added_later": True})
+    path.write_text(newer, encoding="utf-8")
+
+    with pytest.raises(serialization.NewerFormatError):
+        save_machines(path, LOCAL, [CALCUL])
+
+    assert path.read_text(encoding="utf-8") == newer
+
+
+def test_a_save_repairs_a_file_that_cant_be_read(tmp_path: Path) -> None:
+    """A broken ``machines.json`` is replaced: saving is how the user repairs it."""
+    path = tmp_path / "machines.json"
+    path.write_text("{ cut by a bad edit", encoding="utf-8")
+
+    save_machines(path, LOCAL, [CALCUL])
+
+    assert load_machines(path, LOCAL) == (LOCAL, CALCUL)
+
+
+def test_a_file_that_isnt_text_is_unreadable(tmp_path: Path) -> None:
+    """Bytes that aren't UTF-8 give ``UnreadableError`` with the path, not a crash."""
+    path = tmp_path / "machines.json"
+    path.write_bytes(b"\xff\xfe{}")
+
+    with pytest.raises(serialization.UnreadableError, match=r"machines\.json"):
+        load_machines(path, LOCAL)
+
+
+def test_a_machine_without_an_address_is_not_imported() -> None:
+    """An ``ssh`` machine that can't be reached is refused at the import."""
+    stored = json.loads(export_machine(CALCUL))
+    del stored["address"]
+
+    with pytest.raises(MachinesError, match="no address"):
+        import_machine(json.dumps(stored))
