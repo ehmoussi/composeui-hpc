@@ -15,8 +15,10 @@ import pytest
 
 from composeui_hpc.runner import serialization
 from composeui_hpc.runner.machines import (
+    ChoiceMatch,
     MachineChoice,
     MachinesError,
+    SharedMachine,
     address_without_user,
     choose,
     diff_machine,
@@ -255,6 +257,42 @@ def test_an_imported_machine_completed_by_the_user_is_the_exported_one(
 
 
 @pytest.mark.parametrize(
+    ("machine", "user", "address"),
+    [
+        (UBUNTU, "bob", "Ubuntu-24.04"),
+        (attrs.evolve(CALCUL, address="alice@server"), "bob", "bob@server"),
+        (
+            attrs.evolve(CALCUL, address="ssh://alice@server:2222"),
+            "bob",
+            "ssh://bob@server:2222",
+        ),
+    ],
+    ids=["wsl-has-no-user", "user-replaced", "user-replaced-in-ssh-uri"],
+)
+def test_the_user_name_goes_into_an_ssh_address_only(
+    machine: Machine,
+    user: str,
+    address: str,
+) -> None:
+    """A WSL distribution takes no user name, and a user name already there is replaced.
+
+    An address with a user name can come from an export file edited by hand.
+    """
+    shared = import_machine(serialization.to_versioned_json(_shared_with_address(machine)))
+
+    assert machine.cores is not None
+    completed = shared.to_machine(workspace=machine.workspace, cores=machine.cores, user=user)
+
+    assert completed.address == address
+
+
+def _shared_with_address(machine: Machine) -> SharedMachine:
+    """Return the shared settings with the address kept as it is, user name included."""
+    fields = {field.name: getattr(machine, field.name) for field in attrs.fields(SharedMachine)}
+    return SharedMachine(**fields)
+
+
+@pytest.mark.parametrize(
     ("address", "expected"),
     [
         ("user@server.example.org", "server.example.org"),
@@ -295,7 +333,7 @@ def test_a_study_finds_its_machine_by_host_on_a_colleagues_computer() -> None:
 
     found = match_choice(choose(MINE, STABLE), [LOCAL, same_name_other_host, theirs])
 
-    assert found == (theirs, STABLE)
+    assert found == ChoiceMatch(theirs, STABLE)
 
 
 def test_among_machines_of_one_host_the_one_with_the_same_name_is_chosen() -> None:
@@ -303,19 +341,24 @@ def test_among_machines_of_one_host_the_one_with_the_same_name_is_chosen() -> No
     other = _colleague("server-big", "server.example.org", STABLE)
     same = _colleague("server", "server.example.org", STABLE)
 
-    assert match_choice(choose(MINE, STABLE), [other, same]) == (same, STABLE)
+    assert match_choice(choose(MINE, STABLE), [other, same]) == ChoiceMatch(same, STABLE)
 
 
-def test_a_machine_whose_host_differs_is_found_by_name() -> None:
-    """A ``Host`` alias of ``~/.ssh/config`` hides the host: the name still matches."""
+def test_a_machine_on_another_host_is_found_by_name_and_marked() -> None:
+    """A ``Host`` alias can hide the host, so the name matches; but it may be another cluster.
+
+    The match says the host differs, so the app asks before it runs there.
+    """
     alias = _colleague("server", "c5", STABLE)
 
-    assert match_choice(choose(MINE, STABLE), [LOCAL, alias]) == (alias, STABLE)
+    found = match_choice(choose(MINE, STABLE), [LOCAL, alias])
+
+    assert found == ChoiceMatch(alias, STABLE, host_differs=True)
 
 
 def test_the_local_machine_is_found_by_name() -> None:
     """The local machine has no address, so its name finds it."""
-    assert match_choice(choose(LOCAL), [CALCUL, LOCAL]) == (LOCAL, None)
+    assert match_choice(choose(LOCAL), [CALCUL, LOCAL]) == ChoiceMatch(LOCAL, None)
 
 
 def test_no_matching_machine_gives_none() -> None:
@@ -342,8 +385,8 @@ def test_the_environment_is_found_by_name_then_by_version(
     found = match_choice(choose(MINE, STABLE), [theirs])
 
     assert found is not None
-    assert found[0] == theirs
-    assert (None if found[1] is None else found[1].name) == expected
+    assert found.machine == theirs
+    assert (None if found.environment is None else found.environment.name) == expected
 
 
 def test_a_choice_is_read_from_its_stored_form() -> None:

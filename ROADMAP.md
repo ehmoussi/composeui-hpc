@@ -304,6 +304,8 @@ A machine, in JSON:
 **A study's choice** saves the machine's name and host (without the user name), and the
 environment's name and version. On another computer, the machine is found by host, then by name;
 the environment by name, then by version. Nothing matches: the app says so and selects `local`.
+A machine found by name on another host may be another cluster: the app says so and asks before
+it runs there.
 
 ## 8. Transports
 
