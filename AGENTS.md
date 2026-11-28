@@ -52,7 +52,7 @@ src/composeui_hpc/
     model.py       # machines, environments, requests, runs, states (built)
     serialization.py  # the one cattrs Converter and its hooks, format versions (built)
     cores.py       # core lists in taskset syntax: pure functions (built)
-    machines.py    # machines.json, export and import (built: load, save, export, import)
+    machines.py    # machines.json, export and import (built: load, save, export, import, choice)
     transport/     # ssh, wsl, local, error kinds and their help
     providers/     # plain machine, slurm, later psij and submitit
     runfolder.py   # run.sh, request.json, state, format versions

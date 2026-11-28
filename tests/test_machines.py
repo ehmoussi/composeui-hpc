@@ -11,11 +11,14 @@ import pytest
 
 from composeui_hpc.runner import serialization
 from composeui_hpc.runner.machines import (
+    MachineChoice,
     MachinesError,
     address_without_user,
+    choose,
     export_machine,
     import_machine,
     load_machines,
+    match_choice,
     save_machines,
 )
 from composeui_hpc.runner.model import Environment, Machine, MachineKind
@@ -245,3 +248,84 @@ def test_the_local_machine_is_neither_exported_nor_imported() -> None:
     text = export_machine(CALCUL).replace('"kind": "ssh"', '"kind": "local"')
     with pytest.raises(MachinesError, match="can't be imported"):
         import_machine(text)
+
+
+STABLE = Environment(name="stable", path=PurePosixPath("/opt/solver/18.1.0"), version="18.1.0")
+DEV = Environment(name="dev", path=PurePosixPath("/opt/solver/dev"), version="18.2.0")
+MINE = attrs.evolve(CALCUL, environments=(STABLE, DEV))
+
+
+def _colleague(name: str, address: str, *environments: Environment) -> Machine:
+    return attrs.evolve(CALCUL, name=name, address=address, environments=environments)
+
+
+def test_a_study_finds_its_machine_by_host_on_a_colleagues_computer() -> None:
+    """The host decides first, even when another of the colleague's machines has the name."""
+    theirs = _colleague("cluster", "bob@server.example.org", STABLE)
+    same_name_other_host = _colleague("server", "server.other-lab.org", STABLE)
+
+    found = match_choice(choose(MINE, STABLE), [LOCAL, same_name_other_host, theirs])
+
+    assert found == (theirs, STABLE)
+
+
+def test_among_machines_of_one_host_the_one_with_the_same_name_is_chosen() -> None:
+    """Two machines on one host, such as two workspaces: the name decides."""
+    other = _colleague("server-big", "server.example.org", STABLE)
+    same = _colleague("server", "server.example.org", STABLE)
+
+    assert match_choice(choose(MINE, STABLE), [other, same]) == (same, STABLE)
+
+
+def test_a_machine_whose_host_differs_is_found_by_name() -> None:
+    """A ``Host`` alias of ``~/.ssh/config`` hides the host: the name still matches."""
+    alias = _colleague("server", "c5", STABLE)
+
+    assert match_choice(choose(MINE, STABLE), [LOCAL, alias]) == (alias, STABLE)
+
+
+def test_the_local_machine_is_found_by_name() -> None:
+    """The local machine has no address, so its name finds it."""
+    assert match_choice(choose(LOCAL), [CALCUL, LOCAL]) == (LOCAL, None)
+
+
+def test_no_matching_machine_gives_none() -> None:
+    """Neither host nor name matches: the app says so and selects the local machine."""
+    assert match_choice(choose(MINE, STABLE), [LOCAL, UBUNTU]) is None
+
+
+@pytest.mark.parametrize(
+    ("environments", "expected"),
+    [
+        ((DEV, attrs.evolve(STABLE, name="release")), "release"),
+        ((DEV,), None),
+        ((attrs.evolve(DEV, version="18.1.0"), STABLE), "stable"),
+    ],
+    ids=["same-version-other-name", "no-match", "name-before-version"],
+)
+def test_the_environment_is_found_by_name_then_by_version(
+    environments: tuple[Environment, ...],
+    expected: str | None,
+) -> None:
+    """The machine is found even when its environment isn't; then there is no environment."""
+    theirs = _colleague("server", "server.example.org", *environments)
+
+    found = match_choice(choose(MINE, STABLE), [theirs])
+
+    assert found is not None
+    assert found[0] == theirs
+    assert (None if found[1] is None else found[1].name) == expected
+
+
+def test_a_choice_is_read_from_its_stored_form() -> None:
+    """A study stores its choice with these keys, and no user name in the host."""
+    text = json.dumps(
+        {
+            "machine": "server",
+            "host": "server.example.org",
+            "environment": "stable",
+            "version": "18.1.0",
+        },
+    )
+
+    assert serialization.from_json(text, MachineChoice) == choose(MINE, STABLE)
