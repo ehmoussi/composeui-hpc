@@ -368,3 +368,47 @@ def test_a_machine_with_cores_as_a_list_is_unreadable() -> None:
 
     with pytest.raises(serialization.UnreadableError, match=r"core list such as 0-7,32-39.*cores"):
         serialization.from_json(json.dumps(data), Machine)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"compress": "false"}, r"expected true or false, not 'false' @ \$\.compress"),
+        ({"send_confirm_mb": 2.7}, r"expected a whole number, not 2\.7 @ \$\.send_confirm_mb"),
+        ({"send_confirm_mb": True}, r"expected a whole number, not True"),
+        ({"name": 5}, r"expected text, not 5 @ \$\.name"),
+        (
+            {"environments": [{"name": "dev", "path": "/opt", "setup": "module load x"}]},
+            r"expected a list, not 'module load x' @ \$\.environments\[0\]\.setup",
+        ),
+        ({"environments": ["dev"]}, r"expected a JSON object @ \$\.environments\[0\]"),
+    ],
+    ids=[
+        "text-for-bool",
+        "float-for-int",
+        "bool-for-int",
+        "number-for-text",
+        "text-for-list",
+        "text-for-object",
+    ],
+)
+def test_a_value_of_the_wrong_type_is_refused_not_converted(
+    change: dict[str, Any],
+    message: str,
+) -> None:
+    """A hand-edited value of the wrong type is an error, with where it is.
+
+    Converted, ``"false"`` would read as true, and a setup text would become one line per
+    character.
+    """
+    data = {**json.loads(serialization.to_json(SSH_MACHINE)), **change}
+
+    with pytest.raises(serialization.UnreadableError, match=message):
+        serialization.from_json(json.dumps(data), Machine)
+
+
+@pytest.mark.parametrize("text", ["[1]", '"server"', "null"], ids=["list", "text", "null"])
+def test_a_file_that_isnt_a_json_object_is_unreadable(text: str) -> None:
+    """A machine must be a JSON object: anything else is unreadable, not a crash."""
+    with pytest.raises(serialization.UnreadableError, match="expected a JSON object"):
+        serialization.from_json(text, Machine)
