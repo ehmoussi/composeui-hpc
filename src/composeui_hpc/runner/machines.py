@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
+import sys
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Optional
 
@@ -12,8 +14,31 @@ from composeui_hpc.runner import serialization
 from composeui_hpc.runner.model import Environment, Machine, MachineKind
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable, Iterator
     from pathlib import Path
+
+if sys.platform == "win32":  # pragma: no cover (the Windows run of the tests covers it)
+    import msvcrt
+
+    def _lock(fd: int) -> None:
+        while True:
+            try:
+                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+            except OSError:
+                continue  # LK_LOCK gives up after about 10 s: keep waiting, as flock does
+            return
+
+    def _unlock(fd: int) -> None:
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+
+else:
+    import fcntl
+
+    def _lock(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+
+    def _unlock(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_UN)
 
 
 class MachinesError(ValueError):
@@ -50,6 +75,23 @@ def check_machines(machines: Iterable[Machine]) -> None:
             environments.add(environment.name)
 
 
+@contextlib.contextmanager
+def _locked(path: Path) -> Iterator[None]:
+    """Hold the lock of ``path``, a ``.lock`` file beside it that apps share and never delete.
+
+    The system releases the lock when the app ends, even by a crash, so it is never stale.
+    """
+    fd = os.open(path.with_name(f"{path.name}.lock"), os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        _lock(fd)
+        try:
+            yield
+        finally:
+            _unlock(fd)
+    finally:
+        os.close(fd)
+
+
 def load_machines(path: Path, local: Machine) -> tuple[Machine, ...]:
     """Read the machines saved in ``path``, after ``local``, which is never saved.
 
@@ -57,6 +99,52 @@ def load_machines(path: Path, local: Machine) -> tuple[Machine, ...]:
     read, ``NewerFormatError`` for one written by a newer version, and ``MachinesError`` for
     machines that break a rule, such as one named like ``local``.
     """
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(_locked(path))
+        except FileNotFoundError:
+            return (local,)  # no folder, so no file yet
+        except OSError:
+            # A file the app can't write beside, such as an administrator's for a web app:
+            # no app saves it, so it is read without the lock.
+            pass
+        return _read(path, local)
+
+
+def save_machines(path: Path, machines: Iterable[Machine]) -> None:
+    """Replace the machines of ``path`` with ``machines``, leaving out the local machine.
+
+    To change some machines and keep another app's changes to the others, use
+    ``update_machines``. Raise ``MachinesError``, before writing, for machines that break a rule.
+    """
+    machines = tuple(machines)
+    check_machines(machines)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _locked(path):
+        _write(path, machines)
+
+
+def update_machines(
+    path: Path,
+    local: Machine,
+    change: Callable[[tuple[Machine, ...]], Iterable[Machine]],
+) -> tuple[Machine, ...]:
+    """Apply ``change`` to the machines of ``path`` as they are now, and save the result.
+
+    ``change`` receives the machines as ``load_machines`` gives them and returns the new list.
+    Two apps that change the file at once each apply their change to the other's result, so
+    neither erases the other's edit. Return the saved machines, after ``local``. Errors raised
+    by ``change``, or by the rules of ``check_machines``, leave the file as it was.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _locked(path):
+        machines = tuple(change(_read(path, local)))
+        check_machines(machines)
+        _write(path, machines)
+    return (local, *(machine for machine in machines if machine.kind is not MachineKind.local))
+
+
+def _read(path: Path, local: Machine) -> tuple[Machine, ...]:
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -80,17 +168,10 @@ def load_machines(path: Path, local: Machine) -> tuple[Machine, ...]:
     return machines
 
 
-def save_machines(path: Path, machines: Iterable[Machine]) -> None:
-    """Write the machines to ``path``, leaving out the local machine.
-
-    The file is written beside ``path``, then moved over it, so a reader or a crash never sees
-    a half-written file. Raise ``MachinesError``, before writing, for machines that break a rule.
-    """
-    machines = tuple(machines)
-    check_machines(machines)
+def _write(path: Path, machines: tuple[Machine, ...]) -> None:
+    # Written beside the file, then moved over it: a reader or a crash never sees half a file.
     saved = tuple(machine for machine in machines if machine.kind is not MachineKind.local)
     text = serialization.to_versioned_json(_MachinesFile(saved))
-    path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f"{path.name}.tmp")
     with temporary.open("w", encoding="utf-8") as file:
         file.write(text)

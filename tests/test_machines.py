@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
@@ -21,11 +25,12 @@ from composeui_hpc.runner.machines import (
     load_machines,
     match_choice,
     save_machines,
+    update_machines,
 )
 from composeui_hpc.runner.model import Environment, Machine, MachineKind
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
 LOCAL = Machine(
     name="local",
@@ -52,6 +57,10 @@ UBUNTU = Machine(
 )
 
 
+# The lock file stays: deleting it would let two apps lock two different files.
+LOCKED_FILES = ["machines.json", "machines.json.lock"]
+
+
 def test_saved_machines_load_back_after_the_local_machine(tmp_path: Path) -> None:
     """The remote machines come back in their order, after ``local``, which isn't in the file."""
     path = tmp_path / "config" / "machines.json"
@@ -65,19 +74,22 @@ def test_saved_machines_load_back_after_the_local_machine(tmp_path: Path) -> Non
 
 
 def test_without_a_file_only_the_local_machine_is_loaded(tmp_path: Path) -> None:
-    """A first start, before any machine is saved, has the local machine."""
-    assert load_machines(tmp_path / "machines.json", LOCAL) == (LOCAL,)
+    """A first start, before any machine is saved, has the local machine and creates nothing."""
+    folder = tmp_path / "config"
+
+    assert load_machines(folder / "machines.json", LOCAL) == (LOCAL,)
+    assert not folder.exists()
 
 
 def test_a_save_replaces_the_file_and_leaves_no_temporary_file(tmp_path: Path) -> None:
-    """A second save replaces the machines of the first, and only ``machines.json`` remains."""
+    """A second save replaces the machines of the first, and leaves no ``.tmp`` file."""
     path = tmp_path / "machines.json"
     save_machines(path, [CALCUL, UBUNTU])
 
     save_machines(path, [UBUNTU])
 
     assert load_machines(path, LOCAL) == (LOCAL, UBUNTU)
-    assert [child.name for child in tmp_path.iterdir()] == ["machines.json"]
+    assert sorted(child.name for child in tmp_path.iterdir()) == LOCKED_FILES
 
 
 def test_a_refused_save_leaves_the_file_as_it_was(tmp_path: Path) -> None:
@@ -90,7 +102,7 @@ def test_a_refused_save_leaves_the_file_as_it_was(tmp_path: Path) -> None:
         save_machines(path, [CALCUL, UBUNTU, CALCUL])
 
     assert path.read_bytes() == before
-    assert [child.name for child in tmp_path.iterdir()] == ["machines.json"]
+    assert sorted(child.name for child in tmp_path.iterdir()) == LOCKED_FILES
 
 
 @pytest.mark.parametrize(
@@ -338,3 +350,149 @@ def test_a_diff_names_each_changed_field_and_only_those() -> None:
 
     assert diff_machine(MINE, edited) == {"address", "environments"}
     assert diff_machine(MINE, attrs.evolve(MINE)) == set()
+
+
+OTHER = attrs.evolve(UBUNTU, name="debian", address="Debian")
+
+
+def test_an_update_changes_the_file_as_it_is_now(tmp_path: Path) -> None:
+    """An edit applies to the file as another app left it, so that app's machine stays."""
+    path = tmp_path / "machines.json"
+    save_machines(path, [CALCUL])
+    seen_by_this_app = load_machines(path, LOCAL)
+    save_machines(path, [CALCUL, UBUNTU])  # another app, meanwhile
+
+    saved = update_machines(path, LOCAL, lambda machines: (*machines, OTHER))
+
+    assert seen_by_this_app == (LOCAL, CALCUL)
+    assert saved == (LOCAL, CALCUL, UBUNTU, OTHER)
+    assert load_machines(path, LOCAL) == saved
+
+
+def test_a_first_update_creates_the_file(tmp_path: Path) -> None:
+    """Adding the first machine creates the folder and ``machines.json``."""
+    path = tmp_path / "config" / "machines.json"
+
+    saved = update_machines(path, LOCAL, lambda machines: (*machines, CALCUL))
+
+    assert saved == (LOCAL, CALCUL)
+    assert load_machines(path, LOCAL) == saved
+
+
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        (lambda _: (_ for _ in ()).throw(RuntimeError("edit failed")), RuntimeError),
+        (lambda machines: (*machines, CALCUL), MachinesError),
+    ],
+    ids=["change-raises", "change-breaks-a-rule"],
+)
+def test_an_update_that_fails_leaves_the_file_as_it_was(
+    tmp_path: Path,
+    change: Callable[[tuple[Machine, ...]], tuple[Machine, ...]],
+    error: type[Exception],
+) -> None:
+    """A change that raises, or that breaks a rule, writes nothing."""
+    path = tmp_path / "machines.json"
+    save_machines(path, [CALCUL])
+    before = path.read_bytes()
+
+    with pytest.raises(error):
+        update_machines(path, LOCAL, change)
+
+    assert path.read_bytes() == before
+    assert sorted(child.name for child in tmp_path.iterdir()) == LOCKED_FILES
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0,
+    reason="needs POSIX permissions, which root ignores",
+)
+def test_a_file_in_a_read_only_folder_is_read_without_a_lock(tmp_path: Path) -> None:
+    """An administrator's ``machines.json``, beside which the app can't write, still loads."""
+    folder = tmp_path / "admin"
+    save_machines(folder / "machines.json", [CALCUL])
+    (folder / "machines.json.lock").unlink()
+    folder.chmod(0o555)
+    try:
+        assert load_machines(folder / "machines.json", LOCAL) == (LOCAL, CALCUL)
+        assert not (folder / "machines.json.lock").exists()
+    finally:
+        folder.chmod(0o755)
+
+
+@contextlib.contextmanager
+def _hold_lock(path: Path) -> Iterator[None]:
+    """Lock ``path`` as another app would: its ``.lock`` file, as the companion locks it."""
+    fd = os.open(path.with_name(f"{path.name}.lock"), os.O_RDWR | os.O_CREAT)
+    try:
+        if sys.platform == "win32":
+            import msvcrt  # noqa: PLC0415 (Windows only)
+
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+            yield
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl  # noqa: PLC0415 (POSIX only)
+
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+_ADD_A_MACHINE = """
+import sys
+from pathlib import Path, PurePosixPath
+from composeui_hpc.runner.machines import update_machines
+from composeui_hpc.runner.model import Machine, MachineKind
+
+folder = PurePosixPath("/w")
+local = Machine(name="local", kind=MachineKind.local, workspace=folder, tmpdir=folder)
+added = Machine(
+    name="added", kind=MachineKind.wsl, workspace=folder, tmpdir=folder, address="Alpine",
+    cores=(0,),
+)
+print("ready", flush=True)
+update_machines(Path(sys.argv[1]), local, lambda machines: (*machines, added))
+"""
+
+
+def test_an_update_from_another_process_waits_for_the_lock(tmp_path: Path) -> None:
+    """A second app waits while the first holds the lock, then changes the first app's result.
+
+    Without the lock, the second app would read the file before the first app's save and
+    write over it, losing ``ubuntu``.
+    """
+    path = tmp_path / "machines.json"
+    save_machines(path, [CALCUL])
+    with _hold_lock(path):
+        child = subprocess.Popen(  # noqa: S603 (the test's own Python and script)
+            [sys.executable, "-c", _ADD_A_MACHINE, str(path)],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            assert child.stdout is not None
+            assert child.stdout.readline() == "ready\n"
+            # While the lock is held, the other app can't finish however long it is given; a
+            # slow machine can't fail this. Without the lock it ends in a few milliseconds.
+            with pytest.raises(subprocess.TimeoutExpired):
+                child.wait(timeout=1)
+            # This app saves while holding the lock: the other app must not have read yet.
+            stored = [json.loads(serialization.to_json(machine)) for machine in (CALCUL, UBUNTU)]
+            path.write_text(json.dumps({"format_version": 1, "machines": stored}), "utf-8")
+        except BaseException:
+            child.kill()
+            child.wait()
+            raise
+    try:
+        assert child.wait(timeout=60) == 0
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+
+    names = [machine.name for machine in load_machines(path, LOCAL)]
+    assert names == ["local", "server", "ubuntu", "added"]
