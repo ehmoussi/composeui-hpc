@@ -80,7 +80,7 @@ def test_a_machine_is_read_from_its_stored_form() -> None:
             "workspace": "/scratch/user/my-app",
             "tmpdir": "/local/tmp",
             "address": "server",
-            "cores": [4, 5],
+            "cores": "4-5",
             "environments": [
                 {"name": "dev", "path": "/opt/solver", "setup": ["module load openmpi/4.1"]},
             ],
@@ -254,8 +254,8 @@ def test_resources_are_read_from_their_stored_form() -> None:
 
 
 def test_resources_with_zero_threads_are_unreadable() -> None:
-    """A stored value the model refuses, such as zero threads, makes the file unreadable."""
-    with pytest.raises(serialization.UnreadableError, match="invalid value"):
+    """A stored value the model refuses, such as zero threads, is unreadable, and says why."""
+    with pytest.raises(serialization.UnreadableError, match=r"'threads' must be >= 1.*\$"):
         serialization.from_json('{"threads": 0}', Resources)
 
 
@@ -338,15 +338,16 @@ def test_an_attempt_is_read_from_its_stored_form() -> None:
 
 
 @pytest.mark.parametrize(
-    "change",
+    ("change", "field"),
     [
-        lambda data: data["request"]["command"].update(program=""),
-        lambda data: data.update(number=0),
+        (lambda data: data["request"]["command"].update(program=""), "program"),
+        (lambda data: data.update(number=0), "number"),
     ],
     ids=["empty-program", "attempt-zero"],
 )
 def test_an_attempt_with_a_refused_value_is_unreadable(
     change: Callable[[dict[str, Any]], object],
+    field: str,
 ) -> None:
     """An empty program or an attempt numbered 0 makes the stored attempt unreadable."""
     attempt = Attempt(
@@ -355,5 +356,15 @@ def test_an_attempt_with_a_refused_value_is_unreadable(
     data = json.loads(serialization.to_versioned_json(attempt))
     change(data)
 
-    with pytest.raises(serialization.UnreadableError, match="invalid value"):
+    with pytest.raises(serialization.UnreadableError, match=f"'{field}'"):
         serialization.from_versioned_json(json.dumps(data), Attempt)
+
+
+def test_a_machine_with_cores_as_a_list_is_unreadable() -> None:
+    """``machines.json`` keeps cores as a core list: a JSON list is refused, with what to write."""
+    data = json.loads(serialization.to_json(SSH_MACHINE))
+    assert data["cores"] == "0-3,32-33"
+    data["cores"] = [0, 1]
+
+    with pytest.raises(serialization.UnreadableError, match=r"core list such as 0-7,32-39.*cores"):
+        serialization.from_json(json.dumps(data), Machine)
