@@ -288,8 +288,9 @@ A machine, in JSON:
 
 **Editing:**
 
-- Removing a machine, or changing its address, workspace or kind, is refused while it has runs
-  going, waiting, or not completely retrieved. The message lists them.
+- Removing a machine, or changing its name, address, workspace or kind, is refused while it has
+  runs going, waiting, or not completely retrieved. The message lists them. The name is in the
+  list because a run's request and its `RunRef` find their machine by name.
 - Everything else can change at any time, and applies to runs that haven't started yet.
 - **Export** writes a machine's shared settings: the address without the user name, environments
   with their setup, tmpdir, compression, limits. It leaves out the user name, workspace and cores.
