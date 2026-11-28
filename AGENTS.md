@@ -89,7 +89,9 @@ docs/              # the implementation guide; later the user guide
   again what ComposeUI already offers. A need that ComposeUI lacks goes to its maintainer
   (§2), not into a local copy.
 - **Keep the four states apart (§6):** execution, transfer, connection and the native state of
-  a provider. A dropped connection is a connection state, never a failed run.
+  a provider. A dropped connection is a connection state, never a failed run. Load the
+  `state-machines` skill before you add, change or review code that holds state over time:
+  a run's states, the run folder's files, a booking, a queue, a retry, a ComposeUI job.
 - **JSON for the files the companion writes, not TOML:** Python has no TOML writer, and
   `tomllib` needs Python 3.11.
 - **The system's OpenSSH, as a process (§8, §17).** Never an SSH library: `~/.ssh/config`, the
