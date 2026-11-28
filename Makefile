@@ -20,3 +20,12 @@ mypy:
 
 .PHONY: check
 check: format lint_fix mypy
+
+# the test workers (pytest-xdist): a number, such as `make test PYTEST_WORKERS=8` on a machine
+# that runs out of memory with a worker per CPU
+PYTEST_WORKERS ?= auto
+
+.PHONY: test
+# in parallel, a worker per CPU by default, with coverage of src/
+test:
+	uv run pytest tests -n $(PYTEST_WORKERS) --cov=src --cov-report=term-missing:skip-covered

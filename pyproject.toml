@@ -72,3 +72,12 @@ module = ["tests.*"]
 warn_unreachable = false
 strict_equality = false
 disable_error_code = ["redundant-cast"]
+
+[tool.coverage.report]
+# every line and branch: a new one comes with its test, or a pragma saying why
+fail_under = 100
+exclude_also = [
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+    "if __name__ == .__main__.:",
+]
