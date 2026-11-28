@@ -7,7 +7,7 @@ opens. See `ROADMAP.md` for the plan and the design of each part, and
 `docs/implementation-guide.md` for the build order and what each step writes and tests.
 
 **Status:** early. The repository holds the layers' packages, the domain model and its
-serialization (step 1), core lists, and their tests. Most of the layout below is planned, not
+serialization (step 1), core lists, `machines.json`, and their tests. Most of the layout below is planned, not
 built.
 
 ## Setup
@@ -52,7 +52,7 @@ src/composeui_hpc/
     model.py       # machines, environments, requests, runs, states (built)
     serialization.py  # the one cattrs Converter and its hooks, format versions (built)
     cores.py       # core lists in taskset syntax: pure functions (built)
-    machines.py    # machines.json, export and import
+    machines.py    # machines.json, export and import (built: load and save)
     transport/     # ssh, wsl, local, error kinds and their help
     providers/     # plain machine, slurm, later psij and submitit
     runfolder.py   # run.sh, request.json, state, format versions

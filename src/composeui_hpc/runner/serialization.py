@@ -104,7 +104,15 @@ def to_json(obj: object) -> str:
 
 def from_json(text: str, cls: type[T]) -> T:
     """Read JSON text as an instance of ``cls``, or raise ``UnreadableError``."""
-    return _structure(json.loads(text), cls)
+    return _structure(_load(text), cls)
+
+
+def _load(text: str) -> object:
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        msg = f"not valid JSON: {exc}"
+        raise UnreadableError(msg) from exc
 
 
 def _structure(data: object, cls: type[T]) -> T:
@@ -128,7 +136,7 @@ def from_versioned_json(text: str, cls: type[T]) -> T:
     ``NewerFormatError`` even when its other keys are unknown here. Other errors raise
     ``UnreadableError``.
     """
-    data = json.loads(text)
+    data = _load(text)
     if not isinstance(data, dict):
         msg = f"expected a JSON object, not {type(data).__name__}"
         raise UnreadableError(msg)
