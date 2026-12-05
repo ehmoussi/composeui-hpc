@@ -90,19 +90,25 @@ for d do
 done
 """
 
-# Mark the cancel, then TERM run.sh, which forwards it to the command. Whatever is left in
-# run.sh's session after the grace gets KILL; exit_code is then written here, as run.sh can't.
-# Without a pid, run.sh hasn't trapped TERM yet: it reads cancel_requested before the command.
+# A run that has ended, or whose process is gone, is left as it is: cancel_requested would make
+# it canceled. Otherwise mark the cancel, then TERM run.sh, which forwards it to the command;
+# run.sh traps TERM only between two commands, so the mark is written here. Whatever is left
+# in run.sh's session after the grace gets KILL; exit_code is then written here, as run.sh
+# can't. Without a pid, run.sh hasn't trapped TERM yet: it reads cancel_requested before the
+# command starts.
 # $1: the run folder; $2: the grace, in tenths of a second; $3: the wait after KILL, the same.
 _CANCEL = f"""umask 077
 d=$1
 [ -d "$d" ] || exit 0
-touch "$d/cancel_requested" || exit 1
 [ -e "$d/exit_code" ] && exit 0
-pid=$(cat "$d/pid" 2>/dev/null) || exit 0
+if ! pid=$(cat "$d/pid" 2>/dev/null); then
+  touch "$d/cancel_requested"; exit
+fi
 case $pid in ''|0|*[!0-9]*) echo "The pid file holds no process ID" >&2; exit 1;; esac
 boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
 [ "$(cat "$d/boot_id" 2>/dev/null)" = "$boot" ] || exit 0
+kill -0 "$pid" 2>/dev/null || exit 0
+touch "$d/cancel_requested" || exit 1
 kill -TERM "$pid" 2>/dev/null || exit 0
 wait_session() {{
   i=0
@@ -117,10 +123,12 @@ echo {_EXIT_KILLED} > "$d/exit_code.cancel" && mv -f "$d/exit_code.cancel" "$d/e
 """
 
 # After the end, the log is complete: tail ends at its end. Before, tail follows it until
-# run.sh ends. tail -c +K starts at byte K, counted from 1.
+# run.sh ends. After a reboot, the pid may be another process's: the log is complete too.
+# tail -c +K starts at byte K, counted from 1.
 # $1: the run folder; $2: the first byte to send, from 1.
 _FOLLOW = """d=$1
-if [ -e "$d/exit_code" ]; then
+boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+if [ -e "$d/exit_code" ] || [ "$(cat "$d/boot_id" 2>/dev/null)" != "$boot" ]; then
   [ -e "$d/run/log" ] || exit 0
   exec tail -c "+$2" -- "$d/run/log"
 fi
@@ -213,7 +221,9 @@ class PlainProvider:
     def cancel(self, ref: RunRef) -> None:
         """Stop the run: ``TERM``, then ``KILL`` after the grace. Return once it has ended.
 
-        A run that has ended, or whose folder is gone, stays as it is.
+        A run that has ended, whose process is gone, or whose folder is gone, stays as it is.
+        Before ``run.sh`` has written its ``pid``, the cancel is only marked: ``run.sh`` then
+        ends before the command starts.
         """
         grace = _tenths(self.cancel_grace)
         completed = self.transport.run(

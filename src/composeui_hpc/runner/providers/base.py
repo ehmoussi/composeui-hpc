@@ -45,7 +45,7 @@ class Provider(Protocol):
         ...
 
     def cancel(self, ref: RunRef) -> None:
-        """Stop the run, and return once it has ended. A run that has ended stays unchanged."""
+        """Stop the run, and return once it has ended. A run that has ended stays as it is."""
         ...
 
     def follow_log(self, ref: RunRef, offset: int = 0) -> tuple[str, ...]:
