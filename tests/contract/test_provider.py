@@ -54,6 +54,16 @@ DEADLINE_S = 30
 GATE = "release"  # the file in the run folder that lets a held solver end
 
 
+_HOLDING_KILL = (
+    "kill() { "
+    'if [ "$1" = -0 ] && [ -e ../hold_reaped ] && ! command kill -0 "$2" 2>/dev/null; then '
+    ": > ../holding_reaped; "
+    "while [ -e ../hold_reaped ]; do sleep 0.02; done; "
+    "fi; "
+    'command kill "$@"; }'
+)
+
+
 def _transport(machine: Machine) -> Transport:
     return SshTransport(machine.address) if machine.address is not None else LocalTransport()
 
@@ -89,6 +99,13 @@ def provider(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[PlainPr
                 name="kill logged",
                 path=PurePosixPath("/opt/solver"),
                 setup=('kill() { echo "kill $*" >> ../kills; command kill "$@"; }',),
+            ),
+            # run.sh's check that its child is gone, held while the run folder's "hold_reaped"
+            # exists: the command has ended, and run.sh has not reached chpc_finish
+            Environment(
+                name="reap held",
+                path=PurePosixPath("/opt/solver"),
+                setup=(_HOLDING_KILL,),
             ),
         ),
     )
@@ -683,6 +700,31 @@ def test_a_cancel_that_comes_after_the_command_s_end_leaves_its_exit_code(
     assert (folder / "cancel_requested").exists()  # the trap ran: the TERM crossed the end
     kills = (folder / "kills").read_text().splitlines()
     assert not [line for line in kills if line.startswith("kill -TERM")]
+
+
+def test_a_cancel_after_the_command_is_reaped_leaves_its_exit_code(
+    provider: PlainProvider,
+) -> None:
+    """``TERM`` after the command's end, before ``run.sh`` writes its verdict: ``failed``."""
+    attempt = _attempt(
+        provider, "--wait-for", f"../{GATE}", "--exit-code", "3", environment="reap held"
+    )
+    ref = provider.start(attempt)
+    folder = _folder(ref)
+    _wait_for_log(ref, "waiting for")
+    hold = folder / "hold_reaped"
+    hold.touch()
+    try:
+        (folder / GATE).touch()
+        _wait_for_file(folder / "holding_reaped")  # the command has ended with 3, reaped
+        os.kill(int((folder / "pid").read_text()), signal.SIGTERM)
+        _wait_for_file(folder / "cancel_requested")  # the trap ran, before chpc_finish
+    finally:
+        hold.unlink()
+
+    state = _wait_for_state(provider, ref, ExecutionState.failed, ExecutionState.canceled)
+
+    assert (state.execution, state.exit_code) == (ExecutionState.failed, 3)
 
 
 def test_canceled_is_written_before_exit_code(

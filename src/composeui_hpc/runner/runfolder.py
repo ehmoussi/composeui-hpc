@@ -115,19 +115,26 @@ def run_script(request_file: RequestFile, environment: Environment, tmpdir: Pure
             'mv -f "$chpc_dir/$1.tmp" "$chpc_dir/$1"; }'
         ),
         # canceled says that the cancel reached the run before its command ended: a cancel
-        # that comes later leaves the exit code alone. It is written before exit_code, so that
-        # a reader that finds exit_code finds it too.
+        # that comes later leaves the exit code alone (chpc_on_signal decides). It is written
+        # before exit_code, so that a reader that finds exit_code finds it too.
         "chpc_finish() {",
         '  [ -z "$chpc_cancel" ] || chpc_put canceled 1',
         f'  chpc_put exit_code "$1"; chpc_put state {FolderState.ended.value}',
         "}",
         # sh runs no EXIT trap when a signal kills it: the signal is trapped, and the handler
-        # only marks the cancel, so that the command never starts after it.
+        # marks the cancel, so that the command never starts after it. Once the command is
+        # reaped, the signal came after its end: the handler leaves the verdict alone, and never
+        # signals the child's pid, which another process may have taken. kill fails on a reaped
+        # child: a signal between the reap and chpc_ended=1 comes after the end too.
         "chpc_cancel=",
         "chpc_child=",
+        "chpc_ended=",
         "chpc_on_signal() {",
-        '  touch "$chpc_dir/cancel_requested"; chpc_cancel=1',
-        '  [ -z "$chpc_child" ] || kill -TERM "$chpc_child" 2>/dev/null',
+        '  touch "$chpc_dir/cancel_requested"',
+        '  [ -z "$chpc_ended" ] || return 0',
+        '  if [ -z "$chpc_child" ]; then chpc_cancel=1',
+        '  elif kill -TERM "$chpc_child" 2>/dev/null; then chpc_cancel=1',
+        "  fi",
         "}",
         "trap chpc_on_signal TERM INT HUP",
         # boot_id first: a reader that finds pid finds the boot it belongs to. run.sh is the
@@ -166,8 +173,7 @@ def run_script(request_file: RequestFile, environment: Environment, tmpdir: Pure
         # A trapped signal interrupts wait: wait again until the command has ended.
         'wait "$chpc_child"; chpc_code=$?',
         'while kill -0 "$chpc_child" 2>/dev/null; do wait "$chpc_child"; chpc_code=$?; done',
-        # the child is reaped: its pid may be another process's, which the trap must not signal
-        "chpc_child=",
+        "chpc_ended=1",
         'chpc_finish "$chpc_code"',
     ]
     return "\n".join(lines) + "\n"

@@ -86,9 +86,13 @@ chpc_finish() {{
 }}
 chpc_cancel=
 chpc_child=
+chpc_ended=
 chpc_on_signal() {{
-  touch "$chpc_dir/cancel_requested"; chpc_cancel=1
-  [ -z "$chpc_child" ] || kill -TERM "$chpc_child" 2>/dev/null
+  touch "$chpc_dir/cancel_requested"
+  [ -z "$chpc_ended" ] || return 0
+  if [ -z "$chpc_child" ]; then chpc_cancel=1
+  elif kill -TERM "$chpc_child" 2>/dev/null; then chpc_cancel=1
+  fi
 }}
 trap chpc_on_signal TERM INT HUP
 chpc_put boot_id "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
@@ -114,7 +118,7 @@ chpc_child=$!
 [ -z "$chpc_cancel" ] || kill -TERM "$chpc_child" 2>/dev/null
 wait "$chpc_child"; chpc_code=$?
 while kill -0 "$chpc_child" 2>/dev/null; do wait "$chpc_child"; chpc_code=$?; done
-chpc_child=
+chpc_ended=1
 chpc_finish "$chpc_code"
 """
     )
