@@ -406,11 +406,13 @@ Done: `runner/providers/`, and the fake solver `examples/solver.py`.
     `<index>\tfolder\t<state>\t<exit_code>\t<cancel_requested>\t<pid written>\t<alive>`, or
     `<index>\tmissing`. A line that doesn't parse leaves its run out, and is logged: its last
     known state stays (the same rule as for `squeue`, §9).
-  - `cancel(ref)`: writes `cancel_requested`, sends `TERM` to `run.sh`, and waits until the
-    session is empty, at most `cancel_grace`. Then `KILL` to the session, and `exit_code` 137
-    written in `run.sh`'s place. It returns once the run has ended.
+  - `cancel(ref)`: leaves a run that has ended, or whose process is gone, as it is. Otherwise
+    it writes `cancel_requested`, sends `TERM` to `run.sh`, and waits until the session is
+    empty, at most `cancel_grace`. Then `KILL` to the session, and `exit_code` 137 written in
+    `run.sh`'s place. It returns once the run has ended. Without a `pid`, it only writes
+    `cancel_requested`, and returns at once.
   - `follow_log(ref, offset)`: `tail -c +<N+1> -F --pid=<pid> <dir>/run/log`, or without
-    `-F` once `exit_code` exists.
+    `-F` once `exit_code` exists, or when `boot_id` is of another boot.
 - `examples/solver.py`: the fake solver. It writes a log line per step, `result.json` in its
   working folder, and exits with a given code. `--wait-for <file>` holds it running until the
   file appears; `--ignore-term` makes it ignore `TERM`.
@@ -440,6 +442,14 @@ Pitfalls:
 - **Validate `pid` before `kill`.** A damaged file that holds `-1` would make `kill -TERM -1`
   end every process of the account; `0` would signal the cancel's own group. The cancel
   refuses anything but a positive number.
+- **A cancel that comes too late changes nothing.** `cancel_requested` beside a non-zero
+  `exit_code` reads as `canceled`. So the cancel reads `exit_code`, `boot_id` and whether the
+  process lives before it writes the file: a run `failed` or `machine_stopped` stays so.
+- **The cancel writes `cancel_requested` itself, before `TERM`.** `sh` runs a trap only
+  between two commands. During a setup line that blocks, such as a slow `module load`,
+  `run.sh` never runs its trap before `KILL`, and the run would read as `failed`.
+- **After a reboot, `--pid` can name another process.** `tail` would then follow the log
+  forever. `follow_log` leaves out `-F` when `boot_id` differs.
 - **Wait for the session to empty, not for `exit_code`.** `TERM` reaches `run.sh`'s child. A
   child's own children can survive it, and keep the cores. After the grace, `KILL` goes to
   every process of the session (`pkill -s`).
@@ -462,8 +472,10 @@ from a byte offset; exit codes 0 and 3; `request.json`; a refused request that m
 folder; a `run.sh` that doesn't start; a run that survives the session of the app that started
 it; a second provider that follows and cancels a run from its folder alone; a line that
 doesn't parse and a folder gone; the table above from hand-written files; `machine_stopped`
-after `KILL` and after a reboot; a cancel by `TERM`, and by `KILL` after the grace; a cancel
-after the end, before `run.sh` writes `pid`, and of a folder gone; a damaged `pid`.
+after `KILL` and after a reboot, and a log not followed after a reboot; a cancel by `TERM`,
+by `KILL` after the grace, and during a setup line that blocks; a cancel after a `completed`,
+`failed` or `machine_stopped` end, before `run.sh` writes `pid`, and of a folder gone; a
+damaged `pid`.
 `tests/test_plain_provider.py` checks `check()` without a machine.
 
 ### Step 6: the fake `ssh` and `wsl.exe` (§16)

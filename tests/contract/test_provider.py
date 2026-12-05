@@ -72,7 +72,15 @@ def provider(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[PlainPr
         address=address,
         workspace=remote_path(workspace),
         tmpdir=remote_path(root),
-        environments=(Environment(name="dev", path=PurePosixPath("/opt/solver")),),
+        environments=(
+            Environment(name="dev", path=PurePosixPath("/opt/solver")),
+            # a setup line that blocks, as a slow module load: run.sh's trap waits for its end
+            Environment(
+                name="slow setup",
+                path=PurePosixPath("/opt/solver"),
+                setup=("touch ../in_setup; sleep 600",),
+            ),
+        ),
     )
     yield PlainProvider(
         machine,
@@ -86,10 +94,12 @@ def provider(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[PlainPr
         subprocess.run(["pkill", "-KILL", "-s", pid.read_text().strip()], check=False)  # noqa: S603, S607
 
 
-def _attempt(provider: PlainProvider, *solver_args: str, run_id: str = "run-1") -> Attempt:
+def _attempt(
+    provider: PlainProvider, *solver_args: str, run_id: str = "run-1", environment: str = "dev"
+) -> Attempt:
     request = RunRequest(
         machine="server",
-        environment="dev",
+        environment=environment,
         command=Command(sys.executable, (str(SOLVER), *solver_args)),
         input_folder=LocalPath("/home/user/case"),
     )
@@ -120,6 +130,15 @@ def _make_folder(provider: PlainProvider) -> RunRef:
 
 def _folder(ref: RunRef) -> Path:
     return Path(ref.folder.as_posix())  # the fake machine shares this file system
+
+
+def _wait_for_file(path: Path) -> None:
+    deadline = time.monotonic() + DEADLINE_S
+    while not path.exists():
+        if time.monotonic() > deadline:
+            msg = f"{path} never appeared"
+            raise AssertionError(msg)
+        time.sleep(0.02)
 
 
 def _wait_for_log(ref: RunRef, text: str) -> None:
@@ -177,6 +196,14 @@ def test_a_run_s_log_is_followed_live_until_it_ends(provider: PlainProvider) -> 
     assert provider.states([ref]) == {
         ref: RunState(ExecutionState.completed, OBSERVED_AT, native="ended", exit_code=0)
     }
+
+
+def test_the_log_of_a_run_from_another_boot_is_not_followed(provider: PlainProvider) -> None:
+    """After a reboot, the run's pid may be another process's: the stream ends at once."""
+    ref = _start_held(provider)  # alive: its pid stands for a process of the new boot
+    (_folder(ref) / "boot_id").write_text("another boot\n")
+
+    assert _read_stream(provider.follow_log(ref)) == (_folder(ref) / "run" / "log").read_bytes()
 
 
 @pytest.mark.parametrize("offset", ["start", "after the first line", "end"])
@@ -420,10 +447,28 @@ def test_a_cancel_ends_the_run_before_it_returns(
     assert not (_folder(ref) / "run" / "result.json").exists()
 
 
-def test_a_cancel_after_the_end_changes_nothing(provider: PlainProvider) -> None:
-    """The exit code wins over a cancel that comes too late."""
-    ref = _start(provider)
-    ended = _wait_for_state(provider, ref, ExecutionState.completed)
+def test_a_cancel_during_a_blocking_setup_line_ends_canceled(provider: PlainProvider) -> None:
+    """``run.sh`` can't run its trap before ``KILL``: the cancel marks the run itself."""
+    ref = provider.start(_attempt(provider, environment="slow setup"))
+    _wait_for_file(_folder(ref) / "in_setup")
+
+    provider.cancel(ref)
+
+    assert provider.states([ref])[ref] == RunState(
+        ExecutionState.canceled, OBSERVED_AT, native="ended", exit_code=137
+    )
+
+
+@pytest.mark.parametrize("end", ["completed", "failed", "machine_stopped"])
+def test_a_cancel_after_the_end_changes_nothing(provider: PlainProvider, end: str) -> None:
+    """The exit code, or the process gone, wins over a cancel that comes too late."""
+    if end == "machine_stopped":
+        ref = _start_held(provider)
+        pid = (_folder(ref) / "pid").read_text().strip()
+        subprocess.run(["pkill", "-KILL", "-s", pid], check=True)  # noqa: S603, S607
+    else:
+        ref = _start(provider, "--exit-code", "0" if end == "completed" else "3")
+    ended = _wait_for_state(provider, ref, ExecutionState(end))
 
     provider.cancel(ref)
 
