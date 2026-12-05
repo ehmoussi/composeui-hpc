@@ -27,10 +27,13 @@ composeui-hpc = "composeui_hpc.cli:main"
 dev = [
     "hypothesis>=6.141.1",
     "mypy>=1.19.1",
+    "pyrefly>=1.5.2",
+    "pyright>=1.1.414",
     "pytest>=8.4.2",
     "pytest-cov>=7.1.0",
     "pytest-xdist>=3.8.0",
     "ruff>=0.17.6",
+    "ty>=1.2.0",
 ]
 
 
@@ -90,6 +93,25 @@ module = ["tests.*"]
 warn_unreachable = false
 strict_equality = false
 disable_error_code = ["redundant-cast"]
+
+# pyright, pyrefly and ty check the tests only: mypy checks the package and the tests, and the
+# other checkers find what mypy misses in how the tests use the package's API
+[tool.pyright]
+include = ["tests"]
+pythonVersion = "3.9"
+typeCheckingMode = "strict"
+
+[tool.pyrefly]
+project-includes = ["tests"]
+search-path = ["."]
+preset = "strict"
+
+[tool.ty.src]
+include = ["tests"]
+
+[tool.ty.rules]
+all = "error"
+
 
 [tool.coverage.report]
 # every line and branch: a new one comes with its test, or a pragma saying why

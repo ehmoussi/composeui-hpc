@@ -57,7 +57,7 @@ def test_resources_set_but_not_supported_are_all_refused() -> None:
     ("resources", "supported"),
     [
         (Resources(threads=4), {"threads"}),
-        (Resources(threads=1, ranks=0), set()),
+        (Resources(threads=1, ranks=0), set[str]()),
         (
             Resources(threads=4, ranks=2, memory_mb=8000, time_limit_s=3600),
             {"threads", "ranks", "memory_mb", "time_limit_s"},

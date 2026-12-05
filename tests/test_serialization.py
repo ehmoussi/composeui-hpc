@@ -104,12 +104,17 @@ def test_a_machine_is_read_from_its_stored_form() -> None:
     )
 
 
+def _add_key_to_machine(data: dict[str, Any]) -> None:
+    data["colour"] = "red"
+
+
+def _add_key_to_environment(data: dict[str, Any]) -> None:
+    data["environments"][0]["colour"] = "red"
+
+
 @pytest.mark.parametrize(
     "add_key",
-    [
-        lambda data: data.update(colour="red"),
-        lambda data: data["environments"][0].update(colour="red"),
-    ],
+    [_add_key_to_machine, _add_key_to_environment],
     ids=["machine", "nested-environment"],
 )
 def test_an_unknown_key_is_refused(add_key: Callable[[dict[str, Any]], object]) -> None:
@@ -337,11 +342,19 @@ def test_an_attempt_is_read_from_its_stored_form() -> None:
     )
 
 
+def _empty_the_program(data: dict[str, Any]) -> None:
+    data["request"]["command"]["program"] = ""
+
+
+def _number_the_attempt_zero(data: dict[str, Any]) -> None:
+    data["number"] = 0
+
+
 @pytest.mark.parametrize(
     ("change", "field"),
     [
-        (lambda data: data["request"]["command"].update(program=""), "program"),
-        (lambda data: data.update(number=0), "number"),
+        (_empty_the_program, "program"),
+        (_number_the_attempt_zero, "number"),
     ],
     ids=["empty-program", "attempt-zero"],
 )
