@@ -1,0 +1,431 @@
+"""The run folder: ``run.sh`` as text and as it runs, ``request.json``, the folder's creation."""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING
+
+import pytest
+
+from composeui_hpc.runner.model import (
+    Attempt,
+    Command,
+    Environment,
+    LocalPath,
+    Resources,
+    RunRequest,
+)
+from composeui_hpc.runner.runfolder import (
+    RequestFile,
+    RunFolderError,
+    RunFolderExistsError,
+    create_run_folder,
+    run_script,
+)
+from composeui_hpc.runner.serialization import from_versioned_json
+from composeui_hpc.runner.transport import LocalTransport
+from tests.conftest import posix_only, remote_path
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from composeui_hpc.runner.transport import Transport
+
+RUN_ID = "20261128-142501-3f9a2c7e"
+FOLDER = PurePosixPath(f"/scratch/user/my-app/{RUN_ID}")
+DEV = Environment(
+    name="dev", path=PurePosixPath("/opt/solver/18.1.0"), setup=("module load openmpi/4.1",)
+)
+
+TMPDIR = PurePosixPath("/local/tmp")
+NO_LIMITS = Resources()
+
+
+def _request_file(
+    folder: PurePosixPath,
+    command: Command,
+    resources: Resources = NO_LIMITS,
+    cores: tuple[int, ...] | None = None,
+) -> RequestFile:
+    request = RunRequest(
+        machine="server",
+        environment="dev",
+        command=command,
+        input_folder=LocalPath("/home/user/case"),
+        resources=resources,
+    )
+    attempt = Attempt(run_id=RUN_ID, number=1, request=request, folder=folder)
+    return RequestFile(attempt=attempt, computer="laptop", cores=cores)
+
+
+SOLVER = Command("python3", ("solver.py", "case one.json"))
+CAPPED = Resources(threads=4, memory_mb=8192, time_limit_s=3600)
+
+
+def test_run_sh_matches_its_snapshot() -> None:
+    """Every part of the wrapper, with each cap: a change to it shows here first."""
+    script = run_script(_request_file(FOLDER, SOLVER, CAPPED, (4, 5, 6, 7)), DEV, TMPDIR)
+
+    assert (
+        script
+        == f"""#!/bin/sh
+# composeui-hpc wrapper, format 1
+umask 077
+chpc_dir={FOLDER}
+chpc_put() {{ echo "$2" > "$chpc_dir/$1.tmp" && mv -f "$chpc_dir/$1.tmp" "$chpc_dir/$1"; }}
+chpc_finish() {{ chpc_put exit_code "$1"; chpc_put state ended; }}
+chpc_cancel=
+chpc_child=
+chpc_on_signal() {{
+  touch "$chpc_dir/cancel_requested"; chpc_cancel=1
+  [ -z "$chpc_child" ] || kill -TERM "$chpc_child" 2>/dev/null
+}}
+trap chpc_on_signal TERM INT HUP
+chpc_put pid $$
+chpc_put boot_id "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
+cd "$chpc_dir/run" || {{ chpc_finish 90; exit 90; }}
+exec >> "$chpc_dir/run/log" 2>&1
+chpc_put state running
+
+# the environment's setup lines, as given (trusted)
+module load openmpi/4.1
+
+export OMP_NUM_THREADS=4 TMPDIR=/local/tmp PATH=/opt/solver/18.1.0/bin:"$PATH"
+export OMPI_MCA_hwloc_base_binding_policy=none HYDRA_BIND=none
+
+[ -z "$chpc_cancel" ] || {{ chpc_finish 143; exit 143; }}
+timeout --kill-after=30 3600 \\
+  systemd-run --user --scope --quiet --unit=chpc-{RUN_ID}-1 -p MemoryMax=8192M -- \\
+  taskset -c 4-7 \\
+  python3 solver.py 'case one.json' </dev/null &
+chpc_child=$!
+[ -z "$chpc_cancel" ] || kill -TERM "$chpc_child" 2>/dev/null
+wait "$chpc_child"; chpc_code=$?
+while kill -0 "$chpc_child" 2>/dev/null; do wait "$chpc_child"; chpc_code=$?; done
+chpc_finish "$chpc_code"
+"""
+    )
+
+
+def test_run_sh_without_limits_runs_the_command_without_caps() -> None:
+    """No time limit, memory limit or core list: no ``timeout``, ``systemd-run`` or ``taskset``."""
+    script = run_script(_request_file(FOLDER, SOLVER), DEV, TMPDIR)
+
+    assert "python3 solver.py 'case one.json' </dev/null &\n" in script.splitlines(keepends=True)
+    for cap in ("timeout", "systemd-run", "taskset"):
+        assert cap not in script
+
+
+def test_run_sh_quotes_the_paths() -> None:
+    """A folder, a tmpdir or an environment path with a space or a quote stays one word."""
+    folder = PurePosixPath("/scratch/it's mine/run")
+    environment = Environment(name="dev", path=PurePosixPath("/opt/my solver"))
+
+    script = run_script(_request_file(folder, SOLVER), environment, PurePosixPath("/my tmp"))
+
+    assert "chpc_dir='/scratch/it'\"'\"'s mine/run'\n" in script
+    assert "TMPDIR='/my tmp' PATH='/opt/my solver/bin':\"$PATH\"" in script
+
+
+def test_a_relative_run_folder_is_refused() -> None:
+    """``run.sh`` and the creation need an absolute folder: a relative one depends on the cwd."""
+    request_file = _request_file(PurePosixPath("my-app/run"), SOLVER)
+
+    with pytest.raises(ValueError, match="absolute"):
+        run_script(request_file, DEV, TMPDIR)
+    with pytest.raises(ValueError, match="absolute"):
+        create_run_folder(LocalTransport(), request_file, "", timeout=30)
+
+
+def test_a_run_id_unfit_for_a_unit_name_is_refused_with_a_memory_limit() -> None:
+    """The memory cap's ``systemd-run`` unit is named after the run ID: it must be a valid name."""
+    request_file = _request_file(FOLDER, SOLVER, Resources(memory_mb=1024))
+    request_file = RequestFile(
+        attempt=Attempt(
+            run_id="my run", number=1, request=request_file.attempt.request, folder=FOLDER
+        ),
+        computer="laptop",
+    )
+
+    with pytest.raises(ValueError, match="my run"):
+        run_script(request_file, DEV, TMPDIR)
+
+
+def test_request_json_is_read_from_its_stored_form() -> None:
+    """The form that run folders already on machines hold, written by hand."""
+    text = json.dumps(
+        {
+            "format_version": 1,
+            "attempt": {
+                "run_id": RUN_ID,
+                "number": 2,
+                "request": {
+                    "machine": "server",
+                    "environment": "dev",
+                    "command": {"program": "python3", "arguments": ["solver.py"]},
+                    "input_folder": "/home/user/case",
+                    "resources": {
+                        "threads": 4,
+                        "ranks": 0,
+                        "memory_mb": None,
+                        "time_limit_s": 3600,
+                    },
+                    "external_inputs": [],
+                    "exclusions": ["*.tmp"],
+                },
+                "folder": str(FOLDER),
+            },
+            "computer": "laptop",
+            "cores": [4, 5, 6, 7],
+        }
+    )
+
+    request_file = from_versioned_json(text, RequestFile)
+
+    assert request_file == RequestFile(
+        attempt=Attempt(
+            run_id=RUN_ID,
+            number=2,
+            request=RunRequest(
+                machine="server",
+                environment="dev",
+                command=Command("python3", ("solver.py",)),
+                input_folder=LocalPath("/home/user/case"),
+                resources=Resources(threads=4, time_limit_s=3600),
+                exclusions=("*.tmp",),
+            ),
+            folder=FOLDER,
+        ),
+        computer="laptop",
+        cores=(4, 5, 6, 7),
+    )
+
+
+# ---------------------------------------------------------------------------------------------
+# The folder's creation, on each transport
+
+
+def _mode(path: Path) -> int:
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+@posix_only
+def test_the_run_folder_holds_its_files_for_the_account_only(
+    transport: Transport, tmp_path: Path
+) -> None:
+    """``run/``, ``request.json`` and ``run.sh``, readable by the account only (ROADMAP §15)."""
+    folder = tmp_path / RUN_ID
+    request_file = _request_file(remote_path(folder), SOLVER, cores=(0, 1))
+
+    create_run_folder(transport, request_file, "#!/bin/sh\n", timeout=30)
+
+    assert sorted(p.name for p in folder.iterdir()) == ["request.json", "run", "run.sh"]
+    assert from_versioned_json((folder / "request.json").read_text(), RequestFile) == request_file
+    assert (folder / "run.sh").read_text() == "#!/bin/sh\n"
+    assert _mode(folder) == 0o700
+    assert _mode(folder / "run") == 0o700
+    assert _mode(folder / "request.json") == 0o600
+    assert _mode(folder / "run.sh") == 0o600
+
+
+@posix_only
+def test_a_run_folder_that_exists_is_never_written_into(
+    transport: Transport, tmp_path: Path
+) -> None:
+    """Two runs with the same ID: the second gets ``RunFolderExistsError``, the first is kept."""
+    folder = tmp_path / RUN_ID
+    first = _request_file(remote_path(folder), SOLVER)
+    create_run_folder(transport, first, "first\n", timeout=30)
+    second = _request_file(remote_path(folder), Command("other"))
+
+    with pytest.raises(RunFolderExistsError, match=RUN_ID):
+        create_run_folder(transport, second, "second\n", timeout=30)
+
+    assert (folder / "run.sh").read_text() == "first\n"
+    assert from_versioned_json((folder / "request.json").read_text(), RequestFile) == first
+
+
+@posix_only
+def test_a_run_folder_in_a_missing_workspace_is_not_made(
+    transport: Transport, tmp_path: Path
+) -> None:
+    """The workspace isn't made on the way: Test connection checks it."""
+    folder = tmp_path / "missing" / RUN_ID
+
+    with pytest.raises(RunFolderError, match="couldn't be made") as caught:
+        create_run_folder(transport, _request_file(remote_path(folder), SOLVER), "", timeout=30)
+
+    assert not isinstance(caught.value, RunFolderExistsError)
+    assert not (tmp_path / "missing").exists()
+
+
+@posix_only
+def test_a_run_folder_half_made_is_removed(
+    transport: Transport, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When the files can't be unpacked, no folder is left without its ``request.json``."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "tar").write_text("#!/bin/sh\necho 'tar: disk full' >&2\nexit 2\n")
+    (tools / "tar").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
+    folder = tmp_path / RUN_ID
+
+    with pytest.raises(RunFolderError, match="disk full"):
+        create_run_folder(transport, _request_file(remote_path(folder), SOLVER), "", timeout=30)
+
+    assert not folder.exists()
+
+
+# ---------------------------------------------------------------------------------------------
+# run.sh as it runs: the files it writes, its exit code, a cancel
+
+linux_only = pytest.mark.skipif(
+    sys.platform != "linux", reason="run.sh needs GNU timeout and /proc"
+)
+
+_DEADLINE_S = 30
+
+
+def _wait_for(path: Path, folder: Path) -> None:
+    deadline = time.monotonic() + _DEADLINE_S
+    while not path.exists():
+        if time.monotonic() > deadline:
+            files = sorted(p.name for p in folder.rglob("*"))
+            # not pytest.fail: ty 1.2 misreads the decorator pytest wraps it in
+            msg = f"{path.name} never appeared; the folder holds {files}"
+            raise AssertionError(msg)
+        time.sleep(0.01)
+
+
+class _StartedRun:
+    def __init__(self, folder: Path, process: subprocess.Popen[bytes]) -> None:
+        self.folder = folder
+        self.process = process
+
+    def read(self, name: str) -> str:
+        return (self.folder / name).read_text()
+
+    def wait_for_end(self) -> None:
+        _wait_for(self.folder / "exit_code", self.folder)
+        self.process.wait(timeout=_DEADLINE_S)
+
+
+class _Runs:
+    """Makes run folders in a test's folder and starts their ``run.sh``, each in a new session."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.started: list[_StartedRun] = []
+
+    def make(
+        self, command: Command, resources: Resources = NO_LIMITS, setup: tuple[str, ...] = ()
+    ) -> Path:
+        folder = self.root / RUN_ID
+        request_file = _request_file(remote_path(folder), command, resources)
+        environment = Environment(name="dev", path=PurePosixPath("/opt/solver"), setup=setup)
+        script = run_script(request_file, environment, remote_path(self.root))
+        create_run_folder(LocalTransport(), request_file, script, timeout=30)
+        return folder
+
+    def start(self, folder: Path) -> _StartedRun:
+        process = subprocess.Popen(  # noqa: S603 (the test's own run.sh)
+            ["sh", str(folder / "run.sh")],  # noqa: S607 (sh from PATH, as on a machine)
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        run = _StartedRun(folder, process)
+        self.started.append(run)
+        return run
+
+    def make_and_start(
+        self, command: Command, resources: Resources = NO_LIMITS, setup: tuple[str, ...] = ()
+    ) -> _StartedRun:
+        return self.start(self.make(command, resources, setup))
+
+
+@pytest.fixture
+def runs(tmp_path: Path) -> Iterator[_Runs]:
+    """Make and start runs; kill each one's session after the test, even when it fails."""
+    runs = _Runs(tmp_path)
+    yield runs
+    for run in runs.started:
+        # The session outlives run.sh: timeout and the command are in it too.
+        subprocess.run(["pkill", "-KILL", "-s", str(run.process.pid)], check=False)  # noqa: S603, S607
+        run.process.wait(timeout=_DEADLINE_S)
+
+
+@linux_only
+def test_run_sh_writes_the_command_s_exit_code_and_its_files(runs: _Runs, tmp_path: Path) -> None:
+    """The command runs in ``run/`` with its threads and tmpdir; ``exit_code`` is its code."""
+    command = Command(
+        "sh", ("-c", 'echo "threads=$OMP_NUM_THREADS tmpdir=$TMPDIR cwd=$PWD"; exit 3')
+    )
+    run = runs.make_and_start(command, Resources(threads=2, time_limit_s=60))
+
+    run.wait_for_end()
+
+    assert run.read("exit_code") == "3\n"
+    assert run.read("state") == "ended\n"
+    assert run.read("pid") == f"{run.process.pid}\n"
+    assert run.read("boot_id") == Path("/proc/sys/kernel/random/boot_id").read_text()
+    assert run.read("run/log") == f"threads=2 tmpdir={tmp_path} cwd={run.folder / 'run'}\n"
+    assert not (run.folder / "cancel_requested").exists()
+    assert not list(run.folder.glob("*.tmp"))
+
+
+@linux_only
+def test_a_cancel_reaches_the_command_under_timeout(runs: _Runs) -> None:
+    """``TERM`` to ``run.sh`` ends the command, though ``timeout`` has its own process group."""
+    command = Command("sh", ("-c", "touch started; exec sleep 600"))
+    run = runs.make_and_start(command, Resources(time_limit_s=600))
+    _wait_for(run.folder / "run" / "started", run.folder)
+
+    os.kill(run.process.pid, signal.SIGTERM)
+    run.wait_for_end()
+
+    assert run.read("exit_code") == "143\n"
+    assert run.read("state") == "ended\n"
+    assert (run.folder / "cancel_requested").exists()
+
+
+@linux_only
+def test_a_cancel_during_the_setup_never_starts_the_command(runs: _Runs) -> None:
+    """A cancel before the command starts ends the run there, with ``exit_code`` written."""
+    gate = "touch ../in_setup; while [ ! -e ../go ]; do sleep 0.01; done"
+    # TERM turned off: a command once started runs to its end, so only the check before the
+    # start can keep it from running
+    no_kill = 'kill() { [ "$1" = -TERM ] || command kill "$@"; }'
+    run = runs.make_and_start(Command("touch", ("ran",)), setup=(gate, no_kill))
+    _wait_for(run.folder / "in_setup", run.folder)
+
+    os.kill(run.process.pid, signal.SIGTERM)
+    (run.folder / "go").touch()
+    run.wait_for_end()
+
+    assert run.read("exit_code") == "143\n"
+    assert run.read("state") == "ended\n"
+    assert (run.folder / "cancel_requested").exists()
+    assert not (run.folder / "run" / "ran").exists()
+
+
+@linux_only
+def test_run_sh_without_its_working_folder_still_ends(runs: _Runs) -> None:
+    """``run/`` gone before the start: ``exit_code`` is written, so it isn't ``machine_stopped``."""
+    folder = runs.make(Command("true"))
+    (folder / "run").rmdir()
+
+    run = runs.start(folder)
+    run.wait_for_end()
+
+    assert run.read("exit_code") == "90\n"
+    assert run.read("state") == "ended\n"

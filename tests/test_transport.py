@@ -17,30 +17,14 @@ from hypothesis import strategies as st
 from composeui_hpc.runner.transport import (
     CommandTimeoutError,
     LocalFile,
-    LocalTransport,
-    SshTransport,
     TransferError,
 )
-from tests.conftest import posix_only
+from tests.conftest import posix_only, remote_path
 
 if TYPE_CHECKING:
     from composeui_hpc.runner.transport import Transport
 
 pytestmark = posix_only
-
-
-@pytest.fixture(params=["local", "ssh"])
-def transport(request: pytest.FixtureRequest) -> Transport:
-    """Return each transport: the ssh one reaches the fake ssh's folder."""
-    if request.param == "ssh":
-        request.getfixturevalue("fake_ssh")
-        return SshTransport("server")
-    return LocalTransport()
-
-
-def _remote(path: Path) -> PurePosixPath:
-    """Return ``path`` as the machine names it: the fake machine shares this file system."""
-    return PurePosixPath(path.as_posix())
 
 
 _ARGUMENT = st.text(st.characters(exclude_categories=("Cs",), exclude_characters="\x00"))
@@ -148,7 +132,7 @@ def test_files_sent_then_received_come_back_unchanged(transport: Transport, tmp_
 
     transport.send_tar(
         [LocalFile(local.joinpath(*name.parts), name) for name in files],
-        _remote(destination),
+        remote_path(destination),
         sent.append,
     )
 
@@ -161,7 +145,7 @@ def test_files_sent_then_received_come_back_unchanged(transport: Transport, tmp_
     counts: list[int] = []
     transport.receive_tar(
         list(files),
-        _remote(destination),
+        remote_path(destination),
         lambda stream: _read_members(stream, received),
         counts.append,
     )
@@ -178,7 +162,7 @@ def test_sending_into_a_missing_folder_fails(transport: Transport, tmp_path: Pat
 
     with pytest.raises(TransferError, match="Cannot open"):
         transport.send_tar(
-            [LocalFile(big, PurePosixPath("big.bin"))], _remote(tmp_path / "missing")
+            [LocalFile(big, PurePosixPath("big.bin"))], remote_path(tmp_path / "missing")
         )
 
 
@@ -188,7 +172,7 @@ def test_only_regular_files_are_sent(transport: Transport, tmp_path: Path) -> No
     destination.mkdir()
 
     with pytest.raises(ValueError, match="Only regular files"):
-        transport.send_tar([LocalFile(tmp_path, PurePosixPath("folder"))], _remote(destination))
+        transport.send_tar([LocalFile(tmp_path, PurePosixPath("folder"))], remote_path(destination))
 
 
 def test_receiving_a_missing_file_fails_after_the_stream(
@@ -201,7 +185,7 @@ def test_receiving_a_missing_file_fails_after_the_stream(
     with pytest.raises(TransferError, match=r"missing\.txt"):
         transport.receive_tar(
             [PurePosixPath("present.txt"), PurePosixPath("missing.txt")],
-            _remote(tmp_path),
+            remote_path(tmp_path),
             lambda stream: _read_members(stream, received),
         )
     assert received == {PurePosixPath("present.txt"): b"here"}
@@ -220,7 +204,7 @@ def test_a_consumer_that_stops_early_does_not_block(transport: Transport, tmp_pa
     def receive() -> None:
         try:
             transport.receive_tar(
-                [PurePosixPath("a.txt"), PurePosixPath("b.bin")], _remote(tmp_path), consume
+                [PurePosixPath("a.txt"), PurePosixPath("b.bin")], remote_path(tmp_path), consume
             )
         except BaseException as error:  # noqa: BLE001 (handed to the test's thread)
             errors.append(error)
@@ -244,4 +228,4 @@ def test_a_consumer_error_reaches_the_caller(transport: Transport, tmp_path: Pat
         raise ValueError(msg)
 
     with pytest.raises(ValueError, match="outside the folder"):
-        transport.receive_tar([PurePosixPath("a.txt")], _remote(tmp_path), refuse)
+        transport.receive_tar([PurePosixPath("a.txt")], remote_path(tmp_path), refuse)

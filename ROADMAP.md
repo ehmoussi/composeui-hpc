@@ -448,8 +448,9 @@ port. The companion writes a wrapper, `run.sh`, for each run:
       taskset -c <the run's cores> <command>
   ```
 
-- Write the output to the run's log, then the exit code to `exit_code` with a `trap` on exit,
-  and `state`.
+- Write the output to the run's log, then the exit code to `exit_code`, and `state`. `sh` runs
+  no `EXIT` trap when a signal kills it, so `run.sh` traps `TERM`, `INT` and `HUP`, forwards
+  `TERM` to the command, and writes `exit_code` itself, also after a cancel.
 
 It starts detached, so that it doesn't depend on the connection:
 
@@ -564,9 +565,10 @@ app follow an older app's runs.
   retrieved       which files have been retrieved, and by which computer
 ```
 
-- **Format versions.** `request.json`, `state` and the bookings carry a format version. A newer
-  app follows and retrieves runs started by an older one. An older app shows a run from a newer
-  one as "started by a newer version" and leaves it alone.
+- **Format versions.** `request.json` and the bookings carry a format version. `state` holds one
+  word: its format is the format of the folder's `request.json`. A newer app follows and
+  retrieves runs started by an older one. An older app shows a run from a newer one as "started
+  by a newer version" and leaves it alone.
 - **The app names the folders' contents**: Code_Aster Studio's `run/` holds `study.export`,
   `console.log` and `results/`.
 - **Files of a running run.** "Files on server" lists what the run has written so far. "Fetch a

@@ -100,7 +100,7 @@ over the fake `ssh`.
 | 1 | `runner/model.py` | Requests and states round-trip through JSON (done) |
 | 2 | `runner/machines.py` | `machines.json` loads, core lists parse, export leaves out personal values (done) |
 | 3 | `runner/transport/` | `LocalTransport` and `SshTransport` run `echo` and move a tar (done) |
-| 4 | `runner/runfolder.py` | `run.sh` and `request.json` are generated and checked in tests |
+| 4 | `runner/runfolder.py` | `run.sh` and `request.json` are generated and checked in tests (done) |
 | 5 | `runner/providers/plain.py`, `examples/solver.py` | The fake solver runs detached locally: it is followed, cancelled, and survives the test process |
 | 6 | `tests/fake/ssh` | The same contract tests pass over the fake `ssh` |
 | 7 | `runner/check.py` | Test connection, with each failure kind and its help |
@@ -277,35 +277,62 @@ The fake `ssh`'s failure modes come with step 6.
 
 ### Step 4: the run folder and `run.sh` (§9, §10)
 
-Generate `run.sh` from a template filled with `shlex.quote`d values, and test the result as text
-(snapshot tests). This sketch handles the pitfalls below:
+Done: `runner/runfolder.py`.
+
+- `RequestFile`: what `request.json` holds, the `attempt`, the `computer` that started it and its
+  `cores` (`None` without a core list, as on the local machine). It is written with
+  `to_versioned_json`, so a newer app's file reads as "started by a newer version".
+- `FolderState`: the values of the `state` file, `sent`, `running` and `ended`. `state` holds
+  one word: its format is the format of `request.json` (§10).
+- `run_script(request_file, environment, tmpdir) -> str`: the text of `run.sh`, filled with
+  `shlex.quote`d values. Each cap comes only with its resource: `timeout` with
+  `time_limit_s`, `systemd-run` with `memory_mb`, `taskset` with `cores`. A provider that
+  can't apply a cap refuses the request first, with `Resources.check`.
+- `create_run_folder(transport, request_file, script, *, timeout)`: one command makes the
+  folder, its `run/`, `request.json` and `run.sh`, readable by the account only. The files
+  come as a tar stream on standard input. It raises `RunFolderExistsError` when the folder
+  exists, and `RunFolderError` when it can't be made, such as without a workspace.
+- Writing `state=sent` and starting `run.sh` are step 5's: with step 8, the inputs are sent
+  between the creation and `sent`.
+
+The generated `run.sh`, for a run with each cap:
 
 ```sh
 #!/bin/sh
 # composeui-hpc wrapper, format 1
 umask 077
-dir='/scratch/user/my-app/20261128-142501-3f9a2c7e'
-cd "$dir/run" || exit 90
-echo $$ > "$dir/pid"                  # run.sh is the session leader: pid = pgid = sid
-cat /proc/sys/kernel/random/boot_id > "$dir/boot_id"
-finish() { echo "$1" > "$dir/exit_code.tmp" && mv "$dir/exit_code.tmp" "$dir/exit_code"
-           echo ended > "$dir/state"; }
-echo running > "$dir/state"
+chpc_dir=/scratch/user/my-app/20261128-142501-3f9a2c7e
+chpc_put() { echo "$2" > "$chpc_dir/$1.tmp" && mv -f "$chpc_dir/$1.tmp" "$chpc_dir/$1"; }
+chpc_finish() { chpc_put exit_code "$1"; chpc_put state ended; }
+chpc_cancel=
+chpc_child=
+chpc_on_signal() {
+  touch "$chpc_dir/cancel_requested"; chpc_cancel=1
+  [ -z "$chpc_child" ] || kill -TERM "$chpc_child" 2>/dev/null
+}
+trap chpc_on_signal TERM INT HUP
+chpc_put pid $$
+chpc_put boot_id "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
+cd "$chpc_dir/run" || { chpc_finish 90; exit 90; }
+exec >> "$chpc_dir/run/log" 2>&1
+chpc_put state running
 
-# the environment's setup lines, as given (trusted, §15)
+# the environment's setup lines, as given (trusted)
 module load openmpi/4.1
 
-export OMP_NUM_THREADS=4 TMPDIR='/tmp' PATH='/opt/solver/18.1.0/bin':"$PATH"
+export OMP_NUM_THREADS=4 TMPDIR=/tmp PATH=/opt/solver/18.1.0/bin:"$PATH"
 export OMPI_MCA_hwloc_base_binding_policy=none HYDRA_BIND=none
 
+[ -z "$chpc_cancel" ] || { chpc_finish 143; exit 143; }
 timeout --kill-after=30 3600 \
-  systemd-run --user --scope --quiet --unit='chpc-20261128-142501-3f9a2c7e' -p MemoryMax=8G -- \
-  taskset -c 4-7 python3 solver.py case.json >> "$dir/run/log" 2>&1 </dev/null &
-child=$!
-trap 'touch "$dir/cancel_requested"; kill -TERM "$child" 2>/dev/null' TERM INT HUP
-wait "$child"; code=$?
-while kill -0 "$child" 2>/dev/null; do wait "$child"; code=$?; done
-finish "$code"
+  systemd-run --user --scope --quiet --unit=chpc-20261128-142501-3f9a2c7e-1 -p MemoryMax=8192M -- \
+  taskset -c 4-7 \
+  python3 solver.py case.json </dev/null &
+chpc_child=$!
+[ -z "$chpc_cancel" ] || kill -TERM "$chpc_child" 2>/dev/null
+wait "$chpc_child"; chpc_code=$?
+while kill -0 "$chpc_child" 2>/dev/null; do wait "$chpc_child"; chpc_code=$?; done
+chpc_finish "$chpc_code"
 ```
 
 Why it looks like this:
@@ -315,29 +342,50 @@ Why it looks like this:
   background and `run.sh` forwards `TERM` to `timeout`, which passes it on to its child. Cancel
   then sends `kill -TERM <pid of run.sh>`, and `pkill -KILL -s <sid>` after the grace period
   (the session survives the `setpgid`).
-- **`sh` runs no `EXIT` trap when a signal kills it.** That is why `finish` is called explicitly
-  and `TERM` is trapped.
-- **`exit_code` is written through `.tmp` and `mv`**, so a reader never sees an empty file.
-- **Two runs can get the same ID.** Create the run folder with `mkdir`, without `-p`: it fails
-  when the folder exists. Then draw a new ID and try again. With `-p`, the second run would write
-  into the first run's folder.
+- **`sh` runs no `EXIT` trap when a signal kills it.** That is why `chpc_finish` is called
+  explicitly and `TERM` is trapped.
+- **A trap runs between two commands, not inside one.** A trap that runs after `cmd &` but
+  before `chpc_child=$!` sees no child. So the trap only marks the cancel. `run.sh` checks the
+  mark before the start, and again after it. A cancel during the setup lines then ends the run
+  with `143`, and the command never starts.
+- **A trapped signal interrupts `wait`.** The loop waits again while the command lives, so that
+  `exit_code` is the command's code, not the signal's.
+- **Every file goes through `.tmp` and `mv`**, so a reader never sees an empty file. `pid` and
+  `boot_id` are written before `state=running`: a reader that sees `running` finds them.
+- **The setup lines run in `run.sh`'s own shell**, so that `module load` changes the command's
+  environment. They could change any variable or function of `run.sh`: these all start with
+  `chpc_`. Their output goes to the log, after the `exec >>`.
+- **`run/` missing** ends the run with `90` and `exit_code`, never as `machine_stopped`.
+- **Two runs can get the same ID.** The folder is made with `mkdir`, without `-p`: it fails
+  when the folder exists. Then draw a new ID and try again. With `-p`, the second run would
+  write into the first run's folder. A folder half made, such as when `tar` fails, is removed.
+- **The `systemd-run` unit** is `chpc-<run ID>-<attempt>`: a retry gets its own unit. A run ID
+  with a character that a unit name refuses is refused.
 - **`boot_id`**: after a reboot, the old `pid` may belong to another process. "Process alive"
   means: same `boot_id` and `pid` alive. Otherwise, without `exit_code`, the state is
   `machine_stopped`.
-- **Telling the exit codes apart**: `124` means timeout; `137` with `cancel_requested` means
-  canceled; `137` without it means `systemd-run` killed the run for memory, or timeout's
-  `KILL`. Check this on the `sshd` image (step 10). For a reliable `out_of_memory`, read
-  `systemctl --user show -p Result chpc-<id>.scope` in `finish` before the scope goes away.
+- **Telling the exit codes apart** (step 5 reads them): `124` means timeout; `143` or `137` with
+  `cancel_requested` means canceled; `137` without it means `systemd-run` killed the run for
+  memory, or timeout's `KILL`. Check this on the `sshd` image (step 10). For a reliable
+  `out_of_memory`, read `systemctl --user show -p Result chpc-<id>.scope` in `chpc_finish`
+  before the scope goes away (step 10).
 - Leave out the `systemd-run` line when Test connection found it doesn't work, and record that
   in the provenance (§6).
 
-Starting the run (`setsid` with no `-f`: in a non-interactive `sh` the background job isn't a
-group leader, so `setsid` doesn't fork and `$!` is the right pid; `run.sh` also writes `pid`
-itself, and that file is the authority):
+Starting the run, in step 5 (`setsid` with no `-f`: in a non-interactive `sh` the background job
+isn't a group leader, so `setsid` doesn't fork and `$!` is the right pid; `run.sh` also writes
+`pid` itself, and that file is the authority):
 
 ```sh
 setsid nohup sh "$dir/run.sh" </dev/null >/dev/null 2>&1 & echo $!
 ```
+
+Tests: `tests/test_runfolder.py` checks a snapshot of `run.sh` with each cap, and the
+quoting. It runs `run.sh` with `sh` on Linux: the command's exit code, `pid` and `boot_id`, a
+`TERM` that reaches the command under `timeout`, a cancel during the setup lines, and `run/`
+missing. It makes the folder on `LocalTransport` and on the fake `ssh`: the modes, an existing
+folder left unchanged, a missing workspace, and a folder half made removed. It reads a
+hand-written `request.json`.
 
 ### Step 5: the plain-machine provider (§9)
 
