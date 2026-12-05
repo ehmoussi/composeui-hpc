@@ -1,0 +1,210 @@
+"""The run folder on a plain machine: its ``request.json``, its wrapper ``run.sh``, its creation.
+
+The run folder is the authority on a run (ROADMAP §10). ``run.sh`` writes the files that the
+provider reads: ``pid``, ``boot_id``, ``state``, ``exit_code`` and ``cancel_requested``.
+"""
+
+from __future__ import annotations
+
+import enum
+import io
+import re
+import shlex
+import tarfile
+import time
+from typing import TYPE_CHECKING, Optional
+
+import attrs
+
+from composeui_hpc.runner.cores import format_cores
+from composeui_hpc.runner.model import Attempt
+from composeui_hpc.runner.serialization import FORMAT_VERSION, to_versioned_json
+
+if TYPE_CHECKING:
+    from pathlib import PurePosixPath
+
+    from composeui_hpc.runner.model import Environment
+    from composeui_hpc.runner.transport import Transport
+
+KILL_AFTER_S = 30
+"""The grace between ``TERM`` and ``KILL`` when the time limit is reached."""
+
+EXIT_NO_RUN_FOLDER = 90
+"""The exit code that ``run.sh`` writes when it can't enter the run's working folder."""
+
+EXIT_CANCELED_BEFORE_START = 143
+"""The exit code that ``run.sh`` writes when it is canceled before the command starts.
+
+It is the code of a command ended by ``TERM``, as when the cancel reaches the command.
+"""
+
+_EXIT_EXISTS = 3  # the exit code of the creation command when the folder exists
+_UNIT_NAME = re.compile(r"[A-Za-z0-9_.-]+")
+
+
+class FolderState(enum.Enum):
+    """The ``state`` file of a run folder: sent, running, then ended.
+
+    Its format is the format version of the folder's ``request.json``.
+    """
+
+    sent = "sent"
+    running = "running"
+    ended = "ended"
+
+
+@attrs.frozen
+class RequestFile:
+    """What ``request.json`` holds: the attempt, the computer that started it, its cores.
+
+    ``cores`` is ``None`` when the machine has no core list, such as the local machine.
+    """
+
+    attempt: Attempt
+    computer: str
+    cores: Optional[tuple[int, ...]] = None
+
+
+class RunFolderError(Exception):
+    """The run folder couldn't be made on the machine."""
+
+
+class RunFolderExistsError(RunFolderError):
+    """A run folder with this name exists already: draw a new run ID and try again."""
+
+
+def run_script(request_file: RequestFile, environment: Environment, tmpdir: PurePosixPath) -> str:
+    """Return the text of ``run.sh``, the wrapper that runs the attempt's command under its caps.
+
+    The command runs in the folder's ``run/``, with its output in ``run/log``, under
+    ``timeout`` for a time limit, ``systemd-run`` for a memory limit and ``taskset`` for the
+    cores. The environment's setup lines are trusted (ROADMAP §15) and run as given.
+    """
+    attempt = request_file.attempt
+    folder = attempt.folder
+    if not folder.is_absolute():
+        msg = f"A run folder must be an absolute path: {folder}"
+        raise ValueError(msg)
+    resources = attempt.request.resources
+    command = attempt.request.command
+    caps: list[str] = []
+    if resources.time_limit_s is not None:
+        caps.append(f"timeout --kill-after={KILL_AFTER_S} {resources.time_limit_s}")
+    if resources.memory_mb is not None:
+        unit = f"chpc-{attempt.run_id}-{attempt.number}"
+        if not _UNIT_NAME.fullmatch(unit):
+            msg = f"A run ID must hold letters, digits, '_', '.' and '-' only: {attempt.run_id}"
+            raise ValueError(msg)
+        caps.append(
+            f"systemd-run --user --scope --quiet --unit={unit} "
+            f"-p MemoryMax={resources.memory_mb}M --"
+        )
+    if request_file.cores is not None:
+        caps.append(f"taskset -c {format_cores(request_file.cores)}")
+    caps.append(shlex.join([command.program, *command.arguments]))
+    bin_folder = shlex.quote(str(environment.path / "bin"))
+    lines = [
+        "#!/bin/sh",
+        f"# composeui-hpc wrapper, format {FORMAT_VERSION}",
+        "umask 077",
+        f"chpc_dir={shlex.quote(str(folder))}",
+        # Each file is written beside, then moved: a reader never sees it empty.
+        (
+            'chpc_put() { echo "$2" > "$chpc_dir/$1.tmp" && '
+            'mv -f "$chpc_dir/$1.tmp" "$chpc_dir/$1"; }'
+        ),
+        (f'chpc_finish() {{ chpc_put exit_code "$1"; chpc_put state {FolderState.ended.value}; }}'),
+        # sh runs no EXIT trap when a signal kills it: the signal is trapped, and the handler
+        # only marks the cancel, so that the command never starts after it.
+        "chpc_cancel=",
+        "chpc_child=",
+        "chpc_on_signal() {",
+        '  touch "$chpc_dir/cancel_requested"; chpc_cancel=1',
+        '  [ -z "$chpc_child" ] || kill -TERM "$chpc_child" 2>/dev/null',
+        "}",
+        "trap chpc_on_signal TERM INT HUP",
+        # run.sh is the session's leader, started by setsid: its pid is the session's.
+        "chpc_put pid $$",
+        'chpc_put boot_id "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"',
+        (
+            f'cd "$chpc_dir/run" || {{ chpc_finish {EXIT_NO_RUN_FOLDER}; '
+            f"exit {EXIT_NO_RUN_FOLDER}; }}"
+        ),
+        'exec >> "$chpc_dir/run/log" 2>&1',
+        f"chpc_put state {FolderState.running.value}",
+        "",
+        "# the environment's setup lines, as given (trusted)",
+        *environment.setup,
+        "",
+        (
+            f"export OMP_NUM_THREADS={resources.threads} TMPDIR={shlex.quote(str(tmpdir))} "
+            f'PATH={bin_folder}:"$PATH"'
+        ),
+        # The MPI libraries' own binding would move the ranks off the run's cores.
+        "export OMPI_MCA_hwloc_base_binding_policy=none HYDRA_BIND=none",
+        "",
+        (
+            f'[ -z "$chpc_cancel" ] || {{ chpc_finish {EXIT_CANCELED_BEFORE_START}; '
+            f"exit {EXIT_CANCELED_BEFORE_START}; }}"
+        ),
+        # GNU timeout puts itself in a process group of its own: the command runs in the
+        # background, and the trap forwards TERM to it.
+        " \\\n  ".join(caps) + " </dev/null &",
+        "chpc_child=$!",
+        '[ -z "$chpc_cancel" ] || kill -TERM "$chpc_child" 2>/dev/null',
+        # A trapped signal interrupts wait: wait again until the command has ended.
+        'wait "$chpc_child"; chpc_code=$?',
+        'while kill -0 "$chpc_child" 2>/dev/null; do wait "$chpc_child"; chpc_code=$?; done',
+        'chpc_finish "$chpc_code"',
+    ]
+    return "\n".join(lines) + "\n"
+
+
+# mkdir without -p fails when the folder exists: two runs with the same ID never share it.
+_CREATE = f"""umask 077
+if ! mkdir -- "$1"; then
+  [ -e "$1" ] && exit {_EXIT_EXISTS}
+  exit 1
+fi
+mkdir -- "$1/run" && tar -x -f - -C "$1" || {{ rm -rf -- "$1"; exit 1; }}
+"""
+
+
+def create_run_folder(
+    transport: Transport, request_file: RequestFile, script: str, *, timeout: float
+) -> None:
+    """Make the attempt's run folder, with ``run/``, ``request.json`` and ``run.sh``.
+
+    The folder is readable by the account only. Raise ``RunFolderExistsError`` when the folder
+    exists, and ``RunFolderError`` when it can't be made; a folder half made is removed.
+    """
+    folder = request_file.attempt.folder
+    if not folder.is_absolute():
+        msg = f"A run folder must be an absolute path: {folder}"
+        raise ValueError(msg)
+    files = {
+        "request.json": (to_versioned_json(request_file) + "\n").encode(),
+        "run.sh": script.encode(),
+    }
+    completed = transport.run(
+        ["sh", "-c", _CREATE, "sh", str(folder)], timeout=timeout, stdin=_tar(files)
+    )
+    if completed.returncode == _EXIT_EXISTS:
+        msg = f"The run folder exists already: {folder}"
+        raise RunFolderExistsError(msg)
+    if completed.returncode != 0:
+        error = completed.stderr.decode(errors="replace").strip()
+        msg = f"The run folder {folder} couldn't be made: {error}"
+        raise RunFolderError(msg)
+
+
+def _tar(files: dict[str, bytes]) -> bytes:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        for name, data in files.items():
+            member = tarfile.TarInfo(name)
+            member.size = len(data)
+            member.mode = 0o600
+            member.mtime = int(time.time())  # tar warns on a time stamp of 1970
+            archive.addfile(member, io.BytesIO(data))
+    return buffer.getvalue()

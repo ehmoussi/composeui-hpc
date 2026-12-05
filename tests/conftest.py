@@ -6,13 +6,17 @@ import os
 import shutil
 import sys
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 import pytest
 
+from composeui_hpc.runner.transport import LocalTransport, SshTransport
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
+
+    from composeui_hpc.runner.transport import Transport
 
 FAKE_FOLDER = Path(__file__).resolve().parent / "fake"
 
@@ -47,3 +51,17 @@ def fake_ssh(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, control_root: Path
     monkeypatch.setenv("PATH", f"{FAKE_FOLDER}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("FAKE_SSH_ROOT", str(machine))
     return machine
+
+
+@pytest.fixture(params=["local", "ssh"])
+def transport(request: pytest.FixtureRequest) -> Transport:
+    """Return each transport: the ssh one reaches the fake ssh's folder."""
+    if request.param == "ssh":
+        request.getfixturevalue("fake_ssh")
+        return SshTransport("server")
+    return LocalTransport()
+
+
+def remote_path(path: Path) -> PurePosixPath:
+    """Return ``path`` as the machine names it: the fake machine shares this file system."""
+    return PurePosixPath(path.as_posix())

@@ -7,8 +7,8 @@ opens. See `ROADMAP.md` for the plan and the design of each part, and
 `docs/implementation-guide.md` for the build order and what each step writes and tests.
 
 **Status:** early. The repository holds the layers' packages, the domain model and its
-serialization (step 1), the machines (step 2), the transports (step 3), and their tests. Most of
-the layout below is planned, not built.
+serialization (step 1), the machines (step 2), the transports (step 3), the run folder
+(step 4), and their tests. Most of the layout below is planned, not built.
 
 ## Setup
 
@@ -58,7 +58,7 @@ src/composeui_hpc/
     machines.py    # machines.json, export and import, a study's choice (built)
     transport/     # ssh, local, error kinds, remote.log (built); later wsl, and help texts
     providers/     # plain machine, slurm, later psij and submitit
-    runfolder.py   # run.sh, request.json, state, format versions
+    runfolder.py   # run.sh, request.json, the folder's creation (built)
     transfers.py   # file lists, tar streams and their checks, the queue
     bookings.py    # cores under flock
     check.py       # Test connection
