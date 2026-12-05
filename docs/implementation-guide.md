@@ -309,9 +309,13 @@ chpc_finish() {
 }
 chpc_cancel=
 chpc_child=
+chpc_ended=
 chpc_on_signal() {
-  touch "$chpc_dir/cancel_requested"; chpc_cancel=1
-  [ -z "$chpc_child" ] || kill -TERM "$chpc_child" 2>/dev/null
+  touch "$chpc_dir/cancel_requested"
+  [ -z "$chpc_ended" ] || return 0
+  if [ -z "$chpc_child" ]; then chpc_cancel=1
+  elif kill -TERM "$chpc_child" 2>/dev/null; then chpc_cancel=1
+  fi
 }
 trap chpc_on_signal TERM INT HUP
 chpc_put boot_id "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
@@ -337,7 +341,7 @@ chpc_child=$!
 [ -z "$chpc_cancel" ] || kill -TERM "$chpc_child" 2>/dev/null
 wait "$chpc_child"; chpc_code=$?
 while kill -0 "$chpc_child" 2>/dev/null; do wait "$chpc_child"; chpc_code=$?; done
-chpc_child=
+chpc_ended=1
 chpc_finish "$chpc_code"
 ```
 
@@ -361,12 +365,15 @@ Why it looks like this:
   the boot it belongs to, and a reader that sees `running` finds both.
 - **`run.sh` writes the verdict of a cancel: `canceled`.** `cancel_requested` says that a
   cancel was asked; `canceled` says that it reached the run before the command ended. A cancel
-  that crosses the end, such as a `TERM` while `run.sh` writes `exit_code`, leaves the exit
-  code alone. `canceled` is written before `exit_code`: a reader that finds `exit_code` finds
-  it too. Only `run.sh` knows the order: the cancel runs in another process, without a lock.
-- **`chpc_child` is cleared once the child is reaped.** A `TERM` that comes during
-  `chpc_finish` would otherwise send `kill -TERM` to a pid that another process may have
-  taken.
+  that comes after the end leaves the exit code alone. `canceled` is written before
+  `exit_code`: a reader that finds `exit_code` finds it too. Only `run.sh` knows the order:
+  the cancel runs in another process, without a lock.
+- **The trap decides by the child, not by the time.** Before the child starts, a `TERM` marks
+  the cancel. While the child exists, even ended but not reaped, `kill -TERM` to it succeeds,
+  and the cancel reached the run. Once `wait` has reaped it, `kill` fails: the command ended
+  first, and `canceled` isn't written. After the reap, `chpc_ended=1` makes the trap stop
+  there, so a `TERM` during `chpc_finish` never sends `kill -TERM` to a pid that another
+  process may have taken.
 - **A cancel that finds no `pid`** can't signal `run.sh`: it only writes `cancel_requested`.
   `run.sh` reads that file before the command starts, after it has written `pid`. So a cancel
   either finds `pid` and sends `TERM`, or comes before and is read by `run.sh`.
@@ -502,21 +509,23 @@ while the test acts. The tests cover: the log followed live until the run ends, 
 from a byte offset; exit codes 0 and 3; `request.json`; a refused request that makes no
 folder; a `run.sh` that doesn't start; a run that survives the session of the app that started
 it; a second provider that follows and cancels a run from its folder alone; a line that
-doesn't parse and a folder gone; the table above from hand-written files; `machine_stopped`
-after `KILL` and after a reboot, and a log not followed after a reboot; a cancel by `TERM`,
-by `KILL` after the grace, and during a setup line that blocks; a cancel after a `completed`,
-`failed` or `machine_stopped` end, before `run.sh` writes `pid` (the run is `canceled` at once,
-even if `run.sh` never starts), and of a folder gone; a damaged `pid`; a `pid` that another
-process took, a session leader, which is neither followed nor signaled; a run whose `run.sh`
-alone was killed, `running` until a cancel ends its session.
+doesn't parse and a folder gone; the table above from
+hand-written files; `machine_stopped` after `KILL` and after a reboot, and a log not followed
+after a reboot; a cancel by `TERM`, by `KILL` after the grace, and during a setup line that
+blocks; a cancel after a `completed`, `failed` or `machine_stopped` end, before `run.sh`
+writes `pid` (the run is `canceled` at once, even if `run.sh` never starts), and of a folder
+gone; a damaged `pid`; a `pid` that another process took, a session leader, which is neither
+followed nor signaled; a run whose `run.sh` alone was killed, `running` until a cancel ends
+its session.
 
-The orders that a reader relies on are tested with a fake tool first on `PATH`, which holds a
-process at the exact step: a fake `mv` holds `run.sh` while it writes `exit_code` or
-`canceled`, and a fake `cat` holds it between `boot_id` and `pid`, or ends the run in the
-middle of the states command. A fake `touch` holds a cancel that found no `pid` while `run.sh`
-starts the command. Each test fails when the order is swapped. A Hypothesis property
-writes any text into a run's `exit_code` and `state`: the runs before and after it read the
-same.
+The orders that a reader relies on are tested with a process held at the exact step, by a
+fake tool first on `PATH` or by a function of the setup lines. A fake `mv` holds `run.sh`
+while it writes `exit_code` or `canceled`. A `kill` function holds it after the command is
+reaped, before `chpc_finish`. A fake `cat` holds it between `boot_id` and `pid`, or ends the
+run in the middle of the states command. A fake `touch` holds a cancel that found no `pid`
+while `run.sh` starts the command. Each test fails when the order is swapped. A Hypothesis
+property writes any text into a run's `exit_code` and `state`: the runs before and after it
+read the same.
 `tests/test_plain_provider.py` checks `check()` without a machine.
 
 ### Step 6: the fake `ssh` and `wsl.exe` (§16)
