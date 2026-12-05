@@ -97,9 +97,9 @@ over the fake `ssh`.
 
 | Step | Module | Result you can see |
 | --- | --- | --- |
-| 1 | `runner/model.py` | Requests and states round-trip through JSON |
-| 2 | `runner/machines.py` | `machines.json` loads, core lists parse, export leaves out personal values |
-| 3 | `runner/transport/` | `LocalTransport` and `SshTransport` run `echo` and move a tar |
+| 1 | `runner/model.py` | Requests and states round-trip through JSON (done) |
+| 2 | `runner/machines.py` | `machines.json` loads, core lists parse, export leaves out personal values (done) |
+| 3 | `runner/transport/` | `LocalTransport` and `SshTransport` run `echo` and move a tar (done) |
 | 4 | `runner/runfolder.py` | `run.sh` and `request.json` are generated and checked in tests |
 | 5 | `runner/providers/plain.py`, `examples/solver.py` | The fake solver runs detached locally: it is followed, cancelled, and survives the test process |
 | 6 | `tests/fake/ssh` | The same contract tests pass over the fake `ssh` |
@@ -224,58 +224,56 @@ Done: `runner/cores.py` and `runner/machines.py`.
 
 ### Step 3: transports (§8)
 
-```python
-@attrs.frozen
-class Completed:
-    argv: tuple[str, ...]
-    returncode: int
-    stdout: bytes
-    stderr: bytes
-    duration: float
+Done. The package `runner/transport/` holds:
 
+- `base.py`: `Completed`, `LocalFile` and the `Transport` protocol of §8.
+- `process.py`: `ProcessTransport`, the base of the two transports. It runs each command as a
+  process on this computer, and moves files with `tar` through its standard input or output.
+- `local.py`: `LocalTransport`, which runs the argv itself, without a shell.
+- `ssh.py`: `SshTransport` and `control_folder()`, the folder of the shared connections.
+- `errors.py`: `SshErrorKind`, `classify_ssh_error()`, and the errors `CommandTimeoutError`,
+  `ConnectionFailedError` and `TransferError`, all `TransportError`s.
+- `remotelog.py`: `LoggingTransport`, which writes `remote.log` (§11).
 
-class Transport(Protocol):
-    def run(
-        self, command: Sequence[str], *, timeout: float, input: bytes | None = None
-    ) -> Completed: ...
-    def stream(self, command: Sequence[str]) -> Sequence[str]: ...
-    def send_tar(
-        self,
-        files: Iterable[LocalFile],
-        destination: PurePosixPath,
-        progress: Callable[[int], None] | None = None,
-    ) -> None: ...
-    def receive_tar(
-        self,
-        files: Sequence[PurePosixPath],
-        destination: Path,
-        progress: Callable[[int], None] | None = None,
-    ) -> None: ...
-```
+The protocol has `stdin=` and `progress=` beyond the first sketch of §8: the bookings script
+needs a standard input, and §11 needs a byte counter. `stdin`, not `input`, which is a
+built-in. `receive_tar` gives the stream to a `consume` function: the safe unpacking of step 8
+plugs in there.
 
-Add `input=` and `progress=` to the roadmap's protocol: the bookings script needs a standard
-input, and §11 needs a byte counter.
-
-Pitfalls to get right from the start:
+Pitfalls:
 
 - **`ssh` joins its arguments with spaces**, and the remote shell parses the result again. So
-  always pass one string, `shlex.join(command)`, after `--`, never the list as separate argv
-  items.
-- **The `ControlPath` length limit.** Unix sockets are limited to about 104 bytes. Use a short
-  folder, such as `$XDG_RUNTIME_DIR/chpc` or `/tmp/chpc-<uid>`, with mode 700, and `%C` (a
-  hash). Turn it off on Windows.
-- **Error kinds** come from `ssh`'s exit code 255 plus its stderr. Make
-  `classify_ssh_error(stderr) -> SshErrorKind` a pure function, and test it against real stderr
-  samples kept in `tests/data/ssh_errors/`. Collect these samples from OpenSSH on Linux and on
-  Windows: their messages differ.
+  always pass one string, `shlex.join(command)`, never the list as separate argv items. Put
+  `--` before the target, not after it: a target that starts with `-` is then never an option.
+- **The `ControlPath` length limit.** A Unix socket's path is limited to 104 bytes on macOS
+  and 108 on Linux; `ssh` fails with "ControlPath too long" past it. `control_folder()` uses
+  `$XDG_RUNTIME_DIR/chpc`, or `/tmp/chpc-<uid>` when that is too long, and `%C` (a hash). It
+  refuses a folder that isn't the account's or not mode 700. Windows has no `ControlMaster`.
+- **`ControlPersist` didn't block `subprocess.run`.** The first `ssh` starts the master in
+  the background, and a master that kept the error output open would make the caller wait
+  60 s. Checked against a real `sshd` with OpenSSH 8.9: the first call took 0.13 s, the next
+  ones 7 ms.
+- **A command without `stdin` gets an empty one**, never the app's: in a terminal app, `ssh`
+  would read its keys.
+- **Error kinds** come from `ssh`'s exit code 255 plus its stderr. `classify_ssh_error(stderr)`
+  is a pure function, tested against the real samples of `tests/data/ssh_errors/`, from
+  OpenSSH on Linux and on Windows. `.gitattributes` keeps their bytes: Windows writes CRLF,
+  and translates the system's reasons in its code page. A locked key gives the same output as
+  a refused login; only `ssh -v` tells it (§8), which step 7 needs.
+- **A consumer that stops before the end of a received stream** would leave `tar` blocked on a
+  full pipe: `receive_tar` reads the rest.
+- **A remote `tar` that fails early**, such as on a missing folder, closes its standard input:
+  `send_tar` then gets `BrokenPipeError`, and reports `tar`'s error instead.
 - **Remote paths** are always `PurePosixPath`. Never build one with `Path` or `os.path`.
-- **`remote.log`** (§11): wrap any transport in a `LoggingTransport(inner, log_path)`. It records
-  argv, duration, exit code and stderr, and leaves out environment values and standard input.
-- `send_tar`: run `tar -C <dest> -xf -` remotely, and write a `tarfile` stream to its stdin from a
-  thread. Count bytes in a wrapper file object.
+- **`remote.log`** records the command, time, duration, exit code and error output (cut past
+  4000 characters), and the bytes of each transfer. It leaves out standard input and output.
 
-Tests: `LocalTransport` runs for real; `SshTransport` with the fake `ssh` (step 6); argv builder
-tests that check the exact command line.
+Tests: `tests/test_transport.py` runs the same tests on `LocalTransport` and on `SshTransport`
+over a minimal fake `ssh` (`tests/fake/ssh`, which runs the command with `sh -c`): arguments
+through the remote shell (a Hypothesis property), standard input, timeouts, tar both ways and
+their failures. `tests/test_ssh_transport.py` checks the exact `ssh` command line and the
+sockets' folder; `tests/test_ssh_errors.py` the samples; `tests/test_remote_log.py` the log.
+The fake `ssh`'s failure modes come with step 6.
 
 ### Step 4: the run folder and `run.sh` (§9, §10)
 
