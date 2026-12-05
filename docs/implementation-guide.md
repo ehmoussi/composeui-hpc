@@ -389,9 +389,10 @@ Why it looks like this:
 - **`boot_id`**: after a reboot, the old `pid` may belong to another process. "Alive" needs
   the same `boot_id` first (step 5). Otherwise, without `exit_code`, the state is
   `machine_stopped`.
-- **Telling the exit codes apart** (step 5 reads them): `124` means timeout; `143` or `137` with
-  `canceled` means canceled; `137` without it means `systemd-run` killed the run for
-  memory, or timeout's `KILL`. Check this on the `sshd` image (step 10). For a reliable
+- **Telling the exit codes apart** (step 5 reads them): `0` means completed, and `124` means
+  timeout, even with `canceled`. Any other code with `canceled` means canceled: `143` after
+  `TERM`, `137` after the cancel's `KILL`. `137` without it means `systemd-run` killed the run
+  for memory, or timeout's `KILL`. Check this on the `sshd` image (step 10). For a reliable
   `out_of_memory`, read `systemctl --user show -p Result chpc-<id>.scope` in `chpc_finish`
   before the scope goes away (step 10).
 - Leave out the `systemd-run` line when Test connection found it doesn't work, and record that
