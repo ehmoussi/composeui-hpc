@@ -461,11 +461,12 @@ ssh <target> "setsid nohup sh <dir>/run.sh </dev/null >/dev/null 2>&1 &
               <wait until <dir>/pid exists>"
 ```
 
-- **The end:** the run has ended when `exit_code` exists. The process gone without `exit_code`
-  is `machine_stopped`, or `canceled` after a cancel.
+- **The end:** the run has ended when `exit_code` exists. The session gone without `exit_code`
+  is `machine_stopped`, or `canceled` after a cancel. A `pid` alone is not the run: the process
+  `pid` must be the folder's `run.sh`, or be gone with processes left in its session.
 - **Cancel:** `cancel_requested`, then `TERM` to `run.sh`, which forwards it to the command.
   After a grace, `KILL` to what is left of `run.sh`'s session. A run that has ended, or whose
-  process is gone, is left as it is. Killing the local `ssh` alone doesn't stop the remote run.
+  session is gone, is left as it is. Killing the local `ssh` alone doesn't stop the remote run.
 - **Following:** `tail -c +<N+1> -F --pid=<pid> <log>`, streamed with `Job.run_process`. N is
   the number of bytes already received. A dropped stream shows "Connection lost,
   reconnecting…" and starts again from N: every 5 s at first, then up to every minute.
