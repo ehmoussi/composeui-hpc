@@ -478,7 +478,9 @@ ssh <target> "setsid nohup sh <dir>/run.sh </dev/null >/dev/null 2>&1 &
   the MPICH equivalent), so that the ranks stay on the run's cores. A test reads each rank's
   `Cpus_allowed_list` in `/proc`. Binding each rank to its own cores comes later, only if measured
   faster.
-- **Time.** `timeout`, with the app's limit, then `KILL` 30 s later. The state is `timeout`.
+- **Time.** `timeout`, with the app's limit, then `KILL` 30 s later. The state is `timeout`
+  when the command ends on the `TERM` (`124`). After the `KILL`, `137` doesn't tell the time
+  limit from the memory cap: the state is `failed`, until the scope's result tells them apart.
 - **Memory.** Only with `systemd-run --user --scope -p MemoryMax=`, a cap on the whole run. Killed
   for memory, the run is `out_of_memory`. Where `systemd-run --user` doesn't work, memory isn't
   capped, and Test connection and the views say so. `prlimit --as` isn't used: it caps virtual
@@ -567,7 +569,8 @@ app follow an older app's runs.
   boot_id         the machine's boot when run.sh started, written before pid
   pid             run.sh's process, the leader of the run's session
   cancel_requested  written by a cancel, or by run.sh when it gets TERM
-  canceled        written by run.sh when the cancel reached it before the command ended
+  canceled        the cancel reached the run before the command ended: written by run.sh,
+                  or by the cancel after KILL
   exit_code       written when the command ends
   state           sent | running | ended
   retrieved       which files have been retrieved, and by which computer
