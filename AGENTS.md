@@ -29,7 +29,10 @@ make format    # ruff format
 make lint      # ruff check
 make lint_fix  # ruff check --fix
 make mypy      # mypy strict on the composeui_hpc and tests packages, all extras installed
-make check     # format + lint_fix + mypy
+make pyright   # pyright strict on the tests only
+make pyrefly   # pyrefly, strict preset, on the tests only
+make ty        # ty, every rule an error, on the tests only
+make check     # format + lint_fix + mypy + pyright + pyrefly + ty
 make test      # pytest in parallel (pytest-xdist), with coverage of src/
 ```
 
@@ -111,10 +114,11 @@ docs/              # the implementation guide; later the user guide
 - `ruff` with `select = ["ALL"]` and line length 100; see `pyproject.toml` for the ignore list.
   Fix lint properly rather than adding `noqa`. A justified one says why, e.g.
   `# noqa: FBT001 (pytest parameter)`, or in a comment above it.
-- `mypy` must pass in strict mode, with the extra checks in `pyproject.toml`. Fully
-  type-annotate new code; the package ships `py.typed`. Mark each method that overrides a base
-  class's method with `@override` from `typing_extensions`, below `@property` when the method
-  has one.
+- `mypy` must pass in strict mode, with the extra checks in `pyproject.toml`. `pyright`
+  (strict), `pyrefly` (strict preset) and `ty` (every rule an error) must also pass on the
+  tests: they check only `tests/`. Fully type-annotate new code; the package ships `py.typed`.
+  Mark each method that overrides a base class's method with `@override` from
+  `typing_extensions`, below `@property` when the method has one.
 - Every Python module starts with `from __future__ import annotations` (after its docstring).
   Ruff enforces it (`required-imports`, rule I002) and `make lint_fix` adds it to a new file.
   Annotations are then strings, so don't quote them.

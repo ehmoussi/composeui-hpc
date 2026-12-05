@@ -23,7 +23,9 @@ def test_a_file_to_receive_needs_a_name_inside_its_folder(name: str) -> None:
     """A file named outside the run's folder is refused before any command runs."""
 
     def consume(_stream: object) -> None:
-        pytest.fail("no stream for a refused name")
+        # not pytest.fail: ty 1.2 misreads the decorator pytest wraps it in
+        msg = "no stream for a refused name"
+        raise AssertionError(msg)
 
     with pytest.raises(ValueError, match="must be relative"):
         LocalTransport().receive_tar([PurePosixPath(name)], PurePosixPath("/srv/run"), consume)

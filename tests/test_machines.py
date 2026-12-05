@@ -32,7 +32,7 @@ from composeui_hpc.runner.machines import (
 from composeui_hpc.runner.model import Environment, Machine, MachineKind
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Generator
 
 LOCAL = Machine(
     name="local",
@@ -436,12 +436,18 @@ def test_a_first_update_creates_the_file(tmp_path: Path) -> None:
     assert load_machines(path, LOCAL) == saved
 
 
+def _fail_to_edit(_machines: tuple[Machine, ...]) -> tuple[Machine, ...]:
+    msg = "edit failed"
+    raise RuntimeError(msg)
+
+
+def _add_server_again(machines: tuple[Machine, ...]) -> tuple[Machine, ...]:
+    return (*machines, CALCUL)
+
+
 @pytest.mark.parametrize(
     ("change", "error"),
-    [
-        (lambda _: (_ for _ in ()).throw(RuntimeError("edit failed")), RuntimeError),
-        (lambda machines: (*machines, CALCUL), MachinesError),
-    ],
+    [(_fail_to_edit, RuntimeError), (_add_server_again, MachinesError)],
     ids=["change-raises", "change-breaks-a-rule"],
 )
 def test_an_update_that_fails_leaves_the_file_as_it_was(
@@ -479,7 +485,7 @@ def test_a_file_in_a_read_only_folder_is_read_without_a_lock(tmp_path: Path) -> 
 
 
 @contextlib.contextmanager
-def _hold_lock(path: Path) -> Iterator[None]:
+def _hold_lock(path: Path) -> Generator[None, None, None]:
     """Lock ``path`` as another app would: its ``.lock`` file, as the companion locks it."""
     fd = os.open(path.with_name(f"{path.name}.lock"), os.O_RDWR | os.O_CREAT)
     try:

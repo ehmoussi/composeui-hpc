@@ -33,7 +33,7 @@ def _imported_modules(source: str, path: Path) -> list[str]:
         elif isinstance(node, ast.ImportFrom):
             if node.level:
                 base = package[: len(package) - node.level + 1]
-                module = ".".join([*base, node.module] if node.module else base)
+                module = ".".join([*base, node.module] if node.module is not None else base)
             else:
                 module = node.module or ""
             names.append(module)

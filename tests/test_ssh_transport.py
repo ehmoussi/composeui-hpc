@@ -108,6 +108,7 @@ def test_the_folder_of_the_sockets_is_private(control_root: Path) -> None:
     """The sockets give access to open connections: only this account may reach them."""
     folder = control_folder()
 
+    assert folder is not None
     assert folder == control_root / "chpc"
     assert folder.stat().st_mode & 0o777 == 0o700
 

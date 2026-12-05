@@ -18,8 +18,22 @@ mypy:
 		--package tests \
 		--show-traceback
 
+# pyright, pyrefly and ty check the tests only (`[tool.pyright]`, `[tool.pyrefly]` and
+# `[tool.ty]` in pyproject.toml)
+.PHONY: pyright
+pyright:
+	uv run --locked --all-extras pyright
+
+.PHONY: pyrefly
+pyrefly:
+	uv run --locked --all-extras pyrefly check
+
+.PHONY: ty
+ty:
+	uv run --locked --all-extras ty check
+
 .PHONY: check
-check: format lint_fix mypy
+check: format lint_fix mypy pyright pyrefly ty
 
 # the test workers (pytest-xdist): a number, such as `make test PYTEST_WORKERS=8` on a machine
 # that runs out of memory with a worker per CPU
