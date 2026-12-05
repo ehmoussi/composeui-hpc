@@ -1,0 +1,55 @@
+"""A fake solver, the reference workload of the examples and the tests.
+
+It writes a log line per step, then ``result.json`` in its working folder, and exits with the
+code it is given. It can be held running until a file appears, and made to ignore ``TERM``:
+
+    python3 solver.py --steps 3 --step-time 0.5 --exit-code 0
+    python3 solver.py --wait-for release --ignore-term
+
+It uses the standard library only, as a solver on a machine has nothing else.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import signal
+import sys
+import time
+from pathlib import Path
+
+
+def _say(line: str) -> None:
+    # UTF-8 whatever the machine's locale, and at once: a reader follows the log in bytes
+    sys.stdout.buffer.write(f"{line}\n".encode())
+    sys.stdout.buffer.flush()
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the fake solver and return its exit code."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--steps", type=int, default=3, help="the number of steps")
+    parser.add_argument("--step-time", type=float, default=0.0, help="seconds per step")
+    parser.add_argument("--exit-code", type=int, default=0, help="the code to exit with")
+    parser.add_argument("--wait-for", type=Path, help="wait until this file exists, then end")
+    parser.add_argument("--ignore-term", action="store_true", help="ignore TERM, as a hung run")
+    args = parser.parse_args(argv)
+    if args.ignore_term:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    threads = os.environ.get("OMP_NUM_THREADS", "1")
+    _say(f"fake solver · {threads} threads · {args.steps} steps")
+    for step in range(1, args.steps + 1):
+        time.sleep(args.step_time)
+        _say(f"step {step}/{args.steps} · residual {10.0**-step:.1e}")
+    if args.wait_for is not None:
+        _say(f"waiting for {args.wait_for}")
+        while not args.wait_for.exists():
+            time.sleep(0.05)
+    Path("result.json").write_text(json.dumps({"steps": args.steps, "threads": threads}) + "\n")
+    _say(f"done, exit code {args.exit_code}")
+    return args.exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

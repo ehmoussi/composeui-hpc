@@ -1,0 +1,57 @@
+"""What a provider is: the protocol that starts, follows and cancels runs on a machine."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Protocol
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from composeui_hpc.runner.model import Attempt, RunRef, RunRequest, RunState
+
+
+class RequestRefusedError(ValueError):
+    """A request that the machine can't run as it is, such as with an unknown environment."""
+
+
+class ProviderError(Exception):
+    """A provider's command on the machine failed: the run's execution state is unchanged."""
+
+
+class Provider(Protocol):
+    """Starts, follows and cancels runs on a machine, through its transport.
+
+    Each call blocks, and each command it runs has a timeout: call it from a worker thread,
+    never from the main thread of an app. A transport error, such as a lost connection, is
+    raised as it is: it never changes a run's execution state.
+    """
+
+    def check(self, request: RunRequest) -> None:
+        """Raise ``RequestRefusedError`` or ``UnsupportedResourcesError`` if ``request`` can't run.
+
+        It reads the machine's settings only, and runs nothing on the machine.
+        """
+        ...
+
+    def start(self, attempt: Attempt) -> RunRef:
+        """Start ``attempt``, detached from this process, and return where to find it."""
+        ...
+
+    def states(self, refs: Sequence[RunRef]) -> dict[RunRef, RunState]:
+        """Return the execution state of each run, read in one command.
+
+        A run whose state can't be read is left out: its last known state stays.
+        """
+        ...
+
+    def cancel(self, ref: RunRef) -> None:
+        """Stop the run, and return once it has ended. A run that has ended stays unchanged."""
+        ...
+
+    def follow_log(self, ref: RunRef, offset: int = 0) -> tuple[str, ...]:
+        """Return the argv that streams the run's log from byte ``offset`` until the run ends.
+
+        ``offset`` counts bytes already received, not lines or characters: a stream that
+        stopped starts again where it stopped.
+        """
+        ...

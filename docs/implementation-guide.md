@@ -101,7 +101,7 @@ over the fake `ssh`.
 | 2 | `runner/machines.py` | `machines.json` loads, core lists parse, export leaves out personal values (done) |
 | 3 | `runner/transport/` | `LocalTransport` and `SshTransport` run `echo` and move a tar (done) |
 | 4 | `runner/runfolder.py` | `run.sh` and `request.json` are generated and checked in tests (done) |
-| 5 | `runner/providers/plain.py`, `examples/solver.py` | The fake solver runs detached locally: it is followed, cancelled, and survives the test process |
+| 5 | `runner/providers/plain.py`, `examples/solver.py` | The fake solver runs detached locally: it is followed, cancelled, and survives the test process (done) |
 | 6 | `tests/fake/ssh` | The same contract tests pass over the fake `ssh` |
 | 7 | `runner/check.py` | Test connection, with each failure kind and its help |
 | 8 | `runner/transfers.py` | Send, retrieve, safe unpacking, `.partial/` |
@@ -292,8 +292,8 @@ Done: `runner/runfolder.py`.
   folder, its `run/`, `request.json` and `run.sh`, readable by the account only. The files
   come as a tar stream on standard input. It raises `RunFolderExistsError` when the folder
   exists, and `RunFolderError` when it can't be made, such as without a workspace.
-- Writing `state=sent` and starting `run.sh` are step 5's: with step 8, the inputs are sent
-  between the creation and `sent`.
+- Writing `state=sent` and starting `run.sh` are step 5's (`PlainProvider.start`): with step 8,
+  the inputs are sent between the creation and `sent`.
 
 The generated `run.sh`, for a run with each cap:
 
@@ -311,8 +311,8 @@ chpc_on_signal() {
   [ -z "$chpc_child" ] || kill -TERM "$chpc_child" 2>/dev/null
 }
 trap chpc_on_signal TERM INT HUP
-chpc_put pid $$
 chpc_put boot_id "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
+chpc_put pid $$
 cd "$chpc_dir/run" || { chpc_finish 90; exit 90; }
 exec >> "$chpc_dir/run/log" 2>&1
 chpc_put state running
@@ -323,7 +323,7 @@ module load openmpi/4.1
 export OMP_NUM_THREADS=4 TMPDIR=/tmp PATH=/opt/solver/18.1.0/bin:"$PATH"
 export OMPI_MCA_hwloc_base_binding_policy=none HYDRA_BIND=none
 
-[ -z "$chpc_cancel" ] || { chpc_finish 143; exit 143; }
+[ -z "$chpc_cancel" ] && [ ! -e "$chpc_dir/cancel_requested" ] || { chpc_finish 143; exit 143; }
 timeout --kill-after=30 3600 \
   systemd-run --user --scope --quiet --unit=chpc-20261128-142501-3f9a2c7e-1 -p MemoryMax=8192M -- \
   taskset -c 4-7 \
@@ -350,8 +350,12 @@ Why it looks like this:
   with `143`, and the command never starts.
 - **A trapped signal interrupts `wait`.** The loop waits again while the command lives, so that
   `exit_code` is the command's code, not the signal's.
-- **Every file goes through `.tmp` and `mv`**, so a reader never sees an empty file. `pid` and
-  `boot_id` are written before `state=running`: a reader that sees `running` finds them.
+- **Every file goes through `.tmp` and `mv`**, so a reader never sees an empty file. `boot_id`
+  is written before `pid`, and both before `state=running`: a reader that finds `pid` finds
+  the boot it belongs to, and a reader that sees `running` finds both.
+- **A cancel that finds no `pid`** can't signal `run.sh`: it only writes `cancel_requested`.
+  `run.sh` reads that file before the command starts, after it has written `pid`. So a cancel
+  either finds `pid` and sends `TERM`, or comes before and is read by `run.sh`.
 - **The setup lines run in `run.sh`'s own shell**, so that `module load` changes the command's
   environment. They could change any variable or function of `run.sh`: these all start with
   `chpc_`. Their output goes to the log, after the `exec >>`.
@@ -372,13 +376,9 @@ Why it looks like this:
 - Leave out the `systemd-run` line when Test connection found it doesn't work, and record that
   in the provenance (§6).
 
-Starting the run, in step 5 (`setsid` with no `-f`: in a non-interactive `sh` the background job
-isn't a group leader, so `setsid` doesn't fork and `$!` is the right pid; `run.sh` also writes
-`pid` itself, and that file is the authority):
-
-```sh
-setsid nohup sh "$dir/run.sh" </dev/null >/dev/null 2>&1 & echo $!
-```
+Step 5 starts `run.sh` with `setsid nohup sh "$dir/run.sh" </dev/null >/dev/null 2>&1 &`.
+`setsid` with no `-f`: in a non-interactive `sh` the background job isn't a group leader, so
+`setsid` doesn't fork. `run.sh` writes `pid` itself, and that file is the authority.
 
 Tests: `tests/test_runfolder.py` checks a snapshot of `run.sh` with each cap, and the
 quoting. It runs `run.sh` with `sh` on Linux: the command's exit code, `pid` and `boot_id`, a
@@ -389,23 +389,82 @@ hand-written `request.json`.
 
 ### Step 5: the plain-machine provider (§9)
 
-- `start(attempt)`: write the run folder (with `request.json`, `run.sh` and `state=sent`), then
-  start it detached. Return a `RunRef`.
-- `states(refs)`: **one** command for all runs. A shell loop prints one line per run:
-  `<dir>\t<state>\t<exit_code or ->\t<alive 0/1>\t<boot_id match 0/1>\t<log size>`. Parse it
-  line by line; a bad line leaves that run's state unchanged (the same rule as for `squeue`,
-  §9).
-- `cancel(ref)`: send `TERM`, then `KILL` after the grace period, as in step 4. Before `sent`
-  becomes `running`, remove the folder instead (§11).
-- **Following the log:** `stream()` gives
-  `tail -c +<N+1> -F --pid=<pid> <dir>/run/log` (`tail -c +K` starts at byte K, counted from 1).
-  **N counts bytes, not lines or characters**: if `Job.run_process` decodes lines, count
-  `len(line.encode())` plus the newline, or a UTF-8 log drifts after a reconnect.
+Done: `runner/providers/`, and the fake solver `examples/solver.py`.
 
-The **contract tests** in `tests/contract/test_provider.py` take a `provider` fixture with
-parameters (local now, fake ssh next, sshd later): start, follow until it ends, exit code 0 and
-3, cancel while running, `machine_stopped` (kill `run.sh` with `-9` and remove `exit_code`),
-and a second `Provider` object that finds the run again from its folder alone.
+- `base.py`: the `Provider` protocol of §9, `RequestRefusedError` (a `ValueError`) and
+  `ProviderError`. The protocol has `follow_log(ref, offset)` beyond the first sketch of §9:
+  it returns the argv of the log's stream, which the app layer runs with `Job.run_process`.
+- `plain.py`: `PlainProvider(machine, transport, *, computer, timeout, cancel_grace, clock)`,
+  for `local` and `ssh` machines. Each method runs one command, with a timeout.
+  - `check(request)`: refuses a request for another machine, or with an environment that the
+    machine lacks. A plain machine applies each field of `Resources`.
+  - `start(attempt)`: makes the run folder (step 4), writes `state=sent`, starts `run.sh`
+    detached, and waits until `run.sh` has written `pid`, at most `timeout`. It raises
+    `ProviderError` when `run.sh` didn't start, such as without `setsid`, and keeps the
+    folder: `run.sh` may still start.
+  - `states(refs)`: one command for all runs. It prints one line per run folder:
+    `<index>\tfolder\t<state>\t<exit_code>\t<cancel_requested>\t<pid written>\t<alive>`, or
+    `<index>\tmissing`. A line that doesn't parse leaves its run out, and is logged: its last
+    known state stays (the same rule as for `squeue`, §9).
+  - `cancel(ref)`: writes `cancel_requested`, sends `TERM` to `run.sh`, and waits until the
+    session is empty, at most `cancel_grace`. Then `KILL` to the session, and `exit_code` 137
+    written in `run.sh`'s place. It returns once the run has ended.
+  - `follow_log(ref, offset)`: `tail -c +<N+1> -F --pid=<pid> <dir>/run/log`, or without
+    `-F` once `exit_code` exists.
+- `examples/solver.py`: the fake solver. It writes a log line per step, `result.json` in its
+  working folder, and exits with a given code. `--wait-for <file>` holds it running until the
+  file appears; `--ignore-term` makes it ignore `TERM`.
+
+The states that the run folder's files give:
+
+| Files | Execution state |
+| --- | --- |
+| `exit_code` 0 | `completed`, also after a cancel: the exit code wins |
+| `exit_code` 124 | `timeout` |
+| `exit_code` other, with `cancel_requested` | `canceled` |
+| `exit_code` 90, 137 or other | `failed`, with a reason |
+| No `exit_code`, process alive | `running` |
+| No `pid` | `submitting`: `run.sh` is starting, or was never started |
+| No `exit_code`, process gone, `cancel_requested` | `canceled`: killed before the cancel wrote `exit_code` |
+| No `exit_code`, process gone | `machine_stopped` |
+| No folder | `unknown`, with "The run folder no longer exists" |
+
+"Alive" means: the same `boot_id` as now, and `kill -0 <pid>` succeeds. The `native` state is
+the word of the `state` file. `observed_at` is the time before the command runs.
+
+Pitfalls:
+
+- **Read "alive" before `exit_code`.** `run.sh` writes `exit_code` before it ends. A process
+  found gone has then written `exit_code` by the time it is read, or never will. In the other
+  order, a run that ends between the two reads would show as `machine_stopped`.
+- **Validate `pid` before `kill`.** A damaged file that holds `-1` would make `kill -TERM -1`
+  end every process of the account; `0` would signal the cancel's own group. The cancel
+  refuses anything but a positive number.
+- **Wait for the session to empty, not for `exit_code`.** `TERM` reaches `run.sh`'s child. A
+  child's own children can survive it, and keep the cores. After the grace, `KILL` goes to
+  every process of the session (`pkill -s`).
+- **A file's tab or newline must not split a line.** The states command turns them into
+  spaces, so that a damaged `exit_code` never gives its text to the next run's line.
+- **The time of an observation is taken before the command.** A check that crosses a cancel
+  is then the older observation, and the app drops it (§13).
+- **Cancelling a run that is sent but not started** (waiting for its cores, or while sending)
+  removes the folder instead (§11). The app holds such a run, not the provider: it comes with
+  steps 8 and 9. `start` makes the folder and starts `run.sh` in one call.
+- **A container without an init** never reaps the processes of an ended run: `pgrep -s` then
+  finds zombies until the grace ends. Run the `sshd` image of step 10 with `--init`.
+- **`137` without a cancel** is the memory cap, or the time limit's `KILL`: the code alone
+  doesn't tell which. It is `failed` for now; step 10 reads the scope's result.
+
+Tests: `tests/contract/test_provider.py` takes a `provider` fixture, local and over the fake
+`ssh`, and runs the fake solver for real. A solver held by `--wait-for` keeps a run `running`
+while the test acts. The tests cover: the log followed live until the run ends, and resumed
+from a byte offset; exit codes 0 and 3; `request.json`; a refused request that makes no
+folder; a `run.sh` that doesn't start; a run that survives the session of the app that started
+it; a second provider that follows and cancels a run from its folder alone; a line that
+doesn't parse and a folder gone; the table above from hand-written files; `machine_stopped`
+after `KILL` and after a reboot; a cancel by `TERM`, and by `KILL` after the grace; a cancel
+after the end, before `run.sh` writes `pid`, and of a folder gone; a damaged `pid`.
+`tests/test_plain_provider.py` checks `check()` without a machine.
 
 ### Step 6: the fake `ssh` and `wsl.exe` (§16)
 

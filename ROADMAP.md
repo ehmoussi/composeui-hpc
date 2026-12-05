@@ -426,6 +426,7 @@ class Provider(Protocol):
     def start(self, attempt: Attempt) -> RunRef: ...
     def states(self, refs: Sequence[RunRef]) -> dict[RunRef, RunState]: ...  # one call for all
     def cancel(self, ref: RunRef) -> None: ...
+    def follow_log(self, ref: RunRef, offset: int = 0) -> tuple[str, ...]: ...  # an argv
 ```
 
 Each call blocks, and runs in a ComposeUI job, never on the main thread. Each command has a
@@ -452,19 +453,22 @@ port. The companion writes a wrapper, `run.sh`, for each run:
   no `EXIT` trap when a signal kills it, so `run.sh` traps `TERM`, `INT` and `HUP`, forwards
   `TERM` to the command, and writes `exit_code` itself, also after a cancel.
 
-It starts detached, so that it doesn't depend on the connection:
+It starts detached, so that it doesn't depend on the connection. The start waits until `run.sh`
+has written its `pid`: from then on, a cancel reaches it.
 
 ```
-ssh <target> "setsid nohup sh <dir>/run.sh </dev/null >/dev/null 2>&1 & echo \$!"
+ssh <target> "setsid nohup sh <dir>/run.sh </dev/null >/dev/null 2>&1 &
+              <wait until <dir>/pid exists>"
 ```
 
 - **The end:** the run has ended when `exit_code` exists. The process gone without `exit_code`
-  is `machine_stopped`.
-- **Cancel:** `kill -TERM -- -<pgid>`, then `KILL` after a grace. Killing the local `ssh` alone
+  is `machine_stopped`, or `canceled` after a cancel.
+- **Cancel:** `cancel_requested`, then `TERM` to `run.sh`, which forwards it to the command.
+  After a grace, `KILL` to what is left of `run.sh`'s session. Killing the local `ssh` alone
   doesn't stop the remote run.
-- **Following:** `tail -c +<N> -F --pid=<pid> <log>`, streamed with `Job.run_process`. N is the
-  number of bytes already received. A dropped stream shows "Connection lost, reconnecting…" and
-  starts again from N: every 5 s at first, then up to every minute.
+- **Following:** `tail -c +<N+1> -F --pid=<pid> <log>`, streamed with `Job.run_process`. N is
+  the number of bytes already received. A dropped stream shows "Connection lost,
+  reconnecting…" and starts again from N: every 5 s at first, then up to every minute.
 
 ### Caps
 
@@ -559,7 +563,9 @@ app follow an older app's runs.
   run/            the command's working folder and its log
   run.sh          the wrapper
   request.json    the request, the computer that started it, the cores, a format version
-  pid             the run's process group
+  boot_id         the machine's boot when run.sh started, written before pid
+  pid             run.sh's process, the leader of the run's session
+  cancel_requested  written by a cancel, or by run.sh when it gets TERM
   exit_code       written when the command ends
   state           sent | running | ended
   retrieved       which files have been retrieved, and by which computer
