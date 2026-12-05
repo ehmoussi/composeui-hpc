@@ -379,8 +379,8 @@ Why it looks like this:
   write into the first run's folder. A folder half made, such as when `tar` fails, is removed.
 - **The `systemd-run` unit** is `chpc-<run ID>-<attempt>`: a retry gets its own unit. A run ID
   with a character that a unit name refuses is refused.
-- **`boot_id`**: after a reboot, the old `pid` may belong to another process. "Process alive"
-  means: same `boot_id` and `pid` alive. Otherwise, without `exit_code`, the state is
+- **`boot_id`**: after a reboot, the old `pid` may belong to another process. "Alive" needs
+  the same `boot_id` first (step 5). Otherwise, without `exit_code`, the state is
   `machine_stopped`.
 - **Telling the exit codes apart** (step 5 reads them): `124` means timeout; `143` or `137` with
   `canceled` means canceled; `137` without it means `systemd-run` killed the run for
@@ -425,7 +425,8 @@ Done: `runner/providers/`, and the fake solver `examples/solver.py`.
     it writes `cancel_requested`, sends `TERM` to `run.sh`, and waits until the session is
     empty, at most `cancel_grace`. Then `KILL` to the session, and `canceled` and `exit_code`
     137 written in `run.sh`'s place. It returns once the run has ended. Without a `pid`, it
-    only writes `cancel_requested`, and returns at once.
+    writes `cancel_requested`, reads `pid` again, and returns at once if there is still none.
+    When `run.sh` alone is gone, `TERM` goes to its session.
   - `follow_log(ref, offset)`: `tail -c +<N+1> -F --pid=<pid> <dir>/run/log`, or without
     `-F` once `exit_code` exists, or when `boot_id` is of another boot.
 - `examples/solver.py`: the fake solver. It writes a log line per step, `result.json` in its
@@ -441,12 +442,15 @@ The states that the run folder's files give:
 | `exit_code` other, with `canceled` | `canceled` |
 | `exit_code` 90, 137 or other | `failed`, with a reason |
 | No `exit_code`, process alive | `running` |
+| No `pid`, `cancel_requested` | `canceled`: `run.sh`, if it starts, never starts the command |
 | No `pid` | `submitting`: `run.sh` is starting, or was never started |
 | No `exit_code`, process gone, `cancel_requested` | `canceled`: killed before the cancel wrote `exit_code` |
 | No `exit_code`, process gone | `machine_stopped` |
 | No folder | `unknown`, with "The run folder no longer exists" |
 
-"Alive" means: the same `boot_id` as now, and `kill -0 <pid>` succeeds. The `native` state is
+"Alive" means: the same `boot_id` as now, and `run.sh`'s session goes on. If the process `pid`
+exists, it must be this folder's `run.sh` (its `/proc/<pid>/cmdline`). If it doesn't, the
+session must still hold a process (`pgrep -s <pid>`). The `native` state is
 the word of the `state` file. `observed_at` is the time before the command runs.
 
 Pitfalls:
@@ -465,8 +469,18 @@ Pitfalls:
   `run.sh` never runs its trap before `KILL`. Between the `KILL` and these writes, the process
   is gone without `exit_code`: `cancel_requested` makes that read `canceled`, not
   `machine_stopped`.
+- **A `pid` is not an identity alone.** `run.sh` can be killed without `exit_code`, such as by
+  `kill -9`, and Linux can give its `pid` to another process, even to the leader of another
+  session. `kill -0` would then show the run `running` forever, and the cancel would send
+  `TERM` to that process. Linux gives a `pid` again only once no session holds it as its ID.
+  So a process `pid` that is not this folder's `run.sh` means the run's session is gone. A
+  session without its `run.sh` is the run's: its command goes on, and a cancel ends it.
+- **A cancel can cross the start of `run.sh`.** The cancel finds no `pid`, then `run.sh`
+  writes `pid` and reads `cancel_requested` before the cancel writes it. The command then
+  starts. So the cancel reads `pid` again after it writes `cancel_requested`, and sends `TERM`
+  if `pid` is there.
 - **After a reboot, `--pid` can name another process.** `tail` would then follow the log
-  forever. `follow_log` leaves out `-F` when `boot_id` differs.
+  forever. `follow_log` leaves out `-F` when `boot_id` differs, or when the run isn't alive.
 - **Wait for the session to empty, not for `exit_code`.** `TERM` reaches `run.sh`'s child. A
   child's own children can survive it, and keep the cores. After the grace, `KILL` goes to
   every process of the session (`pkill -s`).
@@ -491,13 +505,16 @@ it; a second provider that follows and cancels a run from its folder alone; a li
 doesn't parse and a folder gone; the table above from hand-written files; `machine_stopped`
 after `KILL` and after a reboot, and a log not followed after a reboot; a cancel by `TERM`,
 by `KILL` after the grace, and during a setup line that blocks; a cancel after a `completed`,
-`failed` or `machine_stopped` end, before `run.sh` writes `pid`, and of a folder gone; a
-damaged `pid`.
+`failed` or `machine_stopped` end, before `run.sh` writes `pid` (the run is `canceled` at once,
+even if `run.sh` never starts), and of a folder gone; a damaged `pid`; a `pid` that another
+process took, a session leader, which is neither followed nor signaled; a run whose `run.sh`
+alone was killed, `running` until a cancel ends its session.
 
 The orders that a reader relies on are tested with a fake tool first on `PATH`, which holds a
 process at the exact step: a fake `mv` holds `run.sh` while it writes `exit_code` or
 `canceled`, and a fake `cat` holds it between `boot_id` and `pid`, or ends the run in the
-middle of the states command. Each test fails when the order is swapped. A Hypothesis property
+middle of the states command. A fake `touch` holds a cancel that found no `pid` while `run.sh`
+starts the command. Each test fails when the order is swapped. A Hypothesis property
 writes any text into a run's `exit_code` and `state`: the runs before and after it read the
 same.
 `tests/test_plain_provider.py` checks `check()` without a machine.

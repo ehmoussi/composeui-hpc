@@ -12,6 +12,7 @@ import signal
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Callable
@@ -128,9 +129,9 @@ def _start_held(provider: PlainProvider, *solver_args: str) -> RunRef:
     return ref
 
 
-def _make_folder(provider: PlainProvider, run_id: str = "run-1") -> RunRef:
+def _make_folder(provider: PlainProvider, *solver_args: str, run_id: str = "run-1") -> RunRef:
     """Make a run folder as ``start`` does, without starting ``run.sh``."""
-    attempt = _attempt(provider, run_id=run_id)
+    attempt = _attempt(provider, *solver_args, run_id=run_id)
     request_file = RequestFile(attempt=attempt, computer="laptop")
     script = run_script(request_file, provider.machine.environments[0], provider.machine.tmpdir)
     create_run_folder(provider.transport, request_file, script, timeout=DEADLINE_S)
@@ -163,6 +164,15 @@ def _wait_for_file(path: Path) -> None:
     while not path.exists():
         if time.monotonic() > deadline:
             msg = f"{path} never appeared"
+            raise AssertionError(msg)
+        time.sleep(0.02)
+
+
+def _wait_for_gone(path: Path) -> None:
+    deadline = time.monotonic() + DEADLINE_S
+    while path.exists():
+        if time.monotonic() > deadline:
+            msg = f"{path} never went away"
             raise AssertionError(msg)
         time.sleep(0.02)
 
@@ -511,6 +521,9 @@ def test_a_cancel_before_run_sh_starts_keeps_the_command_from_running(
     assert provider.states([ref])[ref].execution is ExecutionState.submitting
 
     provider.cancel(ref)
+
+    # run.sh may never start, as without setsid: the run is canceled already
+    assert provider.states([ref])[ref].execution is ExecutionState.canceled
     subprocess.run(["sh", str(_folder(ref) / "run.sh")], check=False, timeout=DEADLINE_S)  # noqa: S603, S607
 
     assert provider.states([ref])[ref] == RunState(
@@ -518,6 +531,93 @@ def test_a_cancel_before_run_sh_starts_keeps_the_command_from_running(
     )
     assert not (_folder(ref) / "run" / "log").read_text()
     assert not (_folder(ref) / "run" / "result.json").exists()
+
+
+# touch: holds the touch of <folder>/<name> while <folder>/hold_<name> exists
+_HOLDING_TOUCH = """for target do :; done
+dir=$(dirname "$target"); name=$(basename "$target")
+if [ -e "$dir/hold_$name" ]; then
+  : > "$dir/holding_$name"
+  while [ -e "$dir/hold_$name" ]; do sleep 0.02; done
+fi
+exec /bin/touch "$@"
+"""
+
+
+def test_a_cancel_that_crosses_run_sh_s_start_still_ends_the_run(
+    provider: PlainProvider, on_path: Callable[[str, str], None]
+) -> None:
+    """``run.sh`` writes ``pid`` and starts the command between the cancel's two steps.
+
+    The cancel found no ``pid``, then marks ``cancel_requested`` too late for ``run.sh`` to
+    read it: it reads ``pid`` again, and sends ``TERM``.
+    """
+    ref = _make_folder(provider, "--wait-for", f"../{GATE}")
+    folder = _folder(ref)
+    on_path("touch", _HOLDING_TOUCH)
+    hold = folder / "hold_cancel_requested"
+    hold.touch()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            canceling = pool.submit(provider.cancel, ref)
+            _wait_for_file(folder / "holding_cancel_requested")  # the cancel found no pid
+            # detached as start does: the machine's init reaps it, never left a zombie of the
+            # test in its session, which the cancel would wait for
+            detach = 'setsid sh "$1" </dev/null >/dev/null 2>&1 &'
+            subprocess.run(  # noqa: S603 (the test's own run.sh)
+                ["sh", "-c", detach, "sh", str(folder / "run.sh")],  # noqa: S607 (sh from PATH)
+                check=True,
+            )
+            _wait_for_log(ref, "waiting for")  # past run.sh's check of cancel_requested
+        finally:
+            hold.unlink()
+        canceling.result(timeout=DEADLINE_S)
+
+    assert provider.states([ref])[ref] == RunState(
+        ExecutionState.canceled, OBSERVED_AT, native="ended", exit_code=143
+    )
+
+
+def test_a_pid_taken_by_another_process_is_not_the_run(provider: PlainProvider) -> None:
+    """``run.sh`` gone without ``exit_code``, its pid reused in the same boot, even by a leader.
+
+    The run is ``machine_stopped``: the cancel leaves the other process alone, and the log is
+    not followed for as long as that process lives.
+    """
+    ref = _make_folder(provider)
+    folder = _folder(ref)
+    other = subprocess.Popen(["sleep", "600"], start_new_session=True)  # noqa: S607
+    try:
+        (folder / "boot_id").write_text(Path(_BOOT_ID).read_text())
+        (folder / "pid").write_text(f"{other.pid}\n")
+        (folder / "state").write_text("running\n")
+
+        assert provider.states([ref])[ref].execution is ExecutionState.machine_stopped
+        provider.cancel(ref)
+        assert _read_stream(provider.follow_log(ref)) == b""
+        assert other.poll() is None
+        assert provider.states([ref])[ref].execution is ExecutionState.machine_stopped
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_a_run_whose_run_sh_alone_was_killed_runs_until_its_session_ends(
+    provider: PlainProvider,
+) -> None:
+    """The command outlives ``run.sh`` in its session: it is ``running``, and a cancel ends it."""
+    ref = _start_held(provider)
+    pid = int((_folder(ref) / "pid").read_text())
+    os.kill(pid, signal.SIGKILL)
+    _wait_for_gone(Path(f"/proc/{pid}"))  # reaped by the machine's init
+
+    assert provider.states([ref])[ref].execution is ExecutionState.running
+    provider.cancel(ref)
+
+    assert provider.states([ref])[ref] == RunState(
+        ExecutionState.canceled, OBSERVED_AT, native="ended", exit_code=137
+    )
+    assert not _session_alive(ref)
 
 
 def test_a_cancel_refuses_a_pid_file_without_a_process_id(provider: PlainProvider) -> None:
@@ -711,4 +811,4 @@ def test_a_damaged_run_folder_never_changes_another_run_s_state(
 def _folder_ref(provider: PlainProvider, run_id: str) -> RunRef:
     """Return the run folder ``run_id``, made the first time, without ``run.sh`` started."""
     ref = RunRef("server", provider.machine.workspace / run_id)
-    return ref if _folder(ref).exists() else _make_folder(provider, run_id)
+    return ref if _folder(ref).exists() else _make_folder(provider, run_id=run_id)

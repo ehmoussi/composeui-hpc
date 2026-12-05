@@ -62,6 +62,19 @@ while [ ! -e "$d/pid" ]; do
 done
 """
 
+# chpc_alive <folder> <pid>: whether the run's session goes on. A pid isn't an identity alone:
+# Linux gives a pid again only once no session holds it as its ID. So the process <pid>, if
+# any, must be the folder's run.sh; without it, the session is the run's if it holds a process,
+# as when run.sh alone was killed. The caller checks boot_id and that pid is a number first.
+_ALIVE = r"""chpc_alive() {
+  if [ -e "/proc/$2" ]; then
+    [ "$(tr '\0' '\n' < "/proc/$2/cmdline" 2>/dev/null | sed -n 2p)" = "$1/run.sh" ]
+  else
+    pgrep -s "$2" >/dev/null
+  fi
+}
+"""
+
 # One line per run folder, in the order of the arguments, with its index first:
 #   <index> folder <state or -> <exit_code or -> <cancel_requested 0/1> <canceled 0/1>
 #     <pid 0/1> <alive 0/1>
@@ -69,7 +82,9 @@ done
 # "alive" is read before exit_code: run.sh writes exit_code before it ends, so a process
 # found gone has either written exit_code by then, or never will. Tabs and newlines in a file
 # become spaces: a line never spills into the next.
-_STATES = r"""boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+_STATES = (
+    _ALIVE
+    + r"""boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
 i=0
 for d do
   if [ -d "$d" ]; then
@@ -77,7 +92,7 @@ for d do
     if pid=$(cat "$d/pid" 2>/dev/null); then
       started=1
       case $pid in ''|0|*[!0-9]*) ;; *)
-        [ "$(cat "$d/boot_id" 2>/dev/null)" = "$boot" ] && kill -0 "$pid" 2>/dev/null && alive=1
+        [ "$(cat "$d/boot_id" 2>/dev/null)" = "$boot" ] && chpc_alive "$d" "$pid" && alive=1
       esac
     fi
     code=$(tr '\t\n' '  ' 2>/dev/null < "$d/exit_code") || code=-
@@ -92,26 +107,31 @@ for d do
   i=$((i + 1))
 done
 """
+)
 
-# A run that has ended, or whose process is gone, is left as it is. Otherwise mark the cancel,
+# A run that has ended, or whose session is gone, is left as it is. Otherwise mark the cancel,
 # then TERM run.sh, which forwards it to the command, and writes canceled if the cancel came
-# before the command's end. Whatever is left in run.sh's session after the grace gets KILL;
-# canceled and exit_code are then written here, as run.sh can't. Without a pid, run.sh hasn't
-# trapped TERM yet: it reads cancel_requested before the command starts.
+# before the command's end; without run.sh, TERM goes to its session. Whatever is left in the
+# session after the grace gets KILL; canceled and exit_code are then written here, as run.sh
+# can't. Without a pid, run.sh hasn't trapped TERM yet: it reads cancel_requested before the
+# command starts. It may write pid and pass that read before the mark: pid is read again.
 # $1: the run folder; $2: the grace, in tenths of a second; $3: the wait after KILL, the same.
-_CANCEL = f"""umask 077
+_CANCEL = (
+    _ALIVE
+    + f"""umask 077
 d=$1
 [ -d "$d" ] || exit 0
 [ -e "$d/exit_code" ] && exit 0
 if ! pid=$(cat "$d/pid" 2>/dev/null); then
-  touch "$d/cancel_requested"; exit
+  touch "$d/cancel_requested" || exit 1
+  pid=$(cat "$d/pid" 2>/dev/null) || exit 0
 fi
 case $pid in ''|0|*[!0-9]*) echo "The pid file holds no process ID" >&2; exit 1;; esac
 boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
 [ "$(cat "$d/boot_id" 2>/dev/null)" = "$boot" ] || exit 0
-kill -0 "$pid" 2>/dev/null || exit 0
+chpc_alive "$d" "$pid" || exit 0
 touch "$d/cancel_requested" || exit 1
-kill -TERM "$pid" 2>/dev/null || exit 0
+kill -TERM "$pid" 2>/dev/null || pkill -TERM -s "$pid" || exit 0
 wait_session() {{
   i=0
   while pgrep -s "$pid" >/dev/null && [ "$i" -lt "$1" ]; do sleep 0.1; i=$((i + 1)); done
@@ -124,20 +144,27 @@ echo 1 > "$d/canceled.cancel" && mv -f "$d/canceled.cancel" "$d/canceled" &&
   echo {_EXIT_KILLED} > "$d/exit_code.cancel" && mv -f "$d/exit_code.cancel" "$d/exit_code" &&
   echo {FolderState.ended.value} > "$d/state.cancel" && mv -f "$d/state.cancel" "$d/state"
 """
+)
 
 # After the end, the log is complete: tail ends at its end. Before, tail follows it until
-# run.sh ends. After a reboot, the pid may be another process's: the log is complete too.
-# tail -c +K starts at byte K, counted from 1.
+# run.sh ends. After a reboot, or once run.sh is gone, the pid may be another process's: the
+# log is complete too. tail -c +K starts at byte K, counted from 1.
 # $1: the run folder; $2: the first byte to send, from 1.
-_FOLLOW = """d=$1
-boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
-if [ -e "$d/exit_code" ] || [ "$(cat "$d/boot_id" 2>/dev/null)" != "$boot" ]; then
+_FOLLOW = (
+    _ALIVE
+    + """d=$1; from=$2
+whole() {
   [ -e "$d/run/log" ] || exit 0
-  exec tail -c "+$2" -- "$d/run/log"
-fi
+  exec tail -c "+$from" -- "$d/run/log"
+}
+boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+if [ -e "$d/exit_code" ] || [ "$(cat "$d/boot_id" 2>/dev/null)" != "$boot" ]; then whole; fi
 pid=$(cat "$d/pid") || exit 1
-exec tail -c "+$2" -F --pid="$pid" -- "$d/run/log"
+case $pid in ''|0|*[!0-9]*) echo "The pid file holds no process ID" >&2; exit 1;; esac
+chpc_alive "$d" "$pid" || whole
+exec tail -c "+$from" -F --pid="$pid" -- "$d/run/log"
 """
+)
 
 
 def _now() -> datetime:
@@ -224,9 +251,9 @@ class PlainProvider:
     def cancel(self, ref: RunRef) -> None:
         """Stop the run: ``TERM``, then ``KILL`` after the grace. Return once it has ended.
 
-        A run that has ended, whose process is gone, or whose folder is gone, stays as it is.
-        Before ``run.sh`` has written its ``pid``, the cancel is only marked: ``run.sh`` then
-        ends before the command starts.
+        A run that has ended, whose session is gone, or whose folder is gone, stays as it is.
+        Before ``run.sh`` has written its ``pid``, the cancel is only marked: the run is then
+        ``canceled``, and ``run.sh``, if it starts, ends before the command starts.
         """
         grace = _tenths(self.cancel_grace)
         completed = self.transport.run(
@@ -321,6 +348,9 @@ def _folder_state(folder: _FolderLine, observed_at: datetime) -> RunState:
     if folder.alive:
         return RunState(ExecutionState.running, observed_at, folder.native)
     if not folder.started:
+        if folder.cancel_requested:
+            # run.sh, if it ever starts, reads the mark and never starts the command
+            return RunState(ExecutionState.canceled, observed_at, folder.native)
         # run.sh is starting, or was never started
         return RunState(ExecutionState.submitting, observed_at, folder.native)
     if folder.cancel_requested:
