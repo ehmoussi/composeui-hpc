@@ -303,7 +303,10 @@ The generated `run.sh`, for a run with each cap:
 umask 077
 chpc_dir=/scratch/user/my-app/20261128-142501-3f9a2c7e
 chpc_put() { echo "$2" > "$chpc_dir/$1.tmp" && mv -f "$chpc_dir/$1.tmp" "$chpc_dir/$1"; }
-chpc_finish() { chpc_put exit_code "$1"; chpc_put state ended; }
+chpc_finish() {
+  [ -z "$chpc_cancel" ] || chpc_put canceled 1
+  chpc_put exit_code "$1"; chpc_put state ended
+}
 chpc_cancel=
 chpc_child=
 chpc_on_signal() {
@@ -323,7 +326,9 @@ module load openmpi/4.1
 export OMP_NUM_THREADS=4 TMPDIR=/tmp PATH=/opt/solver/18.1.0/bin:"$PATH"
 export OMPI_MCA_hwloc_base_binding_policy=none HYDRA_BIND=none
 
-[ -z "$chpc_cancel" ] && [ ! -e "$chpc_dir/cancel_requested" ] || { chpc_finish 143; exit 143; }
+if [ -n "$chpc_cancel" ] || [ -e "$chpc_dir/cancel_requested" ]; then
+  chpc_cancel=1; chpc_finish 143; exit 143
+fi
 timeout --kill-after=30 3600 \
   systemd-run --user --scope --quiet --unit=chpc-20261128-142501-3f9a2c7e-1 -p MemoryMax=8192M -- \
   taskset -c 4-7 \
@@ -332,6 +337,7 @@ chpc_child=$!
 [ -z "$chpc_cancel" ] || kill -TERM "$chpc_child" 2>/dev/null
 wait "$chpc_child"; chpc_code=$?
 while kill -0 "$chpc_child" 2>/dev/null; do wait "$chpc_child"; chpc_code=$?; done
+chpc_child=
 chpc_finish "$chpc_code"
 ```
 
@@ -353,6 +359,14 @@ Why it looks like this:
 - **Every file goes through `.tmp` and `mv`**, so a reader never sees an empty file. `boot_id`
   is written before `pid`, and both before `state=running`: a reader that finds `pid` finds
   the boot it belongs to, and a reader that sees `running` finds both.
+- **`run.sh` writes the verdict of a cancel: `canceled`.** `cancel_requested` says that a
+  cancel was asked; `canceled` says that it reached the run before the command ended. A cancel
+  that crosses the end, such as a `TERM` while `run.sh` writes `exit_code`, leaves the exit
+  code alone. `canceled` is written before `exit_code`: a reader that finds `exit_code` finds
+  it too. Only `run.sh` knows the order: the cancel runs in another process, without a lock.
+- **`chpc_child` is cleared once the child is reaped.** A `TERM` that comes during
+  `chpc_finish` would otherwise send `kill -TERM` to a pid that another process may have
+  taken.
 - **A cancel that finds no `pid`** can't signal `run.sh`: it only writes `cancel_requested`.
   `run.sh` reads that file before the command starts, after it has written `pid`. So a cancel
   either finds `pid` and sends `TERM`, or comes before and is read by `run.sh`.
@@ -369,7 +383,7 @@ Why it looks like this:
   means: same `boot_id` and `pid` alive. Otherwise, without `exit_code`, the state is
   `machine_stopped`.
 - **Telling the exit codes apart** (step 5 reads them): `124` means timeout; `143` or `137` with
-  `cancel_requested` means canceled; `137` without it means `systemd-run` killed the run for
+  `canceled` means canceled; `137` without it means `systemd-run` killed the run for
   memory, or timeout's `KILL`. Check this on the `sshd` image (step 10). For a reliable
   `out_of_memory`, read `systemctl --user show -p Result chpc-<id>.scope` in `chpc_finish`
   before the scope goes away (step 10).
@@ -403,14 +417,15 @@ Done: `runner/providers/`, and the fake solver `examples/solver.py`.
     `ProviderError` when `run.sh` didn't start, such as without `setsid`, and keeps the
     folder: `run.sh` may still start.
   - `states(refs)`: one command for all runs. It prints one line per run folder:
-    `<index>\tfolder\t<state>\t<exit_code>\t<cancel_requested>\t<pid written>\t<alive>`, or
+    `<index>\tfolder\t<state>\t<exit_code>\t<cancel_requested>\t<canceled>\t<pid written>\t<alive>`,
+    or
     `<index>\tmissing`. A line that doesn't parse leaves its run out, and is logged: its last
     known state stays (the same rule as for `squeue`, §9).
   - `cancel(ref)`: leaves a run that has ended, or whose process is gone, as it is. Otherwise
     it writes `cancel_requested`, sends `TERM` to `run.sh`, and waits until the session is
-    empty, at most `cancel_grace`. Then `KILL` to the session, and `exit_code` 137 written in
-    `run.sh`'s place. It returns once the run has ended. Without a `pid`, it only writes
-    `cancel_requested`, and returns at once.
+    empty, at most `cancel_grace`. Then `KILL` to the session, and `canceled` and `exit_code`
+    137 written in `run.sh`'s place. It returns once the run has ended. Without a `pid`, it
+    only writes `cancel_requested`, and returns at once.
   - `follow_log(ref, offset)`: `tail -c +<N+1> -F --pid=<pid> <dir>/run/log`, or without
     `-F` once `exit_code` exists, or when `boot_id` is of another boot.
 - `examples/solver.py`: the fake solver. It writes a log line per step, `result.json` in its
@@ -421,9 +436,9 @@ The states that the run folder's files give:
 
 | Files | Execution state |
 | --- | --- |
-| `exit_code` 0 | `completed`, also after a cancel: the exit code wins |
-| `exit_code` 124 | `timeout` |
-| `exit_code` other, with `cancel_requested` | `canceled` |
+| `exit_code` 0 | `completed`, also with `canceled`: the command ended on its own |
+| `exit_code` 124 | `timeout`, also with `canceled` |
+| `exit_code` other, with `canceled` | `canceled` |
 | `exit_code` 90, 137 or other | `failed`, with a reason |
 | No `exit_code`, process alive | `running` |
 | No `pid` | `submitting`: `run.sh` is starting, or was never started |
@@ -442,12 +457,14 @@ Pitfalls:
 - **Validate `pid` before `kill`.** A damaged file that holds `-1` would make `kill -TERM -1`
   end every process of the account; `0` would signal the cancel's own group. The cancel
   refuses anything but a positive number.
-- **A cancel that comes too late changes nothing.** `cancel_requested` beside a non-zero
-  `exit_code` reads as `canceled`. So the cancel reads `exit_code`, `boot_id` and whether the
-  process lives before it writes the file: a run `failed` or `machine_stopped` stays so.
-- **The cancel writes `cancel_requested` itself, before `TERM`.** `sh` runs a trap only
-  between two commands. During a setup line that blocks, such as a slow `module load`,
-  `run.sh` never runs its trap before `KILL`, and the run would read as `failed`.
+- **A cancel that comes too late changes nothing.** The cancel reads `exit_code`, `boot_id` and
+  whether the process lives before it writes `cancel_requested`. A run that has ended stays
+  as it is; one that crosses the end gets its verdict from `run.sh` (step 4).
+- **After `KILL`, the cancel writes `canceled` and `exit_code` itself.** `sh` runs a trap
+  only between two commands. During a setup line that blocks, such as a slow `module load`,
+  `run.sh` never runs its trap before `KILL`. Between the `KILL` and these writes, the process
+  is gone without `exit_code`: `cancel_requested` makes that read `canceled`, not
+  `machine_stopped`.
 - **After a reboot, `--pid` can name another process.** `tail` would then follow the log
   forever. `follow_log` leaves out `-F` when `boot_id` differs.
 - **Wait for the session to empty, not for `exit_code`.** `TERM` reaches `run.sh`'s child. A
@@ -476,6 +493,13 @@ after `KILL` and after a reboot, and a log not followed after a reboot; a cancel
 by `KILL` after the grace, and during a setup line that blocks; a cancel after a `completed`,
 `failed` or `machine_stopped` end, before `run.sh` writes `pid`, and of a folder gone; a
 damaged `pid`.
+
+The orders that a reader relies on are tested with a fake tool first on `PATH`, which holds a
+process at the exact step: a fake `mv` holds `run.sh` while it writes `exit_code` or
+`canceled`, and a fake `cat` holds it between `boot_id` and `pid`, or ends the run in the
+middle of the states command. Each test fails when the order is swapped. A Hypothesis property
+writes any text into a run's `exit_code` and `state`: the runs before and after it read the
+same.
 `tests/test_plain_provider.py` checks `check()` without a machine.
 
 ### Step 6: the fake `ssh` and `wsl.exe` (§16)

@@ -1,7 +1,8 @@
 """The run folder on a plain machine: its ``request.json``, its wrapper ``run.sh``, its creation.
 
 The run folder is the authority on a run (ROADMAP §10). ``run.sh`` writes the files that the
-provider reads: ``pid``, ``boot_id``, ``state``, ``exit_code`` and ``cancel_requested``.
+provider reads: ``boot_id``, ``pid``, ``state``, ``exit_code``, ``cancel_requested`` and
+``canceled``.
 """
 
 from __future__ import annotations
@@ -113,7 +114,13 @@ def run_script(request_file: RequestFile, environment: Environment, tmpdir: Pure
             'chpc_put() { echo "$2" > "$chpc_dir/$1.tmp" && '
             'mv -f "$chpc_dir/$1.tmp" "$chpc_dir/$1"; }'
         ),
-        (f'chpc_finish() {{ chpc_put exit_code "$1"; chpc_put state {FolderState.ended.value}; }}'),
+        # canceled says that the cancel reached the run before its command ended: a cancel
+        # that comes later leaves the exit code alone. It is written before exit_code, so that
+        # a reader that finds exit_code finds it too.
+        "chpc_finish() {",
+        '  [ -z "$chpc_cancel" ] || chpc_put canceled 1',
+        f'  chpc_put exit_code "$1"; chpc_put state {FolderState.ended.value}',
+        "}",
         # sh runs no EXIT trap when a signal kills it: the signal is trapped, and the handler
         # only marks the cancel, so that the command never starts after it.
         "chpc_cancel=",
@@ -145,10 +152,12 @@ def run_script(request_file: RequestFile, environment: Environment, tmpdir: Pure
         "export OMPI_MCA_hwloc_base_binding_policy=none HYDRA_BIND=none",
         "",
         # A cancel that found no pid could only leave cancel_requested: it is read here.
+        'if [ -n "$chpc_cancel" ] || [ -e "$chpc_dir/cancel_requested" ]; then',
         (
-            f'[ -z "$chpc_cancel" ] && [ ! -e "$chpc_dir/cancel_requested" ] || '
-            f"{{ chpc_finish {EXIT_CANCELED_BEFORE_START}; exit {EXIT_CANCELED_BEFORE_START}; }}"
+            f"  chpc_cancel=1; chpc_finish {EXIT_CANCELED_BEFORE_START}; "
+            f"exit {EXIT_CANCELED_BEFORE_START}"
         ),
+        "fi",
         # GNU timeout puts itself in a process group of its own: the command runs in the
         # background, and the trap forwards TERM to it.
         " \\\n  ".join(caps) + " </dev/null &",
@@ -157,6 +166,8 @@ def run_script(request_file: RequestFile, environment: Environment, tmpdir: Pure
         # A trapped signal interrupts wait: wait again until the command has ended.
         'wait "$chpc_child"; chpc_code=$?',
         'while kill -0 "$chpc_child" 2>/dev/null; do wait "$chpc_child"; chpc_code=$?; done',
+        # the child is reaped: its pid may be another process's, which the trap must not signal
+        "chpc_child=",
         'chpc_finish "$chpc_code"',
     ]
     return "\n".join(lines) + "\n"

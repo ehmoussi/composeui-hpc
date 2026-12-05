@@ -566,6 +566,7 @@ app follow an older app's runs.
   boot_id         the machine's boot when run.sh started, written before pid
   pid             run.sh's process, the leader of the run's session
   cancel_requested  written by a cancel, or by run.sh when it gets TERM
+  canceled        written by run.sh when the cancel reached it before the command ended
   exit_code       written when the command ends
   state           sent | running | ended
   retrieved       which files have been retrieved, and by which computer
