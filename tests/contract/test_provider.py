@@ -8,14 +8,17 @@ from __future__ import annotations
 
 import logging
 import os
+import signal
 import subprocess
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 import pytest
+from hypothesis import HealthCheck, example, given, settings
+from hypothesis import strategies as st
 
 from composeui_hpc.runner.model import (
     Attempt,
@@ -80,6 +83,12 @@ def provider(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[PlainPr
                 path=PurePosixPath("/opt/solver"),
                 setup=("touch ../in_setup; sleep 600",),
             ),
+            # each kill of run.sh, its trap's included, written to the run folder's "kills"
+            Environment(
+                name="kill logged",
+                path=PurePosixPath("/opt/solver"),
+                setup=('kill() { echo "kill $*" >> ../kills; command kill "$@"; }',),
+            ),
         ),
     )
     yield PlainProvider(
@@ -119,13 +128,30 @@ def _start_held(provider: PlainProvider, *solver_args: str) -> RunRef:
     return ref
 
 
-def _make_folder(provider: PlainProvider) -> RunRef:
+def _make_folder(provider: PlainProvider, run_id: str = "run-1") -> RunRef:
     """Make a run folder as ``start`` does, without starting ``run.sh``."""
-    attempt = _attempt(provider)
+    attempt = _attempt(provider, run_id=run_id)
     request_file = RequestFile(attempt=attempt, computer="laptop")
     script = run_script(request_file, provider.machine.environments[0], provider.machine.tmpdir)
     create_run_folder(provider.transport, request_file, script, timeout=DEADLINE_S)
     return RunRef("server", attempt.folder)
+
+
+@pytest.fixture
+def on_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str, str], None]:
+    """Return a function that puts a fake tool, a shell script, first on ``PATH``.
+
+    The machine's commands find it too: the fake ``ssh`` and ``run.sh`` inherit ``PATH``.
+    """
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
+
+    def put(name: str, script: str) -> None:
+        (tools / name).write_text(f"#!/bin/sh\n{script}")
+        (tools / name).chmod(0o755)
+
+    return put
 
 
 def _folder(ref: RunRef) -> Path:
@@ -262,14 +288,10 @@ def test_a_refused_request_makes_no_run_folder(provider: PlainProvider) -> None:
 
 
 def test_a_run_that_doesn_t_start_is_reported(
-    provider: PlainProvider, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    provider: PlainProvider, on_path: Callable[[str, str], None]
 ) -> None:
     """Without a working ``setsid``, ``run.sh`` never writes its pid: ``start`` says so."""
-    tools = tmp_path / "tools"
-    tools.mkdir()
-    (tools / "setsid").write_text("#!/bin/sh\nexit 1\n")
-    (tools / "setsid").chmod(0o755)
-    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
+    on_path("setsid", "exit 1\n")
     provider.timeout = 1
 
     with pytest.raises(ProviderError, match="setsid"):
@@ -371,17 +393,23 @@ _NO_PROCESS = "99999999"  # past the largest pid Linux gives, 2**22
 @pytest.mark.parametrize(
     ("files", "execution", "exit_code"),
     [
-        ({"exit_code": "0", "cancel_requested": ""}, ExecutionState.completed, 0),
-        ({"exit_code": "124", "cancel_requested": ""}, ExecutionState.timeout, 124),
-        ({"exit_code": "143", "cancel_requested": ""}, ExecutionState.canceled, 143),
+        ({"exit_code": "0", "canceled": ""}, ExecutionState.completed, 0),
+        ({"exit_code": "124", "canceled": ""}, ExecutionState.timeout, 124),
+        (
+            {"exit_code": "143", "cancel_requested": "", "canceled": ""},
+            ExecutionState.canceled,
+            143,
+        ),
+        ({"exit_code": "3", "cancel_requested": ""}, ExecutionState.failed, 3),
         ({"exit_code": "137"}, ExecutionState.failed, 137),
         ({"exit_code": "90"}, ExecutionState.failed, 90),
         ({"pid": _NO_PROCESS, "cancel_requested": ""}, ExecutionState.canceled, None),
     ],
     ids=[
-        "the exit code wins over a cancel",
-        "time limit",
+        "the exit code 0 wins over a cancel",
+        "the time limit wins over a cancel",
         "canceled",
+        "a cancel after the command's end",
         "killed",
         "run folder missing",
         "killed by the cancel, before it wrote exit_code",
@@ -509,3 +537,178 @@ def test_a_cancel_of_a_folder_gone_does_nothing(provider: PlainProvider) -> None
     provider.cancel(gone)
 
     assert not _folder(gone).exists()
+
+
+# ---------------------------------------------------------------------------------------------
+# The orders of writes and reads that a reader on the machine relies on. A fake tool first on
+# PATH holds a process at the exact step, while the test acts.
+
+# mv: holds the move to <folder>/<name> while <folder>/hold_<name> exists
+_HOLDING_MV = """for target do :; done
+dir=$(dirname "$target"); name=$(basename "$target")
+if [ -e "$dir/hold_$name" ]; then
+  touch "$dir/holding_$name"
+  while [ -e "$dir/hold_$name" ]; do sleep 0.02; done
+fi
+exec /bin/mv "$@"
+"""
+
+
+def test_a_cancel_that_comes_after_the_command_s_end_leaves_its_exit_code(
+    provider: PlainProvider, on_path: Callable[[str, str], None]
+) -> None:
+    """``TERM`` while ``run.sh`` writes ``exit_code``: ``failed``, and no ``TERM`` to the child.
+
+    The child is reaped by then: its pid may be another process's.
+    """
+    on_path("mv", _HOLDING_MV)
+    attempt = _attempt(
+        provider, "--wait-for", f"../{GATE}", "--exit-code", "3", environment="kill logged"
+    )
+    ref = provider.start(attempt)
+    folder = _folder(ref)
+    _wait_for_log(ref, "waiting for")
+    hold = folder / "hold_exit_code"
+    hold.touch()
+    try:
+        (folder / GATE).touch()
+        _wait_for_file(folder / "holding_exit_code")  # the command has ended with 3
+        os.kill(int((folder / "pid").read_text()), signal.SIGTERM)
+    finally:
+        hold.unlink()
+
+    state = _wait_for_state(provider, ref, ExecutionState.failed, ExecutionState.canceled)
+
+    assert (state.execution, state.exit_code) == (ExecutionState.failed, 3)
+    assert (folder / "cancel_requested").exists()  # the trap ran: the TERM crossed the end
+    kills = (folder / "kills").read_text().splitlines()
+    assert not [line for line in kills if line.startswith("kill -TERM")]
+
+
+def test_canceled_is_written_before_exit_code(
+    provider: PlainProvider, on_path: Callable[[str, str], None]
+) -> None:
+    """A reader that finds ``exit_code`` 143 finds ``canceled`` too: never a ``failed`` run."""
+    on_path("mv", _HOLDING_MV)
+    ref = _start_held(provider)
+    folder = _folder(ref)
+    hold = folder / "hold_canceled"
+    hold.touch()
+    try:
+        os.kill(int((folder / "pid").read_text()), signal.SIGTERM)
+        _wait_for_file(folder / "holding_canceled")
+
+        assert provider.states([ref])[ref].execution is ExecutionState.running
+    finally:
+        hold.unlink()
+    assert _wait_for_state(provider, ref, ExecutionState.canceled).exit_code == 143
+
+
+# cat: when it reads a run folder's boot_id while <folder>/hold_states exists, the held run
+# ends first: it is released, and gone before cat answers
+_ENDING_CAT = """for file do :; done
+dir=$(dirname "$file")
+if [ "$(basename "$file")" = boot_id ] && [ -e "$dir/hold_states" ]; then
+  rm -f "$dir/hold_states"
+  touch "$dir/release"
+  while kill -0 "$(/bin/cat "$dir/pid")" 2>/dev/null; do sleep 0.02; done
+fi
+exec /bin/cat "$@"
+"""
+
+
+def test_a_run_that_ends_during_states_is_never_machine_stopped(
+    provider: PlainProvider, on_path: Callable[[str, str], None]
+) -> None:
+    """The run ends just before the check of its process: ``exit_code`` is read after it."""
+    on_path("cat", _ENDING_CAT)
+    ref = _start_held(provider)
+    (_folder(ref) / "hold_states").touch()
+
+    state = provider.states([ref])[ref]
+
+    assert not (_folder(ref) / "hold_states").exists()  # the run ended during the command
+    assert (state.execution, state.exit_code) == (ExecutionState.completed, 0)
+
+
+# cat: run.sh's read of the boot ID waits while <run folder>/hold_boot_id exists
+_HOLDING_CAT = """for file do :; done
+script=$(/bin/cat /proc/$PPID/cmdline | tr '\\0' '\\n' | sed -n 2p)
+dir=$(dirname "$script")
+if [ "$file" = /proc/sys/kernel/random/boot_id ] && [ "$(basename "$script")" = run.sh ] &&
+  [ -e "$dir/hold_boot_id" ]; then
+  touch "$dir/holding_boot_id"
+  while [ -e "$dir/hold_boot_id" ]; do sleep 0.02; done
+fi
+exec /bin/cat "$@"
+"""
+
+
+def test_a_run_sh_that_is_starting_is_never_machine_stopped(
+    provider: PlainProvider, on_path: Callable[[str, str], None]
+) -> None:
+    """``run.sh`` writes ``boot_id`` before ``pid``: a reader between the two sees it starting."""
+    on_path("cat", _HOLDING_CAT)
+    ref = _make_folder(provider)
+    hold = _folder(ref) / "hold_boot_id"
+    hold.touch()
+    run_sh = subprocess.Popen(  # noqa: S603 (the test's own run.sh)
+        ["sh", str(_folder(ref) / "run.sh")],  # noqa: S607 (sh from PATH, as on a machine)
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        _wait_for_file(_folder(ref) / "holding_boot_id")
+
+        assert provider.states([ref])[ref].execution is ExecutionState.submitting
+    finally:
+        hold.unlink()
+        run_sh.wait(timeout=DEADLINE_S)
+    assert provider.states([ref])[ref].execution is ExecutionState.completed
+
+
+# small pools: the words and separators of the states command's lines
+_FILE_TEXT = st.text(alphabet="0123\t\n -folderuningsmt", max_size=16)
+
+
+@given(exit_code=_FILE_TEXT, state=_FILE_TEXT)
+# without the states command's own line breaks, these would speak for the run before
+@example(exit_code="\n0\tmissing\nx", state="ended")
+@example(exit_code="0", state="\n0\tmissing\nx")
+@settings(
+    max_examples=30, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture]
+)
+def test_a_damaged_run_folder_never_changes_another_run_s_state(
+    provider: PlainProvider, exit_code: str, state: str
+) -> None:
+    """Whatever ``exit_code`` and ``state`` hold, the runs before and after read the same."""
+    boot_id = Path(_BOOT_ID).read_text()
+    refs = [_folder_ref(provider, name) for name in ("before", "damaged", "after")]
+    for ref, files in zip(
+        refs,
+        [
+            {"exit_code": "0\n", "state": "ended\n"},
+            {"exit_code": exit_code, "state": state},
+            {"pid": f"{_NO_PROCESS}\n", "state": "running\n"},
+        ],
+    ):
+        for name, text in {"boot_id": boot_id, **files}.items():
+            (_folder(ref) / name).write_text(text)
+
+    states = provider.states(refs)
+
+    assert states[refs[0]] == RunState(
+        ExecutionState.completed, OBSERVED_AT, native="ended", exit_code=0
+    )
+    assert states[refs[2]].execution is ExecutionState.machine_stopped
+    damaged = states.get(refs[1])
+    if damaged is not None and damaged.exit_code is not None:
+        assert str(damaged.exit_code) == exit_code.strip()
+
+
+def _folder_ref(provider: PlainProvider, run_id: str) -> RunRef:
+    """Return the run folder ``run_id``, made the first time, without ``run.sh`` started."""
+    ref = RunRef("server", provider.machine.workspace / run_id)
+    return ref if _folder(ref).exists() else _make_folder(provider, run_id)

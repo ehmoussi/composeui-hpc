@@ -80,7 +80,10 @@ def test_run_sh_matches_its_snapshot() -> None:
 umask 077
 chpc_dir={FOLDER}
 chpc_put() {{ echo "$2" > "$chpc_dir/$1.tmp" && mv -f "$chpc_dir/$1.tmp" "$chpc_dir/$1"; }}
-chpc_finish() {{ chpc_put exit_code "$1"; chpc_put state ended; }}
+chpc_finish() {{
+  [ -z "$chpc_cancel" ] || chpc_put canceled 1
+  chpc_put exit_code "$1"; chpc_put state ended
+}}
 chpc_cancel=
 chpc_child=
 chpc_on_signal() {{
@@ -100,7 +103,9 @@ module load openmpi/4.1
 export OMP_NUM_THREADS=4 TMPDIR=/local/tmp PATH=/opt/solver/18.1.0/bin:"$PATH"
 export OMPI_MCA_hwloc_base_binding_policy=none HYDRA_BIND=none
 
-[ -z "$chpc_cancel" ] && [ ! -e "$chpc_dir/cancel_requested" ] || {{ chpc_finish 143; exit 143; }}
+if [ -n "$chpc_cancel" ] || [ -e "$chpc_dir/cancel_requested" ]; then
+  chpc_cancel=1; chpc_finish 143; exit 143
+fi
 timeout --kill-after=30 3600 \\
   systemd-run --user --scope --quiet --unit=chpc-{RUN_ID}-1 -p MemoryMax=8192M -- \\
   taskset -c 4-7 \\
@@ -109,6 +114,7 @@ chpc_child=$!
 [ -z "$chpc_cancel" ] || kill -TERM "$chpc_child" 2>/dev/null
 wait "$chpc_child"; chpc_code=$?
 while kill -0 "$chpc_child" 2>/dev/null; do wait "$chpc_child"; chpc_code=$?; done
+chpc_child=
 chpc_finish "$chpc_code"
 """
     )
@@ -380,6 +386,7 @@ def test_run_sh_writes_the_command_s_exit_code_and_its_files(runs: _Runs, tmp_pa
     assert run.read("boot_id") == Path("/proc/sys/kernel/random/boot_id").read_text()
     assert run.read("run/log") == f"threads=2 tmpdir={tmp_path} cwd={run.folder / 'run'}\n"
     assert not (run.folder / "cancel_requested").exists()
+    assert not (run.folder / "canceled").exists()
     assert not list(run.folder.glob("*.tmp"))
 
 
@@ -396,6 +403,7 @@ def test_a_cancel_reaches_the_command_under_timeout(runs: _Runs) -> None:
     assert run.read("exit_code") == "143\n"
     assert run.read("state") == "ended\n"
     assert (run.folder / "cancel_requested").exists()
+    assert (run.folder / "canceled").exists()
 
 
 @linux_only
@@ -415,6 +423,7 @@ def test_a_cancel_during_the_setup_never_starts_the_command(runs: _Runs) -> None
     assert run.read("exit_code") == "143\n"
     assert run.read("state") == "ended\n"
     assert (run.folder / "cancel_requested").exists()
+    assert (run.folder / "canceled").exists()
     assert not (run.folder / "run" / "ran").exists()
 
 

@@ -1,8 +1,8 @@
 """The provider of a plain machine: ``run.sh`` started detached, read from its run folder.
 
 For ``local`` and ``ssh`` machines: nothing is installed on the machine. The run folder is the
-authority on a run (ROADMAP §10): ``run.sh`` writes its ``boot_id``, ``pid``, ``state`` and
-``exit_code``, and the provider reads them back.
+authority on a run (ROADMAP §10): ``run.sh`` writes its ``boot_id``, ``pid``, ``state``,
+``canceled`` and ``exit_code``, and the provider reads them back.
 """
 
 from __future__ import annotations
@@ -63,7 +63,8 @@ done
 """
 
 # One line per run folder, in the order of the arguments, with its index first:
-#   <index> folder <state or -> <exit_code or -> <cancel_requested 0/1> <pid 0/1> <alive 0/1>
+#   <index> folder <state or -> <exit_code or -> <cancel_requested 0/1> <canceled 0/1>
+#     <pid 0/1> <alive 0/1>
 #   <index> missing
 # "alive" is read before exit_code: run.sh writes exit_code before it ends, so a process
 # found gone has either written exit_code by then, or never will. Tabs and newlines in a file
@@ -81,8 +82,10 @@ for d do
     fi
     code=$(tr '\t\n' '  ' 2>/dev/null < "$d/exit_code") || code=-
     state=$(tr '\t\n' '  ' 2>/dev/null < "$d/state") || state=-
-    cancel=0; [ -e "$d/cancel_requested" ] && cancel=1
-    printf '%s\tfolder\t%s\t%s\t%s\t%s\t%s\n' "$i" "$state" "$code" "$cancel" "$started" "$alive"
+    asked=0; [ -e "$d/cancel_requested" ] && asked=1
+    canceled=0; [ -e "$d/canceled" ] && canceled=1
+    printf '%s\tfolder\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "$i" "$state" "$code" "$asked" "$canceled" "$started" "$alive"
   else
     printf '%s\tmissing\n' "$i"
   fi
@@ -90,12 +93,11 @@ for d do
 done
 """
 
-# A run that has ended, or whose process is gone, is left as it is: cancel_requested would make
-# it canceled. Otherwise mark the cancel, then TERM run.sh, which forwards it to the command;
-# run.sh traps TERM only between two commands, so the mark is written here. Whatever is left
-# in run.sh's session after the grace gets KILL; exit_code is then written here, as run.sh
-# can't. Without a pid, run.sh hasn't trapped TERM yet: it reads cancel_requested before the
-# command starts.
+# A run that has ended, or whose process is gone, is left as it is. Otherwise mark the cancel,
+# then TERM run.sh, which forwards it to the command, and writes canceled if the cancel came
+# before the command's end. Whatever is left in run.sh's session after the grace gets KILL;
+# canceled and exit_code are then written here, as run.sh can't. Without a pid, run.sh hasn't
+# trapped TERM yet: it reads cancel_requested before the command starts.
 # $1: the run folder; $2: the grace, in tenths of a second; $3: the wait after KILL, the same.
 _CANCEL = f"""umask 077
 d=$1
@@ -118,7 +120,8 @@ wait_session "$2"
 pgrep -s "$pid" >/dev/null && pkill -KILL -s "$pid"
 wait_session "$3"
 [ -e "$d/exit_code" ] && exit 0
-echo {_EXIT_KILLED} > "$d/exit_code.cancel" && mv -f "$d/exit_code.cancel" "$d/exit_code" &&
+echo 1 > "$d/canceled.cancel" && mv -f "$d/canceled.cancel" "$d/canceled" &&
+  echo {_EXIT_KILLED} > "$d/exit_code.cancel" && mv -f "$d/exit_code.cancel" "$d/exit_code" &&
   echo {FolderState.ended.value} > "$d/state.cancel" && mv -f "$d/state.cancel" "$d/state"
 """
 
@@ -269,7 +272,7 @@ _LINE = re.compile(
     r"(?P<index>[0-9]+)\t(?:(?P<missing>missing)|folder"
     r"\t *(?P<state>-|" + "|".join(state.value for state in FolderState) + r") *"
     r"\t *(?P<exit_code>-|[0-9]+) *"
-    r"\t(?P<cancel_requested>[01])\t(?P<started>[01])\t(?P<alive>[01]))"
+    r"\t(?P<cancel_requested>[01])\t(?P<canceled>[01])\t(?P<started>[01])\t(?P<alive>[01]))"
 )
 
 
@@ -280,6 +283,7 @@ class _FolderLine:
     native: Optional[str]
     exit_code: Optional[int]
     cancel_requested: bool
+    canceled: bool
     started: bool
     alive: bool
 
@@ -302,6 +306,7 @@ def _parse_line(
         native=None if match["state"] == "-" else match["state"],
         exit_code=None if match["exit_code"] == "-" else int(match["exit_code"]),
         cancel_requested=match["cancel_requested"] == "1",
+        canceled=match["canceled"] == "1",
         started=match["started"] == "1",
         alive=match["alive"] == "1",
     )
@@ -311,7 +316,7 @@ def _parse_line(
 def _folder_state(folder: _FolderLine, observed_at: datetime) -> RunState:
     """Return the execution state that a run folder's files say."""
     if folder.exit_code is not None:
-        execution, reason = _ended(folder.exit_code, cancel_requested=folder.cancel_requested)
+        execution, reason = _ended(folder.exit_code, canceled=folder.canceled)
         return RunState(execution, observed_at, folder.native, reason, folder.exit_code)
     if folder.alive:
         return RunState(ExecutionState.running, observed_at, folder.native)
@@ -329,13 +334,17 @@ def _folder_state(folder: _FolderLine, observed_at: datetime) -> RunState:
     )
 
 
-def _ended(code: int, *, cancel_requested: bool) -> tuple[ExecutionState, Optional[str]]:
-    """Return the state of a run that ended with ``code``: the exit code wins over a cancel."""
+def _ended(code: int, *, canceled: bool) -> tuple[ExecutionState, Optional[str]]:
+    """Return the state of a run that ended with ``code``.
+
+    ``canceled`` says that the cancel reached the run before its command ended. Even then,
+    the exit code 0 and the time limit's code win: the command ended on its own.
+    """
     if code == 0:
         return ExecutionState.completed, None
     if code == _EXIT_TIMEOUT:
         return ExecutionState.timeout, "The run reached its time limit."
-    if cancel_requested:
+    if canceled:
         return ExecutionState.canceled, None
     if code == EXIT_NO_RUN_FOLDER:
         return ExecutionState.failed, "The run's working folder run/ was missing at the start."
