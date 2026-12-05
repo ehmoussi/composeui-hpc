@@ -1,0 +1,447 @@
+# Implementing composeui-hpc: a guide
+
+This guide turns `ROADMAP.md` into steps you can build one at a time. Every step ends with
+something you can run and test. The section numbers (§) point to the roadmap.
+
+## 0. Before you start: three decisions
+
+1. **A library of its own.** composeui-hpc is built here, for any app that runs a solver
+   elsewhere. Code_Aster Studio is one use case among others, not the place where the code
+   starts. What this means:
+   - **The examples drive the API.** `examples/` holds the reference app: a small fake solver
+     (a Python script that writes a log, uses N threads, writes result files and can be made to
+     fail, run long or use too much memory), run locally and over SSH. Each step's API is
+     checked against it first.
+   - **Nothing solver-specific in the library.** A solver enters only through the three hooks of
+     §3: the command, the version probe, the extra checks. If a step needs a word like
+     `export`, `.comm` or `run_aster`, it belongs to the app, behind a hook.
+   - **Use cases check the API, they don't shape it alone.** Write each use case's needs as a
+     short sketch: Code_Aster Studio, and a second kind of app, such as a Python script or an
+     OpenFOAM case. Add an API only when it serves more than one of them, or when the example
+     needs it.
+   - Build **only what the first version needs (§18)**. A public API is harder to take back
+     than to add.
+
+2. **Python version: 3.9, like ComposeUI.** The companion supports every Python that ComposeUI
+   supports. This has three effects:
+   - `filter="data"` only exists from 3.9.17 and 3.10.12 (§21). Our own member checks (step 8)
+     always run. Where `hasattr(tarfile, "data_filter")` is false, the retrieval is refused with
+     "Python 3.9.17 or newer is needed to unpack results safely". There is no unsafe fallback.
+     CI runs one old patch release (3.9.16) to test the refusal.
+   - **No `X | Y` in annotations that `cattrs` reads.** `cattrs` evaluates the annotations at
+     runtime, and `int | None` fails on 3.9 even with `from __future__ import annotations`. In
+     the `attrs` classes, use `Optional[int]`, `Union[...]`, `Tuple[...]` and `Dict[...]` from
+     `typing`. Everywhere else, `from __future__ import annotations` makes `X | Y` safe. Ruff's
+     `UP007` rule would rewrite them, so leave it off.
+   - No `match`, no parenthesized context managers, no `zip(strict=True)`, no
+     `itertools.pairwise`, no `tomllib` (§4 already uses JSON). Set Ruff's and mypy's targets to
+     3.9 so that they catch these.
+3. **Python on the machine.** The core bookings (§9) need "read, compute, write" in one command
+   under `flock`. In plain `sh` that is fragile. A short standard-library Python script piped to
+   `flock <file> python3 -` is much simpler. Recommendation: add `python3` to the tools checked in
+   Test connection step 3 (§8). Machines that run a Python solver have it anyway.
+
+## 1. Project setup
+
+`pyproject.toml`:
+
+```toml
+[project]
+name = "composeui-hpc"
+description = "Run ComposeUI apps' computations on other machines, detached, and find them again"
+requires-python = ">=3.9"
+dependencies = ["attrs>=23.1", "cattrs>=23.2"]
+
+[project.optional-dependencies]
+ui = ["composeui @ git+https://github.com/ehmoussi/composeui.git@main"]
+
+[project.scripts]
+composeui-hpc = "composeui_hpc.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.11"]
+
+[tool.mypy]
+strict = true
+python_version = "3.9"
+
+[tool.ruff]
+line-length = 99
+target-version = "py39"
+
+[tool.ruff.lint]
+extend-select = ["UP", "FA"]
+ignore = ["UP007"]  # keep Optional[...] in attrs classes: cattrs evaluates them on 3.9
+
+[tool.pytest.ini_options]
+markers = ["sshd: needs the sshd test image", "ui: needs composeui"]
+```
+
+Keep `.python-version` at `3.9`, so that you develop on the oldest version. CI runs 3.9, 3.9.16
+(for the tar refusal) and the newest Python that ComposeUI supports. Also create `src/composeui_hpc/{runner,app}/__init__.py`, and
+add `py.typed`.
+
+**First test**, `tests/test_boundaries.py` (§4, §16). It walks `composeui_hpc/runner/**.py` with
+`ast` and fails if any of them imports `composeui` or `composeui_hpc.app`. Write it now, while it
+passes for free.
+
+```bash
+uv sync && uv run pytest && uv run mypy src && uv run ruff check
+```
+
+## 2. The build order
+
+Build a vertical slice on the **local transport** first, then add SSH. The fake `ssh` of §16 runs
+the command with `sh -c` in a temporary folder, so once `run.sh` works locally it nearly works
+over the fake `ssh`.
+
+| Step | Module | Result you can see |
+| --- | --- | --- |
+| 1 | `runner/model.py` | Requests and states round-trip through JSON |
+| 2 | `runner/machines.py` | `machines.json` loads, core lists parse, export leaves out personal values |
+| 3 | `runner/transport/` | `LocalTransport` and `SshTransport` run `echo` and move a tar |
+| 4 | `runner/runfolder.py` | `run.sh` and `request.json` are generated and checked in tests |
+| 5 | `runner/providers/plain.py`, `examples/solver.py` | The fake solver runs detached locally: it is followed, cancelled, and survives the test process |
+| 6 | `tests/fake/ssh` | The same contract tests pass over the fake `ssh` |
+| 7 | `runner/check.py` | Test connection, with each failure kind and its help |
+| 8 | `runner/transfers.py` | Send, retrieve, safe unpacking, `.partial/` |
+| 9 | `runner/bookings.py` | Two concurrent bookings never overlap |
+| 10 | `tests/sshd/` | End to end on a real `sshd`: caps, timeout, out of memory |
+| 11 | `app/records.py`, `app/jobs.py` | `RunRecords`, recovery on `loaded` |
+| 12 | `app/views/` | The views of §14 in a small example app |
+| 13 | `examples/app.py` | The reference app: the fake solver, locally and over SSH, with the three hooks |
+
+Steps 1 to 10 need no ComposeUI. After step 8 the runner is usable from a script, by any app.
+
+## 3. Step by step
+
+### Step 1: the domain model (§6)
+
+Done: `runner/model.py` and `runner/serialization.py`.
+
+- Frozen `attrs` classes, `@attrs.frozen`, with tuples instead of lists so they stay hashable
+  (`RunRef` is a dict key in `Provider.states`).
+- One `cattrs.Converter`, `CONVERTER`, in `runner/serialization.py`, built with
+  `forbid_extra_keys=True`, and hooks for `PurePosixPath` and `datetime` (ISO 8601, written in
+  UTC). `cattrs` reads and writes the enums by their values without a hook. `to_json` and
+  `from_json` turn an object into JSON text and back; `from_json` raises `UnreadableError`.
+- The classes:
+  - `Machine` and `Environment` (§7), with `MachineKind`.
+  - `Resources`: `threads` (from 1), `ranks` (0 for a program without MPI), `memory_mb` and
+    `time_limit_s` (`None` sets no limit). The scheduler fields (nodes, GPUs) come with SLURM.
+  - `Command`: `program` and `arguments`, never one shell string.
+  - `RunRequest`: `machine` and `environment` by name, `command`, `input_folder`, `resources`,
+    `external_inputs`, `exclusions`. The input paths are `LocalPath`, a `NewType` of `str`: a
+    `Path` read on another system changes (Windows writes `/home/user/case` back as
+    `\home\user\case`), and mypy still tells them apart from other text. Step 8 makes them a
+    `Path` where it opens the files.
+  - `Run`: `id`, `request`, `computer`.
+  - `Attempt`: `run_id`, `number` (from 1), the effective `request`, `folder` on the machine.
+  - `RunRef`: `machine`, `folder`, and for a scheduler `job_id` and `submitted_at`.
+- The states are `enum.Enum`s with string values: `ExecutionState`, `TransferState`,
+  `ConnectionState`. A `RunState` is one observation of the execution by a provider:
+  `execution`, `observed_at`, then `native`, `reason` and `exit_code`, which may be `None`.
+- `new_run_id(now)` gives run IDs a time prefix, such as `20261128-142501-3f9a2c7e`: they sort
+  in order and are readable in a folder listing. The caller gives the time, so tests set it.
+  The 8 random hex digits make a collision rare, even in a sweep. A collision is still possible,
+  so steps 4 and 11 check for it: then a collision costs a retry, never two runs mixed up.
+- `FORMAT_VERSION = 1`. `to_versioned_json` writes `format_version` as the first key, and
+  `from_versioned_json` reads it before the rest (§10). A newer version raises
+  `NewerFormatError`, a kind of `UnreadableError` that keeps the version, so the app can show
+  "Started by a newer version". `request.json`, `state` and the bookings use these (steps 4 and
+  9).
+- `Resources.check(supported)` raises `UnsupportedResourcesError` with every field that is set
+  but not supported, instead of dropping it (§6). A field left at its default is never refused.
+- Left for later, each with a default so that older files still read: `RunRequest`'s
+  parameters, `Attempt`'s provenance (§6: it needs steps 2, 4 and 9), and the request state
+  `cancel_requested` (with cancel).
+
+Pitfalls:
+
+- **A naive `datetime` is refused**, on write and on read. Written as UTC, a time without a zone
+  could be hours off.
+- **`cattrs` converts by default instead of refusing.** It calls `str()`, `bool()` and `int()`
+  on any value, and reads any iterable as a tuple: `"compress": "false"` reads as true, and
+  `"setup": "module load x"` as one line per character. `CONVERTER` has strict hooks for `str`,
+  `bool`, `int` and homogeneous tuples, which must be JSON lists.
+- **`bool` is an `int` in Python.** `format_version: true` would pass an `isinstance(v, int)`
+  check, so the check refuses `bool` explicitly.
+- **`cattrs` replaces a `ValueError`'s message with "invalid value".** `UnreadableError` keeps
+  the message instead, through `transform_error`'s `format_exception`: a stored `threads: 0`
+  reports "'threads' must be >= 1: 0 @ $".
+
+Tests: round-trip every class; read a hand-written stored form, which a round trip alone doesn't
+check; reject unknown keys, also in a nested class; check that a newer `format_version` is
+refused before the other keys; refuse naive times.
+
+### Step 2: machines (§7)
+
+Done: `runner/cores.py` and `runner/machines.py`.
+
+- `parse_cores("0-7,32-39") -> tuple[int, ...]`, and the reverse `format_cores`, in
+  `runner/cores.py`: `serialization.py` needs them, and `machines.py` imports
+  `serialization.py`. Reject duplicates, reversed ranges, empty lists and items, and cores above
+  `MAX_CORE` (a typo such as `0-150000000`), with `CoreListError`. `machines.json` stores
+  `Machine.cores` as this text, which is easy to edit by hand (§7).
+- `load_machines(path, local)`, `save_machines(path, local, machines)`, and
+  `update_machines(path, local, change)`, which applies `change` to the file as it is now. All
+  three hold `machines.json.lock` (`fcntl.flock`, or `msvcrt.locking` on Windows), so two apps
+  never erase each other's edit; the app edits with `update_machines`. A file the app can't
+  write beside is read without the lock. The save writes atomically: write
+  `machines.json.tmp`, `fsync` it, then `Path.replace`. `local` is given by the app, which
+  names its folders: it is always added first and never saved. `machines.json` is a versioned
+  file, `{"format_version": 1, "machines": [...]}`: a save refuses to replace a newer version's
+  file, and replaces one that can't be read. `check_machines` refuses, with `MachinesError`,
+  two machines or two environments of one machine with the same name, a remote machine without
+  an address or cores, and cores that can't be written and read back. The save and the update
+  check with `local`, so that no app writes a file that won't load; the load also refuses a
+  saved local machine. The load's errors start with the file's path.
+
+  Pitfalls:
+  - **A lock around the write alone doesn't prevent a lost edit.** The edit is lost when an app
+    writes back the list it loaded minutes earlier. So the change is a function applied to the
+    file read under the lock.
+  - **Never delete the lock file.** Two apps could then lock two different files.
+  - **On Windows, a file open in another process can't be replaced.** Reading under the lock
+    keeps the companion's own readers out of the way of `Path.replace`.
+  - **`msvcrt.locking(LK_LOCK)` gives up after about 10 s.** Retry until it succeeds, as
+    `flock` waits.
+- `export_machine(machine) -> str` and `import_machine(text) -> SharedMachine` (§7: no user
+  name, workspace or cores). `SharedMachine` holds the shared fields only, so a field added to
+  `Machine` stays out of exports until it is added there. After an import, the user fills in
+  the rest: `shared.to_machine(workspace=..., cores=..., user=...)`. `address_without_user`
+  strips `user@`, also from `ssh://user@host:port`. The local machine is neither exported nor
+  imported.
+- `choose(machine, environment) -> MachineChoice` is what a study saves: names, the host without
+  the user name, the environment's version. `match_choice(choice, machines)` finds the machine
+  by host, then by name (among machines of one host, the same name wins), and the environment by
+  name, then by version. It returns a `ChoiceMatch`, or `None` when no machine matches, and no
+  environment when none matches: the app says so. `host_differs` marks a machine found by name
+  on another host, so the app asks before it runs there. `to_machine` puts the user name into
+  an `ssh` address only, in place of any user name already there.
+- The editing rules (refuse while runs are active) need the records, so they belong to the app
+  layer. Here, `diff_machine(old, new) -> set[str]` gives the changed fields.
+
+### Step 3: transports (§8)
+
+```python
+@attrs.frozen
+class Completed:
+    argv: tuple[str, ...]
+    returncode: int
+    stdout: bytes
+    stderr: bytes
+    duration: float
+
+
+class Transport(Protocol):
+    def run(
+        self, command: Sequence[str], *, timeout: float, input: bytes | None = None
+    ) -> Completed: ...
+    def stream(self, command: Sequence[str]) -> Sequence[str]: ...
+    def send_tar(
+        self,
+        files: Iterable[LocalFile],
+        destination: PurePosixPath,
+        progress: Callable[[int], None] | None = None,
+    ) -> None: ...
+    def receive_tar(
+        self,
+        files: Sequence[PurePosixPath],
+        destination: Path,
+        progress: Callable[[int], None] | None = None,
+    ) -> None: ...
+```
+
+Add `input=` and `progress=` to the roadmap's protocol: the bookings script needs a standard
+input, and §11 needs a byte counter.
+
+Pitfalls to get right from the start:
+
+- **`ssh` joins its arguments with spaces**, and the remote shell parses the result again. So
+  always pass one string, `shlex.join(command)`, after `--`, never the list as separate argv
+  items.
+- **The `ControlPath` length limit.** Unix sockets are limited to about 104 bytes. Use a short
+  folder, such as `$XDG_RUNTIME_DIR/chpc` or `/tmp/chpc-<uid>`, with mode 700, and `%C` (a
+  hash). Turn it off on Windows.
+- **Error kinds** come from `ssh`'s exit code 255 plus its stderr. Make
+  `classify_ssh_error(stderr) -> SshErrorKind` a pure function, and test it against real stderr
+  samples kept in `tests/data/ssh_errors/`. Collect these samples from OpenSSH on Linux and on
+  Windows: their messages differ.
+- **Remote paths** are always `PurePosixPath`. Never build one with `Path` or `os.path`.
+- **`remote.log`** (§11): wrap any transport in a `LoggingTransport(inner, log_path)`. It records
+  argv, duration, exit code and stderr, and leaves out environment values and standard input.
+- `send_tar`: run `tar -C <dest> -xf -` remotely, and write a `tarfile` stream to its stdin from a
+  thread. Count bytes in a wrapper file object.
+
+Tests: `LocalTransport` runs for real; `SshTransport` with the fake `ssh` (step 6); argv builder
+tests that check the exact command line.
+
+### Step 4: the run folder and `run.sh` (§9, §10)
+
+Generate `run.sh` from a template filled with `shlex.quote`d values, and test the result as text
+(snapshot tests). This sketch handles the pitfalls below:
+
+```sh
+#!/bin/sh
+# composeui-hpc wrapper, format 1
+umask 077
+dir='/scratch/user/my-app/20261128-142501-3f9a2c7e'
+cd "$dir/run" || exit 90
+echo $$ > "$dir/pid"                  # run.sh is the session leader: pid = pgid = sid
+cat /proc/sys/kernel/random/boot_id > "$dir/boot_id"
+finish() { echo "$1" > "$dir/exit_code.tmp" && mv "$dir/exit_code.tmp" "$dir/exit_code"
+           echo ended > "$dir/state"; }
+echo running > "$dir/state"
+
+# the environment's setup lines, as given (trusted, §15)
+module load openmpi/4.1
+
+export OMP_NUM_THREADS=4 TMPDIR='/tmp' PATH='/opt/solver/18.1.0/bin':"$PATH"
+export OMPI_MCA_hwloc_base_binding_policy=none HYDRA_BIND=none
+
+timeout --kill-after=30 3600 \
+  systemd-run --user --scope --quiet --unit='chpc-20261128-142501-3f9a2c7e' -p MemoryMax=8G -- \
+  taskset -c 4-7 python3 solver.py case.json >> "$dir/run/log" 2>&1 </dev/null &
+child=$!
+trap 'touch "$dir/cancel_requested"; kill -TERM "$child" 2>/dev/null' TERM INT HUP
+wait "$child"; code=$?
+while kill -0 "$child" 2>/dev/null; do wait "$child"; code=$?; done
+finish "$code"
+```
+
+Why it looks like this:
+
+- **GNU `timeout` puts itself in its own process group** (unless `--foreground`). So
+  `kill -- -<pgid>` of `run.sh` doesn't reach the solver. That is why the command runs in the
+  background and `run.sh` forwards `TERM` to `timeout`, which passes it on to its child. Cancel
+  then sends `kill -TERM <pid of run.sh>`, and `pkill -KILL -s <sid>` after the grace period
+  (the session survives the `setpgid`).
+- **`sh` runs no `EXIT` trap when a signal kills it.** That is why `finish` is called explicitly
+  and `TERM` is trapped.
+- **`exit_code` is written through `.tmp` and `mv`**, so a reader never sees an empty file.
+- **Two runs can get the same ID.** Create the run folder with `mkdir`, without `-p`: it fails
+  when the folder exists. Then draw a new ID and try again. With `-p`, the second run would write
+  into the first run's folder.
+- **`boot_id`**: after a reboot, the old `pid` may belong to another process. "Process alive"
+  means: same `boot_id` and `pid` alive. Otherwise, without `exit_code`, the state is
+  `machine_stopped`.
+- **Telling the exit codes apart**: `124` means timeout; `137` with `cancel_requested` means
+  canceled; `137` without it means `systemd-run` killed the run for memory, or timeout's
+  `KILL`. Check this on the `sshd` image (step 10). For a reliable `out_of_memory`, read
+  `systemctl --user show -p Result chpc-<id>.scope` in `finish` before the scope goes away.
+- Leave out the `systemd-run` line when Test connection found it doesn't work, and record that
+  in the provenance (§6).
+
+Starting the run (`setsid` with no `-f`: in a non-interactive `sh` the background job isn't a
+group leader, so `setsid` doesn't fork and `$!` is the right pid; `run.sh` also writes `pid`
+itself, and that file is the authority):
+
+```sh
+setsid nohup sh "$dir/run.sh" </dev/null >/dev/null 2>&1 & echo $!
+```
+
+### Step 5: the plain-machine provider (§9)
+
+- `start(attempt)`: write the run folder (with `request.json`, `run.sh` and `state=sent`), then
+  start it detached. Return a `RunRef`.
+- `states(refs)`: **one** command for all runs. A shell loop prints one line per run:
+  `<dir>\t<state>\t<exit_code or ->\t<alive 0/1>\t<boot_id match 0/1>\t<log size>`. Parse it
+  line by line; a bad line leaves that run's state unchanged (the same rule as for `squeue`,
+  §9).
+- `cancel(ref)`: send `TERM`, then `KILL` after the grace period, as in step 4. Before `sent`
+  becomes `running`, remove the folder instead (§11).
+- **Following the log:** `stream()` gives
+  `tail -c +<N+1> -F --pid=<pid> <dir>/run/log` (`tail -c +K` starts at byte K, counted from 1).
+  **N counts bytes, not lines or characters**: if `Job.run_process` decodes lines, count
+  `len(line.encode())` plus the newline, or a UTF-8 log drifts after a reconnect.
+
+The **contract tests** in `tests/contract/test_provider.py` take a `provider` fixture with
+parameters (local now, fake ssh next, sshd later): start, follow until it ends, exit code 0 and
+3, cancel while running, `machine_stopped` (kill `run.sh` with `-9` and remove `exit_code`),
+and a second `Provider` object that finds the run again from its folder alone.
+
+### Step 6: the fake `ssh` and `wsl.exe` (§16)
+
+`tests/fake/ssh` is a Python script with `#!/usr/bin/env python3`, placed first on `PATH` by a
+fixture. It skips the options up to `--`, `cd`s into `$FAKE_SSH_ROOT`, and runs `sh -c "$cmd"`.
+`FAKE_SSH_FAIL` chooses a failure: `auth`, `locked_key`, `host_unknown`, `host_changed`,
+`dns`, `timeout`, `refused`, `drop_after=<bytes>`. Each failure prints the real OpenSSH stderr
+sample and exits with 255.
+
+Also map the workspace to a real temporary folder, so that remote absolute paths work. The
+simplest way is to use the temporary folder's real path as the workspace.
+
+### Step 7: Test connection (§8)
+
+- `check_machine(transport, machine, hooks) -> Iterator[CheckResult]`: a generator, so the view
+  can show each step as it ends. `CheckResult(step, ok, message, help: tuple[HelpLine, ...])`,
+  where a `HelpLine` is text or a command to copy.
+- Run steps 3 to 5 in one remote command that prints `key=value` lines: OS, tools, `nproc`,
+  `/sys/devices/system/cpu/online`, workspace and tmpdir writable, `df`, and the workspace
+  mode. It is faster, and easier to test.
+- The app's hooks: `version_probe(env) -> Command` and `extra_checks(machine) -> list[Check]`.
+  Define them as a `Protocol` in `runner/hooks.py`.
+
+### Step 8: sending and retrieving (§11)
+
+- `build_file_list(root, exclusions, extra_inputs) -> FileList`: list the files with sizes, sort
+  out the links (inside the folder: kept; outside: refused), and compute the total and the
+  biggest files for the dialog. Use `fnmatch` patterns, matched on POSIX relative paths.
+- Check the free space with `df -Pk <workspace>` before sending.
+- **Safe unpacking**, in `safe_extract(tar, dest)`: check each member first (no absolute path,
+  no `..`, links that stay inside, names valid on Windows: `<>:"|?*`, `CON`, `NUL`, trailing
+  dots), then `extractall(filter="data")` into `.<run-id>.partial/`, then `os.replace` each
+  file into place. Test it with a hostile tar built in the test.
+- `TransferQueue`: one transfer at a time per machine, transfers under 5 MB skip the queue.
+  Keep the queue logic pure (which transfer goes next), so the app layer drives it from jobs.
+
+### Step 9: core bookings (§9)
+
+`runner/bookings_remote.py` is a standard-library script, sent on standard input:
+
+```sh
+mkdir -p ~/.local/state/<app> && flock ~/.local/state/<app>/bookings.lock python3 - <args>
+```
+
+It reads `bookings.json`, frees the stale bookings (process gone with the same `boot_id`
+check, or `exit_code` written), picks the lowest free cores, writes the file atomically, and
+prints the cores as JSON or `none`. The pure function `choose_cores(free, wanted)` is tested
+apart. The test that matters: 20 bookings started in parallel threads on a 16-core list never
+share a core. The waiting queue (`waiting_for_cores`, "Start next", a small run passing a big
+one) is pure logic too: `next_runs(queue, free_cores) -> list[RunId]`.
+
+### Step 10: the `sshd` image (§16)
+
+Create `tests/sshd/Dockerfile` (Debian, `openssh-server`, `procps`, `util-linux`, `python3`,
+`openmpi-bin`, and `systemd` in a second variant) and a session fixture that starts it with a
+generated key and a throwaway `known_hosts`. Mark these tests `sshd`, and skip them when Docker
+is missing. This is where you check the caps: `Cpus_allowed_list` of each rank, a run killed by
+`timeout`, a run killed by `MemoryMax`, and the exit-code table of step 4.
+
+### Steps 11 to 13: the app layer (§12 to §14)
+
+Start these only once the runner is stable. Before that, check in `composeui-new` (or the
+lowest version of the range the companion pins, §5) the real signatures of `SqliteDatabase`, `shared`,
+`Jobs.start`, `Task` and `MainView.loaded`. ComposeUI is pre-alpha (§5).
+
+- `RunRecords`: the tables of §12. Write the record **before** sending. Each state write drops
+  a state older than the stored one (§13).
+- `RunRecords` refuses a run whose ID is already recorded, and the app draws a new ID. The check
+  of step 4 sees only one machine's workspace: two runs on two machines can still share an ID.
+- One checking job per machine: a `Task` that loops with a sleep until "Repeating jobs" lands
+  (§2). It calls `provider.states(...)` and writes only the states that changed. A failure
+  changes `ConnectionState` only.
+- `on_loaded`: read the study's run IDs, read their run folders, and restart the checks, the log
+  streams and the waiting queue.
+- Views: start with `RunTable` and `RunLog`, then `MachinesScreen` and `TestConnection`, then the
+  dialogs.
+
+## 4. Working rhythm
+
+- One step, one branch, one pull request, with its tests. Don't start step N+1 while step N's
+  contract tests fail.
+- Keep a short `CHANGELOG.md`. When a step finds a mistake in `ROADMAP.md`, fix the roadmap in
+  the same pull request.
+- Check every step against the "done when" list of §18. Steps 5, 6, 8, 9 and 10 cover points 2
+  to 7, and step 7 covers point 1.
