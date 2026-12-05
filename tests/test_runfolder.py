@@ -88,8 +88,8 @@ chpc_on_signal() {{
   [ -z "$chpc_child" ] || kill -TERM "$chpc_child" 2>/dev/null
 }}
 trap chpc_on_signal TERM INT HUP
-chpc_put pid $$
 chpc_put boot_id "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
+chpc_put pid $$
 cd "$chpc_dir/run" || {{ chpc_finish 90; exit 90; }}
 exec >> "$chpc_dir/run/log" 2>&1
 chpc_put state running
@@ -100,7 +100,7 @@ module load openmpi/4.1
 export OMP_NUM_THREADS=4 TMPDIR=/local/tmp PATH=/opt/solver/18.1.0/bin:"$PATH"
 export OMPI_MCA_hwloc_base_binding_policy=none HYDRA_BIND=none
 
-[ -z "$chpc_cancel" ] || {{ chpc_finish 143; exit 143; }}
+[ -z "$chpc_cancel" ] && [ ! -e "$chpc_dir/cancel_requested" ] || {{ chpc_finish 143; exit 143; }}
 timeout --kill-after=30 3600 \\
   systemd-run --user --scope --quiet --unit=chpc-{RUN_ID}-1 -p MemoryMax=8192M -- \\
   taskset -c 4-7 \\

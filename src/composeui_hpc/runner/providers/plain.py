@@ -1,0 +1,335 @@
+"""The provider of a plain machine: ``run.sh`` started detached, read from its run folder.
+
+For ``local`` and ``ssh`` machines: nothing is installed on the machine. The run folder is the
+authority on a run (ROADMAP §10): ``run.sh`` writes its ``boot_id``, ``pid``, ``state`` and
+``exit_code``, and the provider reads them back.
+"""
+
+from __future__ import annotations
+
+import logging
+import platform
+import re
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING, Callable, Optional
+
+import attrs
+
+from composeui_hpc.runner.model import (
+    ExecutionState,
+    Resources,
+    RunRef,
+    RunState,
+)
+from composeui_hpc.runner.providers.base import ProviderError, RequestRefusedError
+from composeui_hpc.runner.runfolder import (
+    EXIT_NO_RUN_FOLDER,
+    FolderState,
+    RequestFile,
+    create_run_folder,
+    run_script,
+)
+from composeui_hpc.runner.transport.errors import decode_output
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from composeui_hpc.runner.model import Attempt, Environment, Machine, RunRequest
+    from composeui_hpc.runner.transport import Transport
+
+_LOGGER = logging.getLogger(__name__)
+
+CANCEL_GRACE_S = 30
+"""The grace between ``TERM`` to a canceled run and ``KILL`` to what is left of it."""
+
+_SUPPORTED = frozenset(field.name for field in attrs.fields(Resources))
+_EXIT_TIMEOUT = 124  # GNU timeout's code when the time limit is reached
+_EXIT_KILLED = 137  # 128 + KILL
+_TENTHS = 10  # the scripts below wait in steps of 0.1 s
+_AFTER_KILL_S = 10  # how long KILL may take to empty the session
+
+# Start run.sh in a session of its own, so that it outlives the connection and the app, then
+# wait until it has written its pid: from then on, it has trapped TERM and a cancel reaches it.
+# $1: the run folder; $2: the wait for the pid, in tenths of a second.
+_LAUNCH = f"""umask 077
+d=$1
+echo {FolderState.sent.value} > "$d/state.tmp" && mv -f "$d/state.tmp" "$d/state" || exit 1
+setsid nohup sh "$d/run.sh" </dev/null >/dev/null 2>&1 &
+i=0
+while [ ! -e "$d/pid" ]; do
+  [ "$i" -lt "$2" ] || {{ echo "run.sh didn't start: is setsid installed?" >&2; exit 1; }}
+  sleep 0.1; i=$((i + 1))
+done
+"""
+
+# One line per run folder, in the order of the arguments, with its index first:
+#   <index> folder <state or -> <exit_code or -> <cancel_requested 0/1> <pid 0/1> <alive 0/1>
+#   <index> missing
+# "alive" is read before exit_code: run.sh writes exit_code before it ends, so a process
+# found gone has either written exit_code by then, or never will. Tabs and newlines in a file
+# become spaces: a line never spills into the next.
+_STATES = r"""boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+i=0
+for d do
+  if [ -d "$d" ]; then
+    started=0; alive=0
+    if pid=$(cat "$d/pid" 2>/dev/null); then
+      started=1
+      case $pid in ''|0|*[!0-9]*) ;; *)
+        [ "$(cat "$d/boot_id" 2>/dev/null)" = "$boot" ] && kill -0 "$pid" 2>/dev/null && alive=1
+      esac
+    fi
+    code=$(tr '\t\n' '  ' 2>/dev/null < "$d/exit_code") || code=-
+    state=$(tr '\t\n' '  ' 2>/dev/null < "$d/state") || state=-
+    cancel=0; [ -e "$d/cancel_requested" ] && cancel=1
+    printf '%s\tfolder\t%s\t%s\t%s\t%s\t%s\n' "$i" "$state" "$code" "$cancel" "$started" "$alive"
+  else
+    printf '%s\tmissing\n' "$i"
+  fi
+  i=$((i + 1))
+done
+"""
+
+# Mark the cancel, then TERM run.sh, which forwards it to the command. Whatever is left in
+# run.sh's session after the grace gets KILL; exit_code is then written here, as run.sh can't.
+# Without a pid, run.sh hasn't trapped TERM yet: it reads cancel_requested before the command.
+# $1: the run folder; $2: the grace, in tenths of a second; $3: the wait after KILL, the same.
+_CANCEL = f"""umask 077
+d=$1
+[ -d "$d" ] || exit 0
+touch "$d/cancel_requested" || exit 1
+[ -e "$d/exit_code" ] && exit 0
+pid=$(cat "$d/pid" 2>/dev/null) || exit 0
+case $pid in ''|0|*[!0-9]*) echo "The pid file holds no process ID" >&2; exit 1;; esac
+boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+[ "$(cat "$d/boot_id" 2>/dev/null)" = "$boot" ] || exit 0
+kill -TERM "$pid" 2>/dev/null || exit 0
+wait_session() {{
+  i=0
+  while pgrep -s "$pid" >/dev/null && [ "$i" -lt "$1" ]; do sleep 0.1; i=$((i + 1)); done
+}}
+wait_session "$2"
+pgrep -s "$pid" >/dev/null && pkill -KILL -s "$pid"
+wait_session "$3"
+[ -e "$d/exit_code" ] && exit 0
+echo {_EXIT_KILLED} > "$d/exit_code.cancel" && mv -f "$d/exit_code.cancel" "$d/exit_code" &&
+  echo {FolderState.ended.value} > "$d/state.cancel" && mv -f "$d/state.cancel" "$d/state"
+"""
+
+# After the end, the log is complete: tail ends at its end. Before, tail follows it until
+# run.sh ends. tail -c +K starts at byte K, counted from 1.
+# $1: the run folder; $2: the first byte to send, from 1.
+_FOLLOW = """d=$1
+if [ -e "$d/exit_code" ]; then
+  [ -e "$d/run/log" ] || exit 0
+  exec tail -c "+$2" -- "$d/run/log"
+fi
+pid=$(cat "$d/pid") || exit 1
+exec tail -c "+$2" -F --pid="$pid" -- "$d/run/log"
+"""
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class PlainProvider:
+    """Starts runs on a plain machine with ``run.sh``, and reads their states from its files.
+
+    ``computer`` names this computer in each run's ``request.json``. ``timeout`` bounds each
+    command, and the wait for ``run.sh`` to start. ``cancel_grace`` is the time a canceled
+    run gets to end after ``TERM``, before ``KILL``. ``clock`` gives the time of each
+    observation.
+    """
+
+    def __init__(  # noqa: PLR0913 (each setting is a keyword argument with a default)
+        self,
+        machine: Machine,
+        transport: Transport,
+        *,
+        computer: Optional[str] = None,
+        timeout: float = 30,
+        cancel_grace: float = CANCEL_GRACE_S,
+        clock: Callable[[], datetime] = _now,
+    ) -> None:
+        """Run on ``machine`` through ``transport``."""
+        self.machine = machine
+        self.transport = transport
+        self.computer = computer if computer is not None else platform.node()
+        self.timeout = timeout
+        self.cancel_grace = cancel_grace
+        self._clock = clock
+
+    def check(self, request: RunRequest) -> None:
+        """Refuse a request for another machine, or with an environment the machine lacks."""
+        if request.machine != self.machine.name:
+            msg = f"The request is for the machine {request.machine}, not for {self.machine.name}."
+            raise RequestRefusedError(msg)
+        self._environment(request.environment)
+        request.resources.check(_SUPPORTED)
+
+    def start(self, attempt: Attempt) -> RunRef:
+        """Make the attempt's run folder, start ``run.sh`` detached, and wait for its ``pid``.
+
+        Raise ``RunFolderExistsError`` when the folder exists: draw a new run ID and try
+        again. Raise ``ProviderError`` when ``run.sh`` didn't start in time; the folder is
+        then kept, as ``run.sh`` may still start.
+        """
+        self.check(attempt.request)
+        environment = self._environment(attempt.request.environment)
+        request_file = RequestFile(attempt=attempt, computer=self.computer)
+        script = run_script(request_file, environment, self.machine.tmpdir)
+        create_run_folder(self.transport, request_file, script, timeout=self.timeout)
+        folder = attempt.folder
+        completed = self.transport.run(
+            ["sh", "-c", _LAUNCH, "sh", str(folder), str(_tenths(self.timeout))],
+            timeout=2 * self.timeout,
+        )
+        if completed.returncode != 0:
+            msg = f"The run in {folder} didn't start: {decode_output(completed.stderr)}"
+            raise ProviderError(msg)
+        return RunRef(machine=self.machine.name, folder=folder)
+
+    def states(self, refs: Sequence[RunRef]) -> dict[RunRef, RunState]:
+        """Return the execution state of each run, read from the run folders in one command.
+
+        A run whose line can't be read is left out, and logged: its last known state stays.
+        """
+        # the time before the command: an observation that crosses a cancel is the older one
+        observed_at = self._clock()
+        completed = self.transport.run(
+            ["sh", "-c", _STATES, "sh", *(str(ref.folder) for ref in refs)],
+            timeout=self.timeout,
+        )
+        states: dict[RunRef, RunState] = {}
+        for line in completed.stdout.decode(errors="replace").splitlines():
+            parsed = _parse_line(line, refs, observed_at)
+            if parsed is None:
+                _LOGGER.warning("Skipped a line of the run states: %r", line)
+            else:
+                states[parsed[0]] = parsed[1]
+        return states
+
+    def cancel(self, ref: RunRef) -> None:
+        """Stop the run: ``TERM``, then ``KILL`` after the grace. Return once it has ended.
+
+        A run that has ended, or whose folder is gone, stays as it is.
+        """
+        grace = _tenths(self.cancel_grace)
+        completed = self.transport.run(
+            [
+                "sh",
+                "-c",
+                _CANCEL,
+                "sh",
+                str(ref.folder),
+                str(grace),
+                str(_tenths(_AFTER_KILL_S)),
+            ],
+            timeout=self.timeout + self.cancel_grace + _AFTER_KILL_S,
+        )
+        if completed.returncode != 0:
+            msg = f"The run in {ref.folder} couldn't be canceled: "
+            raise ProviderError(msg + decode_output(completed.stderr))
+
+    def follow_log(self, ref: RunRef, offset: int = 0) -> tuple[str, ...]:
+        """Return the argv that streams the run's log from byte ``offset`` until the run ends."""
+        if offset < 0:
+            msg = f"A log offset counts bytes from 0, not {offset}"
+            raise ValueError(msg)
+        return self.transport.stream(["sh", "-c", _FOLLOW, "sh", str(ref.folder), str(offset + 1)])
+
+    def _environment(self, name: str) -> Environment:
+        for environment in self.machine.environments:
+            if environment.name == name:
+                return environment
+        msg = (
+            f"The environment {name} isn't defined on the machine {self.machine.name}. "
+            "Add it to the machine, or choose another environment."
+        )
+        raise RequestRefusedError(msg)
+
+
+def _tenths(seconds: float) -> int:
+    return max(1, round(seconds * _TENTHS))
+
+
+# a line of the states command; a file's spaces around its value are left out
+_LINE = re.compile(
+    r"(?P<index>[0-9]+)\t(?:(?P<missing>missing)|folder"
+    r"\t *(?P<state>-|" + "|".join(state.value for state in FolderState) + r") *"
+    r"\t *(?P<exit_code>-|[0-9]+) *"
+    r"\t(?P<cancel_requested>[01])\t(?P<started>[01])\t(?P<alive>[01]))"
+)
+
+
+@attrs.frozen
+class _FolderLine:
+    """What the states command read in one run folder."""
+
+    native: Optional[str]
+    exit_code: Optional[int]
+    cancel_requested: bool
+    started: bool
+    alive: bool
+
+
+def _parse_line(
+    line: str, refs: Sequence[RunRef], observed_at: datetime
+) -> Optional[tuple[RunRef, RunState]]:
+    """Read one line of the states command, or return ``None`` when it doesn't parse."""
+    match = _LINE.fullmatch(line)
+    if match is None or int(match["index"]) >= len(refs):
+        return None
+    ref = refs[int(match["index"])]
+    if match["missing"]:
+        return ref, RunState(
+            ExecutionState.unknown,
+            observed_at,
+            reason="The run folder no longer exists: it was removed, or retrieved elsewhere.",
+        )
+    folder = _FolderLine(
+        native=None if match["state"] == "-" else match["state"],
+        exit_code=None if match["exit_code"] == "-" else int(match["exit_code"]),
+        cancel_requested=match["cancel_requested"] == "1",
+        started=match["started"] == "1",
+        alive=match["alive"] == "1",
+    )
+    return ref, _folder_state(folder, observed_at)
+
+
+def _folder_state(folder: _FolderLine, observed_at: datetime) -> RunState:
+    """Return the execution state that a run folder's files say."""
+    if folder.exit_code is not None:
+        execution, reason = _ended(folder.exit_code, cancel_requested=folder.cancel_requested)
+        return RunState(execution, observed_at, folder.native, reason, folder.exit_code)
+    if folder.alive:
+        return RunState(ExecutionState.running, observed_at, folder.native)
+    if not folder.started:
+        # run.sh is starting, or was never started
+        return RunState(ExecutionState.submitting, observed_at, folder.native)
+    if folder.cancel_requested:
+        # killed by the cancel, before the cancel wrote exit_code
+        return RunState(ExecutionState.canceled, observed_at, folder.native)
+    return RunState(
+        ExecutionState.machine_stopped,
+        observed_at,
+        folder.native,
+        "The machine stopped during the run: its process is gone, with no exit code.",
+    )
+
+
+def _ended(code: int, *, cancel_requested: bool) -> tuple[ExecutionState, Optional[str]]:
+    """Return the state of a run that ended with ``code``: the exit code wins over a cancel."""
+    if code == 0:
+        return ExecutionState.completed, None
+    if code == _EXIT_TIMEOUT:
+        return ExecutionState.timeout, "The run reached its time limit."
+    if cancel_requested:
+        return ExecutionState.canceled, None
+    if code == EXIT_NO_RUN_FOLDER:
+        return ExecutionState.failed, "The run's working folder run/ was missing at the start."
+    if code == _EXIT_KILLED:
+        # the memory cap, or the time limit's KILL: the code alone doesn't tell which
+        return ExecutionState.failed, "The command was killed (signal KILL)."
+    return ExecutionState.failed, f"The command ended with exit code {code}."

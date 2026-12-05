@@ -8,7 +8,8 @@ opens. See `ROADMAP.md` for the plan and the design of each part, and
 
 **Status:** early. The repository holds the layers' packages, the domain model and its
 serialization (step 1), the machines (step 2), the transports (step 3), the run folder
-(step 4), and their tests. Most of the layout below is planned, not built.
+(step 4), the plain-machine provider and the fake solver (step 5), and their tests. Most of the
+layout below is planned, not built.
 
 ## Setup
 
@@ -57,7 +58,7 @@ src/composeui_hpc/
     cores.py       # core lists in taskset syntax: pure functions (built)
     machines.py    # machines.json, export and import, a study's choice (built)
     transport/     # ssh, local, error kinds, remote.log (built); later wsl, and help texts
-    providers/     # plain machine, slurm, later psij and submitit
+    providers/     # the protocol, plain machine (built); slurm, later psij and submitit
     runfolder.py   # run.sh, request.json, the folder's creation (built)
     transfers.py   # file lists, tar streams and their checks, the queue
     bookings.py    # cores under flock
@@ -68,9 +69,10 @@ src/composeui_hpc/
     jobs.py        # the ComposeUI jobs that drive the runner
     views/
   cli.py           # the `composeui-hpc` command
-examples/          # the reference app: a fake solver, run locally and over SSH
-tests/             # unit, transport, provider contract, records, composeui, end to end
-  fake/            # the fake ssh (built: minimal), later wsl.exe and the solver
+examples/          # the reference app: a fake solver (built: solver.py), run locally and over SSH
+tests/             # unit, transport, provider contract (built: contract/), records, composeui,
+                   # end to end
+  fake/            # the fake ssh (built: minimal), later wsl.exe
 docs/              # the implementation guide; later the user guide
 ```
 

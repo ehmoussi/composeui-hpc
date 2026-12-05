@@ -123,9 +123,10 @@ def run_script(request_file: RequestFile, environment: Environment, tmpdir: Pure
         '  [ -z "$chpc_child" ] || kill -TERM "$chpc_child" 2>/dev/null',
         "}",
         "trap chpc_on_signal TERM INT HUP",
-        # run.sh is the session's leader, started by setsid: its pid is the session's.
-        "chpc_put pid $$",
+        # boot_id first: a reader that finds pid finds the boot it belongs to. run.sh is the
+        # session's leader, started by setsid: its pid is the session's.
         'chpc_put boot_id "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"',
+        "chpc_put pid $$",
         (
             f'cd "$chpc_dir/run" || {{ chpc_finish {EXIT_NO_RUN_FOLDER}; '
             f"exit {EXIT_NO_RUN_FOLDER}; }}"
@@ -143,9 +144,10 @@ def run_script(request_file: RequestFile, environment: Environment, tmpdir: Pure
         # The MPI libraries' own binding would move the ranks off the run's cores.
         "export OMPI_MCA_hwloc_base_binding_policy=none HYDRA_BIND=none",
         "",
+        # A cancel that found no pid could only leave cancel_requested: it is read here.
         (
-            f'[ -z "$chpc_cancel" ] || {{ chpc_finish {EXIT_CANCELED_BEFORE_START}; '
-            f"exit {EXIT_CANCELED_BEFORE_START}; }}"
+            f'[ -z "$chpc_cancel" ] && [ ! -e "$chpc_dir/cancel_requested" ] || '
+            f"{{ chpc_finish {EXIT_CANCELED_BEFORE_START}; exit {EXIT_CANCELED_BEFORE_START}; }}"
         ),
         # GNU timeout puts itself in a process group of its own: the command runs in the
         # background, and the trap forwards TERM to it.
