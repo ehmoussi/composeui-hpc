@@ -7,8 +7,8 @@ opens. See `ROADMAP.md` for the plan and the design of each part, and
 `docs/implementation-guide.md` for the build order and what each step writes and tests.
 
 **Status:** early. The repository holds the layers' packages, the domain model and its
-serialization (step 1), the machines (step 2), and their tests. Most of the layout below is
-planned, not built.
+serialization (step 1), the machines (step 2), the transports (step 3), and their tests. Most of
+the layout below is planned, not built.
 
 ## Setup
 
@@ -53,7 +53,7 @@ src/composeui_hpc/
     serialization.py  # the one cattrs Converter and its hooks, format versions (built)
     cores.py       # core lists in taskset syntax: pure functions (built)
     machines.py    # machines.json, export and import, a study's choice (built)
-    transport/     # ssh, wsl, local, error kinds and their help
+    transport/     # ssh, local, error kinds, remote.log (built); later wsl, and help texts
     providers/     # plain machine, slurm, later psij and submitit
     runfolder.py   # run.sh, request.json, state, format versions
     transfers.py   # file lists, tar streams and their checks, the queue
@@ -67,7 +67,7 @@ src/composeui_hpc/
   cli.py           # the `composeui-hpc` command
 examples/          # the reference app: a fake solver, run locally and over SSH
 tests/             # unit, transport, provider contract, records, composeui, end to end
-  fake/            # the fake ssh, wsl.exe and solver
+  fake/            # the fake ssh (built: minimal), later wsl.exe and the solver
 docs/              # the implementation guide; later the user guide
 ```
 

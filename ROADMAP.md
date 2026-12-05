@@ -313,22 +313,41 @@ A transport runs commands and moves files. It doesn't schedule:
 
 ```python
 class Transport(Protocol):
-    def run(self, command: Sequence[str], *, timeout: float) -> Completed: ...
-    def stream(self, command: Sequence[str]) -> Sequence[str]: ...  # the argv to stream with
-    def send_tar(self, files: Iterable[LocalFile], destination: PurePosixPath) -> None: ...
-    def receive_tar(self, files: Sequence[PurePosixPath], destination: Path) -> None: ...
+    def run(
+        self, command: Sequence[str], *, timeout: float, stdin: Optional[bytes] = None
+    ) -> Completed: ...
+    def stream(self, command: Sequence[str]) -> tuple[str, ...]: ...  # the argv to stream with
+    def send_tar(
+        self, files: Iterable[LocalFile], destination: PurePosixPath, progress=None
+    ) -> None: ...
+    def receive_tar(
+        self,
+        files: Sequence[PurePosixPath],
+        source: PurePosixPath,
+        consume: Callable[[BinaryIO], None],
+        progress=None,
+    ) -> None: ...
 ```
 
-`stream` gives the command line to run, so that the app layer runs it with `Job.run_process`,
-which streams, cancels and times out.
+- `stream` gives the command line to run, so that the app layer runs it with `Job.run_process`,
+  which streams, cancels and times out.
+- `run` gives the command an empty standard input when `stdin` is `None`, never the app's: a
+  terminal app would otherwise lose its keys to `ssh`.
+- `receive_tar` gives the tar stream to `consume` and never unpacks it. The caller checks each
+  member before anything is written (section 11).
+- `progress` gets the number of bytes moved so far.
+- A command that fails returns its exit code. The transport raises only when it can't bring the
+  command to its end: past the timeout, when `ssh` fails (its exit code 255), or when `tar`
+  fails.
 
 ### OpenSSH, as a process
 
 The system's `ssh`, not a Python library:
 
 ```
-ssh -o BatchMode=yes -o ControlMaster=auto -o ControlPath=<dir>/%C -o ControlPersist=60
-    -o ServerAliveInterval=15 -o ServerAliveCountMax=4 [-C] <target> -- <command>
+ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4
+    -o ControlMaster=auto -o ControlPath=<dir>/%C -o ControlPersist=60 [-C]
+    -- <target> <command>
 ```
 
 - **Why OpenSSH:** the user's `~/.ssh/config` exactly, with its aliases and `ProxyJump`; the
@@ -337,11 +356,26 @@ ssh -o BatchMode=yes -o ControlMaster=auto -o ControlPath=<dir>/%C -o ControlPer
   never asks for it. Host keys are never accepted for the user.
 - **`ControlMaster`** isn't available on Windows' OpenSSH: there each command opens its own
   connection, slower but working.
+- **The sockets' folder** is `$XDG_RUNTIME_DIR/chpc`, or `/tmp/chpc-<uid>` when that path is
+  too long: a socket's path is limited to 104 bytes on macOS and 108 on Linux. The folder must
+  belong to the account and have mode 700, or `ssh` isn't run: another account could use the
+  open connections through its sockets.
+- **`ConnectTimeout`** makes `ssh` end with its own message before the command's timeout, so
+  that a machine that doesn't answer gets the kind "timeout".
+- **`--` before the target:** a target that starts with `-` is never read as an option.
 - **`-C`** when the machine's `compress` is on.
 - **Commands** are built with `shlex.quote`. Remote paths are `PurePosixPath`, whatever the
   client's OS.
 - **Errors are sorted into kinds**, each with its help: login refused, key locked (no agent),
-  unknown host key, changed host key, name not found, timeout, connection refused.
+  key file open to others, unknown host key, changed host key, name not found, timeout,
+  connection refused, connection lost.
+- **A locked key looks like a refused login.** With `BatchMode=yes`, `ssh` prints
+  "Permission denied (publickey)" for both. Only `ssh -v` tells them apart: the server
+  accepts the key, then the login fails. Test connection runs `ssh -v` again after a refused
+  login to find out.
+- **Windows' OpenSSH** writes its lines with CRLF, and translates the system's reasons in the
+  console's code page ("Hôte inconnu"). The kinds are read from OpenSSH's own words, which
+  stay in English.
 
 ### WSL and local
 
@@ -372,9 +406,10 @@ to do:
 | --- | --- |
 | Login refused | Make a key (`ssh-keygen -t ed25519`), install it (`ssh-copy-id <target>`, or the Windows command), test again |
 | Key locked by a passphrase | Linux: `ssh-add` once per session. Windows: start the "OpenSSH Authentication Agent" service, then `ssh-add` |
+| Key file open to others | `ssh` ignores the key. Linux: `chmod 600 <key>`. Windows: remove the other users from the key file's permissions |
 | Unknown host key | Connect once in a terminal, `ssh <target>`, check and accept the key |
 | Changed host key | Ask the machine's administrator before removing the old key (`ssh-keygen -R <host>`) |
-| Name not found, timeout | Check the name, the network or VPN, and `~/.ssh/config` |
+| Name not found, timeout, connection lost | Check the name, the network or VPN, and `~/.ssh/config` |
 | Missing tool | Which tool, and that the machine's administrator must install it |
 | Missing environment | The path tried, the setup's output |
 

@@ -1,0 +1,16 @@
+#!/usr/bin/env python3
+"""A fake ``ssh``: runs the command with ``sh -c`` in ``$FAKE_SSH_ROOT``, which plays the machine.
+
+It skips the options up to ``--`` and the target after it, then joins the command's words with
+spaces, as OpenSSH does, so that the shell parses the line again, as a remote shell would.
+"""
+
+import os
+import sys
+
+args = sys.argv[1:]
+if "--" not in args:
+    sys.exit("fake ssh: the companion always ends its options with --")
+words = args[args.index("--") + 2 :]
+os.chdir(os.environ["FAKE_SSH_ROOT"])
+os.execvp("sh", ["sh", "-c", " ".join(words)])

@@ -1,0 +1,247 @@
+"""Each transport runs commands and moves tar streams the same way: local, and over the fake ssh."""
+
+from __future__ import annotations
+
+import stat
+import subprocess
+import sys
+import tarfile
+import threading
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, BinaryIO
+
+import pytest
+from hypothesis import HealthCheck, example, given, settings
+from hypothesis import strategies as st
+
+from composeui_hpc.runner.transport import (
+    CommandTimeoutError,
+    LocalFile,
+    LocalTransport,
+    SshTransport,
+    TransferError,
+)
+from tests.conftest import posix_only
+
+if TYPE_CHECKING:
+    from composeui_hpc.runner.transport import Transport
+
+pytestmark = posix_only
+
+
+@pytest.fixture(params=["local", "ssh"])
+def transport(request: pytest.FixtureRequest) -> Transport:
+    """Return each transport: the ssh one reaches the fake ssh's folder."""
+    if request.param == "ssh":
+        request.getfixturevalue("fake_ssh")
+        return SshTransport("server")
+    return LocalTransport()
+
+
+def _remote(path: Path) -> PurePosixPath:
+    """Return ``path`` as the machine names it: the fake machine shares this file system."""
+    return PurePosixPath(path.as_posix())
+
+
+_ARGUMENT = st.text(st.characters(exclude_categories=("Cs",), exclude_characters="\x00"))
+
+
+@given(arguments=st.lists(_ARGUMENT, max_size=4))
+@example(arguments=["a b", "it's", '"quoted"', "$HOME", "`id`", "*", "", "-n", "x\ny", "\\"])
+@settings(
+    max_examples=40, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture]
+)
+def test_each_argument_reaches_the_command_unchanged(
+    transport: Transport, arguments: list[str]
+) -> None:
+    """Spaces, quotes and ``$`` reach the command as sent, though ssh's shell parses them again."""
+    completed = transport.run(["printf", "%s\\0", "start", *arguments], timeout=30)
+
+    assert completed.returncode == 0, completed.stderr
+    received = completed.stdout.decode().split("\0")[:-1]
+    assert received == ["start", *arguments]
+
+
+def test_run_gives_the_standard_input(transport: Transport) -> None:
+    """The bytes given as standard input reach the command whole."""
+    data = bytes(range(256)) * 1000
+
+    assert transport.run(["cat"], timeout=30, stdin=data).stdout == data
+
+
+_RUN_CAT = """
+import sys
+from composeui_hpc.runner.transport import LocalTransport, SshTransport
+transport = SshTransport("server") if sys.argv[1] == "ssh" else LocalTransport()
+print(repr(transport.run(["cat"], timeout=10).stdout))
+"""
+
+
+@pytest.mark.parametrize("kind", ["local", "ssh"])
+def test_a_command_never_reads_the_app_s_input(request: pytest.FixtureRequest, kind: str) -> None:
+    """Without a standard input, a command gets an empty one, never the app's, such as a TUI's.
+
+    The app runs in a child process whose standard input stays open, as a terminal's does.
+    """
+    if kind == "ssh":
+        request.getfixturevalue("fake_ssh")
+    app = subprocess.Popen(  # noqa: S603 (this interpreter, with the test's code)
+        [sys.executable, "-c", _RUN_CAT, kind],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        assert app.stdout is not None
+        output = app.stdout.read()
+    finally:
+        app.kill()
+        app.communicate()
+
+    assert output == b"b''\n"
+
+
+def test_a_failed_command_returns_its_exit_code(transport: Transport) -> None:
+    """A command that fails is a result, not a transport error."""
+    completed = transport.run(["sh", "-c", "echo oops >&2; exit 3"], timeout=30)
+
+    assert (completed.returncode, completed.stderr) == (3, b"oops\n")
+
+
+def test_a_command_past_its_timeout_is_stopped(transport: Transport) -> None:
+    """A command that doesn't answer in time raises, instead of blocking the caller."""
+    with pytest.raises(CommandTimeoutError):
+        transport.run(["sleep", "30"], timeout=0.2)
+
+
+def _write_tree(root: Path) -> dict[PurePosixPath, bytes]:
+    files = {
+        PurePosixPath("case.json"): b'{"steps": 3}',
+        PurePosixPath("mesh/part 1.med"): bytes(range(256)) * 400,
+        PurePosixPath("mesh/it's $HOME.txt"): b"",
+        PurePosixPath("bin/solve.sh"): b"#!/bin/sh\necho solved\n",
+    }
+    for name, content in files.items():
+        path = root.joinpath(*name.parts)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    (root / "bin" / "solve.sh").chmod(0o755)
+    return files
+
+
+def _read_members(stream: BinaryIO, into: dict[PurePosixPath, bytes]) -> None:
+    """Read each member's content without unpacking anything."""
+    with tarfile.open(fileobj=stream, mode="r|") as tar:
+        for member in tar:
+            content = tar.extractfile(member)
+            assert content is not None
+            into[PurePosixPath(member.name)] = content.read()
+
+
+def test_files_sent_then_received_come_back_unchanged(transport: Transport, tmp_path: Path) -> None:
+    """A folder sent in one tar stream lands with its names and modes, and reads back whole."""
+    local = tmp_path / "local"
+    files = _write_tree(local)
+    destination = tmp_path / "run"
+    destination.mkdir()
+    sent: list[int] = []
+
+    transport.send_tar(
+        [LocalFile(local.joinpath(*name.parts), name) for name in files],
+        _remote(destination),
+        sent.append,
+    )
+
+    assert {name: destination.joinpath(*name.parts).read_bytes() for name in files} == files
+    assert (destination / "bin" / "solve.sh").stat().st_mode & stat.S_IXUSR
+    assert sent == sorted(sent)
+    assert sent[-1] >= sum(map(len, files.values()))
+
+    received: dict[PurePosixPath, bytes] = {}
+    counts: list[int] = []
+    transport.receive_tar(
+        list(files),
+        _remote(destination),
+        lambda stream: _read_members(stream, received),
+        counts.append,
+    )
+
+    assert received == files
+    assert counts == sorted(counts)
+    assert counts[-1] >= sum(map(len, files.values()))
+
+
+def test_sending_into_a_missing_folder_fails(transport: Transport, tmp_path: Path) -> None:
+    """The refusal of tar reaches the caller, also when it ends before reading the whole stream."""
+    big = tmp_path / "big.bin"
+    big.write_bytes(b"\x01" * 2_000_000)
+
+    with pytest.raises(TransferError, match="Cannot open"):
+        transport.send_tar(
+            [LocalFile(big, PurePosixPath("big.bin"))], _remote(tmp_path / "missing")
+        )
+
+
+def test_only_regular_files_are_sent(transport: Transport, tmp_path: Path) -> None:
+    """A folder given as a file is refused, and nothing half-sent is left running."""
+    destination = tmp_path / "run"
+    destination.mkdir()
+
+    with pytest.raises(ValueError, match="Only regular files"):
+        transport.send_tar([LocalFile(tmp_path, PurePosixPath("folder"))], _remote(destination))
+
+
+def test_receiving_a_missing_file_fails_after_the_stream(
+    transport: Transport, tmp_path: Path
+) -> None:
+    """The stream ended, but tar's failure says that what was read is incomplete."""
+    (tmp_path / "present.txt").write_bytes(b"here")
+    received: dict[PurePosixPath, bytes] = {}
+
+    with pytest.raises(TransferError, match=r"missing\.txt"):
+        transport.receive_tar(
+            [PurePosixPath("present.txt"), PurePosixPath("missing.txt")],
+            _remote(tmp_path),
+            lambda stream: _read_members(stream, received),
+        )
+    assert received == {PurePosixPath("present.txt"): b"here"}
+
+
+def test_a_consumer_that_stops_early_does_not_block(transport: Transport, tmp_path: Path) -> None:
+    """The rest of the stream is read, so that tar never waits on a full pipe."""
+    (tmp_path / "a.txt").write_bytes(b"first")
+    (tmp_path / "b.bin").write_bytes(b"\x02" * 2_000_000)
+    first: list[bytes] = []
+    errors: list[BaseException] = []
+
+    def consume(stream: BinaryIO) -> None:
+        first.append(stream.read(512))
+
+    def receive() -> None:
+        try:
+            transport.receive_tar(
+                [PurePosixPath("a.txt"), PurePosixPath("b.bin")], _remote(tmp_path), consume
+            )
+        except BaseException as error:  # noqa: BLE001 (handed to the test's thread)
+            errors.append(error)
+
+    thread = threading.Thread(target=receive, daemon=True)
+    thread.start()
+    thread.join(timeout=60)
+
+    assert not thread.is_alive(), "receive_tar blocked after its consumer returned"
+    assert errors == []
+    assert tarfile.TarInfo.frombuf(first[0], "utf-8", "strict").name == "a.txt"
+
+
+def test_a_consumer_error_reaches_the_caller(transport: Transport, tmp_path: Path) -> None:
+    """A consumer that refuses the stream stops the transfer with its own error."""
+    (tmp_path / "a.txt").write_bytes(b"x" * 2_000_000)
+
+    def refuse(stream: BinaryIO) -> None:
+        stream.read(1)
+        msg = "a member leads outside the folder"
+        raise ValueError(msg)
+
+    with pytest.raises(ValueError, match="outside the folder"):
+        transport.receive_tar([PurePosixPath("a.txt")], _remote(tmp_path), refuse)

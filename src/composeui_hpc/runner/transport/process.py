@@ -1,0 +1,226 @@
+"""A transport that runs each command as a process on this computer: the base of local and SSH."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import stat
+import subprocess
+import tarfile
+import threading
+import time
+from typing import TYPE_CHECKING, BinaryIO, Optional, cast
+
+from typing_extensions import override
+
+from composeui_hpc.runner.transport.base import Completed, relative_name
+from composeui_hpc.runner.transport.errors import (
+    CommandTimeoutError,
+    TransferError,
+    decode_output,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Sequence
+    from pathlib import PurePosixPath
+
+    from typing_extensions import Buffer
+
+    from composeui_hpc.runner.transport.base import LocalFile
+
+
+_CHUNK = 1 << 16
+
+
+class _CountingWriter(io.RawIOBase):
+    """Writes to ``inner`` and reports the bytes written so far."""
+
+    def __init__(self, inner: BinaryIO, progress: Callable[[int], None] | None) -> None:
+        self._inner = inner
+        self._progress = progress
+        self._count = 0
+
+    @override
+    def writable(self) -> bool:
+        return True
+
+    @override
+    def write(self, b: Buffer, /) -> int:
+        data = bytes(b)
+        self._inner.write(data)
+        self._count += len(data)
+        if self._progress is not None:
+            self._progress(self._count)
+        return len(data)
+
+
+class _CountingReader(io.RawIOBase):
+    """Reads from ``inner`` and reports the bytes read so far."""
+
+    def __init__(self, inner: BinaryIO, progress: Callable[[int], None] | None) -> None:
+        self._inner = inner
+        self._progress = progress
+        self._count = 0
+
+    @override
+    def readable(self) -> bool:
+        return True
+
+    @override
+    def readinto(self, buffer: Buffer, /) -> int:
+        view = memoryview(buffer).cast("B")
+        data = self._inner.read(len(view))
+        view[: len(data)] = data
+        if data:
+            self._count += len(data)
+            if self._progress is not None:
+                self._progress(self._count)
+        return len(data)
+
+
+def _drain(stream: BinaryIO, chunks: list[bytes]) -> threading.Thread:
+    """Read ``stream`` to its end in a thread, so that a full pipe never blocks the process."""
+    thread = threading.Thread(target=lambda: chunks.append(stream.read()), daemon=True)
+    thread.start()
+    return thread
+
+
+def _tar_info(file: LocalFile) -> tarfile.TarInfo:
+    """Return the member of ``file``: a regular file, its mode and time, no owner's name."""
+    status = file.path.stat()
+    if not stat.S_ISREG(status.st_mode):
+        msg = f"Only regular files can be sent: {file.path}"
+        raise ValueError(msg)
+    info = tarfile.TarInfo(file.name.as_posix())
+    info.size = status.st_size
+    info.mtime = int(status.st_mtime)
+    info.mode = stat.S_IMODE(status.st_mode)
+    # the owner of this computer's files means nothing on the machine
+    info.uid = info.gid = 0
+    info.uname = info.gname = ""
+    return info
+
+
+class ProcessTransport:
+    """Runs commands and ``tar`` through processes started on this computer.
+
+    A subclass says how a command becomes the argv of a process, and what an ended process
+    means for the connection.
+    """
+
+    def _argv(self, command: Sequence[str]) -> list[str]:
+        """Return the argv of the process that runs ``command`` on the machine."""
+        raise NotImplementedError
+
+    def _check_connection(self, argv: Sequence[str], returncode: int, stderr: bytes) -> None:
+        """Raise ``ConnectionFailedError`` when the process failed to reach the machine."""
+
+    def run(
+        self, command: Sequence[str], *, timeout: float, stdin: Optional[bytes] = None
+    ) -> Completed:
+        """Run ``command`` and wait for it, at most ``timeout`` seconds."""
+        argv = self._argv(command)
+        start = time.monotonic()
+        try:
+            # without a standard input, the process gets an empty one, never the app's
+            result = subprocess.run(  # noqa: S603 (an argv list, no shell on this computer)
+                argv,
+                input=stdin if stdin is not None else b"",
+                capture_output=True,
+                timeout=timeout,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            raise CommandTimeoutError(argv, timeout) from None
+        self._check_connection(argv, result.returncode, result.stderr)
+        return Completed(
+            argv=tuple(argv),
+            returncode=result.returncode,
+            stdout=result.stdout,
+            stderr=result.stderr,
+            duration=time.monotonic() - start,
+        )
+
+    def stream(self, command: Sequence[str]) -> tuple[str, ...]:
+        """Return the argv that runs ``command`` on the machine, for a caller to stream."""
+        return tuple(self._argv(command))
+
+    def send_tar(
+        self,
+        files: Iterable[LocalFile],
+        destination: PurePosixPath,
+        progress: Callable[[int], None] | None = None,
+    ) -> None:
+        """Send ``files`` in one tar stream, unpacked under ``destination``, which exists."""
+        argv = self._argv(["tar", "-C", destination.as_posix(), "-xf", "-"])
+        process = subprocess.Popen(  # noqa: S603 (an argv list, no shell on this computer)
+            argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
+        )
+        # stdin=PIPE and stderr=PIPE give both streams
+        stdin, stderr_stream = cast("BinaryIO", process.stdin), cast("BinaryIO", process.stderr)
+        stderr: list[bytes] = []
+        drainer = _drain(stderr_stream, stderr)
+        try:
+            with (
+                io.BufferedWriter(_CountingWriter(stdin, progress)) as writer,
+                tarfile.open(fileobj=writer, mode="w|", format=tarfile.PAX_FORMAT) as tar,
+            ):
+                for file in files:
+                    info = _tar_info(file)
+                    with file.path.open("rb") as content:
+                        tar.addfile(info, content)
+        except BrokenPipeError:
+            # the remote tar or the connection ended first: its exit code and stderr say why
+            pass
+        except BaseException:
+            process.kill()
+            process.wait()
+            raise
+        finally:
+            _close_quietly(stdin)
+        returncode = process.wait()
+        drainer.join()
+        self._finish_transfer(argv, returncode, b"".join(stderr), "The files were not sent")
+
+    def receive_tar(
+        self,
+        files: Sequence[PurePosixPath],
+        source: PurePosixPath,
+        consume: Callable[[BinaryIO], None],
+        progress: Callable[[int], None] | None = None,
+    ) -> None:
+        """Give ``consume`` a tar stream of ``files``, named relative to ``source``."""
+        names = [relative_name(name).as_posix() for name in files]
+        argv = self._argv(["tar", "-C", source.as_posix(), "-cf", "-", "--", *names])
+        process = subprocess.Popen(  # noqa: S603 (an argv list, no shell on this computer)
+            argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        )
+        # stdout=PIPE and stderr=PIPE give both streams
+        stdout, stderr_stream = cast("BinaryIO", process.stdout), cast("BinaryIO", process.stderr)
+        stderr: list[bytes] = []
+        drainer = _drain(stderr_stream, stderr)
+        try:
+            with io.BufferedReader(_CountingReader(stdout, progress)) as reader:
+                consume(reader)
+                # a consumer that stops before the end would leave tar blocked on a full pipe
+                while reader.read(_CHUNK):
+                    pass
+        except BaseException:
+            process.kill()
+            process.wait()
+            raise
+        returncode = process.wait()
+        drainer.join()
+        self._finish_transfer(argv, returncode, b"".join(stderr), "The files were not received")
+
+    def _finish_transfer(
+        self, argv: Sequence[str], returncode: int, stderr: bytes, message: str
+    ) -> None:
+        self._check_connection(argv, returncode, stderr)
+        if returncode != 0:
+            raise TransferError(message, returncode, decode_output(stderr))
+
+
+def _close_quietly(stream: BinaryIO) -> None:
+    with contextlib.suppress(BrokenPipeError):
+        stream.close()

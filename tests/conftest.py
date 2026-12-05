@@ -1,0 +1,49 @@
+"""Fixtures shared by the tests: the fake ``ssh`` and the machine it plays."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+FAKE_FOLDER = Path(__file__).resolve().parent / "fake"
+
+posix_only = pytest.mark.skipif(
+    sys.platform == "win32", reason="runs sh, tar and the fake ssh, a script without extension"
+)
+
+
+@pytest.fixture
+def control_root(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """Point ``XDG_RUNTIME_DIR`` at a short private folder of the test, removed after it.
+
+    The sockets' folder must stay short (``control_folder``): a test's ``tmp_path`` is too long.
+    """
+    root = Path(tempfile.mkdtemp(prefix="chpc-test-", dir="/tmp"))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(root))
+    try:
+        yield root
+    finally:
+        shutil.rmtree(root)
+
+
+@pytest.fixture
+def fake_ssh(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, control_root: Path) -> Path:
+    """Put the fake ``ssh`` first on ``PATH``, and return the folder that plays the machine.
+
+    The folder's real path serves as the remote one too, so that absolute paths work.
+    """
+    del control_root  # requested for its environment only
+    machine = tmp_path / "machine"
+    machine.mkdir()
+    monkeypatch.setenv("PATH", f"{FAKE_FOLDER}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_SSH_ROOT", str(machine))
+    return machine

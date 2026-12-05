@@ -1,0 +1,2 @@
+# the real bytes that OpenSSH wrote: line endings and code page kept as they were
+tests/data/ssh_errors/*.txt -text
