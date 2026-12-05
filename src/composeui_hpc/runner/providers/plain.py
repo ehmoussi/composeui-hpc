@@ -232,6 +232,7 @@ class PlainProvider:
         """Return the execution state of each run, read from the run folders in one command.
 
         A run whose line can't be read is left out, and logged: its last known state stays.
+        Raise ``ProviderError`` when the command itself fails, such as without ``sh``.
         """
         # the time before the command: an observation that crosses a cancel is the older one
         observed_at = self._clock()
@@ -239,6 +240,10 @@ class PlainProvider:
             ["sh", "-c", _STATES, "sh", *(str(ref.folder) for ref in refs)],
             timeout=self.timeout,
         )
+        if completed.returncode != 0:
+            # the script itself ends with 0: a failure leaves every run's state unknown
+            msg = f"The states of the runs couldn't be read: {decode_output(completed.stderr)}"
+            raise ProviderError(msg)
         states: dict[RunRef, RunState] = {}
         for line in completed.stdout.decode(errors="replace").splitlines():
             parsed = _parse_line(line, refs, observed_at)

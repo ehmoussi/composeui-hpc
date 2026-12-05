@@ -427,7 +427,8 @@ Done: `runner/providers/`, and the fake solver `examples/solver.py`.
     `<index>\tfolder\t<state>\t<exit_code>\t<cancel_requested>\t<canceled>\t<pid written>\t<alive>`,
     or
     `<index>\tmissing`. A line that doesn't parse leaves its run out, and is logged: its last
-    known state stays (the same rule as for `squeue`, §9).
+    known state stays (the same rule as for `squeue`, §9). A command that fails, such as
+    without `sh`, raises `ProviderError`: no run is left out in silence.
   - `cancel(ref)`: leaves a run that has ended, or whose process is gone, as it is. Otherwise
     it writes `cancel_requested`, sends `TERM` to `run.sh`, and waits until the session is
     empty, at most `cancel_grace`. Then `KILL` to the session, and `canceled` and `exit_code`
@@ -509,7 +510,7 @@ while the test acts. The tests cover: the log followed live until the run ends, 
 from a byte offset; exit codes 0 and 3; `request.json`; a refused request that makes no
 folder; a `run.sh` that doesn't start; a run that survives the session of the app that started
 it; a second provider that follows and cancels a run from its folder alone; a line that
-doesn't parse and a folder gone; the table above from
+doesn't parse, a folder gone, and a states command that fails; the table above from
 hand-written files; `machine_stopped` after `KILL` and after a reboot, and a log not followed
 after a reboot; a cancel by `TERM`, by `KILL` after the grace, and during a setup line that
 blocks; a cancel after a `completed`, `failed` or `machine_stopped` end, before `run.sh`

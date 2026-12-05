@@ -413,6 +413,17 @@ def test_states_reads_each_run_apart(
     assert "x y" in caplog.text
 
 
+def test_a_states_command_that_fails_is_an_error(
+    provider: PlainProvider, on_path: Callable[[str, str], None]
+) -> None:
+    """A machine without ``sh``: no run is left out in silence, as if each were unreadable."""
+    ref = _make_folder(provider)
+    on_path("sh", 'echo "sh: not found" >&2; exit 127\n')
+
+    with pytest.raises(ProviderError, match="sh: not found"):
+        provider.states([ref])
+
+
 _BOOT_ID = "/proc/sys/kernel/random/boot_id"
 _NO_PROCESS = "99999999"  # past the largest pid Linux gives, 2**22
 
