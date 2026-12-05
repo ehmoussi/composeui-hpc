@@ -161,10 +161,9 @@ class ProcessTransport:
         stderr: list[bytes] = []
         drainer = _drain(stderr_stream, stderr)
         try:
-            with (
-                io.BufferedWriter(_CountingWriter(stdin, progress)) as writer,
-                tarfile.open(fileobj=writer, mode="w|", format=tarfile.PAX_FORMAT) as tar,
-            ):
+            # one line, not parenthesized context managers: Python 3.9 doesn't promise those
+            writer = io.BufferedWriter(_CountingWriter(stdin, progress))
+            with writer, tarfile.open(fileobj=writer, mode="w|", format=tarfile.PAX_FORMAT) as tar:
                 for file in files:
                     info = _tar_info(file)
                     with file.path.open("rb") as content:
