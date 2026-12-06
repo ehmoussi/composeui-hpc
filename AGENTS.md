@@ -54,6 +54,8 @@ implementation guide need it. Only the modules marked "built" exist today.
 
 ```
 src/composeui_hpc/
+  __init__.py      # `import composeui_hpc as hpc`: the public names, imported on first use (built)
+  errors.py        # every error, in one place (built)
   runner/          # the runner layer: attrs and cattrs only, no ComposeUI (built: __init__.py)
     model.py       # machines, environments, requests, runs, states (built)
     serialization.py  # the one cattrs Converter and its hooks, format versions (built)

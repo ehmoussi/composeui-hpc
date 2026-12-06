@@ -11,11 +11,10 @@ can't start, or after you import a machine. It is in
 a time:
 
 ```python
-from composeui_hpc.runner.check import check_machine
-from composeui_hpc.runner.transport import SshTransport
+import composeui_hpc as hpc
 
-transport = SshTransport(server.address, compress=server.compress)
-for result in check_machine(server, transport, hooks=SolverHooks()):
+transport = hpc.SshTransport(server.address, compress=server.compress)
+for result in hpc.check_machine(server, transport, hooks=SolverHooks()):
     print(result.status.value, result.message)
     for line in result.help:
         print("  $" if line.is_command else " ", line.text)
@@ -83,24 +82,23 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Optional
 
-from composeui_hpc.runner.hooks import ExtraCheck, HelpLine
-from composeui_hpc.runner.model import Command, Environment, Machine
+import composeui_hpc as hpc
 
 
 class SolverHooks:
     """The fake solver's part of Test connection."""
 
-    def version_probe(self, environment: Environment) -> Optional[Command]:
+    def version_probe(self, environment: hpc.Environment) -> Optional[hpc.Command]:
         # the solver is installed in the environment's bin folder
-        return Command("solver", ("--version",))
+        return hpc.Command("solver", ("--version",))
 
-    def extra_checks(self, machine: Machine) -> Sequence[ExtraCheck]:
+    def extra_checks(self, machine: hpc.Machine) -> Sequence[hpc.ExtraCheck]:
         return [
-            ExtraCheck(
+            hpc.ExtraCheck(
                 name="solver",
-                command=Command("sh", ("-c", "command -v solver")),
+                command=hpc.Command("sh", ("-c", "command -v solver")),
                 environment="stable",
-                help=(HelpLine("Install the solver in the environment's bin folder."),),
+                help=(hpc.HelpLine("Install the solver in the environment's bin folder."),),
             )
         ]
 ```

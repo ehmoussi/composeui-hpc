@@ -16,11 +16,10 @@ starts, follows and cancels runs through a transport.
 | `local` | `LocalTransport()`: a process on your computer, from its argv, without a shell | `PlainProvider` |
 
 ```python
-from composeui_hpc.runner.providers import PlainProvider
-from composeui_hpc.runner.transport import SshTransport
+import composeui_hpc as hpc
 
-transport = SshTransport(server.address, compress=server.compress)
-provider = PlainProvider(server, transport)
+transport = hpc.SshTransport(server.address, compress=server.compress)
+provider = hpc.PlainProvider(server, transport)
 ```
 
 `PlainProvider` needs nothing installed on the machine: no service and no open port. Its
@@ -40,14 +39,14 @@ A `RunRequest` says what to run, where and with what. The app makes it when the 
 Run, and it doesn't change after that:
 
 ```python
-from composeui_hpc.runner.model import Command, LocalPath, Resources, RunRequest
+import composeui_hpc as hpc
 
-request = RunRequest(
+request = hpc.RunRequest(
     machine="server",
     environment="stable",
-    command=Command("python3", ("../inputs/solver.py", "../inputs/case.json")),
-    input_folder=LocalPath("/home/user/studies/plate"),
-    resources=Resources(threads=4, ranks=0, memory_mb=8000, time_limit_s=3600),
+    command=hpc.Command("python3", ("../inputs/solver.py", "../inputs/case.json")),
+    input_folder=hpc.LocalPath("/home/user/studies/plate"),
+    resources=hpc.Resources(threads=4, ranks=0, memory_mb=8000, time_limit_s=3600),
     exclusions=("results/*",),
 )
 ```
@@ -81,24 +80,22 @@ the machine's workspace.
 from datetime import datetime, timezone
 from pathlib import Path
 
-from composeui_hpc.runner.model import Attempt, new_run_id
-from composeui_hpc.runner.providers import WaitingForCoresError
-from composeui_hpc.runner.transfers import build_file_list
+import composeui_hpc as hpc
 
 provider.check(request)
 
-run_id = new_run_id(datetime.now(timezone.utc))
-attempt = Attempt(run_id=run_id, number=1, request=request, folder=server.workspace / run_id)
-inputs = build_file_list(Path(request.input_folder), request.exclusions)
+run_id = hpc.new_run_id(datetime.now(timezone.utc))
+attempt = hpc.Attempt(run_id=run_id, number=1, request=request, folder=server.workspace / run_id)
+inputs = hpc.build_file_list(Path(request.input_folder), request.exclusions)
 try:
     ref = provider.start(attempt, inputs=inputs, progress=lambda sent: print(sent, "bytes"))
-except WaitingForCoresError as waiting:
+except hpc.WaitingForCoresError as waiting:
     ref = waiting.ref  # sent: launch it when cores free up (see "Wait for cores")
 ```
 
 `start` checks the request, makes the workspace if it is missing, checks the free space, makes
-the run folder, sends the inputs, and starts the run detached. `progress` gets the bytes sent so far. `start` returns once `run.sh`
-has written its `pid`: from then on, a cancel reaches the run.
+the run folder, sends the inputs, and starts the run detached. `progress` gets the bytes sent so
+far. `start` returns once `run.sh` has written its `pid`: from then on, a cancel reaches the run.
 [A run, from start to end](../technical-guide/architecture.md#a-run-from-start-to-end) lists
 each step.
 
@@ -130,11 +127,11 @@ The app keeps a queue of its waiting runs per machine. `composeui_hpc.runner.boo
 queue's rules, as pure functions:
 
 ```python
-from composeui_hpc.runner.bookings import WaitingRun, move_to_front, next_runs
+import composeui_hpc as hpc
 
-queue = (WaitingRun("run-a", cores=12), WaitingRun("run-b", cores=4))
-next_runs(queue, free=8)  # (WaitingRun("run-b", 4),): a small run passes a big one
-move_to_front(queue, "run-b")  # "Start next": run-b first
+queue = (hpc.WaitingRun("run-a", cores=12), hpc.WaitingRun("run-b", cores=4))
+hpc.next_runs(queue, free=8)  # (WaitingRun("run-b", 4),): a small run passes a big one
+hpc.move_to_front(queue, "run-b")  # "Start next": run-b first
 ```
 
 - **A run bigger than the machine's whole core list** is refused by `check`, so it never waits.
@@ -280,10 +277,10 @@ run's local folder:
 ```python
 from pathlib import Path
 
-from composeui_hpc.runner.transport import LoggingTransport, SshTransport
+import composeui_hpc as hpc
 
-transport = LoggingTransport(SshTransport("server"), Path("runs") / run_id / "remote.log")
-provider = PlainProvider(server, transport)
+transport = hpc.LoggingTransport(hpc.SshTransport("server"), Path("runs") / run_id / "remote.log")
+provider = hpc.PlainProvider(server, transport)
 ```
 
 Each entry has its time, its duration and its outcome:
