@@ -106,7 +106,7 @@ over the fake `ssh`.
 | 7 | `runner/check.py` | Test connection, with each failure kind and its help (done) |
 | 8 | `runner/transfers.py` | Send, retrieve, safe unpacking, `.partial/` (done) |
 | 9 | `runner/bookings.py` | Two concurrent bookings never overlap (done) |
-| 10 | `tests/sshd/` | End to end on a real `sshd`: caps, timeout, out of memory |
+| 10 | `tests/sshd/` | End to end on a real `sshd`: caps, timeout, out of memory (done) |
 | 11 | `app/records.py`, `app/jobs.py` | `RunRecords`, recovery on `loaded` |
 | 12 | `app/views/` | The views of §14 in a small example app |
 | 13 | `examples/app.py` | The reference app: the fake solver, locally and over SSH, with the three hooks |
@@ -781,11 +781,43 @@ that can't be marked `sent`.
 
 ### Step 10: the `sshd` image (§16)
 
-Create `tests/sshd/Dockerfile` (Debian, `openssh-server`, `procps`, `util-linux`, `python3`,
-`openmpi-bin`, and `systemd` in a second variant) and a session fixture that starts it with a
-generated key and a throwaway `known_hosts`. Mark these tests `sshd`, and skip them when Docker
-is missing. This is where you check the caps: `Cpus_allowed_list` of each rank, a run killed by
-`timeout`, a run killed by `MemoryMax`, and the exit-code table of step 4.
+Done: `tests/sshd/`.
+
+- `tests/sshd/Dockerfile`: Debian, `openssh-server`, `procps`, `util-linux`, `coreutils`,
+  `tar`, `python3` and `openmpi-bin`. Its entry point installs the tests' key for `user`
+  (`AUTHORIZED_KEY`), makes the host keys, and runs `sshd`.
+- `tests/sshd/conftest.py`: the session fixture `sshd_config` builds the image, starts it with
+  `--init` on a free port of `127.0.0.1`, and writes an `ssh` config file with a generated key
+  and a throwaway `known_hosts`. `COMPOSEUI_HPC_SSHD_CONFIG` names another config file instead,
+  whose `Host composeui-hpc-sshd` reaches a machine of the tester's. Without Docker or that
+  variable, the tests are skipped.
+- The fixture `real_ssh` puts first on `PATH` an `ssh` that reads that config file alone: the
+  tester's `~/.ssh/config`, keys and agent are never used.
+- `tests/sshd/test_end_to_end.py`, marked `sshd`, sends the fake solver as an input and runs it
+  on the machine:
+  - a run outlives its connection, ends with its exit code, and its results come back;
+  - two threads run on the two booked cores, with `OMP_NUM_THREADS=2`;
+  - each of two MPI ranks runs on the run's cores;
+  - a run past its time limit is `timeout`, with 124;
+  - a run past its memory cap ends with 137, where `systemd-run --user` works;
+  - `TMPDIR` is the machine's `tmpdir`;
+  - a second app, on another connection, follows the run and cancels it.
+- Left for later: the image's `systemd` variant, for `--user` scopes. Without it, the memory
+  test is skipped in the image, and `tests/test_runfolder.py` checks the cap on the computer
+  that runs the tests, where `systemd-run --user` works.
+
+Pitfalls:
+
+- **`MemoryMax` alone doesn't kill a run where the machine has swap.** The run goes on in the
+  swap, slowed down, until its time limit. `run.sh` adds `-p MemorySwapMax=0`, so that a run
+  past its cap is killed (§9).
+- **Tests in parallel share the machine's bookings** when they use one machine. A test waits
+  for the cores of another: `launch` again until a deadline, as the app will.
+- **The machine is not this file system.** Every file of the run folder is read through the
+  transport, with `cat`, never with `Path`.
+
+Tests: the tests of `tests/sshd/` themselves. Run them with Docker, or with
+`COMPOSEUI_HPC_SSHD_CONFIG=<config> uv run pytest -m sshd`.
 
 ### Steps 11 to 13: the app layer (§12 to §14)
 

@@ -1,0 +1,272 @@
+"""End to end on a real ``sshd``: what only a real machine shows, the caps first.
+
+Each test sends the fake solver as an input, runs it detached through the system's OpenSSH,
+and reads the run folder on the machine. The provider contract tests cover the rest with the
+fake ``ssh``.
+"""
+
+from __future__ import annotations
+
+import shutil
+import sys
+import time
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, Callable, Optional
+
+import pytest
+
+from composeui_hpc.runner.model import (
+    Attempt,
+    Command,
+    Environment,
+    ExecutionState,
+    LocalPath,
+    Machine,
+    MachineKind,
+    Resources,
+    RunRef,
+    RunRequest,
+    RunState,
+)
+from composeui_hpc.runner.providers import PlainProvider, WaitingForCoresError
+from composeui_hpc.runner.transfers import build_file_list, list_results, retrieve
+from composeui_hpc.runner.transport import SshTransport
+from tests.sshd.conftest import HOST, skip, unique_folder
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+pytestmark = [
+    pytest.mark.sshd,
+    pytest.mark.skipif(sys.platform == "win32", reason="the tests' ssh is a shell script"),
+]
+
+SOLVER = Path(__file__).resolve().parents[2] / "examples" / "solver.py"
+DEADLINE_S = 60
+GATE = "release"  # the file in the run folder that lets a held solver end
+_ENDED = (
+    ExecutionState.completed,
+    ExecutionState.failed,
+    ExecutionState.canceled,
+    ExecutionState.timeout,
+)
+
+
+def _sh(transport: SshTransport, script: str, *args: str) -> str:
+    """Run ``script`` on the machine, and return its output."""
+    completed = transport.run(["sh", "-c", script, "sh", *args], timeout=DEADLINE_S)
+    assert completed.returncode == 0, completed.stderr.decode(errors="replace")
+    return completed.stdout.decode()
+
+
+@pytest.fixture
+def provider(real_ssh: None, tmp_path: Path) -> Iterator[PlainProvider]:
+    """Return a provider of the machine, with a workspace of the test's own and two cores.
+
+    Kill the session of each run it started, then remove its folders, after the test.
+    """
+    del real_ssh
+    transport = SshTransport(HOST)
+    home = PurePosixPath(_sh(transport, 'printf %s "$HOME"'))
+    root = unique_folder(home)
+    _sh(transport, 'mkdir -p -- "$1/workspace" "$1/tmp"', str(root))
+    affinity = _sh(transport, "python3 -c 'import os; print(*sorted(os.sched_getaffinity(0)))'")
+    machine = Machine(
+        name="server",
+        kind=MachineKind.ssh,
+        address=HOST,
+        workspace=root / "workspace",
+        tmpdir=root / "tmp",
+        environments=(Environment(name="dev", path=PurePosixPath("/usr")),),
+        cores=tuple(int(core) for core in affinity.split())[-2:],
+    )
+    case = tmp_path / "case"
+    case.mkdir()
+    shutil.copy(SOLVER, case / "solver.py")
+    try:
+        yield PlainProvider(machine, transport, computer="laptop", cancel_grace=1)
+    finally:
+        _sh(
+            transport,
+            'for p in "$1"/workspace/*/pid; do [ -e "$p" ] && pkill -KILL -s "$(cat "$p")"; done;'
+            ' rm -rf -- "$1"',
+            str(root),
+        )
+
+
+def _attempt(
+    provider: PlainProvider, command: Command, resources: Resources, run_id: str = "run-1"
+) -> Attempt:
+    request = RunRequest(
+        machine="server",
+        environment="dev",
+        command=command,
+        input_folder=LocalPath("/home/user/case"),
+        resources=resources,
+    )
+    return Attempt(
+        run_id=run_id, number=1, request=request, folder=provider.machine.workspace / run_id
+    )
+
+
+def _solver(*args: str) -> Command:
+    return Command("python3", ("../inputs/solver.py", *args))
+
+
+def _start(provider: PlainProvider, attempt: Attempt, case: Path) -> RunRef:
+    """Send the case and start the run; wait for the cores another test holds, if any."""
+    ref = _started(lambda: provider.start(attempt, inputs=build_file_list(case)))
+    deadline = time.monotonic() + DEADLINE_S
+    while ref is None:
+        if time.monotonic() > deadline:
+            msg = f"{attempt.folder} never got its cores"
+            raise AssertionError(msg)
+        time.sleep(0.2)
+        ref = _started(lambda: provider.launch(attempt))
+    return ref
+
+
+def _started(start: Callable[[], RunRef]) -> Optional[RunRef]:
+    """Return the run that ``start`` started, or ``None`` when it waits for its cores."""
+    try:
+        return start()
+    except WaitingForCoresError:
+        return None
+
+
+def _wait_for_state(provider: PlainProvider, ref: RunRef, *wanted: ExecutionState) -> RunState:
+    deadline = time.monotonic() + DEADLINE_S
+    while True:
+        state = provider.states([ref]).get(ref)
+        if state is not None and state.execution in wanted:
+            return state
+        if time.monotonic() > deadline:
+            msg = f"{ref.folder} never reached {wanted}; last seen: {state}"
+            raise AssertionError(msg)
+        time.sleep(0.2)
+
+
+def _log(provider: PlainProvider, ref: RunRef) -> str:
+    assert isinstance(provider.transport, SshTransport)
+    return _sh(provider.transport, 'cat -- "$1/run/log"', str(ref.folder))
+
+
+def _wait_for_log(provider: PlainProvider, ref: RunRef, text: str) -> None:
+    deadline = time.monotonic() + DEADLINE_S
+    while text not in _log(provider, ref):
+        if time.monotonic() > deadline:
+            msg = f"{text!r} never reached the log of {ref.folder}"
+            raise AssertionError(msg)
+        time.sleep(0.2)
+
+
+def _cores(provider: PlainProvider) -> str:
+    assert provider.machine.cores is not None
+    return ",".join(map(str, provider.machine.cores))
+
+
+@pytest.mark.parametrize(("code", "execution"), [(0, "completed"), (3, "failed")])
+def test_a_run_outlives_its_connection_and_its_results_come_back(
+    provider: PlainProvider, tmp_path: Path, code: int, execution: str
+) -> None:
+    """``run.sh`` goes on after ``ssh`` returns, ends with the code, and the results come back."""
+    attempt = _attempt(
+        provider,
+        _solver("--steps", "3", "--step-time", "0.3", "--exit-code", str(code)),
+        Resources(),
+    )
+    ref = _start(provider, attempt, tmp_path / "case")
+
+    state = _wait_for_state(provider, ref, *_ENDED)
+
+    assert (state.execution.value, state.exit_code) == (execution, code)
+    files = list_results(provider.transport, ref.folder, timeout=DEADLINE_S)
+    destination = tmp_path / "results"
+    destination.mkdir()
+    retrieve(provider.transport, ref.folder, files, destination, attempt.run_id)
+    assert (destination / "result.json").read_text() == '{"steps": 3, "threads": "1"}\n'
+    assert f"done, exit code {code}" in (destination / "log").read_text(encoding="utf-8")
+
+
+def test_the_threads_run_on_the_booked_cores(provider: PlainProvider, tmp_path: Path) -> None:
+    """``taskset`` pins the run to its booked cores, and ``OMP_NUM_THREADS`` is its threads."""
+    if provider.machine.cores is None or len(provider.machine.cores) < 2:
+        skip("the machine has fewer than two cores")
+    ref = _start(provider, _attempt(provider, _solver(), Resources(threads=2)), tmp_path / "case")
+
+    _wait_for_state(provider, ref, ExecutionState.completed)
+
+    assert f"· 2 threads · 3 steps · cores {_cores(provider)}\n" in _log(provider, ref)
+
+
+def test_each_mpi_rank_runs_on_the_run_s_cores(provider: PlainProvider, tmp_path: Path) -> None:
+    """The ranks inherit the run's cores: the MPI library's own binding is off."""
+    assert isinstance(provider.transport, SshTransport)
+    if provider.machine.cores is None or len(provider.machine.cores) < 2:
+        skip("the machine has fewer than two cores")
+    if not _sh(provider.transport, "command -v mpirun || true").strip():
+        skip("the machine has no mpirun")
+    command = Command("mpirun", ("-np", "2", "python3", "../inputs/solver.py", "--steps", "1"))
+    ref = _start(provider, _attempt(provider, command, Resources(ranks=2)), tmp_path / "case")
+
+    _wait_for_state(provider, ref, ExecutionState.completed)
+
+    lines = [line for line in _log(provider, ref).splitlines() if line.startswith("fake solver")]
+    assert lines == [f"fake solver · 1 threads · 1 steps · cores {_cores(provider)}"] * 2
+
+
+def test_a_run_past_its_time_limit_is_ended_by_timeout(
+    provider: PlainProvider, tmp_path: Path
+) -> None:
+    """GNU ``timeout`` sends ``TERM``, and the run is ``timeout`` with exit code 124."""
+    attempt = _attempt(provider, _solver("--wait-for", f"../{GATE}"), Resources(time_limit_s=1))
+    ref = _start(provider, attempt, tmp_path / "case")
+
+    state = _wait_for_state(provider, ref, *_ENDED)
+
+    assert (state.execution, state.exit_code) == (ExecutionState.timeout, 124)
+
+
+def test_a_run_past_its_memory_cap_is_killed(provider: PlainProvider, tmp_path: Path) -> None:
+    """``systemd-run``'s ``MemoryMax`` kills the run: exit code 137, without a cancel."""
+    assert isinstance(provider.transport, SshTransport)
+    probe = provider.transport.run(
+        ["systemd-run", "--user", "--scope", "--quiet", "--", "true"], timeout=DEADLINE_S
+    )
+    if probe.returncode != 0:
+        skip("systemd-run --user doesn't work on the machine: memory isn't capped")
+    command = Command("python3", ("-c", "import time; b = b'x' * (512 << 20); time.sleep(60)"))
+    attempt = _attempt(provider, command, Resources(memory_mb=64))
+    ref = _start(provider, attempt, tmp_path / "case")
+
+    state = _wait_for_state(provider, ref, *_ENDED)
+
+    assert (state.execution, state.exit_code) == (ExecutionState.failed, 137)
+
+
+def test_the_run_s_temporary_folder_is_the_machine_s(
+    provider: PlainProvider, tmp_path: Path
+) -> None:
+    """``TMPDIR`` is the machine's ``tmpdir``, where solvers write their scratch files."""
+    command = Command("sh", ("-c", 'echo "tmpdir=$TMPDIR"'))
+    ref = _start(provider, _attempt(provider, command, Resources()), tmp_path / "case")
+
+    _wait_for_state(provider, ref, ExecutionState.completed)
+
+    assert f"tmpdir={provider.machine.tmpdir}\n" in _log(provider, ref)
+
+
+def test_a_second_app_follows_and_cancels_a_run(provider: PlainProvider, tmp_path: Path) -> None:
+    """Another app, on another connection, reads the run folder and cancels the run."""
+    attempt = _attempt(provider, _solver("--wait-for", f"../{GATE}"), Resources())
+    ref = _start(provider, attempt, tmp_path / "case")
+    _wait_for_log(provider, ref, "waiting for")
+    other = PlainProvider(
+        provider.machine, SshTransport(HOST, compress=False), computer="desk", cancel_grace=1
+    )
+
+    assert other.states([ref])[ref].execution is ExecutionState.running
+    other.cancel(ref)
+
+    state = _wait_for_state(provider, ref, *_ENDED)
+    assert (state.execution, state.exit_code) == (ExecutionState.canceled, 143)
