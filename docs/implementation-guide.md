@@ -795,7 +795,7 @@ Done: `tests/sshd/`.
   tester's `~/.ssh/config`, keys and agent are never used.
 - `tests/sshd/test_end_to_end.py`, marked `sshd`, sends the fake solver as an input and runs it
   on the machine:
-  - a run outlives its connection, ends with its exit code, and its results come back;
+  - a run ends with its exit code, and its results come back through the real OpenSSH;
   - two threads run on the two booked cores, with `OMP_NUM_THREADS=2`;
   - each of two MPI ranks runs on the run's cores;
   - a run past its time limit is `timeout`, with 124;
@@ -813,6 +813,9 @@ Pitfalls:
   past its cap is killed (§9).
 - **Tests in parallel share the machine's bookings** when they use one machine. A test waits
   for the cores of another: `launch` again until a deadline, as the app will.
+- **A real `sshd` doesn't prove the run is detached.** Without a terminal, and without
+  logind's `KillUserProcesses`, `sshd` leaves the processes of a session that ended. A run
+  that stays attached passes here: the contract tests own `setsid` (step 5).
 - **The machine is not this file system.** Every file of the run folder is read through the
   transport, with `cat`, never with `Path`.
 
