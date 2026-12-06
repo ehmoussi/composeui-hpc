@@ -902,9 +902,13 @@ Pitfalls:
   with one in another format, is kept: it may be someone else's. The check is the version line
   that `to_versioned_json` writes, read by `grep` under the lock.
 - **A run launched without a `pid` may still start.** `run.sh` can be on its way: `remove`
-  refuses it, unless a cancel came first, which `run.sh` reads before the command. A `run.sh`
-  that writes its `pid` while `remove` deletes the folder may miss the cancel (§10, a known
-  limit).
+  refuses it, unless a cancel came first, which `run.sh` reads before the command.
+- **`run.sh` writes `pid` under the folder's lock.** Without it, a `run.sh` that starts as
+  `remove` deletes the folder writes `pid` after `remove` looked, misses the cancel that
+  `remove` deleted, and starts the command in a folder gone. `run.sh` opens `lock` with
+  `command exec 9>>`: a plain `exec` whose file can't be opened ends `sh` before the test of
+  the folder. It closes the lock right after `pid`: a run that kept it would refuse each
+  takeover and retrieval while it runs.
 - **The folder can go between its test and `flock`.** Another app may remove it in that
   instant: `flock` then can't create `lock`, and exits with 66, as for any other error. So
   `flock` doesn't replace the shell (no `exec`): once `flock` fails, the shell tests the folder
@@ -934,7 +938,9 @@ write `holder`, and a `tar` that fails on the machine, are errors that change no
 `tests/test_namespace.py` that `__all__` names each export.
 The holder removes an ended run, twice without error. A run that goes on, a run that may still
 start, another computer's run and a folder not proven ours are kept; a run canceled before its
-start, or never launched, is removed. `tests/sshd/` runs the case of §16 through the real
+start, or never launched, is removed. `tests/test_runfolder.py` holds the lock as a removal,
+starts `run.sh`, checks that it waits without `pid`, then removes the folder: `run.sh` ends
+with `90`, and the command never runs. `tests/sshd/` runs the case of §16 through the real
 OpenSSH, and checks that a retrieval cut on this computer frees the lock on the machine.
 
 ### Steps 12 to 14: the app layer (§12 to §14)

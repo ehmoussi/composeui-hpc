@@ -608,7 +608,7 @@ app follow an older app's runs.
   exit_code       written when the command ends
   state           sent | running | ended
   retrieved       which files have been retrieved, by which computer and when; a format version
-  lock            flock's lock: a takeover or a retrieval at a time
+  lock            flock's lock: a takeover, a retrieval, a removal, or run.sh's pid, at a time
 ```
 
 - **Format versions.** `request.json`, `retrieved` and the bookings carry a format version.
@@ -644,10 +644,9 @@ nothing proves that the companion made it, so the companion never removes it.
   taken, or while the action waits for it, is gone: a state, not a failure.
 - **Removing a run** is refused while the run goes on: cancel it first. Only the computer that
   holds the run removes it, under the lock, and only a folder whose `request.json` is in the
-  companion's format. A run canceled before `run.sh` wrote its `pid` is removed at once. This
-  has a known limit: a `run.sh` that starts in the same instant may miss the cancel, which the
-  removal deletes, and start the command in a folder that no longer exists. Refusing these runs
-  until `exit_code` appears would keep forever a run whose `run.sh` never started.
+  companion's format. A run canceled before `run.sh` wrote its `pid` is removed at once.
+  `run.sh` writes its `pid` under the same lock: either the removal finds `pid` and refuses, or
+  `run.sh` finds the folder gone and starts nothing.
 - The workspace's total size, with a warning past the machine's `workspace_warn_gb`. Nothing is
   deleted without a click.
 - **The remote copy** is removed once everything is retrieved, if the machine says so. Otherwise

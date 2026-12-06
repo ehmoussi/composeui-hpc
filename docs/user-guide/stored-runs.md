@@ -116,9 +116,8 @@ desktop.remove(run.ref)
   one of another format, `remove` raises `UnreadableError`.
 - **A folder gone already stays so**, without an error. This is also true when another app
   removes it while `remove` starts.
-- **A run canceled before its start is removed at once.** This has a known limit. When the run
-  was starting in the same instant, its solver can start anyway, in a folder that no longer
-  exists.
+- **A run canceled before its start is removed at once.** Its `run.sh`, if it starts later,
+  finds the folder gone and starts nothing.
 
 On the computer that held the run before, `states` then gives the run `unknown`, with the reason
 "The remote copy no longer exists (perhaps retrieved from another computer)." It is no failure:
