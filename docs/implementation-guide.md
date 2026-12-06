@@ -335,7 +335,8 @@ if [ -n "$chpc_cancel" ] || [ -e "$chpc_dir/cancel_requested" ]; then
   chpc_cancel=1; chpc_finish 143; exit 143
 fi
 timeout --kill-after=30 3600 \
-  systemd-run --user --scope --quiet --unit=chpc-20261128-142501-3f9a2c7e-1 -p MemoryMax=8192M -- \
+  systemd-run --user --scope --quiet --unit=chpc-20261128-142501-3f9a2c7e-1 \
+    -p MemoryMax=8192M -p MemorySwapMax=0 -- \
   taskset -c "$(cat "$chpc_dir/cores")" \
   python3 solver.py case.json </dev/null &
 chpc_child=$!

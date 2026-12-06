@@ -450,7 +450,7 @@ port. The companion writes a wrapper, `run.sh`, for each run:
 
   ```
   timeout --kill-after=30 <time limit> \
-    [systemd-run --user --scope -p MemoryMax=<total> --] \
+    [systemd-run --user --scope -p MemoryMax=<total> -p MemorySwapMax=0 --] \
       taskset -c "$(cat cores)" <command>
   ```
 
@@ -489,9 +489,10 @@ ssh <target> "setsid nohup sh <dir>/run.sh </dev/null >/dev/null 2>&1 &
 - **Time.** `timeout`, with the app's limit, then `KILL` 30 s later. The state is `timeout`
   when the command ends on the `TERM` (`124`). After the `KILL`, `137` doesn't tell the time
   limit from the memory cap: the state is `failed`, until the scope's result tells them apart.
-- **Memory.** Only with `systemd-run --user --scope -p MemoryMax=`, a cap on the whole run. Killed
-  for memory, the run is `out_of_memory`. Where `systemd-run --user` doesn't work, memory isn't
-  capped, and Test connection and the views say so. `prlimit --as` isn't used: it caps virtual
+- **Memory.** Only with `systemd-run --user --scope -p MemoryMax=`, a cap on the whole run, and
+  `-p MemorySwapMax=0`: with swap, a run past `MemoryMax` would go on in the swap, never killed.
+  Killed for memory, the run is `out_of_memory`. Where `systemd-run --user` doesn't work, memory
+  isn't capped, and Test connection and the views say so. `prlimit --as` isn't used: it caps virtual
   memory, which MPI and BLAS reserve generously, and kills healthy runs.
 
 ### Core bookings
