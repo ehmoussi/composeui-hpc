@@ -185,6 +185,15 @@ class Provider(Protocol):
         """
         ...
 
+    def remove(self, ref: RunRef) -> None:
+        """Remove the run folder from the machine, if this computer holds the run.
+
+        Raise ``RunTakenOverError`` when another computer holds it, ``ProviderError`` when the
+        run goes on, and ``UnreadableError`` for a folder that nothing proves the companion
+        made: the folder is then kept. A folder gone already stays so.
+        """
+        ...
+
     def stored_runs(self) -> tuple[StoredRun, ...]:
         """Return the run folders of the machine's workspace, sorted by name, with their states.
 

@@ -159,7 +159,7 @@ The execution states of a run on a plain machine:
 | `timeout` | The run reached its time limit |
 | `canceled` | A cancel reached the run, or came before it started |
 | `machine_stopped` | The run's process is gone and no exit code was written, such as after a reboot |
-| `unknown` | The run folder no longer exists: it was removed, or retrieved elsewhere |
+| `unknown` | The remote copy no longer exists (perhaps retrieved from another computer) |
 
 [How the state is read](how-runs-work.md#how-the-state-is-read) gives the files behind each
 state. `state.execution.ended` is true for the states that no longer change: `completed`,

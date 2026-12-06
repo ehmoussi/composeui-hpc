@@ -28,8 +28,8 @@ from composeui_hpc.runner.model import (
     RunRequest,
     RunState,
 )
-from composeui_hpc.runner.providers import PlainProvider, WaitingForCoresError
-from composeui_hpc.runner.transfers import build_file_list, list_results, retrieve
+from composeui_hpc.runner.providers import PlainProvider, RunTakenOverError, WaitingForCoresError
+from composeui_hpc.runner.transfers import build_file_list, list_results
 from composeui_hpc.runner.transport import SSHTransport
 from tests.sshd.conftest import HOST, skip, unique_folder
 
@@ -186,7 +186,7 @@ def test_a_run_ends_with_its_code_and_its_results_come_back(
     files = list_results(provider.transport, ref.folder, timeout=DEADLINE_S)
     destination = tmp_path / "results"
     destination.mkdir()
-    retrieve(provider.transport, ref.folder, files, destination, attempt.run_id)
+    provider.retrieve(ref, files, destination)
     assert (destination / "result.json").read_text() == '{"steps": 3, "threads": "1"}\n'
     assert f"done, exit code {code}" in (destination / "log").read_text(encoding="utf-8")
 
@@ -273,3 +273,74 @@ def test_a_second_app_follows_and_cancels_a_run(provider: PlainProvider, tmp_pat
 
     state = _wait_for_state(provider, ref, *_ENDED)
     assert (state.execution, state.exit_code) == (ExecutionState.canceled, 143)
+
+
+def _second_app(provider: PlainProvider, computer: str, *, timeout: float = 30) -> PlainProvider:
+    """Return another app's provider of the machine, on another connection."""
+    return PlainProvider(
+        provider.machine,
+        SSHTransport(HOST, compress=False),
+        computer=computer,
+        timeout=timeout,
+        cancel_grace=1,
+    )
+
+
+def test_a_second_app_takes_a_run_over_and_retrieves_it(
+    provider: PlainProvider, tmp_path: Path
+) -> None:
+    """The case of ROADMAP §16; the first app then finds the remote copy gone."""
+    attempt = _attempt(provider, _solver("--wait-for", f"../{GATE}"), Resources())
+    ref = _start(provider, attempt, tmp_path / "case")
+    _wait_for_log(provider, ref, "waiting for")
+    desktop = _second_app(provider, "desktop")
+
+    (found,) = desktop.stored_runs()
+    assert (found.ref, found.holder) == (ref, "laptop")
+    assert desktop.take_over(ref) == attempt
+    assert isinstance(provider.transport, SSHTransport)
+    _sh(provider.transport, 'touch -- "$1/$2"', str(ref.folder), GATE)
+    assert _wait_for_state(desktop, ref, *_ENDED).execution is ExecutionState.completed
+    files = list_results(desktop.transport, ref.folder, timeout=DEADLINE_S)
+    laptop, office = tmp_path / "laptop", tmp_path / "desktop"
+    laptop.mkdir()
+    office.mkdir()
+    with pytest.raises(RunTakenOverError, match="desktop"):
+        provider.retrieve(ref, files, laptop)
+    desktop.retrieve(ref, files, office)
+    desktop.remove(ref)
+
+    assert list(laptop.iterdir()) == []
+    assert (office / "result.json").exists()
+    assert provider.states([ref])[ref].reason == (
+        "The remote copy no longer exists (perhaps retrieved from another computer)."
+    )
+
+
+class _CutError(Exception):
+    """The app stopped a retrieval, as when it closes during one."""
+
+
+def test_a_retrieval_cut_on_this_computer_frees_the_run_folder_s_lock(
+    provider: PlainProvider, tmp_path: Path
+) -> None:
+    """The real sshd ends the remote tar and its flock with the session: no stale lock."""
+    attempt = _attempt(provider, _solver(), Resources())
+    ref = _start(provider, attempt, tmp_path / "case")
+    _wait_for_state(provider, ref, *_ENDED)
+    assert isinstance(provider.transport, SSHTransport)
+    # bigger than the buffers on the way: the remote tar still writes when the cut comes
+    _sh(provider.transport, 'head -c 50000000 /dev/zero > "$1/run/big.bin"', str(ref.folder))
+    files = list_results(provider.transport, ref.folder, timeout=DEADLINE_S)
+    destination = tmp_path / "results"
+    destination.mkdir()
+
+    def cut(_: int) -> None:
+        raise _CutError
+
+    with pytest.raises(_CutError):
+        provider.retrieve(ref, files, destination, progress=cut)
+
+    assert list(destination.iterdir()) == []
+    # raises RunBusyError if the lock outlived the cut session
+    _second_app(provider, "desktop", timeout=20).take_over(ref)

@@ -2,7 +2,7 @@
 
 A run's folder stays on the machine after the run ends, until it is removed. This page shows
 how to list the run folders of a machine, and how to take over a run that another computer
-started, to retrieve it on yours.
+started, to retrieve it on yours, then remove its remote copy.
 
 ## List the runs of a machine
 
@@ -100,3 +100,22 @@ meanwhile.
 | `RemoteCopyGoneError` | The run folder no longer exists, perhaps retrieved from another computer |
 | `NewerFormatError` | A newer version started the run: `take_over` leaves it alone |
 | `UnreadableError` | The folder's `request.json` is missing or damaged: `take_over` leaves it alone |
+
+## Remove a run
+
+`remove` removes the run folder from the machine, once you have retrieved what you need:
+
+```python
+desktop.remove(run.ref)
+```
+
+- **Only the computer that holds the run removes it.** On another computer, `remove` raises
+  `RunTakenOverError`. Take the run over first.
+- **A run that goes on is kept.** `remove` raises `ProviderError`: cancel the run first.
+- **A folder that ComposeUI HPC can't prove it made is kept.** Without `request.json`, or with
+  one of another format, `remove` raises `UnreadableError`.
+- **A folder gone already stays so**, without an error.
+
+On the computer that held the run before, `states` then gives the run `unknown`, with the reason
+"The remote copy no longer exists (perhaps retrieved from another computer)." It is no failure:
+the other computer retrieved the run.
