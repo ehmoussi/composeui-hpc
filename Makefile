@@ -39,6 +39,12 @@ check: format lint_fix mypy pyright pyrefly ty
 # that runs out of memory with a worker per CPU
 PYTEST_WORKERS ?= auto
 
+# the documentation site (Sphinx + MyST): the guides and the API reference, in docs/_build/html;
+# any warning fails it
+.PHONY: docs
+docs:
+	uv run --group docs sphinx-build -W --keep-going -b html docs docs/_build/html
+
 .PHONY: test
 # in parallel, a worker per CPU by default, with coverage of src/
 test:

@@ -1,0 +1,76 @@
+# Architecture
+
+This page shows how the parts of composeui-hpc fit together. The design of each part, with its
+reasons, is in the [roadmap](../../ROADMAP.md): this page links to its sections as "§N".
+
+## The modules
+
+The runner layer, `composeui_hpc.runner`, is built. The app layer, `composeui_hpc.app`, holds
+only its package today.
+
+| Module | Holds |
+| --- | --- |
+| `runner.model` | The domain model: machines, environments, requests, runs, attempts, states (§6) |
+| `runner.serialization` | The one `cattrs` converter, JSON text with a format version |
+| `runner.cores` | Core lists in `taskset` syntax: pure functions |
+| `runner.machines` | `machines.json`, export and import, a study's choice (§7) |
+| `runner.transport` | The `Transport` protocol, `SshTransport`, `LocalTransport`, the error kinds, `LoggingTransport` (§8) |
+| `runner.providers` | The `Provider` protocol, and `PlainProvider` for plain machines (§9) |
+| `runner.runfolder` | `run.sh`, `request.json`, the run folder's creation (§10) |
+| `runner.transfers` | File lists, free space, safe unpacking, the transfer queue (§11) |
+| `runner.bookings` | Core bookings under `flock`, the queue of waiting runs (§9) |
+| `runner.bookings_remote` | The booking script, run by the machine's `python3` |
+| `runner.check` | Test connection and its help (§8) |
+| `runner.hooks` | The app's version probe and checks (§3) |
+
+## The rules between the parts
+
+- **The runner layer never imports ComposeUI or the app layer** (§4).
+  `tests/test_boundaries.py` checks it.
+- **`runner.bookings_remote` runs on the machine**, on its `python3`, which can be as old as 3.6.
+  It uses the standard library only, and no syntax newer than 3.6. The companion sends it on
+  the standard input of `flock <lock> python3 -`.
+- **Nothing solver-specific in the library.** A solver enters only through the three hooks: the
+  command, the version probe, the extra checks (§3).
+- **The providers and the checks use the `Transport` protocol**, never a transport class. So the
+  same code runs on `ssh` and `local` machines, and on the fake `ssh` of the tests.
+
+## A run, from start to end
+
+![The app gives a run request to a provider. The provider writes a run folder on the machine through a transport, and starts run.sh detached. The app later reads the run's state from the folder's files.](../images/how-it-works.svg)
+
+1. **The app makes a request**, and an attempt with a new run ID and a folder in the workspace.
+2. **`PlainProvider.start` checks the request** against the machine: its environment, its
+   resources, its cores.
+3. **It checks the free space**, then makes the run folder with one command: `mkdir`, then a tar
+   of `request.json` and `run.sh` on the command's standard input.
+4. **It sends the inputs** in one tar stream, and writes `sent` to `state`.
+5. **`launch` books the cores** with the booking script, under `flock`. The script writes the
+   folder's `cores` file.
+6. **`launch` starts `run.sh`** with `setsid nohup`, after it creates `launched` with
+   `noclobber`, and waits until `run.sh` writes `pid`.
+7. **`run.sh` runs the command** under its caps, then writes `exit_code` and `ended`.
+8. **`states` reads every run folder of a machine in one command**: `state`, `exit_code`,
+   `cancel_requested`, `canceled`, `launched`, and whether `run.sh`'s session goes on.
+9. **`list_results` and `retrieve`** bring the results back through `.<run-id>.partial/`.
+
+Each step that writes a file of the run folder writes it beside, then moves it. Another process
+that reads the folder never sees a half-written file.
+
+## Why these choices
+
+- **The system's OpenSSH, as a process, never an SSH library** (§8). The user's
+  `~/.ssh/config`, agent and `ControlMaster` work exactly, and the security code is never our
+  own. The fake `ssh` of the tests replaces it on `PATH`.
+- **The run folder is the authority, not a local record** (§10). Another computer, or a newer
+  version of the app, reads the same files.
+- **A detached `run.sh` instead of a service on the machine** (§9). Nothing is installed, and no
+  port is open. The run outlives the connection and the app.
+- **Four states, kept apart** (§6). A lost connection or a failed transfer never changes a
+  run's execution state.
+- **JSON for the companion's files, not TOML.** Python has no TOML writer, and `tomllib` needs
+  Python 3.11.
+- **Python 3.9, like ComposeUI** (§4). The `attrs` classes that `cattrs` reads use
+  `Optional[...]`, as `cattrs` can't evaluate `X | None` on 3.9.
+- **No unsafe unpacking** (§15). Results are unpacked with `filter="data"` and our own member
+  checks. Without `tarfile.data_filter`, the retrieval is refused.
