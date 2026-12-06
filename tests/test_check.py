@@ -26,9 +26,9 @@ if TYPE_CHECKING:
 
     from composeui_hpc.runner.transport import Transport
 
-pytestmark = pytest.mark.skipif(
-    sys.platform != "linux", reason="the machine is this computer: Linux, its tools and /sys"
-)
+# A skip of the whole module, before the module reads /sys and calls os.geteuid.
+if sys.platform != "linux":
+    pytest.skip("the machine is this computer: Linux, its tools and /sys", allow_module_level=True)
 
 SOLVER = Path(__file__).resolve().parents[1] / "examples" / "solver.py"
 ONLINE = parse_cores(Path("/sys/devices/system/cpu/online").read_text())
