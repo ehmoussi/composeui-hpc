@@ -23,7 +23,7 @@ from composeui_hpc.runner.transport.base import relative_name
 from composeui_hpc.runner.transport.errors import decode_output
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable, Sequence
+    from collections.abc import Callable, Collection, Sequence
 
     from composeui_hpc.runner.transport import Transport
 
@@ -114,21 +114,32 @@ class FileList:
         return tuple(LocalFile(file.path, file.name) for file in self.files)
 
 
-def _excluded(name: PurePosixPath, patterns: Iterable[str]) -> bool:
-    """Return whether ``name``, relative to the input folder, matches one of ``patterns``.
+@attrs.frozen
+class _Exclusions:
+    """The exclusions, split once: patterns of a name, and patterns of a path.
 
     A pattern without ``/`` matches a file's or a folder's name at any depth, such as
     ``__pycache__`` or ``*.pyc``. A pattern with ``/`` matches the path from the input folder,
-    or a folder that holds the file, such as ``results/*`` or ``mesh/old``.
+    such as ``results/*`` or ``mesh/old``. The walk doesn't enter an excluded folder, so the
+    files that it holds are excluded with it.
     """
-    parents = [PurePosixPath(*name.parts[: index + 1]) for index in range(len(name.parts))]
-    for pattern in patterns:
-        if "/" in pattern.strip("/"):
-            if any(fnmatch.fnmatchcase(str(path), pattern.strip("/")) for path in parents):
-                return True
-        elif any(fnmatch.fnmatchcase(part, pattern.strip("/")) for part in name.parts):
-            return True
-    return False
+
+    names: tuple[str, ...]
+    paths: tuple[str, ...]
+
+    @classmethod
+    def of(cls, patterns: Sequence[str]) -> _Exclusions:
+        stripped = [pattern.strip("/") for pattern in patterns]
+        return cls(
+            tuple(pattern for pattern in stripped if "/" not in pattern),
+            tuple(pattern for pattern in stripped if "/" in pattern),
+        )
+
+    def match(self, name: str, relative: str) -> bool:
+        """Return whether the entry ``name``, at ``relative`` in the input folder, is excluded."""
+        return any(fnmatch.fnmatchcase(name, pattern) for pattern in self.names) or any(
+            fnmatch.fnmatchcase(relative, pattern) for pattern in self.paths
+        )
 
 
 def build_file_list(
@@ -178,25 +189,35 @@ def _walk(
     A folder reached through a link is listed again under the link's name. A link to a folder
     that holds it would never end: it is skipped.
     """
+    # os.scandir keeps what the folder's listing tells of each entry: on Windows, its type and
+    # its size, without a stat or an open per file. Only a link needs its real path.
+    exclusions = _Exclusions.of(patterns)
     real_root = Path(os.path.realpath(root))
-    stack: list[tuple[Path, frozenset[Path]]] = [(root, frozenset())]
+    stack: list[tuple[Path, PurePosixPath, frozenset[Path]]] = [
+        (root, PurePosixPath(), frozenset())
+    ]
     while stack:
-        folder, holders = stack.pop()
+        folder, folder_name, holders = stack.pop()
         real = Path(os.path.realpath(folder))
         if real in holders:
             continue
-        for path in sorted(folder.iterdir()):
-            relative = PurePosixPath(path.relative_to(root).as_posix())
-            if _excluded(relative, patterns):
+        with os.scandir(folder) as listing:
+            entries = sorted(listing, key=lambda entry: entry.name)
+        for entry in entries:
+            relative = folder_name / entry.name
+            if exclusions.match(entry.name, relative.as_posix()):
                 continue
-            target = Path(os.path.realpath(path))
-            if path.is_symlink() and not _inside(target, real_root):
-                problems.append(f"{path}: a link that leads out of its folder, to {target}")
-            elif path.is_dir():
-                stack.append((path, holders | {real}))
-            elif path.is_file():
-                files[prefix / relative] = ListedFile(path, prefix / relative, path.stat().st_size)
-            elif path.is_symlink():
+            path = folder / entry.name
+            if entry.is_symlink():
+                target = Path(os.path.realpath(path))
+                if not _inside(target, real_root):
+                    problems.append(f"{path}: a link that leads out of its folder, to {target}")
+                    continue
+            if entry.is_dir():
+                stack.append((path, relative, holders | {real}))
+            elif entry.is_file():
+                files[prefix / relative] = ListedFile(path, prefix / relative, entry.stat().st_size)
+            elif entry.is_symlink():
                 problems.append(f"{path}: a link to nothing")
             # sockets, pipes and devices are no inputs
 
