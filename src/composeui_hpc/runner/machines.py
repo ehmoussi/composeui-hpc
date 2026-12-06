@@ -315,7 +315,7 @@ class MachineChoice:
     version: Optional[str] = None
 
 
-def choose(machine: Machine, environment: Optional[Environment] = None) -> MachineChoice:
+def choose_machine(machine: Machine, environment: Optional[Environment] = None) -> MachineChoice:
     """Return what a study saves of its choice of ``machine`` and ``environment``."""
     return MachineChoice(
         machine=machine.name,

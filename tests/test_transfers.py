@@ -24,9 +24,9 @@ from composeui_hpc.runner.transfers import (
     InputsError,
     NotEnoughSpaceError,
     PartlyRetrievedError,
+    QueuedTransfer,
     RemoteFile,
     RetrievalError,
-    Transfer,
     UnsafeArchiveError,
     build_file_list,
     check_free_space,
@@ -193,8 +193,8 @@ def test_a_name_that_this_computer_can_t_hold_is_refused(
 # The queue
 
 
-def _transfer(key: str, machine: str, size: int) -> Transfer:
-    return Transfer(key, machine, size)
+def _transfer(key: str, machine: str, size: int) -> QueuedTransfer:
+    return QueuedTransfer(key, machine, size)
 
 
 BIG = SMALL_TRANSFER_BYTES
@@ -216,7 +216,7 @@ def test_one_big_transfer_at_a_time_per_machine_and_small_ones_never_wait() -> N
 
 _TRANSFERS = st.lists(
     st.builds(
-        Transfer,
+        QueuedTransfer,
         key=st.text("abc", min_size=1, max_size=3),
         machine=st.sampled_from(["a", "b"]),
         size=st.sampled_from([0, BIG - 1, BIG, BIG * 2]),
@@ -226,9 +226,9 @@ _TRANSFERS = st.lists(
 
 
 @given(waiting=_TRANSFERS, running=_TRANSFERS)
-@example(waiting=[Transfer("x", "a", BIG)], running=[Transfer("y", "a", BIG - 1)])
+@example(waiting=[QueuedTransfer("x", "a", BIG)], running=[QueuedTransfer("y", "a", BIG - 1)])
 def test_the_queue_never_runs_two_big_transfers_on_one_machine(
-    waiting: list[Transfer], running: list[Transfer]
+    waiting: list[QueuedTransfer], running: list[QueuedTransfer]
 ) -> None:
     """Each small transfer starts; a big one starts only as the first of its idle machine."""
     starting = next_transfers(waiting, running)

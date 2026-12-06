@@ -23,7 +23,7 @@ class HelpLine:
 
 
 @attrs.frozen
-class Check:
+class ExtraCheck:
     """A check of the app, such as "the solver's program exists".
 
     It passes when ``command`` exits with 0. With ``environment``, the command runs after that
@@ -43,6 +43,6 @@ class CheckHooks(Protocol):
         """Return the command that prints the solver's version in ``environment``, or ``None``."""
         ...
 
-    def extra_checks(self, machine: Machine) -> Sequence[Check]:
+    def extra_checks(self, machine: Machine) -> Sequence[ExtraCheck]:
         """Return the app's own checks of ``machine``, run after the environments."""
         ...

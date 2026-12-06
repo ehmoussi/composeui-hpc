@@ -20,7 +20,7 @@ from composeui_hpc.runner.machines import (
     MachinesError,
     SharedMachine,
     address_without_user,
-    choose,
+    choose_machine,
     diff_machine,
     export_machine,
     import_machine,
@@ -331,7 +331,7 @@ def test_a_study_finds_its_machine_by_host_on_a_colleagues_computer() -> None:
     theirs = _colleague("cluster", "bob@server.example.org", STABLE)
     same_name_other_host = _colleague("server", "server.other-lab.org", STABLE)
 
-    found = match_choice(choose(MINE, STABLE), [LOCAL, same_name_other_host, theirs])
+    found = match_choice(choose_machine(MINE, STABLE), [LOCAL, same_name_other_host, theirs])
 
     assert found == ChoiceMatch(theirs, STABLE)
 
@@ -341,7 +341,7 @@ def test_among_machines_of_one_host_the_one_with_the_same_name_is_chosen() -> No
     other = _colleague("server-big", "server.example.org", STABLE)
     same = _colleague("server", "server.example.org", STABLE)
 
-    assert match_choice(choose(MINE, STABLE), [other, same]) == ChoiceMatch(same, STABLE)
+    assert match_choice(choose_machine(MINE, STABLE), [other, same]) == ChoiceMatch(same, STABLE)
 
 
 def test_a_machine_on_another_host_is_found_by_name_and_marked() -> None:
@@ -351,19 +351,19 @@ def test_a_machine_on_another_host_is_found_by_name_and_marked() -> None:
     """
     alias = _colleague("server", "c5", STABLE)
 
-    found = match_choice(choose(MINE, STABLE), [LOCAL, alias])
+    found = match_choice(choose_machine(MINE, STABLE), [LOCAL, alias])
 
     assert found == ChoiceMatch(alias, STABLE, host_differs=True)
 
 
 def test_the_local_machine_is_found_by_name() -> None:
     """The local machine has no address, so its name finds it."""
-    assert match_choice(choose(LOCAL), [CALCUL, LOCAL]) == ChoiceMatch(LOCAL, None)
+    assert match_choice(choose_machine(LOCAL), [CALCUL, LOCAL]) == ChoiceMatch(LOCAL, None)
 
 
 def test_no_matching_machine_gives_none() -> None:
     """Neither host nor name matches: the app says so and selects the local machine."""
-    assert match_choice(choose(MINE, STABLE), [LOCAL, UBUNTU]) is None
+    assert match_choice(choose_machine(MINE, STABLE), [LOCAL, UBUNTU]) is None
 
 
 @pytest.mark.parametrize(
@@ -382,7 +382,7 @@ def test_the_environment_is_found_by_name_then_by_version(
     """The machine is found even when its environment isn't; then there is no environment."""
     theirs = _colleague("server", "server.example.org", *environments)
 
-    found = match_choice(choose(MINE, STABLE), [theirs])
+    found = match_choice(choose_machine(MINE, STABLE), [theirs])
 
     assert found is not None
     assert found.machine == theirs
@@ -400,7 +400,7 @@ def test_a_choice_is_read_from_its_stored_form() -> None:
         },
     )
 
-    assert serialization.from_json(text, MachineChoice) == choose(MINE, STABLE)
+    assert serialization.from_json(text, MachineChoice) == choose_machine(MINE, STABLE)
 
 
 def test_a_diff_names_each_changed_field_and_only_those() -> None:

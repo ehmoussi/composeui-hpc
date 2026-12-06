@@ -437,7 +437,7 @@ def _unpack(stream: BinaryIO, partial: Path, expected: set[PurePosixPath]) -> No
 
 
 @attrs.frozen
-class Transfer:
+class QueuedTransfer:
     """A transfer waiting or running: its key, its machine, its size in bytes."""
 
     key: str
@@ -446,8 +446,8 @@ class Transfer:
 
 
 def next_transfers(
-    waiting: Sequence[Transfer], running: Collection[Transfer]
-) -> tuple[Transfer, ...]:
+    waiting: Sequence[QueuedTransfer], running: Collection[QueuedTransfer]
+) -> tuple[QueuedTransfer, ...]:
     """Return the waiting transfers to start now, in their order.
 
     One transfer at a time per machine, in the order of ``waiting``; machines transfer in
