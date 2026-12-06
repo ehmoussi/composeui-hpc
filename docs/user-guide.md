@@ -11,6 +11,8 @@ New here? Start with [Getting started](getting-started.md): a first run in one s
 
 - [Machines and environments](user-guide/machines.md): describe a machine, save it, share it
   with colleagues.
+- [Providers](user-guide/providers.md): what starts the runs on a machine, today without a
+  scheduler, later with SLURM.
 - [Run and follow](user-guide/runs.md): start a run, read its state, follow its log, cancel it.
 - [Send and retrieve](user-guide/transfers.md): choose the inputs, get the results back safely.
 - [Test connection](user-guide/test-connection.md): when a run can't start, check the machine
@@ -30,6 +32,7 @@ solver. A machine named `server` stands for a Linux machine that you reach over 
 :hidden:
 
 user-guide/machines
+user-guide/providers
 user-guide/runs
 user-guide/transfers
 user-guide/test-connection

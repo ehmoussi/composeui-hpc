@@ -42,8 +42,11 @@ cp examples/solver.py tutorial/case/
 cd tutorial
 ```
 
-Then put the blocks below, in order, in one file such as `first_run.py`, and run it from the
-`tutorial` folder with `python first_run.py`. It works on Linux and macOS.
+The six steps below build one script, step by step. [The whole script](#the-whole-script) puts
+them together: copy it into `first_run.py`, and run it from the `tutorial` folder with
+`python first_run.py`. It works on Linux and macOS.
+
+![first_run.py describes the machine, the provider and the request (steps 1 to 3). Step 4 sends the case folder's files to the run folder on the machine and starts run.sh there. Step 5 brings back the log and the run's state. Step 6 retrieves the results into the case folder.](images/first-run.svg)
 
 ### 1. Describe the machine
 
@@ -70,6 +73,10 @@ machine = hpc.Machine(
 )
 ```
 
+**More:** [Describe a machine](user-guide/machines.md#describe-a-machine) gives every field of
+a `Machine` and an `Environment`, and
+[Load and save `machines.json`](user-guide/machines.md#load-and-save-machinesjson) keeps them.
+
 ### 2. Connect to it
 
 Two objects reach a machine. The *transport* runs commands and moves files: `LocalTransport`
@@ -79,6 +86,9 @@ through the transport. `PlainProvider` needs nothing installed on the machine.
 ```python
 provider = hpc.PlainProvider(machine, hpc.LocalTransport())
 ```
+
+**More:** [The plain provider](user-guide/providers.md#the-plain-provider): how it runs a command,
+what the machine needs, its methods and its settings.
 
 ### 3. Say what to run
 
@@ -99,6 +109,9 @@ request = hpc.RunRequest(
 provider.check(request)
 ```
 
+**More:** [Make a request](user-guide/runs.md#make-a-request): every field, the resources, and
+what `check` refuses.
+
 ### 4. Start the run
 
 Each start of a run is an `Attempt`: `new_attempt` gives the first one, with a new run ID and a
@@ -110,6 +123,10 @@ later, even after a restart.
 attempt = provider.new_attempt(request)
 ref = provider.start(attempt, inputs=hpc.build_file_list(here / "case"))
 ```
+
+**More:** [Start a run](user-guide/runs.md#start-a-run), and
+[List the inputs](user-guide/transfers.md#list-the-inputs) for `build_file_list` and its
+exclusions. On a server, a run can [wait for its cores](user-guide/runs.md#wait-for-cores).
 
 ### 5. Follow it
 
@@ -123,6 +140,9 @@ state = provider.wait(ref)
 print(state.execution.value, state.exit_code)  # completed 0
 ```
 
+**More:** [Follow the log](user-guide/runs.md#follow-the-log), and
+[Read the state](user-guide/runs.md#read-the-state): every state, `wait` and its timeout.
+
 ### 6. Get the results back
 
 `list_results` lists the files that the command wrote, and `retrieve` copies them into a local
@@ -134,6 +154,58 @@ than make it: in an app, the study was moved or deleted, and the user chooses wh
 results go.
 
 ```python
+files = hpc.list_results(provider.transport, ref.folder, timeout=30)
+hpc.retrieve(provider.transport, ref.folder, files, here / "case", attempt.run_id)
+```
+
+**More:** [List the results](user-guide/transfers.md#list-the-results) and
+[Retrieve the results](user-guide/transfers.md#retrieve-the-results): the checks and the errors.
+
+### The whole script
+
+The six steps together, in `first_run.py`:
+
+```python
+import subprocess
+from pathlib import Path, PurePosixPath
+
+import composeui_hpc as hpc
+
+# 1. Describe the machine
+here = Path.cwd()
+
+machine = hpc.Machine(
+    name="local",
+    kind=hpc.MachineKind.local,
+    workspace=PurePosixPath(here / "work"),
+    tmpdir=PurePosixPath("/tmp"),
+    environments=(hpc.Environment(name="system", path=PurePosixPath("/usr")),),
+)
+
+# 2. Connect to it
+provider = hpc.PlainProvider(machine, hpc.LocalTransport())
+
+# 3. Say what to run
+request = hpc.RunRequest(
+    machine="local",
+    environment="system",
+    command=hpc.Command("python3", ("../inputs/solver.py", "--steps", "5", "--step-time", "0.2")),
+    input_folder=hpc.LocalPath(str(here / "case")),
+    resources=hpc.Resources(threads=2, time_limit_s=600),
+)
+provider.check(request)
+
+# 4. Start the run
+attempt = provider.new_attempt(request)
+ref = provider.start(attempt, inputs=hpc.build_file_list(here / "case"))
+
+# 5. Follow it
+subprocess.run(provider.follow_log(ref), check=True)
+
+state = provider.wait(ref)
+print(state.execution.value, state.exit_code)  # completed 0
+
+# 6. Get the results back
 files = hpc.list_results(provider.transport, ref.folder, timeout=30)
 hpc.retrieve(provider.transport, ref.folder, files, here / "case", attempt.run_id)
 ```
