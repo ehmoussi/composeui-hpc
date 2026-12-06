@@ -16,7 +16,7 @@ import pytest
 
 from composeui_hpc.runner.check import TOOLS, CheckResult, CheckStatus, CheckStep, check_machine
 from composeui_hpc.runner.cores import parse_cores
-from composeui_hpc.runner.hooks import Check, HelpLine
+from composeui_hpc.runner.hooks import ExtraCheck, HelpLine
 from composeui_hpc.runner.model import Command, Environment, Machine, MachineKind
 from composeui_hpc.runner.transport import LocalTransport, SshTransport
 from tests.conftest import remote_path
@@ -41,7 +41,7 @@ class Hooks:
     """The example's hooks: the fake solver's version, and the app's own checks."""
 
     def __init__(
-        self, probe: Optional[Command] = VERSION_PROBE, checks: Sequence[Check] = ()
+        self, probe: Optional[Command] = VERSION_PROBE, checks: Sequence[ExtraCheck] = ()
     ) -> None:
         """Give ``probe`` as the version probe of each environment, and ``checks``."""
         self.probe = probe
@@ -52,7 +52,7 @@ class Hooks:
         del environment
         return self.probe
 
-    def extra_checks(self, machine: Machine) -> Sequence[Check]:
+    def extra_checks(self, machine: Machine) -> Sequence[ExtraCheck]:
         """Return the checks given."""
         del machine
         return self.checks
@@ -119,7 +119,7 @@ _REMOTE_STEPS = [
 def test_a_ready_machine_passes_each_step_in_order(reach: tuple[Machine, Transport]) -> None:
     """The last step sums up the cores and each environment's version, read by the app's probe."""
     machine, transport = reach
-    hooks = Hooks(checks=[Check("the solver", Command("test", ("-f", str(SOLVER))))])
+    hooks = Hooks(checks=[ExtraCheck("the solver", Command("test", ("-f", str(SOLVER))))])
 
     results = _results(machine, transport, hooks)
 
@@ -521,8 +521,8 @@ def test_an_app_check_that_fails_shows_its_help(reach: tuple[Machine, Transport]
     machine, transport = reach
     help_lines = (HelpLine("Install the solver in the environment's bin."),)
     checks = [
-        Check("solver in dev", Command("sh", ("-c", 'test -n "$IN_DEV"')), environment="dev"),
-        Check("missing", Command("false"), help=help_lines),
+        ExtraCheck("solver in dev", Command("sh", ("-c", 'test -n "$IN_DEV"')), environment="dev"),
+        ExtraCheck("missing", Command("false"), help=help_lines),
     ]
     machine = _with_environment(machine, ("export IN_DEV=1",))
 
@@ -540,7 +540,7 @@ def test_an_app_check_in_an_environment_the_machine_lacks_fails(
 ) -> None:
     """The machine's environments changed since the app wrote its check: it says which."""
     machine, transport = reach
-    checks = [Check("solver", Command("true"), environment="stable")]
+    checks = [ExtraCheck("solver", Command("true"), environment="stable")]
 
     results = _results(machine, transport, Hooks(checks=checks))
 

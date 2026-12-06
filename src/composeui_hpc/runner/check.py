@@ -30,7 +30,7 @@ from composeui_hpc.runner.transport.errors import decode_output
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
 
-    from composeui_hpc.runner.hooks import Check, CheckHooks
+    from composeui_hpc.runner.hooks import CheckHooks, ExtraCheck
     from composeui_hpc.runner.model import Environment
     from composeui_hpc.runner.transport import Completed, Transport
 
@@ -425,7 +425,7 @@ def _check_environment(  # noqa: PLR0913 (the step's inputs)
 
 
 def _check_extra(
-    machine: Machine, transport: Transport, check: Check, *, timeout: float, windows: bool
+    machine: Machine, transport: Transport, check: ExtraCheck, *, timeout: float, windows: bool
 ) -> CheckResult:
     command = [check.command.program, *check.command.arguments]
     if check.environment is not None:

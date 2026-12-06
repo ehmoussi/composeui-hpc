@@ -214,13 +214,13 @@ Done: `runner/cores.py` and `runner/machines.py`.
   the rest: `shared.to_machine(workspace=..., cores=..., user=...)`. `address_without_user`
   strips `user@`, also from `ssh://user@host:port`. The local machine is neither exported nor
   imported.
-- `choose(machine, environment) -> MachineChoice` is what a study saves: names, the host without
-  the user name, the environment's version. `match_choice(choice, machines)` finds the machine
-  by host, then by name (among machines of one host, the same name wins), and the environment by
-  name, then by version. It returns a `ChoiceMatch`, or `None` when no machine matches, and no
-  environment when none matches: the app says so. `host_differs` marks a machine found by name
-  on another host, so the app asks before it runs there. `to_machine` puts the user name into
-  an `ssh` address only, in place of any user name already there.
+- `choose_machine(machine, environment) -> MachineChoice` is what a study saves: names, the host
+  without the user name, the environment's version. `match_choice(choice, machines)` finds the
+  machine by host, then by name (among machines of one host, the same name wins), and the
+  environment by name, then by version. It returns a `ChoiceMatch`, or `None` when no machine
+  matches, and no environment when none matches: the app says so. `host_differs` marks a machine
+  found by name on another host, so the app asks before it runs there. `to_machine` puts the user
+  name into an `ssh` address only, in place of any user name already there.
 - The editing rules (refuse while runs are active) need the records, so they belong to the app
   layer. Here, `diff_machine(old, new) -> set[str]` gives the changed fields.
 
@@ -607,8 +607,8 @@ Done: `runner/check.py` and `runner/hooks.py`.
   6. `memory_cap`: `systemd-run --user --scope --quiet -- true`. A failure is a warning.
 - `runner/hooks.py` holds what the app gives: `CheckHooks`, a `Protocol` with
   `version_probe(environment) -> Optional[Command]` and `extra_checks(machine) ->
-  Sequence[Check]`. A `Check(name, command, environment, help)` passes when its command exits
-  with 0. The example's probe is the fake solver's `--version`.
+  Sequence[ExtraCheck]`. An `ExtraCheck(name, command, environment, help)` passes when its command
+  exits with 0. The example's probe is the fake solver's `--version`.
 - Left for later: caching the versions, the tools and the memory cap with the machine (§7) is
   the app's (step 11). `run.sh` without `systemd-run` where the cap doesn't work comes with the
   provenance (§6).
@@ -682,7 +682,7 @@ Done: `runner/transfers.py`, and the inputs in `PlainProvider.start`.
      with `extract(filter="data")`. Then move each file into place, and remove the partial
      folder, also on a failure. A move that fails raises `PartlyRetrievedError`, with the
      names in place (`retrieved`) and the others (`missing`): the run is `partly_retrieved`.
-- `next_transfers(waiting, running) -> tuple[Transfer, ...]` is the queue's pure logic: one
+- `next_transfers(waiting, running) -> tuple[QueuedTransfer, ...]` is the queue's pure logic: one
   transfer at a time per machine, in order; machines in parallel; a transfer under
   `SMALL_TRANSFER_BYTES` (5 MB) never waits and never holds a machine. The app layer drives it
   from its jobs.

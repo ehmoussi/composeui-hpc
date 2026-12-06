@@ -141,12 +141,12 @@ One transfer at a time per machine, in the order of the runs. Different machines
 the same time. `next_transfers` gives the transfers to start now:
 
 ```python
-from composeui_hpc.runner.transfers import Transfer, next_transfers
+from composeui_hpc.runner.transfers import QueuedTransfer, next_transfers
 
 waiting = (
-    Transfer("send run-a", machine="server", size=400_000_000),
-    Transfer("send run-b", machine="server", size=300_000_000),
-    Transfer("send run-c", machine="server-2", size=200_000_000),
+    QueuedTransfer("send run-a", machine="server", size=400_000_000),
+    QueuedTransfer("send run-b", machine="server", size=300_000_000),
+    QueuedTransfer("send run-c", machine="server-2", size=200_000_000),
 )
 next_transfers(waiting, running=())  # run-a and run-c: run-b waits for server
 ```

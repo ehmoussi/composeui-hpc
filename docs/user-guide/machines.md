@@ -149,9 +149,9 @@ After an import, the user fills in the personal settings, then runs
 A study saves its machine and environment so that a colleague who opens it finds them again:
 
 ```python
-from composeui_hpc.runner.machines import choose, match_choice
+from composeui_hpc.runner.machines import choose_machine, match_choice
 
-choice = choose(server, server.environments[0])
+choice = choose_machine(server, server.environments[0])
 # MachineChoice(machine="server", host="server.example.org",
 #               environment="stable", version=None)
 

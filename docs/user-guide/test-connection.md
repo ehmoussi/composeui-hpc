@@ -83,7 +83,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Optional
 
-from composeui_hpc.runner.hooks import Check, HelpLine
+from composeui_hpc.runner.hooks import ExtraCheck, HelpLine
 from composeui_hpc.runner.model import Command, Environment, Machine
 
 
@@ -94,9 +94,9 @@ class SolverHooks:
         # the solver is installed in the environment's bin folder
         return Command("solver", ("--version",))
 
-    def extra_checks(self, machine: Machine) -> Sequence[Check]:
+    def extra_checks(self, machine: Machine) -> Sequence[ExtraCheck]:
         return [
-            Check(
+            ExtraCheck(
                 name="solver",
                 command=Command("sh", ("-c", "command -v solver")),
                 environment="stable",
@@ -108,7 +108,7 @@ class SolverHooks:
 - **`version_probe`** returns the command that prints the solver's version in an environment,
   or `None`. It runs after the environment's setup lines, with the environment's `bin` first on
   `PATH`. Its output, stripped, is the version. A probe that writes nothing fails the step.
-- **`extra_checks`** returns the app's own checks of a machine. A `Check` passes when its
+- **`extra_checks`** returns the app's own checks of a machine. An `ExtraCheck` passes when its
   command exits with 0. With `environment`, the command runs in that environment. `help` is
   shown when it fails.
 
