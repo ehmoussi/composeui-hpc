@@ -12,13 +12,13 @@ starts, follows and cancels runs through a transport.
 
 | Machine kind | Transport | Provider |
 | --- | --- | --- |
-| `ssh` | `SshTransport(address)`: the system's `ssh`, as a process | `PlainProvider` |
+| `ssh` | `SSHTransport(address)`: the system's `ssh`, as a process | `PlainProvider` |
 | `local` | `LocalTransport()`: a process on your computer, from its argv, without a shell | `PlainProvider` |
 
 ```python
 import composeui_hpc as hpc
 
-transport = hpc.SshTransport(server.address, compress=server.compress)
+transport = hpc.SSHTransport(server.address, compress=server.compress)
 provider = hpc.PlainProvider(server, transport)
 ```
 
@@ -263,7 +263,7 @@ its exit code. The three errors of a transport are `TransportError`s:
 - **`CommandTimeoutError`**: the command still ran at its timeout. It was stopped on your
   computer.
 - **`ConnectionFailedError`**: `ssh` couldn't reach the machine, log in, or keep the connection.
-  Its `kind` is an `SshErrorKind`: see
+  Its `kind` is an `SSHErrorKind`: see
   [SSH failures and their help](test-connection.md#ssh-failures-and-their-help). The runs on the
   machine go on.
 - **`TransferError`**: the `tar` that sends or reads the files failed on the machine.
@@ -279,7 +279,7 @@ from pathlib import Path
 
 import composeui_hpc as hpc
 
-transport = hpc.LoggingTransport(hpc.SshTransport("server"), Path("runs") / run_id / "remote.log")
+transport = hpc.LoggingTransport(hpc.SSHTransport("server"), Path("runs") / run_id / "remote.log")
 provider = hpc.PlainProvider(server, transport)
 ```
 

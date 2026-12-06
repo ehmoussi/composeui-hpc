@@ -59,7 +59,7 @@ def control_folder() -> Optional[Path]:
     return folder
 
 
-class SshTransport(ProcessTransport):
+class SSHTransport(ProcessTransport):
     """Runs each command on a machine through ``ssh``, with no prompt ever.
 
     ``target`` is anything ``ssh`` accepts, such as a ``Host`` alias of ``~/.ssh/config``.

@@ -24,7 +24,7 @@ from composeui_hpc.runner.transfers import (
 from composeui_hpc.runner.transport import (
     CommandTimeoutError,
     ConnectionFailedError,
-    SshErrorKind,
+    SSHErrorKind,
     TransferError,
     TransportError,
 )
@@ -45,7 +45,7 @@ __all__ = [
     "RetrievalError",
     "RunFolderError",
     "RunFolderExistsError",
-    "SshErrorKind",
+    "SSHErrorKind",
     "TransferError",
     "TransportError",
     "UnreadableError",

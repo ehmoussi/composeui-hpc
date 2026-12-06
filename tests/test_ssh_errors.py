@@ -12,25 +12,25 @@ from pathlib import Path
 
 import pytest
 
-from composeui_hpc.runner.transport import SshErrorKind, classify_ssh_error
+from composeui_hpc.runner.transport import SSHErrorKind, classify_ssh_error
 from composeui_hpc.runner.transport.errors import decode_output
 
 SAMPLES = Path(__file__).resolve().parent / "data" / "ssh_errors"
 
 KINDS = {
-    "connection_lost": SshErrorKind.connection_lost,
-    "host_changed": SshErrorKind.host_changed,
-    "host_unknown": SshErrorKind.host_unknown,
+    "connection_lost": SSHErrorKind.connection_lost,
+    "host_changed": SSHErrorKind.host_changed,
+    "host_unknown": SSHErrorKind.host_unknown,
     # with BatchMode, a key locked by a passphrase prints what a refused key prints; only the
     # verbose output tells them apart
-    "key_locked": SshErrorKind.login_refused,
-    "key_locked-verbose": SshErrorKind.key_locked,
-    "key_permissions": SshErrorKind.key_permissions,
-    "login_refused": SshErrorKind.login_refused,
-    "login_refused-verbose": SshErrorKind.login_refused,
-    "name_not_found": SshErrorKind.name_not_found,
-    "refused": SshErrorKind.refused,
-    "timeout": SshErrorKind.timeout,
+    "key_locked": SSHErrorKind.login_refused,
+    "key_locked-verbose": SSHErrorKind.key_locked,
+    "key_permissions": SSHErrorKind.key_permissions,
+    "login_refused": SSHErrorKind.login_refused,
+    "login_refused-verbose": SSHErrorKind.login_refused,
+    "name_not_found": SSHErrorKind.name_not_found,
+    "refused": SSHErrorKind.refused,
+    "timeout": SSHErrorKind.timeout,
 }
 
 
@@ -64,4 +64,4 @@ def test_each_system_has_a_sample_of_each_case() -> None:
 )
 def test_other_output_is_unknown(stderr: str) -> None:
     """Output that no ssh failure writes is ``unknown``, never a kind with the wrong help."""
-    assert classify_ssh_error(stderr) is SshErrorKind.unknown
+    assert classify_ssh_error(stderr) is SSHErrorKind.unknown

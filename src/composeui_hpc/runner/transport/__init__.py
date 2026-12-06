@@ -6,14 +6,14 @@ from composeui_hpc.runner.transport.base import Completed, LocalFile, Transport
 from composeui_hpc.runner.transport.errors import (
     CommandTimeoutError,
     ConnectionFailedError,
-    SshErrorKind,
+    SSHErrorKind,
     TransferError,
     TransportError,
     classify_ssh_error,
 )
 from composeui_hpc.runner.transport.local import LocalTransport
 from composeui_hpc.runner.transport.remotelog import LoggingTransport
-from composeui_hpc.runner.transport.ssh import SshTransport
+from composeui_hpc.runner.transport.ssh import SSHTransport
 
 __all__ = [
     "CommandTimeoutError",
@@ -22,8 +22,8 @@ __all__ = [
     "LocalFile",
     "LocalTransport",
     "LoggingTransport",
-    "SshErrorKind",
-    "SshTransport",
+    "SSHErrorKind",
+    "SSHTransport",
     "TransferError",
     "Transport",
     "TransportError",

@@ -56,8 +56,8 @@ def test_run_gives_the_standard_input(transport: Transport) -> None:
 
 _RUN_CAT = """
 import sys
-from composeui_hpc.runner.transport import LocalTransport, SshTransport
-transport = SshTransport("server") if sys.argv[1] == "ssh" else LocalTransport()
+from composeui_hpc.runner.transport import LocalTransport, SSHTransport
+transport = SSHTransport("server") if sys.argv[1] == "ssh" else LocalTransport()
 print(repr(transport.run(["cat"], timeout=10).stdout))
 """
 

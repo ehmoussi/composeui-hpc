@@ -57,8 +57,8 @@ from composeui_hpc.runner.transfers import (
 from composeui_hpc.runner.transport import (
     ConnectionFailedError,
     LocalTransport,
-    SshErrorKind,
-    SshTransport,
+    SSHErrorKind,
+    SSHTransport,
 )
 from tests.conftest import remote_path
 
@@ -88,7 +88,7 @@ _HOLDING_KILL = (
 
 
 def _transport(machine: Machine) -> Transport:
-    return SshTransport(machine.address) if machine.address is not None else LocalTransport()
+    return SSHTransport(machine.address) if machine.address is not None else LocalTransport()
 
 
 @pytest.fixture(params=["local", "ssh"])
@@ -551,11 +551,11 @@ import sys
 from composeui_hpc.runner.model import Attempt, Machine
 from composeui_hpc.runner.providers import PlainProvider
 from composeui_hpc.runner.serialization import from_json
-from composeui_hpc.runner.transport import LocalTransport, SshTransport
+from composeui_hpc.runner.transport import LocalTransport, SSHTransport
 
 machine = from_json(sys.argv[1], Machine)
 attempt = from_json(sys.argv[2], Attempt)
-transport = SshTransport(machine.address) if machine.address else LocalTransport()
+transport = SSHTransport(machine.address) if machine.address else LocalTransport()
 PlainProvider(machine, transport).start(attempt)
 print("started", flush=True)
 sys.stdin.read()  # the app stays open until the test kills it
@@ -634,7 +634,7 @@ def test_a_connection_dropped_during_states_leaves_the_runs_as_they_are(
     with pytest.raises(ConnectionFailedError) as raised:
         provider.states([ref])
 
-    assert raised.value.kind is SshErrorKind.connection_lost
+    assert raised.value.kind is SSHErrorKind.connection_lost
     monkeypatch.delenv("FAKE_SSH_FAIL")
     assert _wait_for_state(provider, ref, ExecutionState.running).native == "running"
     (_folder(ref) / GATE).touch()

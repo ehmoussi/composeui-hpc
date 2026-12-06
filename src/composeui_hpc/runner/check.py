@@ -21,8 +21,8 @@ from composeui_hpc.runner.model import Machine, MachineKind
 from composeui_hpc.runner.transport import (
     CommandTimeoutError,
     ConnectionFailedError,
-    SshErrorKind,
-    SshTransport,
+    SSHErrorKind,
+    SSHTransport,
     TransportError,
 )
 from composeui_hpc.runner.transport.errors import decode_output
@@ -193,7 +193,7 @@ def _check_login(
         transport.run(["true"], timeout=timeout)
     except ConnectionFailedError as error:
         kind, stderr = error.kind, error.stderr
-        if kind is SshErrorKind.login_refused and isinstance(transport, SshTransport):
+        if kind is SSHErrorKind.login_refused and isinstance(transport, SSHTransport):
             # with BatchMode, a locked key prints what a refused key prints: ssh -v tells them
             kind, stderr = _login_again_verbose(transport, timeout=timeout) or (kind, stderr)
         raise _Stop(_connection_failed(CheckStep.login, machine, kind, stderr, windows)) from None
@@ -203,9 +203,9 @@ def _check_login(
 
 
 def _login_again_verbose(
-    transport: SshTransport, *, timeout: float
-) -> Optional[tuple[SshErrorKind, str]]:
-    verbose = SshTransport(transport.target, compress=transport.compress, verbose=True)
+    transport: SSHTransport, *, timeout: float
+) -> Optional[tuple[SSHErrorKind, str]]:
+    verbose = SSHTransport(transport.target, compress=transport.compress, verbose=True)
     try:
         verbose.run(["true"], timeout=timeout)
     except ConnectionFailedError as error:
@@ -645,26 +645,26 @@ def _unknown(failure: _Failure) -> tuple[str, tuple[HelpLine, ...]]:
     )
 
 
-_ANSWERS: dict[SshErrorKind, Callable[[_Failure], tuple[str, tuple[HelpLine, ...]]]] = {
-    SshErrorKind.login_refused: _login_refused,
-    SshErrorKind.key_locked: _key_locked,
-    SshErrorKind.key_permissions: _key_permissions,
-    SshErrorKind.host_unknown: _host_unknown,
-    SshErrorKind.host_changed: _host_changed,
-    SshErrorKind.name_not_found: _unreachable("The name of {name} wasn't found: {target}."),
-    SshErrorKind.timeout: _unreachable("{name} didn't answer."),
-    SshErrorKind.refused: _unreachable(
+_ANSWERS: dict[SSHErrorKind, Callable[[_Failure], tuple[str, tuple[HelpLine, ...]]]] = {
+    SSHErrorKind.login_refused: _login_refused,
+    SSHErrorKind.key_locked: _key_locked,
+    SSHErrorKind.key_permissions: _key_permissions,
+    SSHErrorKind.host_unknown: _host_unknown,
+    SSHErrorKind.host_changed: _host_changed,
+    SSHErrorKind.name_not_found: _unreachable("The name of {name} wasn't found: {target}."),
+    SSHErrorKind.timeout: _unreachable("{name} didn't answer."),
+    SSHErrorKind.refused: _unreachable(
         "{name} refused the connection: no SSH server answers on its port."
     ),
-    SshErrorKind.connection_lost: _unreachable("The connection to {name} was lost."),
-    SshErrorKind.unknown: _unknown,
+    SSHErrorKind.connection_lost: _unreachable("The connection to {name} was lost."),
+    SSHErrorKind.unknown: _unknown,
 }
 
 
 def _connection_failed(
     step: CheckStep,
     machine: Machine,
-    kind: SshErrorKind,
+    kind: SSHErrorKind,
     stderr: str,
     windows: bool,  # noqa: FBT001 (a private helper)
 ) -> CheckResult:

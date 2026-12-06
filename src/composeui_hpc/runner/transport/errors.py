@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 
-class SshErrorKind(enum.Enum):
+class SSHErrorKind(enum.Enum):
     """Why ``ssh`` couldn't run a command. Each kind has its own help."""
 
     login_refused = "login_refused"
@@ -29,31 +29,31 @@ class SshErrorKind(enum.Enum):
 # failed.", and a key ignored for its permissions or locked also prints "Permission denied".
 # OpenSSH writes these lines in English on Linux and on Windows; only the system's reason after
 # "Could not resolve hostname" is translated there, so it is never matched.
-_PATTERNS: tuple[tuple[SshErrorKind, re.Pattern[str]], ...] = tuple(
+_PATTERNS: tuple[tuple[SSHErrorKind, re.Pattern[str]], ...] = tuple(
     (kind, re.compile(pattern, re.MULTILINE))
     for kind, pattern in (
-        (SshErrorKind.host_changed, r"^@ +WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! +@$"),
-        (SshErrorKind.host_unknown, r"^Host key verification failed\.$"),
-        (SshErrorKind.key_permissions, r"^@ +WARNING: UNPROTECTED PRIVATE KEY FILE! +@$"),
+        (SSHErrorKind.host_changed, r"^@ +WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! +@$"),
+        (SSHErrorKind.host_unknown, r"^Host key verification failed\.$"),
+        (SSHErrorKind.key_permissions, r"^@ +WARNING: UNPROTECTED PRIVATE KEY FILE! +@$"),
         # only ``ssh -v`` tells it: the server accepts the key, but ssh can't sign without the
         # passphrase, and BatchMode never asks for it
-        (SshErrorKind.key_locked, r"^debug1: Server accepts key: "),
-        (SshErrorKind.login_refused, r": Permission denied \([\w,-]+\)\.$"),
-        (SshErrorKind.name_not_found, r"^ssh: Could not resolve hostname "),
-        (SshErrorKind.timeout, r"^ssh: connect to host .+: Connection timed out$"),
-        (SshErrorKind.refused, r"^ssh: connect to host .+: Connection refused$"),
-        (SshErrorKind.connection_lost, r"^Connection to .+ closed by remote host\.$"),
+        (SSHErrorKind.key_locked, r"^debug1: Server accepts key: "),
+        (SSHErrorKind.login_refused, r": Permission denied \([\w,-]+\)\.$"),
+        (SSHErrorKind.name_not_found, r"^ssh: Could not resolve hostname "),
+        (SSHErrorKind.timeout, r"^ssh: connect to host .+: Connection timed out$"),
+        (SSHErrorKind.refused, r"^ssh: connect to host .+: Connection refused$"),
+        (SSHErrorKind.connection_lost, r"^Connection to .+ closed by remote host\.$"),
     )
 )
 
 
-def classify_ssh_error(stderr: str) -> SshErrorKind:
+def classify_ssh_error(stderr: str) -> SSHErrorKind:
     """Return the kind of failure that ``ssh``'s error output tells, or ``unknown``."""
     text = stderr.replace("\r\n", "\n")
     for kind, pattern in _PATTERNS:
         if pattern.search(text):
             return kind
-    return SshErrorKind.unknown
+    return SSHErrorKind.unknown
 
 
 def decode_output(data: bytes) -> str:
@@ -84,7 +84,7 @@ class ConnectionFailedError(TransportError):
     A failed connection says nothing of the runs on the machine: they go on.
     """
 
-    def __init__(self, kind: SshErrorKind, stderr: str) -> None:
+    def __init__(self, kind: SSHErrorKind, stderr: str) -> None:
         """Keep the kind of failure and ``ssh``'s error output."""
         super().__init__(f"ssh failed ({kind.value}): {stderr.strip()}")
         self.kind = kind

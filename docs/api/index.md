@@ -21,7 +21,7 @@ provider = hpc.PlainProvider(machine, hpc.LocalTransport())
 | A study's choice | `choose_machine`, `match_choice`, `MachineChoice`, `ChoiceMatch` | [machines](machines.md) |
 | Core lists | `parse_cores`, `format_cores` | [cores](cores.md) |
 | Runs and states | `RunRequest`, `Command`, `Resources`, `LocalPath`, `Run`, `Attempt`, `RunRef`, `new_run_id`, `RunState`, `ExecutionState`, `TransferState`, `ConnectionState`, `PlainProvider`, `Provider` | [model](model.md), [providers](providers.md) |
-| Transports | `SshTransport`, `LocalTransport`, `LoggingTransport`, `Transport` | [transport](transport.md) |
+| Transports | `SSHTransport`, `LocalTransport`, `LoggingTransport`, `Transport` | [transport](transport.md) |
 | Transfers | `build_file_list`, `FileList`, `list_results`, `RemoteFile`, `retrieve` | [transfers](transfers.md) |
 | The app's queues | `next_runs`, `move_to_front`, `WaitingRun`, `next_transfers`, `QueuedTransfer` | [bookings](bookings.md), [transfers](transfers.md) |
 | Test connection | `check_machine`, `CheckResult`, `CheckStep`, `CheckStatus`, `CheckHooks`, `ExtraCheck`, `HelpLine` | [check](check.md), [hooks](hooks.md) |
