@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "composeui-hpc"
 dynamic = ["version"]
-description = "Run ComposeUI apps' computations on other machines, detached, and find them again"
+description = "Send long computations to a server, and get the results back later"
 readme = "README.md"
 authors = [
     { name = "El Hadi Moussi", email = "50993404+ehmoussi@users.noreply.github.com" },

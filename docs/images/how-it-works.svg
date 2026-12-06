@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 300" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="13">
-  <title>How composeui-hpc runs a computation</title>
-  <desc>The app gives a run request to a provider. The provider writes a run folder on the machine through a transport, and starts run.sh detached. The app later reads the run's state from the folder's files.</desc>
+  <title>How ComposeUI HPC runs a computation</title>
+  <desc>Your program gives a run request to a provider. The provider writes a run folder on the machine through a transport, and starts run.sh detached. Your program later reads the run's state from the folder's files.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="#6b7280"/>
@@ -23,12 +23,12 @@
   </style>
 
   <rect class="zone" x="10" y="10" width="400" height="280" rx="10"/>
-  <text class="note" x="24" y="32">This computer</text>
+  <text class="note" x="24" y="32">Your computer</text>
   <rect class="zone" x="440" y="10" width="310" height="280" rx="10"/>
   <text class="note" x="454" y="32">The machine</text>
 
   <rect class="box" x="30" y="50" width="150" height="70" rx="8"/>
-  <text class="title" x="105" y="78" text-anchor="middle">The app</text>
+  <text class="title" x="105" y="78" text-anchor="middle">Your program</text>
   <text class="text" x="105" y="98" text-anchor="middle">RunRequest, Attempt</text>
 
   <rect class="box" x="230" y="50" width="160" height="70" rx="8"/>
@@ -51,7 +51,7 @@
 
   <path class="line" d="M180,85 L228,85"/>
   <path class="line" d="M310,120 L310,178"/>
-  <path class="line" d="M390,215 L468,175"/>
-  <path class="line" d="M468,125 L392,200" stroke-dasharray="4 3"/>
-  <text class="note" x="400" y="160" text-anchor="middle">files</text>
+  <path class="line" d="M390,200 L468,200"/>
+  <path class="line" d="M468,232 L392,232" stroke-dasharray="4 3"/>
+  <text class="note" x="430" y="220" text-anchor="middle">files</text>
 </svg>

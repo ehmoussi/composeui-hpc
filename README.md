@@ -1,7 +1,8 @@
 # ComposeUI HPC
 
-Run an app's computations on another machine, detached: on a Linux machine over SSH, or on your
-computer. The app follows the run, can close, and finds the run again later.
+Send long computations to a server, and get the results back later. A computation runs
+detached, on a Linux server over SSH or on your computer: the program that started it can close,
+and find the run again later.
 
 ComposeUI HPC is made for [ComposeUI](https://github.com/ehmoussi/composeui) apps, but you don't
 need ComposeUI to use it. Its runner layer depends only on `attrs` and `cattrs`: any Python app,

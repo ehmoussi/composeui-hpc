@@ -42,7 +42,7 @@ autodoc_class_signature = "separated"
 intersphinx_mapping = {"python": ("https://docs.python.org/3", None)}
 
 html_theme = "furo"
-html_title = "ComposeUI HPC: run an app's computations on other machines"
+html_title = "ComposeUI HPC: send long computations to a server, and get the results back later"
 
 # The guides link to the repository's files (`../ROADMAP.md`, `../examples/solver.py`), which
 # the site does not hold: those links go to the files in the repository.

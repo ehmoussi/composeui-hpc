@@ -1,4 +1,4 @@
-# ComposeUI HPC: run an app's computations on other machines
+# ComposeUI HPC: send long computations to a server, and get the results back later
 
 A scientific app often starts a computation that takes hours: a finite element solve, a CFD
 run, a training. ComposeUI HPC runs it on another machine, detached from the app. The app
@@ -41,11 +41,12 @@ computer, then on a server over SSH. It takes about ten minutes.
 
 ## How it works
 
-![The app gives a run request to a provider. The provider writes a run folder on the machine through a transport, and starts run.sh detached. The app later reads the run's state from the folder's files.](images/how-it-works.svg)
+![Your program gives a run request to a provider. The provider writes a run folder on the machine through a transport, and starts run.sh detached. Your program later reads the run's state from the folder's files.](images/how-it-works.svg)
 
-The app gives a run request to a *provider*. Through a *transport*, such as `ssh`, the provider
-makes a run folder on the machine and starts the run there, detached. The run folder is the
-authority on the run: the app, or another computer, reads the run's state from its files.
+Your program gives a run request to a *provider*. Through a *transport*, such as `ssh`, the
+provider makes a run folder on the machine and starts the run there, detached. The run folder is
+the authority on the run: your program, or another computer, reads the run's state from its
+files.
 Nothing is installed on the machine, no service and no open port.
 
 The library never names a solver. An app plugs in through three hooks: the command to run, a
