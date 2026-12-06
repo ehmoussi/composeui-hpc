@@ -56,6 +56,11 @@ _EXIT_KILLED = 137  # 128 + KILL
 _TENTHS = 10  # the scripts below wait in steps of 0.1 s
 _AFTER_KILL_S = 10  # how long KILL may take to empty the session
 
+# The workspace, made on the first run if missing, for the account only. $1: the workspace.
+_WORKSPACE = """umask 077
+mkdir -p -- "$1"
+"""
+
 # The inputs are in the run folder: it waits for its cores. $1: the run folder.
 _SENT = f"""umask 077
 echo {FolderState.sent.value} > "$1/state.tmp" && mv -f "$1/state.tmp" "$1/state"
@@ -242,18 +247,19 @@ class PlainProvider:
     ) -> RunRef:
         """Make the attempt's run folder, send its inputs, then ``launch`` it.
 
-        ``progress`` gets the bytes of the inputs sent so far. Raise ``NotEnoughSpaceError``
-        when the workspace lacks the space for the inputs, before anything is made. Raise
-        ``RunFolderExistsError`` when the folder exists: draw a new run ID and try again. A
-        send that fails removes the folder, so that a retry starts again from the start. The
-        errors of ``launch`` come after the inputs are sent: the run is then ``sent``.
+        The workspace is made if it is missing, for the account only. ``progress`` gets the
+        bytes of the inputs sent so far. Raise ``NotEnoughSpaceError`` when the workspace lacks
+        the space for the inputs, before the run folder is made. Raise ``RunFolderExistsError``
+        when the folder exists: draw a new run ID and try again. A send that fails removes the
+        folder, so that a retry starts again from the start. The errors of ``launch`` come after
+        the inputs are sent: the run is then ``sent``.
         """
         self.check(attempt.request)
         environment = self._environment(attempt.request.environment)
+        workspace = self.machine.workspace
+        self._run_or_fail(_WORKSPACE, workspace, f"The workspace {workspace} couldn't be made")
         if inputs is not None:
-            check_free_space(
-                self.transport, self.machine.workspace, inputs.total, timeout=self.timeout
-            )
+            check_free_space(self.transport, workspace, inputs.total, timeout=self.timeout)
         request_file = RequestFile(attempt=attempt, computer=self.computer)
         pinned = self.machine.cores is not None
         script = run_script(request_file, environment, self.machine.tmpdir, pinned=pinned)

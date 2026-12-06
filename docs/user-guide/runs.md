@@ -96,14 +96,14 @@ except WaitingForCoresError as waiting:
     ref = waiting.ref  # sent: launch it when cores free up (see "Wait for cores")
 ```
 
-`start` checks the request and the free space, makes the run folder, sends the inputs, and
-starts the run detached. `progress` gets the bytes sent so far. `start` returns once `run.sh`
+`start` checks the request, makes the workspace if it is missing, checks the free space, makes
+the run folder, sends the inputs, and starts the run detached. `progress` gets the bytes sent so far. `start` returns once `run.sh`
 has written its `pid`: from then on, a cancel reaches the run.
 [A run, from start to end](../technical-guide/architecture.md#a-run-from-start-to-end) lists
 each step.
 
-**The workspace must exist.** `start` doesn't make it. Make it once, or run
-[Test connection](test-connection.md), which makes it.
+**The first run makes the workspace**, for the account only (mode 700). When it can't be made,
+such as when a file is in its place, `start` raises `ProviderError`, which names the workspace.
 
 **Keep the `RunRef` that `start` returns**, for example in the app's records. It holds the
 machine's name and the run's folder. With it, any later call finds the run, also after the app

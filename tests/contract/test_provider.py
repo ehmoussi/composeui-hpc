@@ -11,6 +11,7 @@ import logging
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -374,6 +375,43 @@ def test_a_send_that_fails_removes_the_run_folder(
         provider.start(_attempt(provider), inputs=build_file_list(case))
 
     assert list(Path(provider.machine.workspace.as_posix()).iterdir()) == []
+
+
+def _in_workspace(provider: PlainProvider, workspace: PurePosixPath) -> PlainProvider:
+    """Return the provider of the same machine with another workspace."""
+    machine = attrs.evolve(provider.machine, workspace=workspace)
+    return PlainProvider(machine, provider.transport, computer="laptop", cancel_grace=1)
+
+
+def test_the_first_start_makes_a_missing_workspace_for_the_account_only(
+    provider: PlainProvider, tmp_path: Path
+) -> None:
+    """A new machine needs no ``mkdir`` before its first run, inputs and free space included."""
+    workspace = provider.machine.workspace / "new" / "runs"
+    fresh = _in_workspace(provider, workspace)
+    case = tmp_path / "case"
+    case.mkdir()
+    (case / "case.json").write_text('{"steps": 1}')
+
+    ref = fresh.start(_attempt(fresh, "../inputs/case.json"), inputs=build_file_list(case))
+    try:
+        _wait_for_state(fresh, ref, ExecutionState.completed)
+    finally:
+        fresh.cancel(ref)
+
+    assert stat.S_IMODE(Path(workspace.as_posix()).stat().st_mode) == 0o700
+
+
+def test_a_workspace_that_can_t_be_made_is_an_error_that_names_it(provider: PlainProvider) -> None:
+    """A file where the workspace should be: the error names the workspace, nothing is made."""
+    blocker = Path(provider.machine.workspace.as_posix()) / "file"
+    blocker.write_text("")
+    fresh = _in_workspace(provider, provider.machine.workspace / "file" / "runs")
+
+    with pytest.raises(ProviderError, match=r"The workspace .*/file/runs couldn't be made"):
+        fresh.start(_attempt(fresh))
+
+    assert blocker.is_file()
 
 
 # mv: refuses to move a run folder's state file into place, as a full disk would

@@ -265,7 +265,7 @@ def test_a_run_folder_that_exists_is_never_written_into(
 def test_a_run_folder_in_a_missing_workspace_is_not_made(
     transport: Transport, tmp_path: Path
 ) -> None:
-    """The workspace isn't made on the way: Test connection checks it."""
+    """Only the run folder is made: ``start`` makes the workspace before, if it is missing."""
     folder = tmp_path / "missing" / RUN_ID
 
     with pytest.raises(RunFolderError, match="couldn't be made") as caught:

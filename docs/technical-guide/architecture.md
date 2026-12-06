@@ -42,8 +42,9 @@ only its package today.
 1. **The app makes a request**, and an attempt with a new run ID and a folder in the workspace.
 2. **`PlainProvider.start` checks the request** against the machine: its environment, its
    resources, its cores.
-3. **It checks the free space**, then makes the run folder with one command: `mkdir`, then a tar
-   of `request.json` and `run.sh` on the command's standard input.
+3. **It makes the workspace if it is missing** (`mkdir -p`, `umask 077`), **checks the free
+   space**, then makes the run folder with one command: `mkdir`, then a tar of `request.json`
+   and `run.sh` on the command's standard input.
 4. **It sends the inputs** in one tar stream, and writes `sent` to `state`.
 5. **`launch` books the cores** with the booking script, under `flock`. The script writes the
    folder's `cores` file.
