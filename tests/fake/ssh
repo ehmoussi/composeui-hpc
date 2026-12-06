@@ -29,13 +29,18 @@ SAMPLES = Path(__file__).resolve().parent.parent / "data" / "ssh_errors"
 _CHUNK = 1 << 16
 
 
+def sample(kind: str) -> bytes:
+    """Return OpenSSH's error output for ``kind``: the verbose one with ``-v``, if any."""
+    system = os.environ.get("FAKE_SSH_SYSTEM", "linux")
+    path = SAMPLES / f"{system}-{kind}-verbose.txt"
+    if not (VERBOSE and path.exists()):
+        path = SAMPLES / f"{system}-{kind}.txt"
+    return path.read_bytes()
+
+
 def fail(kind: str) -> None:
     """Print OpenSSH's error output for ``kind``, and exit with ssh's own 255."""
-    system = os.environ.get("FAKE_SSH_SYSTEM", "linux")
-    sample = SAMPLES / f"{system}-{kind}-verbose.txt"
-    if not (VERBOSE and sample.exists()):
-        sample = SAMPLES / f"{system}-{kind}.txt"
-    sys.stderr.buffer.write(sample.read_bytes())
+    sys.stderr.buffer.write(sample(kind))
     sys.stderr.flush()
     os._exit(255)
 
@@ -55,13 +60,19 @@ def run_until_drop(line: str, limit: int) -> int:
             passed[0] += allowed
             return allowed
 
+    dropping = threading.Event()
+
     def drop() -> None:
         """End the session as ``sshd`` does when the connection drops."""
+        # the other thread sees the command end, and must not exit before ssh's message
+        dropping.set()
+        sys.stderr.buffer.write(sample("connection_lost"))
+        sys.stderr.flush()
         try:
             os.killpg(child.pid, signal.SIGHUP)
         except ProcessLookupError:
             pass
-        fail("connection_lost")
+        os._exit(255)
 
     def relay_input() -> None:
         assert child.stdin is not None
@@ -93,7 +104,10 @@ def run_until_drop(line: str, limit: int) -> int:
         sys.stdout.flush()
         if passed[0] >= limit:
             drop()
-    return child.wait()
+    code = child.wait()
+    if dropping.is_set():
+        time.sleep(3600)  # the dropping thread exits with 255
+    return code if code >= 0 else 128 - code
 
 
 args = sys.argv[1:]
