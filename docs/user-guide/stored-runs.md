@@ -97,7 +97,7 @@ meanwhile.
 | --- | --- |
 | `RunTakenOverError` | Another computer holds the run, named in its `holder` |
 | `RunBusyError` | Another app retrieves the run, or takes it over, now |
-| `RemoteCopyGoneError` | The run folder no longer exists, perhaps retrieved from another computer |
+| `RemoteCopyGoneError` | The run folder no longer exists, perhaps retrieved from another computer. Another app may remove it while the action starts: the error is the same |
 | `NewerFormatError` | A newer version started the run: `take_over` leaves it alone |
 | `UnreadableError` | The folder's `request.json` is missing or damaged: `take_over` leaves it alone |
 
@@ -114,7 +114,11 @@ desktop.remove(run.ref)
 - **A run that goes on is kept.** `remove` raises `ProviderError`: cancel the run first.
 - **A folder that ComposeUI HPC can't prove it made is kept.** Without `request.json`, or with
   one of another format, `remove` raises `UnreadableError`.
-- **A folder gone already stays so**, without an error.
+- **A folder gone already stays so**, without an error. This is also true when another app
+  removes it while `remove` starts.
+- **A run canceled before its start is removed at once.** This has a known limit. When the run
+  was starting in the same instant, its solver can start anyway, in a folder that no longer
+  exists.
 
 On the computer that held the run before, `states` then gives the run `unknown`, with the reason
 "The remote copy no longer exists (perhaps retrieved from another computer)." It is no failure:

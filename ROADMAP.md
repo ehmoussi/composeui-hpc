@@ -640,10 +640,14 @@ nothing proves that the companion made it, so the companion never removes it.
   in the same command as the `tar`. So no takeover happens during a retrieval, and two
   retrievals never run at once. The lock is the kernel's: a dropped connection ends the
   processes that hold it, and frees it. A lock that stays taken past the timeout refuses the
-  action, "try again once it has ended".
+  action, "try again once it has ended". A folder removed by another app before the lock is
+  taken, or while the action waits for it, is gone: a state, not a failure.
 - **Removing a run** is refused while the run goes on: cancel it first. Only the computer that
   holds the run removes it, under the lock, and only a folder whose `request.json` is in the
-  companion's format.
+  companion's format. A run canceled before `run.sh` wrote its `pid` is removed at once. This
+  has a known limit: a `run.sh` that starts in the same instant may miss the cancel, which the
+  removal deletes, and start the command in a folder that no longer exists. Refusing these runs
+  until `exit_code` appears would keep forever a run whose `run.sh` never started.
 - The workspace's total size, with a warning past the machine's `workspace_warn_gb`. Nothing is
   deleted without a click.
 - **The remote copy** is removed once everything is retrieved, if the machine says so. Otherwise
@@ -803,6 +807,7 @@ app" may then be unnecessary: an app that needs it uses the companion.
 | Another computer took the run over | Retrieving refused, "held by <computer>"; transfer `taken_over`. Take it over again to retrieve it here |
 | Two apps take over or retrieve one run at once | One at a time, under the run folder's lock; the last takeover holds the run. A retrieval in progress refuses a takeover |
 | The connection drops during a takeover or a retrieval | The lock goes with the session. `holder` names one computer, whole; nothing is retrieved; try again |
+| Another app removes the run folder just before a takeover, a retrieval or a removal | The remote copy is gone: a takeover or a retrieval says so, a removal does nothing |
 
 ## 14. Views
 
