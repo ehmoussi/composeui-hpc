@@ -9,8 +9,8 @@ opens. See `ROADMAP.md` for the plan and the design of each part, and
 **Status:** early. The repository holds the layers' packages, the domain model and its
 serialization (step 1), the machines (step 2), the transports (step 3), the run folder
 (step 4), the plain-machine provider and the fake solver (step 5), the fake `ssh` and its
-failures (step 6), Test connection (step 7), sending and retrieving (step 8), and their tests.
-Most of the layout below is planned, not built.
+failures (step 6), Test connection (step 7), sending and retrieving (step 8), the core
+bookings (step 9), and their tests. Most of the layout below is planned, not built.
 
 ## Setup
 
@@ -62,7 +62,8 @@ src/composeui_hpc/
     providers/     # the protocol, plain machine (built); slurm, later psij and submitit
     runfolder.py   # run.sh, request.json, the folder's creation (built)
     transfers.py   # file lists, tar streams and their checks, the queue (built)
-    bookings.py    # cores under flock
+    bookings.py    # cores under flock, the queue of waiting runs (built)
+    bookings_remote.py  # the booking script, run by the machine's python3 (built)
     check.py       # Test connection and its help (built)
     hooks.py       # the app's version probe and checks (built)
     worker.py      # report_progress, report_metrics: standard library only

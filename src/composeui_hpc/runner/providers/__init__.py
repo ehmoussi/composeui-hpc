@@ -2,7 +2,18 @@
 
 from __future__ import annotations
 
-from composeui_hpc.runner.providers.base import Provider, ProviderError, RequestRefusedError
+from composeui_hpc.runner.providers.base import (
+    Provider,
+    ProviderError,
+    RequestRefusedError,
+    WaitingForCoresError,
+)
 from composeui_hpc.runner.providers.plain import PlainProvider
 
-__all__ = ["PlainProvider", "Provider", "ProviderError", "RequestRefusedError"]
+__all__ = [
+    "PlainProvider",
+    "Provider",
+    "ProviderError",
+    "RequestRefusedError",
+    "WaitingForCoresError",
+]

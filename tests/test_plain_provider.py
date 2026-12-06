@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import PurePosixPath
 
+import attrs
 import pytest
 
 from composeui_hpc.runner.model import (
@@ -58,6 +59,25 @@ def test_an_environment_the_machine_lacks_is_refused() -> None:
     """The message names the environment and the machine, and what to do."""
     with pytest.raises(RequestRefusedError, match="prod isn't defined on the machine server"):
         PROVIDER.check(_request(environment="prod"))
+
+
+@pytest.mark.parametrize(
+    ("threads", "ranks", "refused"), [(4, 0, False), (2, 2, False), (3, 2, True)]
+)
+def test_a_run_bigger_than_the_core_list_is_refused(
+    threads: int,
+    ranks: int,
+    refused: bool,  # noqa: FBT001 (pytest parameter)
+) -> None:
+    """A run takes its threads for each rank: more cores than the list holds would wait forever."""
+    provider = PlainProvider(attrs.evolve(MACHINE, cores=(0, 1, 2, 3)), LocalTransport())
+    request = _request(resources=Resources(threads, ranks))
+
+    if refused:
+        with pytest.raises(RequestRefusedError, match=r"takes 6 cores.*has 4"):
+            provider.check(request)
+    else:
+        provider.check(request)
 
 
 def test_a_log_offset_counts_from_zero() -> None:

@@ -52,7 +52,6 @@ def _request_file(
     folder: PurePosixPath,
     command: Command,
     resources: Resources = NO_LIMITS,
-    cores: tuple[int, ...] | None = None,
 ) -> RequestFile:
     request = RunRequest(
         machine="server",
@@ -62,7 +61,7 @@ def _request_file(
         resources=resources,
     )
     attempt = Attempt(run_id=RUN_ID, number=1, request=request, folder=folder)
-    return RequestFile(attempt=attempt, computer="laptop", cores=cores)
+    return RequestFile(attempt=attempt, computer="laptop")
 
 
 SOLVER = Command("python3", ("solver.py", "case one.json"))
@@ -71,7 +70,7 @@ CAPPED = Resources(threads=4, memory_mb=8192, time_limit_s=3600)
 
 def test_run_sh_matches_its_snapshot() -> None:
     """Every part of the wrapper, with each cap: a change to it shows here first."""
-    script = run_script(_request_file(FOLDER, SOLVER, CAPPED, (4, 5, 6, 7)), DEV, TMPDIR)
+    script = run_script(_request_file(FOLDER, SOLVER, CAPPED), DEV, TMPDIR, pinned=True)
 
     assert (
         script
@@ -112,7 +111,7 @@ if [ -n "$chpc_cancel" ] || [ -e "$chpc_dir/cancel_requested" ]; then
 fi
 timeout --kill-after=30 3600 \\
   systemd-run --user --scope --quiet --unit=chpc-{RUN_ID}-1 -p MemoryMax=8192M -- \\
-  taskset -c 4-7 \\
+  taskset -c "$(cat "$chpc_dir/cores")" \\
   python3 solver.py 'case one.json' </dev/null &
 chpc_child=$!
 [ -z "$chpc_cancel" ] || kill -TERM "$chpc_child" 2>/dev/null
@@ -125,7 +124,7 @@ chpc_finish "$chpc_code"
 
 
 def test_run_sh_without_limits_runs_the_command_without_caps() -> None:
-    """No time limit, memory limit or core list: no ``timeout``, ``systemd-run`` or ``taskset``."""
+    """No time limit, memory limit or cores: no ``timeout``, ``systemd-run`` or ``taskset``."""
     script = run_script(_request_file(FOLDER, SOLVER), DEV, TMPDIR)
 
     assert "python3 solver.py 'case one.json' </dev/null &\n" in script.splitlines(keepends=True)
@@ -193,7 +192,6 @@ def test_request_json_is_read_from_its_stored_form() -> None:
                 "folder": str(FOLDER),
             },
             "computer": "laptop",
-            "cores": [4, 5, 6, 7],
         }
     )
 
@@ -214,7 +212,6 @@ def test_request_json_is_read_from_its_stored_form() -> None:
             folder=FOLDER,
         ),
         computer="laptop",
-        cores=(4, 5, 6, 7),
     )
 
 
@@ -232,7 +229,7 @@ def test_the_run_folder_holds_its_files_for_the_account_only(
 ) -> None:
     """``run/``, ``request.json`` and ``run.sh``, readable by the account only (ROADMAP §15)."""
     folder = tmp_path / RUN_ID
-    request_file = _request_file(remote_path(folder), SOLVER, cores=(0, 1))
+    request_file = _request_file(remote_path(folder), SOLVER)
 
     create_run_folder(transport, request_file, "#!/bin/sh\n", timeout=30)
 

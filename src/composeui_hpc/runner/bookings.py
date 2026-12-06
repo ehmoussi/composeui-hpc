@@ -1,0 +1,119 @@
+"""Core bookings on a plain machine, under ``flock``, and the queue of the runs that wait.
+
+The bookings of an account are kept on the machine, in ``~/.local/state/composeui-hpc/``, and
+shared by every app that uses the companion (ROADMAP §9). One command books: under the lock, it
+frees the stale bookings, chooses the lowest free cores and writes the new booking. Two apps
+can't book the same cores. A booking ends with its run: nothing frees it explicitly.
+"""
+
+from __future__ import annotations
+
+import json
+from importlib import resources
+from typing import TYPE_CHECKING, Any, Optional
+
+import attrs
+
+from composeui_hpc.runner.cores import format_cores
+from composeui_hpc.runner.transport.errors import decode_output
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from pathlib import PurePosixPath
+
+    from composeui_hpc.runner.model import Resources
+    from composeui_hpc.runner.transport import Transport
+
+BOOKINGS_FOLDER = ".local/state/composeui-hpc"
+"""The folder of the bookings, in the account's home folder on the machine."""
+
+_SCRIPT = (resources.files("composeui_hpc.runner") / "bookings_remote.py").read_bytes()
+
+# The bookings script on its standard input, under the lock. $1: the bookings folder, from the
+# home folder; then the script's arguments.
+_BOOK = """umask 077
+state="$HOME/$1"; shift
+mkdir -p -- "$state" && exec flock -- "$state/bookings.lock" python3 - "$state" "$@"
+"""
+
+
+class BookingError(Exception):
+    """The cores couldn't be booked: the bookings script failed on the machine."""
+
+
+@attrs.frozen
+class Booking:
+    """The answer of a booking: the run's cores, or ``None``; the cores free before it."""
+
+    cores: Optional[tuple[int, ...]]
+    free: int
+
+
+def cores_wanted(resources: Resources) -> int:
+    """Return the cores a run takes: its threads, for each of its MPI ranks."""
+    return resources.threads * max(resources.ranks, 1)
+
+
+def book_cores(  # noqa: PLR0913 (each setting is a keyword argument)
+    transport: Transport,
+    folder: PurePosixPath,
+    wanted: int,
+    cores: Sequence[int],
+    *,
+    computer: str,
+    timeout: float,
+) -> Booking:
+    """Book ``wanted`` of the machine's ``cores`` for the run in ``folder``, the lowest free ones.
+
+    The run's ``cores`` file holds them. Raise ``BookingError`` when the bookings script fails,
+    such as without ``python3`` or ``flock``, with bookings of a newer companion, or for a run
+    that has started already.
+    """
+    completed = transport.run(
+        [
+            "sh",
+            "-c",
+            _BOOK,
+            "sh",
+            BOOKINGS_FOLDER,
+            str(folder),
+            str(wanted),
+            format_cores(cores),
+            computer,
+        ],
+        timeout=timeout,
+        stdin=_SCRIPT,
+    )
+    if completed.returncode != 0:
+        msg = f"The cores of {folder} couldn't be booked: {decode_output(completed.stderr)}"
+        raise BookingError(msg)
+    answer: dict[str, Any] = json.loads(completed.stdout)
+    booked: Optional[list[int]] = answer["cores"]
+    free: int = answer["free"]
+    return Booking(None if booked is None else tuple(booked), free)
+
+
+@attrs.frozen
+class WaitingRun:
+    """A run that waits for its cores: its key and the cores it takes."""
+
+    key: str
+    cores: int
+
+
+def next_runs(queue: Sequence[WaitingRun], free: int) -> tuple[WaitingRun, ...]:
+    """Return the waiting runs that fit in ``free`` cores, in the queue's order.
+
+    A small run may pass a big one, so that cores aren't left idle (ROADMAP §9).
+    """
+    starting = []
+    for run in queue:
+        if run.cores <= free:
+            starting.append(run)
+            free -= run.cores
+    return tuple(starting)
+
+
+def move_to_front(queue: Sequence[WaitingRun], key: str) -> tuple[WaitingRun, ...]:
+    """Return ``queue`` with the run ``key`` first: "Start next"."""
+    return tuple(sorted(queue, key=lambda run: run.key != key))
