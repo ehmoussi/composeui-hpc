@@ -278,6 +278,61 @@ def test_the_log_resumes_from_a_byte_offset(provider: PlainProvider, offset: str
     assert _read_stream(provider.follow_log(ref, n)) == log[n:]
 
 
+def test_a_new_attempt_is_the_first_of_a_new_run_in_the_workspace(
+    provider: PlainProvider,
+) -> None:
+    """Its run ID comes from the provider's clock; two runs of one second get two IDs."""
+    request = _attempt(provider).request
+
+    first = provider.new_attempt(request)
+    second = provider.new_attempt(request)
+
+    assert first.number == 1
+    assert first.request == request
+    assert first.run_id.startswith(f"{OBSERVED_AT:%Y%m%d-%H%M%S}-")
+    assert first.folder == provider.machine.workspace / first.run_id
+    assert second.run_id != first.run_id
+
+
+@pytest.mark.parametrize(
+    ("solver_args", "execution", "exit_code"),
+    [((), ExecutionState.completed, 0), (("--exit-code", "3"), ExecutionState.failed, 3)],
+)
+def test_wait_returns_the_state_once_the_run_has_ended(
+    provider: PlainProvider,
+    solver_args: tuple[str, ...],
+    execution: ExecutionState,
+    exit_code: int,
+) -> None:
+    """The first state that no longer changes, the exit code with it."""
+    attempt = provider.new_attempt(_attempt(provider, "--step-time", "0.1", *solver_args).request)
+    ref = provider.start(attempt)
+
+    state = provider.wait(ref, poll=0.02, timeout=DEADLINE_S)
+
+    assert state.execution is execution
+    assert state.exit_code == exit_code
+
+
+def test_wait_gives_up_after_its_timeout_and_the_run_goes_on(provider: PlainProvider) -> None:
+    """The error names the last state seen; the run is left running."""
+    ref = _start_held(provider)
+    try:
+        with pytest.raises(TimeoutError, match="Last state seen: running"):
+            provider.wait(ref, poll=0.02, timeout=0.1)
+        assert _session_alive(ref)
+    finally:
+        (_folder(ref) / GATE).touch()
+    assert provider.wait(ref, poll=0.02, timeout=DEADLINE_S).execution is ExecutionState.completed
+
+
+def test_wait_for_a_run_folder_gone_gives_unknown_at_once(provider: PlainProvider) -> None:
+    """A removed run never ends: ``wait`` says so rather than wait for ever."""
+    gone = RunRef("server", provider.machine.workspace / "gone")
+
+    assert provider.wait(gone, timeout=DEADLINE_S).execution is ExecutionState.unknown
+
+
 def test_request_json_names_the_computer_that_started_the_run(provider: PlainProvider) -> None:
     """Another computer that finds the run reads who started it, and the attempt."""
     attempt = _attempt(provider)

@@ -55,8 +55,6 @@ an installation of the solver: here, the system's Python.
 
 ```python
 import subprocess
-import time
-from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 import composeui_hpc as hpc
@@ -103,26 +101,25 @@ provider.check(request)
 
 ### 4. Start the run
 
-Each start of a run is an `Attempt`, with a run ID and a folder in the workspace. `start` sends
-the inputs, then starts the run detached: if your script stops now, the run goes on. Keep the
-`RunRef` that it returns. With it, you find the run again later, even after a restart.
+Each start of a run is an `Attempt`: `new_attempt` gives the first one, with a new run ID and a
+folder in the workspace. `start` sends the inputs, then starts the run detached: if your script
+stops now, the run goes on. Keep the `RunRef` that it returns. With it, you find the run again
+later, even after a restart.
 
 ```python
-run_id = hpc.new_run_id(datetime.now(timezone.utc))
-attempt = hpc.Attempt(run_id=run_id, number=1, request=request, folder=machine.workspace / run_id)
+attempt = provider.new_attempt(request)
 ref = provider.start(attempt, inputs=hpc.build_file_list(here / "case"))
 ```
 
 ### 5. Follow it
 
-`follow_log` gives a command that streams the run's log until the run ends. Then `states` reads
-the run's state from its folder.
+`follow_log` gives a command that streams the run's log until the run ends. Then `wait` reads
+the run's state from its folder until the run has ended, and returns it.
 
 ```python
 subprocess.run(provider.follow_log(ref), check=True)
 
-while (state := provider.states([ref])[ref]).execution is hpc.ExecutionState.running:
-    time.sleep(1)
+state = provider.wait(ref)
 print(state.execution.value, state.exit_code)  # completed 0
 ```
 
@@ -138,7 +135,7 @@ results go.
 
 ```python
 files = hpc.list_results(provider.transport, ref.folder, timeout=30)
-hpc.retrieve(provider.transport, ref.folder, files, here / "case", run_id)
+hpc.retrieve(provider.transport, ref.folder, files, here / "case", attempt.run_id)
 ```
 
 Run the script. It prints the solver's log, then `completed 0`:

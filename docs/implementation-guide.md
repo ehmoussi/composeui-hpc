@@ -424,6 +424,8 @@ Done: `runner/providers/`, and the fake solver `examples/solver.py`.
   for `local` and `ssh` machines. Each method runs one command, with a timeout.
   - `check(request)`: refuses a request for another machine, or with an environment that the
     machine lacks. A plain machine applies each field of `Resources`.
+  - `new_attempt(request)`: the first attempt of a new run, its run ID from `clock`, its folder
+    `<workspace>/<run-id>`. It runs nothing on the machine.
   - `start(attempt)`: makes the run folder (step 4), sends the inputs (step 8), writes
     `state=sent`, then calls `launch(attempt)`. `launch` books the cores (step 9), starts
     `run.sh` detached, and waits until `run.sh` has written `pid`, at most `timeout`. It raises
@@ -435,6 +437,10 @@ Done: `runner/providers/`, and the fake solver `examples/solver.py`.
     `<index>\tmissing`. A line that doesn't parse leaves its run out, and is logged: its last
     known state stays (the same rule as for `squeue`, §9). A command that fails, such as
     without `sh`, raises `ProviderError`: no run is left out in silence.
+  - `wait(ref, *, poll, timeout)`: calls `states` every `poll` seconds until the run has ended
+    (`ExecutionState.ended`) or is `unknown`, and returns that state. It never launches a run
+    that waits for its cores. After `timeout`, it raises `TimeoutError` with the last state
+    seen; a transport error is raised as it is. The run goes on in both cases.
   - `cancel(ref)`: leaves a run that has ended, or whose process is gone, as it is. Otherwise
     it writes `cancel_requested`, sends `TERM` to `run.sh`, and waits until the session is
     empty, at most `cancel_grace`. Then `KILL` to the session, and `canceled` and `exit_code`

@@ -177,6 +177,26 @@ class ExecutionState(enum.Enum):
     out_of_memory = "out_of_memory"
     machine_stopped = "machine_stopped"
 
+    @property
+    def ended(self) -> bool:
+        """Whether the run has ended for good: its execution state no longer changes.
+
+        ``unknown`` is not ended: a source may still answer for the run.
+        """
+        return self in _ENDED
+
+
+_ENDED = frozenset(
+    {
+        ExecutionState.completed,
+        ExecutionState.failed,
+        ExecutionState.canceled,
+        ExecutionState.timeout,
+        ExecutionState.out_of_memory,
+        ExecutionState.machine_stopped,
+    }
+)
+
 
 class TransferState(enum.Enum):
     """Where the sending of a run's inputs or the retrieval of its results is."""

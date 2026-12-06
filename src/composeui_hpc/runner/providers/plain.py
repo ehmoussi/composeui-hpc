@@ -11,6 +11,7 @@ import contextlib
 import logging
 import platform
 import re
+import time
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Callable, Optional
 
@@ -18,10 +19,12 @@ import attrs
 
 from composeui_hpc.runner.bookings import book_cores, cores_wanted
 from composeui_hpc.runner.model import (
+    Attempt,
     ExecutionState,
     Resources,
     RunRef,
     RunState,
+    new_run_id,
 )
 from composeui_hpc.runner.providers.base import (
     ProviderError,
@@ -42,7 +45,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import PurePosixPath
 
-    from composeui_hpc.runner.model import Attempt, Environment, Machine, RunRequest
+    from composeui_hpc.runner.model import Environment, Machine, RunRequest
     from composeui_hpc.runner.transport import Transport
 
 _LOGGER = logging.getLogger(__name__)
@@ -239,6 +242,16 @@ class PlainProvider:
             )
             raise RequestRefusedError(msg)
 
+    def new_attempt(self, request: RunRequest) -> Attempt:
+        """Return the first attempt of a new run of ``request``, with its folder in the workspace.
+
+        The run ID comes from the provider's clock. Nothing is made on the machine.
+        """
+        run_id = new_run_id(self._clock())
+        return Attempt(
+            run_id=run_id, number=1, request=request, folder=self.machine.workspace / run_id
+        )
+
     def start(
         self,
         attempt: Attempt,
@@ -336,6 +349,31 @@ class PlainProvider:
             else:
                 states[parsed[0]] = parsed[1]
         return states
+
+    def wait(self, ref: RunRef, *, poll: float = 1, timeout: Optional[float] = None) -> RunState:
+        """Read the run's state every ``poll`` seconds, and return it once the run has ended.
+
+        A run whose folder is gone gives ``unknown`` at once. A run that waits for its cores
+        keeps waiting: ``wait`` never launches it. Raise ``TimeoutError`` after ``timeout``
+        seconds, with the last state seen; the run goes on. A transport error is raised as it
+        is: the run goes on too, and a later ``wait`` finds it.
+        """
+        deadline = None if timeout is None else time.monotonic() + timeout
+        last: Optional[RunState] = None
+        while True:
+            state = self.states([ref]).get(ref)
+            if state is not None:
+                last = state
+                if state.execution.ended or state.execution is ExecutionState.unknown:
+                    return state
+            if deadline is not None and time.monotonic() >= deadline:
+                seen = last.execution.value if last is not None else "nothing"
+                msg = (
+                    f"The run in {ref.folder} hasn't ended after {timeout} s, and goes on. "
+                    f"Last state seen: {seen}."
+                )
+                raise TimeoutError(msg)
+            time.sleep(poll)
 
     def cancel(self, ref: RunRef) -> None:
         """Stop the run: ``TERM``, then ``KILL`` after the grace. Return once it has ended.
