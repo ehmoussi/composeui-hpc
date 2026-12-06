@@ -659,8 +659,9 @@ Done: `runner/transfers.py`, and the inputs in `PlainProvider.start`.
   and a missing input are refused, all at once, in an `InputsError`.
 - `check_free_space(transport, folder, needed, *, timeout)` reads `df -Pk`, and raises
   `NotEnoughSpaceError` with both sizes.
-- `PlainProvider.start(attempt, inputs=None, progress=None)` checks the workspace's free space,
-  makes the run folder, sends the inputs in one tar stream, then starts `run.sh`. A send that
+- `PlainProvider.start(attempt, inputs=None, progress=None)` makes the workspace if it is
+  missing (`umask 077; mkdir -p`), checks its free space, makes the run folder, sends the inputs
+  in one tar stream, then starts `run.sh`. A send that
   fails removes the folder, so that a retry starts again from the start (§11).
 - `list_results(transport, folder, *, timeout)` lists the files under the run folder's `run/`,
   with their sizes, as `RemoteFile`s. `find -printf '%s %P\0'` separates them with NUL, the only

@@ -48,7 +48,7 @@ Then put the blocks below, in order, in one file such as `first_run.py`, and run
 ### 1. Describe the machine
 
 A `Machine` says where runs go. Here it is your computer (`MachineKind.local`). Its workspace is
-the folder where each run gets its own run folder. An `Environment` is an installation of the
+the folder where each run gets its own run folder: the first run makes it. An `Environment` is an installation of the
 solver: here, the system's Python.
 
 ```python
@@ -74,8 +74,6 @@ from composeui_hpc.runner.transfers import build_file_list, list_results, retrie
 from composeui_hpc.runner.transport import LocalTransport
 
 here = Path.cwd()
-(here / "work").mkdir(exist_ok=True)
-(here / "results").mkdir(exist_ok=True)
 
 machine = Machine(
     name="local",
@@ -143,11 +141,16 @@ print(state.execution.value, state.exit_code)  # completed 0
 ### 6. Get the results back
 
 `list_results` lists the files that the command wrote, and `retrieve` copies them into a local
-folder. `retrieve` checks every file before it writes anything.
+folder: here, the study's own folder, `case/`. `retrieve` checks every file before it writes
+anything.
+
+The destination must exist. If it is gone, `retrieve` raises `DestinationMissingError` rather
+than make it: in an app, the study was moved or deleted, and the user chooses where the
+results go.
 
 ```python
 files = list_results(provider.transport, ref.folder, timeout=30)
-retrieve(provider.transport, ref.folder, files, here / "results", run_id)
+retrieve(provider.transport, ref.folder, files, here / "case", run_id)
 ```
 
 Run the script. It prints the solver's log, then `completed 0`:
@@ -161,7 +164,7 @@ done, exit code 0
 completed 0
 ```
 
-The `results/` folder now holds `log` and `result.json`. The run folder in `work/` holds what the
+The `case/` folder now holds `log` and `result.json`. The run folder in `work/` holds what the
 run left on the machine: see [How runs work](user-guide/how-runs-work.md).
 
 ## Run it on a server over SSH
@@ -182,10 +185,6 @@ machine = Machine(
     environments=(Environment(name="system", path=PurePosixPath("/usr")),),
 )
 transport = SshTransport(machine.address, compress=machine.compress)
-
-# the workspace must exist before the first run
-transport.run(["mkdir", "-p", "--", str(machine.workspace)], timeout=30)
-
 provider = PlainProvider(machine, transport)
 ```
 
