@@ -75,7 +75,7 @@ machine = hpc.Machine(
 ### 2. Connect to it
 
 Two objects reach a machine. The *transport* runs commands and moves files: `LocalTransport`
-for your computer, `SshTransport` for a server. The *provider* starts, follows and cancels runs
+for your computer, `SSHTransport` for a server. The *provider* starts, follows and cancels runs
 through the transport. `PlainProvider` needs nothing installed on the machine.
 
 ```python
@@ -172,7 +172,7 @@ machine = hpc.Machine(
     cores=(0, 1, 2, 3),
     environments=(hpc.Environment(name="system", path=PurePosixPath("/usr")),),
 )
-transport = hpc.SshTransport(machine.address, compress=machine.compress)
+transport = hpc.SSHTransport(machine.address, compress=machine.compress)
 provider = hpc.PlainProvider(machine, transport)
 ```
 

@@ -118,14 +118,14 @@ boot. Without it, the run's session must still hold a process.
 ## Transports
 
 A transport runs commands on a machine and moves files to and from it. It doesn't schedule.
-The transports are in `composeui_hpc.runner.transport`. Beside `SshTransport` and
+The transports are in `composeui_hpc.runner.transport`. Beside `SSHTransport` and
 `LocalTransport`, `LoggingTransport(inner, path)` runs the `inner` transport and logs each
 command (see [Log a run's commands](runs.md#log-a-runs-commands)).
 
 ```python
 import composeui_hpc as hpc
 
-transport = hpc.SshTransport("user@server.example.org", compress=True)
+transport = hpc.SSHTransport("user@server.example.org", compress=True)
 completed = transport.run(["uname", "-r"], timeout=30)
 print(completed.returncode, completed.stdout.decode())
 ```
@@ -139,7 +139,7 @@ print(completed.returncode, completed.stdout.decode())
 - **`send_tar` and `receive_tar`** move files in one tar stream. `receive_tar` never unpacks the
   stream: [`retrieve`](transfers.md#retrieve-the-results) checks each member first.
 
-**What `SshTransport` gives `ssh`.** Each command runs with `BatchMode=yes`,
+**What `SSHTransport` gives `ssh`.** Each command runs with `BatchMode=yes`,
 `ConnectTimeout=15`, and `ServerAliveInterval=15` with `ServerAliveCountMax=4`. `-C` is added
 when `compress` is on. The command is one line, each argument quoted with `shlex.quote`, after
 `--` and the target. So a target that starts with `-` is never read as an option.
@@ -147,6 +147,6 @@ when `compress` is on. The command is one line, each argument quoted with `shlex
 **Shared connections.** On Linux and macOS, the commands of a machine share one connection
 (`ControlMaster=auto`, `ControlPersist=60`). The sockets are in `$XDG_RUNTIME_DIR/chpc`, or in
 `/tmp/chpc-<uid>` when that path is too long for a socket. The folder must belong to the account
-and have mode 700: otherwise `SshTransport` raises `TransportError` and runs nothing, as another
+and have mode 700: otherwise `SSHTransport` raises `TransportError` and runs nothing, as another
 account could use the open connections. Windows' OpenSSH has no `ControlMaster`: there each
 command opens its own connection, slower but working.

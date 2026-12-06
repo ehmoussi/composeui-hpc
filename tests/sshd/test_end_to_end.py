@@ -30,7 +30,7 @@ from composeui_hpc.runner.model import (
 )
 from composeui_hpc.runner.providers import PlainProvider, WaitingForCoresError
 from composeui_hpc.runner.transfers import build_file_list, list_results, retrieve
-from composeui_hpc.runner.transport import SshTransport
+from composeui_hpc.runner.transport import SSHTransport
 from tests.sshd.conftest import HOST, skip, unique_folder
 
 if TYPE_CHECKING:
@@ -52,7 +52,7 @@ _ENDED = (
 )
 
 
-def _sh(transport: SshTransport, script: str, *args: str) -> str:
+def _sh(transport: SSHTransport, script: str, *args: str) -> str:
     """Run ``script`` on the machine, and return its output."""
     completed = transport.run(["sh", "-c", script, "sh", *args], timeout=DEADLINE_S)
     assert completed.returncode == 0, completed.stderr.decode(errors="replace")
@@ -66,7 +66,7 @@ def provider(real_ssh: None, tmp_path: Path) -> Iterator[PlainProvider]:
     Kill the session of each run it started, then remove its folders, after the test.
     """
     del real_ssh
-    transport = SshTransport(HOST)
+    transport = SSHTransport(HOST)
     home = PurePosixPath(_sh(transport, 'printf %s "$HOME"'))
     root = unique_folder(home)
     _sh(transport, 'mkdir -p -- "$1/workspace" "$1/tmp"', str(root))
@@ -147,7 +147,7 @@ def _wait_for_state(provider: PlainProvider, ref: RunRef, *wanted: ExecutionStat
 
 
 def _log(provider: PlainProvider, ref: RunRef) -> str:
-    assert isinstance(provider.transport, SshTransport)
+    assert isinstance(provider.transport, SSHTransport)
     return _sh(provider.transport, 'cat -- "$1/run/log"', str(ref.folder))
 
 
@@ -204,7 +204,7 @@ def test_the_threads_run_on_the_booked_cores(provider: PlainProvider, tmp_path: 
 
 def test_each_mpi_rank_runs_on_the_run_s_cores(provider: PlainProvider, tmp_path: Path) -> None:
     """The ranks inherit the run's cores: the MPI library's own binding is off."""
-    assert isinstance(provider.transport, SshTransport)
+    assert isinstance(provider.transport, SSHTransport)
     if provider.machine.cores is None or len(provider.machine.cores) < 2:
         skip("the machine has fewer than two cores")
     if not _sh(provider.transport, "command -v mpirun || true").strip():
@@ -232,7 +232,7 @@ def test_a_run_past_its_time_limit_is_ended_by_timeout(
 
 def test_a_run_past_its_memory_cap_is_killed(provider: PlainProvider, tmp_path: Path) -> None:
     """``systemd-run``'s ``MemoryMax`` kills the run: exit code 137, without a cancel."""
-    assert isinstance(provider.transport, SshTransport)
+    assert isinstance(provider.transport, SSHTransport)
     probe = provider.transport.run(
         ["systemd-run", "--user", "--scope", "--quiet", "--", "true"], timeout=DEADLINE_S
     )
@@ -265,7 +265,7 @@ def test_a_second_app_follows_and_cancels_a_run(provider: PlainProvider, tmp_pat
     ref = _start(provider, attempt, tmp_path / "case")
     _wait_for_log(provider, ref, "waiting for")
     other = PlainProvider(
-        provider.machine, SshTransport(HOST, compress=False), computer="desk", cancel_grace=1
+        provider.machine, SSHTransport(HOST, compress=False), computer="desk", cancel_grace=1
     )
 
     assert other.states([ref])[ref].execution is ExecutionState.running

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from composeui_hpc.runner.transport import LocalTransport, SshTransport
+from composeui_hpc.runner.transport import LocalTransport, SSHTransport
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -58,7 +58,7 @@ def transport(request: pytest.FixtureRequest) -> Transport:
     """Return each transport: the ssh one reaches the fake ssh's folder."""
     if request.param == "ssh":
         request.getfixturevalue("fake_ssh")
-        return SshTransport("server")
+        return SSHTransport("server")
     return LocalTransport()
 
 

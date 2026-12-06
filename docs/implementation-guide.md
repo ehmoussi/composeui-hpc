@@ -101,7 +101,7 @@ over the fake `ssh`.
 | --- | --- | --- |
 | 1 | `runner/model.py` | Requests and states round-trip through JSON (done) |
 | 2 | `runner/machines.py` | `machines.json` loads, core lists parse, export leaves out personal values (done) |
-| 3 | `runner/transport/` | `LocalTransport` and `SshTransport` run `echo` and move a tar (done) |
+| 3 | `runner/transport/` | `LocalTransport` and `SSHTransport` run `echo` and move a tar (done) |
 | 4 | `runner/runfolder.py` | `run.sh` and `request.json` are generated and checked in tests (done) |
 | 5 | `runner/providers/plain.py`, `examples/solver.py` | The fake solver runs detached locally: it is followed, cancelled, and survives the test process (done) |
 | 6 | `tests/fake/ssh` | The fake `ssh` fails as OpenSSH does, and a drop never fails a run (done) |
@@ -232,8 +232,8 @@ Done. The package `runner/transport/` holds:
 - `process.py`: `ProcessTransport`, the base of the two transports. It runs each command as a
   process on this computer, and moves files with `tar` through its standard input or output.
 - `local.py`: `LocalTransport`, which runs the argv itself, without a shell.
-- `ssh.py`: `SshTransport` and `control_folder()`, the folder of the shared connections.
-- `errors.py`: `SshErrorKind`, `classify_ssh_error()`, and the errors `CommandTimeoutError`,
+- `ssh.py`: `SSHTransport` and `control_folder()`, the folder of the shared connections.
+- `errors.py`: `SSHErrorKind`, `classify_ssh_error()`, and the errors `CommandTimeoutError`,
   `ConnectionFailedError` and `TransferError`, all `TransportError`s.
 - `remotelog.py`: `LoggingTransport`, which writes `remote.log` (§11).
 
@@ -270,7 +270,7 @@ Pitfalls:
 - **`remote.log`** records the command, time, duration, exit code and error output (cut past
   4000 characters), and the bytes of each transfer. It leaves out standard input and output.
 
-Tests: `tests/test_transport.py` runs the same tests on `LocalTransport` and on `SshTransport`
+Tests: `tests/test_transport.py` runs the same tests on `LocalTransport` and on `SSHTransport`
 over a minimal fake `ssh` (`tests/fake/ssh`, which runs the command with `sh -c`): arguments
 through the remote shell (a Hypothesis property), standard input, timeouts, tar both ways and
 their failures. `tests/test_ssh_transport.py` checks the exact `ssh` command line and the
@@ -546,7 +546,7 @@ tests.
   `$FAKE_SSH_ROOT`, and runs `sh -c "$cmd"`.
 - The fixture uses the real path of a temporary folder as the machine's folder. Remote absolute
   paths then work without a mapping.
-- `FAKE_SSH_FAIL` chooses a failure, named by its `SshErrorKind`: `login_refused`,
+- `FAKE_SSH_FAIL` chooses a failure, named by its `SSHErrorKind`: `login_refused`,
   `key_locked`, `key_permissions`, `host_unknown`, `host_changed`, `name_not_found`,
   `timeout` or `refused`. The fake prints the real Linux sample of `tests/data/ssh_errors/`
   and exits with 255. The command never runs.
@@ -596,7 +596,7 @@ Done: `runner/check.py` and `runner/hooks.py`.
 - The steps of §8, in order:
   1. `ssh_client`: `shutil.which("ssh")`, for an `ssh` machine only.
   2. `login`: `true` through the transport. A refused login runs again with `ssh -v`
-     (`SshTransport(verbose=True)`), which tells a locked key.
+     (`SSHTransport(verbose=True)`), which tells a locked key.
   3. `system`, `cores`, `workspace` and `tmpdir` read the output of one remote command, which
      prints `key=value` lines: the system, the missing tools from `TOOLS`, GNU `tail`,
      `/sys/devices/system/cpu/online`, and for each folder whether it can be made and written to,

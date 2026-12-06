@@ -14,7 +14,7 @@ only its package today.
 | `runner.serialization` | The one `cattrs` converter, JSON text with a format version |
 | `runner.cores` | Core lists in `taskset` syntax: pure functions |
 | `runner.machines` | `machines.json`, export and import, a study's choice (§7) |
-| `runner.transport` | The `Transport` protocol, `SshTransport`, `LocalTransport`, the error kinds, `LoggingTransport` (§8) |
+| `runner.transport` | The `Transport` protocol, `SSHTransport`, `LocalTransport`, the error kinds, `LoggingTransport` (§8) |
 | `runner.providers` | The `Provider` protocol, and `PlainProvider` for plain machines (§9) |
 | `runner.runfolder` | `run.sh`, `request.json`, the run folder's creation (§10) |
 | `runner.transfers` | File lists, free space, safe unpacking, the transfer queue (§11) |

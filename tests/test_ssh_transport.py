@@ -13,8 +13,8 @@ from composeui_hpc.runner.transport import (
     ConnectionFailedError,
     LocalFile,
     LocalTransport,
-    SshErrorKind,
-    SshTransport,
+    SSHErrorKind,
+    SSHTransport,
     TransportError,
 )
 from composeui_hpc.runner.transport.ssh import control_folder
@@ -25,7 +25,7 @@ pytestmark = posix_only
 
 def test_the_command_line_never_prompts_and_shares_the_connection(control_root: Path) -> None:
     """One line reaches the remote shell, after ``--`` and the target, each word quoted."""
-    argv = SshTransport("user@server").stream(["tail", "-c", "+1", "run/my log"])
+    argv = SSHTransport("user@server").stream(["tail", "-c", "+1", "run/my log"])
 
     assert argv == (
         "ssh",
@@ -53,7 +53,7 @@ def test_the_command_line_never_prompts_and_shares_the_connection(control_root: 
 def test_compression_follows_the_machine(control_root: Path) -> None:
     """A machine with ``compress`` off gets no ``-C``."""
     del control_root
-    assert "-C" not in SshTransport("server", compress=False).stream(["true"])
+    assert "-C" not in SSHTransport("server", compress=False).stream(["true"])
 
 
 def test_a_percent_in_the_folder_is_not_expanded(
@@ -63,22 +63,22 @@ def test_a_percent_in_the_folder_is_not_expanded(
     (control_root / "50%").mkdir(mode=0o700)
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(control_root / "50%"))
 
-    assert f"ControlPath={control_root}/50%%/chpc/%C" in SshTransport("server").stream(["true"])
+    assert f"ControlPath={control_root}/50%%/chpc/%C" in SSHTransport("server").stream(["true"])
 
 
 @pytest.mark.parametrize(
     ("failure", "kind"),
-    [("refused", SshErrorKind.refused), ("name_not_found", SshErrorKind.name_not_found)],
+    [("refused", SSHErrorKind.refused), ("name_not_found", SSHErrorKind.name_not_found)],
 )
 def test_a_failed_connection_raises_its_kind(
-    fake_ssh: Path, monkeypatch: pytest.MonkeyPatch, failure: str, kind: SshErrorKind
+    fake_ssh: Path, monkeypatch: pytest.MonkeyPatch, failure: str, kind: SSHErrorKind
 ) -> None:
     """The exit code 255 of ssh is a connection failure, never a result of the command."""
     del fake_ssh
     monkeypatch.setenv("FAKE_SSH_FAIL", failure)
 
     with pytest.raises(ConnectionFailedError) as raised:
-        SshTransport("server").run(["true"], timeout=30)
+        SSHTransport("server").run(["true"], timeout=30)
 
     assert raised.value.kind is kind
 
@@ -92,11 +92,11 @@ def test_a_connection_dropped_while_sending_is_not_a_tar_error(
     monkeypatch.setenv("FAKE_SSH_FAIL", "drop_after=100000")
 
     with pytest.raises(ConnectionFailedError) as raised:
-        SshTransport("server").send_tar(
+        SSHTransport("server").send_tar(
             [LocalFile(big, PurePosixPath("big.bin"))], remote_path(fake_ssh)
         )
 
-    assert raised.value.kind is SshErrorKind.connection_lost
+    assert raised.value.kind is SSHErrorKind.connection_lost
 
 
 def test_a_connection_dropped_while_receiving_is_not_a_damaged_archive(
@@ -114,11 +114,11 @@ def test_a_connection_dropped_while_receiving_is_not_a_damaged_archive(
                 content.read()
 
     with pytest.raises(ConnectionFailedError) as raised:
-        SshTransport("server").receive_tar(
+        SSHTransport("server").receive_tar(
             [PurePosixPath("big.bin")], remote_path(fake_ssh), read_all
         )
 
-    assert raised.value.kind is SshErrorKind.connection_lost
+    assert raised.value.kind is SSHErrorKind.connection_lost
 
 
 def test_a_local_command_that_exits_with_255_is_its_result() -> None:
@@ -126,8 +126,8 @@ def test_a_local_command_that_exits_with_255_is_its_result() -> None:
     assert LocalTransport().run(["sh", "-c", "exit 255"], timeout=30).returncode == 255
 
 
-@pytest.mark.parametrize("transport", [LocalTransport(), SshTransport("server")])
-def test_an_empty_command_is_refused(transport: LocalTransport | SshTransport) -> None:
+@pytest.mark.parametrize("transport", [LocalTransport(), SSHTransport("server")])
+def test_an_empty_command_is_refused(transport: LocalTransport | SSHTransport) -> None:
     """A command needs a program: an empty one would run the remote login shell."""
     with pytest.raises(ValueError, match="at least a program"):
         transport.stream([])
@@ -136,7 +136,7 @@ def test_an_empty_command_is_refused(transport: LocalTransport | SshTransport) -
 def test_an_empty_address_is_refused() -> None:
     """An ssh machine without an address can't be reached."""
     with pytest.raises(ValueError, match="needs an address"):
-        SshTransport("")
+        SSHTransport("")
 
 
 def test_the_folder_of_the_sockets_is_private(control_root: Path) -> None:

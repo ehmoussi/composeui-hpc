@@ -26,7 +26,7 @@ def test_each_error_is_also_at_the_top(name: str) -> None:
     """``hpc.errors`` gathers the errors that the package also exports, the same objects."""
     error = getattr(hpc.errors, name)
     assert getattr(hpc, name) is error
-    assert name == "SshErrorKind" or (inspect.isclass(error) and issubclass(error, Exception))
+    assert name == "SSHErrorKind" or (inspect.isclass(error) and issubclass(error, Exception))
 
 
 def test_hpc_errors_is_the_errors_module() -> None:

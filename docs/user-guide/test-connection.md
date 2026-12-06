@@ -13,7 +13,7 @@ a time:
 ```python
 import composeui_hpc as hpc
 
-transport = hpc.SshTransport(server.address, compress=server.compress)
+transport = hpc.SSHTransport(server.address, compress=server.compress)
 for result in hpc.check_machine(server, transport, hooks=SolverHooks()):
     print(result.status.value, result.message)
     for line in result.help:
@@ -119,7 +119,7 @@ The app keeps the versions that Test connection found in its machines, with
 
 `ssh` runs with `BatchMode=yes`: it never asks for a password or a passphrase, and never accepts
 a host key for the user. When the login fails, `classify_ssh_error` reads `ssh`'s error output
-and gives an `SshErrorKind`. Test connection shows the help of each kind:
+and gives an `SSHErrorKind`. Test connection shows the help of each kind:
 
 | Kind | Message | Help shown |
 | --- | --- | --- |

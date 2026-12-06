@@ -18,7 +18,7 @@ from composeui_hpc.runner.check import TOOLS, CheckResult, CheckStatus, CheckSte
 from composeui_hpc.runner.cores import parse_cores
 from composeui_hpc.runner.hooks import ExtraCheck, HelpLine
 from composeui_hpc.runner.model import Command, Environment, Machine, MachineKind
-from composeui_hpc.runner.transport import LocalTransport, SshTransport
+from composeui_hpc.runner.transport import LocalTransport, SSHTransport
 from tests.conftest import remote_path
 
 if TYPE_CHECKING:
@@ -68,7 +68,7 @@ def reach(
     if request.param == "ssh":
         root = request.getfixturevalue("fake_ssh")
         assert isinstance(root, Path)
-        transport: Transport = SshTransport("server")
+        transport: Transport = SSHTransport("server")
         kind, address = MachineKind.ssh, "server"
     else:
         root, kind, address, transport = (

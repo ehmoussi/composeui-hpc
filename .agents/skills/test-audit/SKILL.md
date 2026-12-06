@@ -63,7 +63,7 @@ it on each.
   that run folders already on machines use. Unknown keys are refused; a newer
   `format_version` gives "started by a newer version", checked before cattrs
   reads the rest.
-- **Transports**: `LocalTransport` runs for real. `SshTransport` runs against the
+- **Transports**: `LocalTransport` runs for real. `SSHTransport` runs against the
   fake `ssh` (`tests/fake/ssh`, first on `PATH`), which runs the command with
   `sh -c` in a temporary folder. Argv builder tests that check the exact command
   line are a real contract here: `ssh` joins its arguments and the remote shell
