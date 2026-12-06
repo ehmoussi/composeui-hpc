@@ -1,0 +1,141 @@
+# Test connection
+
+Test connection checks a machine step by step, and stops at the first failure. Each failure
+comes with what to do, such as the command that installs your key. Run it after you add a
+machine, after an import, and when a run can't start. It is in
+`composeui_hpc.runner.check`.
+
+## Run the checks
+
+`check_machine` gives each step's result as the step ends, so that a view shows the steps one at
+a time:
+
+```python
+from composeui_hpc.runner.check import check_machine
+from composeui_hpc.runner.transport import SshTransport
+
+transport = SshTransport(server.address, compress=server.compress)
+for result in check_machine(server, transport, hooks=SolverHooks()):
+    print(result.status.value, result.message)
+    for line in result.help:
+        print("  $" if line.is_command else " ", line.text)
+```
+
+A machine that is ready gives, for example:
+
+```text
+ok ssh_client The ssh command is installed.
+ok login Logged in to server.
+ok system server runs Linux, with the tools it needs.
+ok cores The cores 0-15 exist on server.
+ok workspace The workspace /scratch/user/my-app can be written to, 812.4 GB free.
+ok tmpdir The tmpdir /tmp can be written to, 41.0 GB free.
+ok environment The environment stable is ready, version fake solver 1.0.
+ok extra The check solver passed.
+ok memory_cap Memory can be capped.
+ok ready ready: 16 cores, stable — fake solver 1.0
+```
+
+Each `CheckResult` has:
+
+- **`step`**, a `CheckStep`, and **`status`**: `ok`, `warning` or `failed`. A warning doesn't
+  stop the checks.
+- **`message`**, which names the machine, the environment or the check.
+- **`help`**, a tuple of `HelpLine`. A line with `is_command` is a command to copy.
+- **`subject`**, the environment or the app's check of the step, and **`found`**, the version
+  that the probe read.
+- **`output`**, the output of the command that failed, for a reader who wants the details.
+
+`timeout` bounds each command (60 s by default). `windows` chooses the help for this computer's
+system: by default, the system that runs the app.
+
+## The steps
+
+The steps run in this order:
+
+| Step | What it checks |
+| --- | --- |
+| `ssh_client` | The `ssh` command exists on this computer. `ssh` machines only |
+| `login` | The login works, with no prompt. `ssh` machines only |
+| `system` | The machine runs Linux, and has the tools of `TOOLS`: `tar`, `taskset`, `timeout`, `setsid`, `nohup`, `flock`, GNU `tail`, `pgrep`, `pkill`, `python3` |
+| `cores` | The machine's cores exist (`/sys/devices/system/cpu/online`). Without a core list, their count |
+| `workspace` | The workspace exists or can be made, can be written to, and its free space. A workspace that other accounts can open is a warning |
+| `tmpdir` | The same for `tmpdir` |
+| `environment` | Each environment, after its setup lines: its folder, then the app's version probe |
+| `extra` | Each of the app's own checks |
+| `memory_cap` | Whether `systemd-run --user --scope` works. If not, a warning: memory is not capped on this machine |
+| `ready` | The summary: the cores, and each environment with its version |
+
+The `system` step needs `python3` for the core bookings. Machines that run a Python solver have
+it anyway.
+
+The `memory_cap` warning shows the command that fixes it on most machines:
+`loginctl enable-linger`, which the machine's administrator runs.
+
+## The app's hooks
+
+The app gives its part of Test connection with an object of the `CheckHooks` protocol, from
+`composeui_hpc.runner.hooks`. It has two methods:
+
+```python
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Optional
+
+from composeui_hpc.runner.hooks import Check, HelpLine
+from composeui_hpc.runner.model import Command, Environment, Machine
+
+
+class SolverHooks:
+    """The fake solver's part of Test connection."""
+
+    def version_probe(self, environment: Environment) -> Optional[Command]:
+        # the solver is installed in the environment's bin folder
+        return Command("solver", ("--version",))
+
+    def extra_checks(self, machine: Machine) -> Sequence[Check]:
+        return [
+            Check(
+                name="solver",
+                command=Command("sh", ("-c", "command -v solver")),
+                environment="stable",
+                help=(HelpLine("Install the solver in the environment's bin folder."),),
+            )
+        ]
+```
+
+- **`version_probe`** returns the command that prints the solver's version in an environment,
+  or `None`. It runs after the environment's setup lines, with the environment's `bin` first on
+  `PATH`. Its output, stripped, is the version. A probe that writes nothing fails the step.
+- **`extra_checks`** returns the app's own checks of a machine. A `Check` passes when its
+  command exits with 0. With `environment`, the command runs in that environment. `help` is
+  shown when it fails.
+
+Without hooks, the `environment` step checks the environments' folders and setup lines only.
+
+The app keeps the versions that Test connection found in its machines, with
+`attrs.evolve(environment, version=result.found)`. A study saves the version with its choice.
+
+## SSH failures and their help
+
+`ssh` runs with `BatchMode=yes`: it never asks for a password or a passphrase, and never accepts
+a host key for the user. When the login fails, `classify_ssh_error` reads `ssh`'s error output
+and gives an `SshErrorKind`. Test connection shows the help of each kind:
+
+| Kind | Message | Help shown |
+| --- | --- | --- |
+| `login_refused` | The machine accepts none of this computer's keys | `ssh-keygen -t ed25519`, then `ssh-copy-id <target>` (on Windows, the command that appends the key to `authorized_keys`), then test again |
+| `key_locked` | The key is locked by a passphrase, and no agent holds it unlocked | `ssh-add`. On Windows, first start the "OpenSSH Authentication Agent" service |
+| `key_permissions` | `ssh` ignores the key: other users can read its file | `chmod 600 <key>`. On Windows, the `icacls` command that removes the other users |
+| `host_unknown` | The host key is unknown | `ssh <target>` in a terminal: check the key with the administrator, and accept it |
+| `host_changed` | The host key has changed. This can be an attack | Ask the administrator before `ssh-keygen -R <host>` |
+| `name_not_found`, `timeout`, `refused`, `connection_lost` | The machine is out of reach | Check the machine's address, the network or VPN, and `~/.ssh/config` |
+| `unknown` | `ssh` couldn't reach the machine | `ssh <target>` in a terminal, to see more |
+
+- **A locked key looks like a refused login.** With `BatchMode=yes`, `ssh` prints
+  "Permission denied (publickey)" for both. After a refused login, Test connection runs
+  `ssh -v` again: when the server accepts the key and the login still fails, the kind is
+  `key_locked`.
+- **Windows' OpenSSH** writes its lines with CRLF, and translates the system's reasons into
+  the console's language. The kinds are read from OpenSSH's own words, which stay in English.

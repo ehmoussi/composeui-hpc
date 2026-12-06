@@ -15,3 +15,6 @@ wheels/
 
 # Hypothesis examples database
 .hypothesis/
+
+# built by `make docs`
+docs/_build/

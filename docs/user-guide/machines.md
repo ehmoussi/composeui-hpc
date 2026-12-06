@@ -1,0 +1,189 @@
+# Machines and environments
+
+A machine is where runs go: this computer, or a Linux machine over SSH. This page shows how to
+describe a machine, save it in `machines.json`, share it with colleagues, and find a study's
+machine again on another computer. The functions are in `composeui_hpc.runner.machines`.
+
+## Describe a machine
+
+```python
+from pathlib import PurePosixPath
+
+from composeui_hpc.runner.model import Environment, Machine, MachineKind
+
+server = Machine(
+    name="server",
+    kind=MachineKind.ssh,
+    address="user@server.example.org",
+    workspace=PurePosixPath("/scratch/user/my-app"),
+    tmpdir=PurePosixPath("/tmp"),
+    cores=tuple(range(16)),
+    environments=(
+        Environment(name="stable", path=PurePosixPath("/opt/solver/1.0")),
+        Environment(
+            name="dev",
+            path=PurePosixPath("/home/user/venvs/solver-dev"),
+            setup=("module load openmpi/4.1",),
+        ),
+    ),
+)
+```
+
+| Field | Meaning | Default |
+| --- | --- | --- |
+| `name` | The machine's name, unique among the machines. A request finds its machine by it | required |
+| `kind` | `local`, `ssh` or `wsl` | required |
+| `workspace` | The folder of the run folders on the machine | required |
+| `tmpdir` | The run's `TMPDIR` | required |
+| `address` | For `ssh`, anything `ssh` accepts: `user@host`, or a `Host` alias of `~/.ssh/config` with its `ProxyJump`, port and key | `None` |
+| `cores` | The cores that runs may use, required for a remote machine | `None` |
+| `compress` | Turn on `ssh -C` | `True` |
+| `send_confirm_mb` | Above this size, the app asks before it sends the inputs | `2048` |
+| `retrieve_choose_mb` | Above this size, the user chooses the results to retrieve | `2048` |
+| `remove_after_retrieval` | Remove the remote copy once everything is retrieved | `True` |
+| `workspace_warn_gb` | Warn when the workspace grows past this size | `100` |
+| `environments` | The solver installations of the machine | `()` |
+
+The size settings are for the app's dialogs: the runner layer stores them, and the app applies
+them.
+
+An `Environment` has:
+
+- **`name`**, unique on its machine. Two environments can have the same version.
+- **`path`**, the installation's folder. Its `bin` goes first on `PATH` when a run starts.
+- **`setup`**, lines that run before anything else in the environment, such as
+  `module load …` or `source …`. They are trusted: they run as given.
+- **`version`**, as the app's version probe read it.
+
+The paths of a machine are `PurePosixPath`, whatever the system of this computer.
+
+## Core lists
+
+`machines.json` writes a core list in `taskset` syntax, such as `0-15` or `0-7,32-39`. A
+`Machine` holds the cores as a tuple of numbers. `composeui_hpc.runner.cores` converts between
+the two:
+
+```python
+from composeui_hpc.runner.cores import format_cores, parse_cores
+
+parse_cores("0-3,8")  # (0, 1, 2, 3, 8)
+format_cores([0, 1, 2, 8])  # "0-2,8"
+```
+
+`parse_cores` raises `CoreListError` for an empty list, a reversed range such as `7-0`, a core
+listed twice, or a core above `MAX_CORE` (65535). The message says what to fix.
+
+## Load and save `machines.json`
+
+The app names the file, for example in the user's configuration folder. The local machine is
+never saved: the app gives it to each call, and it comes first in the result.
+
+```python
+from pathlib import Path, PurePosixPath
+
+import attrs
+
+from composeui_hpc.runner.machines import load_machines, update_machines
+from composeui_hpc.runner.model import Machine, MachineKind
+
+path = Path.home() / ".config" / "my-app" / "machines.json"
+local = Machine(
+    name="local",
+    kind=MachineKind.local,
+    workspace=PurePosixPath("/home/user/my-app/runs"),
+    tmpdir=PurePosixPath("/tmp"),
+)
+
+machines = load_machines(path, local)  # (local,) while the file doesn't exist
+
+
+# change one machine, and keep another app's changes to the others
+def add_server(current: tuple[Machine, ...]) -> list[Machine]:
+    return [*current, server]
+
+
+machines = update_machines(path, local, add_server)
+```
+
+- **`load_machines`** reads the file. A missing file gives the local machine alone.
+- **`update_machines`** applies a change to the machines as they are in the file now, and
+  saves the result. Two apps that change the file at once each apply their change to the other's
+  result: neither erases the other's edit.
+- **`save_machines`** replaces the file's machines with a list. Use it to repair a file that
+  can't be read. To change some machines, use `update_machines`.
+
+The three functions hold a lock on `machines.json.lock`, beside the file. A file that the app
+can't write beside, such as an administrator's file for a web app, is read without the lock.
+The file is written beside, then moved over the old one: a reader or a crash never sees half a
+file.
+
+**The rules of the file.** `check_machines` refuses, with `MachinesError`:
+
+- two machines with the same name, or two environments of one machine with the same name;
+- a remote machine without an address or without cores;
+- cores that can't be written as a core list, such as none;
+- a saved machine of kind `local`, or a remote machine named like the local machine.
+
+**Errors when reading.** `UnreadableError` says what is wrong in the file, and where.
+`NewerFormatError` says that a newer version of the companion wrote the file: the file is left
+alone, and the app asks the user to update.
+
+**Edits while runs go on.** `diff_machine(old, new)` returns the names of the fields that
+differ. The app uses it to refuse a change of the name, address, workspace or kind while the
+machine has runs that go on, wait, or aren't completely retrieved.
+
+## Share a machine with colleagues
+
+An export holds the settings that colleagues can share. It leaves out the personal settings:
+the user name, the workspace and the cores.
+
+```python
+from pathlib import PurePosixPath
+
+from composeui_hpc.runner.machines import export_machine, import_machine
+
+text = export_machine(server)  # JSON, with "server.example.org" as the address
+
+shared = import_machine(text)
+mine = shared.to_machine(
+    workspace=PurePosixPath("/scratch/colleague/my-app"),
+    cores=tuple(range(8)),
+    user="colleague",
+)
+```
+
+- `export_machine` refuses the local machine: every app has one.
+- `import_machine` refuses a local machine and a machine without an address.
+- `to_machine` puts `user` into an `ssh` address only, in place of any user name there.
+
+After an import, the user fills in the personal settings, then runs
+[Test connection](test-connection.md).
+
+## A study's choice of machine
+
+A study saves its machine and environment so that a colleague who opens it finds them again:
+
+```python
+from composeui_hpc.runner.machines import choose, match_choice
+
+choice = choose(server, server.environments[0])
+# MachineChoice(machine="server", host="server.example.org",
+#               environment="stable", version=None)
+
+match = match_choice(choice, machines)
+if match is None:
+    ...  # no machine matches: say so, and select the local machine
+elif match.host_differs:
+    ...  # found by name on another host: ask before running there
+```
+
+- The host is saved without the user name, so it reads the same on a colleague's computer.
+- `match_choice` finds the machine by host, then by name. Among machines with the same host, the
+  one with the same name comes first.
+- It finds the environment by name, then by version. When none matches, `match.environment` is
+  `None`.
+- `host_differs` is true when the machine was found by name only, on another host. That may be
+  another cluster: the app asks before it runs there.
+
+`MachineChoice` is an `attrs` class. Save it with the study, for example with
+`composeui_hpc.runner.serialization.to_json`, and read it back with `from_json`.

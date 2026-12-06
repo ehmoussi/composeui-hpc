@@ -1,6 +1,7 @@
 # composeui-hpc
 
-**Status:** draft plan, nothing built.
+**Status:** the runner layer is built (steps 1 to 10 of `docs/implementation-guide.md`); the
+app layer and the later stages are planned.
 **Date:** 2026-11-28 (fourth version).
 **Package:** `composeui-hpc`, import `composeui_hpc`. The name and the "companion" status are
 the ComposeUI maintainer's decision.

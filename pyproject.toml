@@ -35,6 +35,12 @@ dev = [
     "ruff>=0.17.6",
     "ty>=1.2.0",
 ]
+# the documentation site (`make docs`): Sphinx, MyST and the Furo theme
+docs = [
+    "furo>=2024.8.6",
+    "myst-parser>=3.0.1",
+    "sphinx>=7.4.7",
+]
 
 
 [tool.ruff]
@@ -65,6 +71,8 @@ required-imports = ["from __future__ import annotations"]
 "tests/**" = ["PLR2004", "S101"]
 # scripts run by their path, on a machine, not a package
 "examples/**" = ["INP001"]
+# Sphinx loads the configuration as a script, not from a package
+"docs/**" = ["INP001"]
 # runs on the machine's Python, as old as 3.6: no "from __future__ import annotations", no
 # generics of the built-in types, no newer syntax
 "src/composeui_hpc/runner/bookings_remote.py" = ["FA100", "I002", "UP"]

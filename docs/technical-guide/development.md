@@ -1,0 +1,82 @@
+# Development
+
+This page shows how to set up the repository, run the checks and the tests, and build the
+documentation. The rules for contributors, human or agent, are in
+[`AGENTS.md`](../../AGENTS.md).
+
+## Setup
+
+The repository uses [uv](https://docs.astral.sh/uv/). `.python-version` pins Python 3.9, so that
+you develop on the oldest version that the companion supports.
+
+```bash
+uv sync --group dev --all-extras   # the `ui` extra installs ComposeUI from its git main branch
+```
+
+Always run the tools through `uv run`, or the `make` targets below, never a global Python.
+
+## Commands
+
+```bash
+make format    # ruff format
+make lint      # ruff check
+make lint_fix  # ruff check --fix
+make mypy      # mypy strict on the composeui_hpc and tests packages, all extras installed
+make pyright   # pyright strict on the tests only
+make pyrefly   # pyrefly, strict preset, on the tests only
+make ty        # ty, every rule an error, on the tests only
+make check     # format + lint_fix + mypy + pyright + pyrefly + ty
+make test      # pytest in parallel (pytest-xdist), with coverage of src/
+make docs      # the documentation site, in docs/_build/html
+```
+
+Run a single test file or test:
+
+```bash
+uv run pytest tests/test_transfers.py -k partial
+```
+
+On a machine short of memory, set fewer test workers: `make test PYTEST_WORKERS=8`.
+
+`make check test` must be clean before a commit. `make test` fails below 100% coverage of lines
+and branches.
+
+## The tests
+
+| Level | Where | What it covers |
+| --- | --- | --- |
+| Unit | `tests/test_*.py` | The model, serialization, core lists, machines, file lists, tar checks, help texts |
+| Transport | `tests/test_transport.py`, `tests/test_ssh_*.py` | The fake `ssh`: each error kind, a drop after N bytes, timeouts |
+| Provider contract | `tests/contract/` | Start, states, cancel and take over, the same tests on each transport |
+| End to end | `tests/sshd/` | A real `sshd`: a real run, its caps, its cores |
+
+- **No network in the ordinary tests.** `tests/fake/ssh` is a fake `ssh` that the `fake_ssh`
+  fixture puts first on `PATH`. It skips the options and the target, and runs the command with
+  `sh -c` in a temporary folder that plays the machine. `FAKE_SSH_FAIL` makes it fail as OpenSSH
+  does, with the real error output of `tests/data/ssh_errors/`: `login_refused`, `key_locked`,
+  `hang`, `drop_after=<bytes>`, and the others.
+- **The end-to-end tests** are marked `sshd`. They start the image of `tests/sshd/` with Docker,
+  or use the machine of the `ssh` config file that `COMPOSEUI_HPC_SSHD_CONFIG` names, with
+  `Host composeui-hpc-sshd`. Without either, they are skipped. Their `ssh` never reads your own
+  `~/.ssh/config`, keys or agent.
+- **The client-side tests** (paths, names, tar, help texts) also pass on Windows.
+- **Wait for the work, not for a time.** A test that reads what another process does waits for
+  that state explicitly, never for a fixed sleep.
+
+## The documentation
+
+The site is built with [Sphinx](https://www.sphinx-doc.org/), [MyST](https://myst-parser.readthedocs.io/)
+for the Markdown pages, and the [Furo](https://pradyunsg.me/furo/) theme:
+
+```bash
+uv sync --group docs
+make docs      # any warning fails the build
+```
+
+- **The guides are Markdown** in `docs/`, and read the same on GitHub and on the site. A link to
+  a file outside `docs/`, such as `../ROADMAP.md`, goes to the file in the repository:
+  `docs/conf.py` rewrites it. `COMPOSEUI_HPC_REPOSITORY_URL` and `COMPOSEUI_HPC_DOCS_REF` set the
+  repository and the branch of those links.
+- **The API reference** is built from the docstrings, with `autodoc`: `docs/api/` holds one page
+  per module.
+- **The writing rules** are in the `documentation-style` skill, under `.agents/skills/`.
