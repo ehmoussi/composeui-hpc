@@ -2,7 +2,7 @@
 
 A run's inputs go from your computer to the run folder, and its results come back. This page
 shows how to list the inputs, send them, list the results, and retrieve them safely. The
-functions are in `composeui_hpc.runner.transfers`.
+functions are in `composeui_hpc.runner.transfers`; the retrieval is the provider's `retrieve`.
 
 ## List the inputs
 
@@ -75,7 +75,7 @@ be listed, such as when the run folder is gone.
 
 ## Retrieve the results
 
-`retrieve` gets the chosen files into a destination folder:
+The provider's `retrieve` gets the chosen files into a destination folder:
 
 ```python
 from pathlib import Path
@@ -83,12 +83,19 @@ from pathlib import Path
 import composeui_hpc as hpc
 
 try:
-    hpc.retrieve(provider.transport, ref.folder, files, Path("/home/user/studies/plate"), run_id)
+    provider.retrieve(ref, files, Path("/home/user/studies/plate"))
+except hpc.RunTakenOverError as taken:
+    ...  # taken.holder, another computer, took the run over: it retrieves the run
 except hpc.DestinationMissingError:
     ...  # the folder was moved or deleted: ask the user where the results go
 except hpc.PartlyRetrievedError as partly:
     ...  # partly.retrieved are in place; partly.missing stay on the machine
 ```
+
+Only the computer that holds the run retrieves it: the one that started it, or the last one that
+took it over (see [Take a run over](stored-runs.md#take-a-run-over)). On the machine, the
+`tar` that reads the files runs under the run folder's lock, once the holder is checked. Then
+the folder's `retrieved` file records the files and your computer.
 
 `retrieve` never leaves a half-written folder:
 
@@ -113,6 +120,9 @@ before it stay in place, and `PartlyRetrievedError` names both lists.
 | `UnsafeArchiveError` | A name or a member that isn't a requested file, such as a link out of the folder |
 | `PartlyRetrievedError` | Some files are in place, the others couldn't be moved there |
 | `RetrievalError` | The base of the errors above; alone, a result whose place is taken, or a Python that can't unpack safely |
+| `RunTakenOverError` | Another computer holds the run, named in its `holder`: nothing was retrieved |
+| `RunBusyError` | Another app retrieves the run, or takes it over, now: try again once it has ended |
+| `RemoteCopyGoneError` | The run folder no longer exists, perhaps retrieved from another computer |
 
 To retrieve results, the Python on your computer must be recent enough to unpack files safely
 (`tarfile.data_filter`):

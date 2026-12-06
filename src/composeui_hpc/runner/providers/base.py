@@ -12,9 +12,10 @@ from composeui_hpc.runner.serialization import UnreadableError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
+    from pathlib import Path
 
     from composeui_hpc.runner.model import RunRequest
-    from composeui_hpc.runner.transfers import FileList
+    from composeui_hpc.runner.transfers import FileList, RemoteFile
 
 
 @attrs.frozen
@@ -42,6 +43,45 @@ class RequestRefusedError(ValueError):
 
 class ProviderError(Exception):
     """A provider's command on the machine failed: the run's execution state is unchanged."""
+
+
+class RunTakenOverError(ProviderError):
+    """Another computer holds the run: it took the run over. Only it retrieves or removes it."""
+
+    def __init__(self, ref: RunRef, holder: str) -> None:
+        """Keep where the run is, and the computer that holds it: ``""`` for none."""
+        held = (
+            f"The computer {holder} holds the run in {ref.folder}: it took the run over."
+            if holder
+            else f"No computer holds the run in {ref.folder}."
+        )
+        super().__init__(f"{held} Take the run over to retrieve it here.")
+        self.ref = ref
+        self.holder = holder
+
+
+class RunBusyError(ProviderError):
+    """Another app retrieves the run or takes it over now: try again once it has ended."""
+
+    def __init__(self, ref: RunRef) -> None:
+        """Keep where the run is."""
+        super().__init__(
+            f"Another app retrieves the run in {ref.folder}, or takes it over, now. "
+            "Try again once it has ended."
+        )
+        self.ref = ref
+
+
+class RemoteCopyGoneError(ProviderError):
+    """The run folder no longer exists: it was removed, perhaps after a retrieval elsewhere."""
+
+    def __init__(self, ref: RunRef) -> None:
+        """Keep where the run was."""
+        super().__init__(
+            f"The remote copy no longer exists (perhaps retrieved from another computer): "
+            f"{ref.folder}"
+        )
+        self.ref = ref
 
 
 class WaitingForCoresError(Exception):
@@ -116,6 +156,32 @@ class Provider(Protocol):
 
         ``offset`` counts bytes already received, not lines or characters: a stream that
         stopped starts again where it stopped.
+        """
+        ...
+
+    def take_over(self, ref: RunRef) -> Attempt:
+        """Make this computer hold the run, and return its attempt, read from the machine.
+
+        Only the computer that holds a run retrieves it. Raise ``RunBusyError`` while another
+        app retrieves it, ``RemoteCopyGoneError`` when its folder is gone, and
+        ``UnreadableError`` (``NewerFormatError`` for a newer version) when its
+        ``request.json`` can't be read: the run is then left as it is.
+        """
+        ...
+
+    def retrieve(
+        self,
+        ref: RunRef,
+        files: Sequence[RemoteFile],
+        destination: Path,
+        *,
+        progress: Optional[Callable[[int], None]] = None,
+    ) -> None:
+        """Retrieve ``files`` of the run into ``destination``, if this computer holds the run.
+
+        Raise ``RunTakenOverError`` when another computer holds it, ``RunBusyError`` while
+        another app retrieves it, and ``RemoteCopyGoneError`` when its folder is gone: nothing
+        is then written into ``destination``.
         """
         ...
 

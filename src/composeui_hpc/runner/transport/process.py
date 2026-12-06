@@ -191,10 +191,12 @@ class ProcessTransport:
         source: PurePosixPath,
         consume: Callable[[BinaryIO], None],
         progress: Callable[[int], None] | None = None,
+        *,
+        wrapper: Sequence[str] = (),
     ) -> None:
         """Give ``consume`` a tar stream of ``files``, named relative to ``source``."""
         names = [relative_name(name).as_posix() for name in files]
-        argv = self._argv(["tar", "-C", source.as_posix(), "-cf", "-", "--", *names])
+        argv = self._argv([*wrapper, "tar", "-C", source.as_posix(), "-cf", "-", "--", *names])
         process = subprocess.Popen(  # noqa: S603 (an argv list, no shell on this computer)
             argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE
         )

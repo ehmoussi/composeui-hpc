@@ -82,11 +82,13 @@ class LoggingTransport:
         source: PurePosixPath,
         consume: Callable[[BinaryIO], None],
         progress: Callable[[int], None] | None = None,
+        *,
+        wrapper: Sequence[str] = (),
     ) -> None:
         """Receive ``files`` through the inner transport, and log the bytes received."""
         counter = _Counter(progress)
         with self._entry("receive", f"{len(files)} files from {source}") as entry:
-            self.inner.receive_tar(files, source, consume, counter)
+            self.inner.receive_tar(files, source, consume, counter, wrapper=wrapper)
             entry.append(f"{counter.count} bytes")
 
     def _entry(self, action: str, what: str) -> _Entry:

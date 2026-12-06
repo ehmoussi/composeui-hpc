@@ -29,7 +29,10 @@ from composeui_hpc.runner.model import (
 )
 from composeui_hpc.runner.providers.base import (
     ProviderError,
+    RemoteCopyGoneError,
     RequestRefusedError,
+    RunBusyError,
+    RunTakenOverError,
     StoredRun,
     WaitingForCoresError,
 )
@@ -43,19 +46,27 @@ from composeui_hpc.runner.runfolder import (
     run_script,
 )
 from composeui_hpc.runner.serialization import (
+    FORMAT_VERSION,
     NewerFormatError,
     UnreadableError,
     from_versioned_json,
+    to_json,
 )
-from composeui_hpc.runner.transfers import FileList, check_free_space
-from composeui_hpc.runner.transport.errors import TransportError, decode_output
+from composeui_hpc.runner.transfers import (
+    FileList,
+    PartlyRetrievedError,
+    check_free_space,
+)
+from composeui_hpc.runner.transfers import retrieve as retrieve_files
+from composeui_hpc.runner.transport.errors import TransferError, TransportError, decode_output
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-    from pathlib import PurePosixPath
+    from collections.abc import Iterable, Sequence
+    from pathlib import Path, PurePosixPath
 
     from composeui_hpc.runner.model import Environment, Machine, RunRequest
-    from composeui_hpc.runner.transport import Transport
+    from composeui_hpc.runner.transfers import RemoteFile
+    from composeui_hpc.runner.transport import Completed, Transport
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -216,6 +227,71 @@ for d in "$1"/*; do
 done
 """
 _STORED_FIELDS = 4  # the name, then request.json, holder and retrieved
+
+
+# The exit codes of the commands under the run folder's lock
+_BUSY = 75  # flock -E: the lock wasn't taken in time
+_HELD_ELSEWHERE = 76  # another computer holds the run
+_GONE = 77  # the run folder no longer exists
+_NOT_THIS_FORMAT = 78  # request.json is missing, or not in this version's format
+
+# Run the command that follows under the run folder's lock, once the folder is there. The lock
+# is the kernel's: it ends with the processes that hold it, so a dropped connection never
+# leaves it taken. $1: the run folder; $2: the wait for the lock, in seconds; then the command.
+_LOCKED = f"""umask 077
+d=$1; w=$2; shift 2
+[ -d "$d" ] || exit {_GONE}
+exec flock -w "$w" -E {_BUSY} "$d/lock" "$@"
+"""
+
+# Under the lock: run the command that follows if this computer holds the run, as the remote
+# tar of a retrieval. Otherwise print the holder. $1: the run folder; $2: this computer.
+_IF_HOLDER = f"""d=$1; me=$2; shift 2
+[ -d "$d" ] || exit {_GONE}
+holder=$(cat "$d/holder" 2>/dev/null)
+[ "$holder" = "$me" ] || {{ printf '%s\n' "$holder" >&2; exit {_HELD_ELSEWHERE}; }}
+exec "$@"
+"""
+
+# Under the lock: print request.json, then make this computer the holder, if request.json is
+# in this version's format: its version line is the one that to_versioned_json writes. A
+# removal may have taken the lock first. $1: the run folder; $2: this computer.
+_TAKE_OVER = f"""umask 077
+d=$1
+[ -d "$d" ] || exit {_GONE}
+cat -- "$d/request.json" || exit {_NOT_THIS_FORMAT}
+grep -qx '  "format_version": {FORMAT_VERSION},' "$d/request.json" || exit {_NOT_THIS_FORMAT}
+printf '%s\\n' "$2" > "$d/holder.tmp" && mv -f "$d/holder.tmp" "$d/holder"
+"""
+
+# Under the lock, on the machine's python3, as old as 3.6: add the retrieval on standard input
+# to retrieved. A retrieved of another version, or damaged, is left as it is.
+# $1: the run folder; $2: the format version.
+_RECORD = """import json, os, sys
+os.umask(0o077)
+folder, version = sys.argv[1], int(sys.argv[2])
+path = os.path.join(folder, "retrieved")
+if not os.path.isdir(folder):
+    sys.exit("The run folder no longer exists.")
+try:
+    with open(path) as file:
+        data = json.load(file)
+except FileNotFoundError:
+    data = {"format_version": version, "retrievals": []}
+except ValueError:
+    data = None
+if not (
+    isinstance(data, dict)
+    and data.get("format_version") == version
+    and isinstance(data.get("retrievals"), list)
+):
+    sys.exit("retrieved is damaged, or of another version: it is left as it is.")
+data["retrievals"].append(json.load(sys.stdin))
+with open(path + ".tmp", "w") as file:
+    json.dump(data, file, indent=2)
+    file.write("\\n")
+os.replace(path + ".tmp", path)
+"""
 
 
 def _now() -> datetime:
@@ -431,6 +507,129 @@ class PlainProvider:
             msg = f"A log offset counts bytes from 0, not {offset}"
             raise ValueError(msg)
         return self.transport.stream(["sh", "-c", _FOLLOW, "sh", str(ref.folder), str(offset + 1)])
+
+    def take_over(self, ref: RunRef) -> Attempt:
+        """Make this computer hold the run, and return its attempt, read from ``request.json``.
+
+        One command reads ``request.json`` and changes the holder, under the run folder's lock:
+        never during a retrieval. Taking over a run that this computer holds changes nothing.
+        Raise ``RunBusyError`` when the lock isn't free within ``timeout``,
+        ``RemoteCopyGoneError`` when the folder is gone, and ``UnreadableError``
+        (``NewerFormatError`` for a newer version) when ``request.json`` is missing or not in
+        this version's format: the run is then left as it is.
+        """
+        folder = ref.folder
+        taken = self._run_locked(ref, ["sh", "-c", _TAKE_OVER, "sh", str(folder), self.computer])
+        text = decode_output(taken.stdout)
+        if taken.returncode == _NOT_THIS_FORMAT:
+            # left as it is: say why, a newer version's run first
+            try:
+                from_versioned_json(text, RequestFile)
+            except UnreadableError as error:
+                if isinstance(error, NewerFormatError):
+                    raise
+                msg = f"The run in {folder} can't be taken over: request.json: {error}"
+                raise UnreadableError(msg) from error
+            msg = (
+                f"The run in {folder} can't be taken over: its request.json isn't written as "
+                f"format {FORMAT_VERSION} is."
+            )
+            raise UnreadableError(msg)
+        if taken.returncode != 0:
+            msg = f"The run in {folder} couldn't be taken over: {decode_output(taken.stderr)}"
+            raise ProviderError(msg)
+        return from_versioned_json(text, RequestFile).attempt
+
+    def retrieve(
+        self,
+        ref: RunRef,
+        files: Sequence[RemoteFile],
+        destination: Path,
+        *,
+        progress: Optional[Callable[[int], None]] = None,
+    ) -> None:
+        """Retrieve ``files`` of the run into ``destination``, if this computer holds the run.
+
+        The remote ``tar`` runs under the run folder's lock, once the holder is checked: no
+        other app retrieves the run, or takes it over, until the stream ends. Then
+        ``retrieved`` records the files in place, and this computer. Raise
+        ``RunTakenOverError`` when another computer holds the run, ``RunBusyError`` when the
+        lock isn't free within ``timeout``, and ``RemoteCopyGoneError`` when the folder is
+        gone: nothing is then written into ``destination``. The other errors are those of
+        ``transfers.retrieve``.
+        """
+        folder = ref.folder
+        wrapper = (
+            *self._locked(ref),
+            *("sh", "-c", _IF_HOLDER, "sh", str(folder), self.computer),
+        )
+        try:
+            retrieve_files(
+                self.transport,
+                folder,
+                files,
+                destination,
+                folder.name,
+                progress=progress,
+                wrapper=wrapper,
+            )
+        except PartlyRetrievedError as partly:
+            self._record(ref, partly.retrieved)
+            raise
+        except TransferError as error:
+            if error.returncode == _HELD_ELSEWHERE:
+                holder = error.stderr.strip().splitlines()
+                raise RunTakenOverError(ref, holder[-1] if holder else "") from error
+            lock_error = self._lock_error(ref, error.returncode)
+            if lock_error is None:
+                raise
+            raise lock_error from error
+        self._record(ref, [file.name for file in files])
+
+    def _locked(self, ref: RunRef) -> tuple[str, ...]:
+        """Return the argv prefix that runs a command under the run folder's lock."""
+        return ("sh", "-c", _LOCKED, "sh", str(ref.folder), f"{self.timeout:g}")
+
+    def _run_locked(self, ref: RunRef, command: Sequence[str]) -> Completed:
+        """Run ``command`` under the run folder's lock; raise the lock's errors."""
+        completed = self.transport.run([*self._locked(ref), *command], timeout=2 * self.timeout)
+        error = self._lock_error(ref, completed.returncode)
+        if error is not None:
+            raise error
+        return completed
+
+    @staticmethod
+    def _lock_error(ref: RunRef, returncode: int) -> Optional[ProviderError]:
+        if returncode == _BUSY:
+            return RunBusyError(ref)
+        if returncode == _GONE:
+            return RemoteCopyGoneError(ref)
+        return None
+
+    def _record(self, ref: RunRef, names: Iterable[PurePosixPath]) -> None:
+        """Add a retrieval of ``names`` by this computer to ``retrieved``, or log why not.
+
+        The files are in place already: a record that the machine refuses, as for a
+        ``retrieved`` that is damaged or of a newer version, doesn't fail the retrieval. A
+        transport error is raised: retrieving again is safe.
+        """
+        retrieval = Retrieval(
+            computer=self.computer, retrieved_at=self._clock(), files=tuple(names)
+        )
+        completed = self.transport.run(
+            [
+                *self._locked(ref),
+                *("python3", "-c", _RECORD, str(ref.folder), str(FORMAT_VERSION)),
+            ],
+            timeout=2 * self.timeout,
+            stdin=to_json(retrieval).encode(),
+        )
+        if completed.returncode != 0:
+            _LOGGER.warning(
+                "The retrieval from %s wasn't recorded: %s",
+                ref.folder,
+                decode_output(completed.stderr),
+            )
 
     def stored_runs(self) -> tuple[StoredRun, ...]:
         """Return the run folders of the workspace, sorted by name, read in two commands.

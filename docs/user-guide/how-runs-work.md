@@ -27,6 +27,7 @@ and a newer app can follow an older app's runs.
   exit_code         written when the command ends
   state             sent, running or ended
   retrieved         each retrieval: the computer, its time, its files; a format version
+  lock              the lock of a takeover or a retrieval, with flock
 ```
 
 - **The folder is private.** It is made with `umask 077`: only the account can read it.
