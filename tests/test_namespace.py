@@ -43,3 +43,10 @@ def test_an_unknown_name_is_an_attribute_error() -> None:
 def test_completion_lists_every_exported_name() -> None:
     """An editor's or a shell's completion on ``hpc.`` shows each name, used yet or not."""
     assert set(hpc.__all__) <= set(dir(hpc))
+
+
+def test_all_names_every_name_that_the_package_imports_on_use() -> None:
+    """A name added to a module's exports is in ``__all__`` too, and the other way round."""
+    lazy = {name for names in vars(hpc)["_EXPORTS"].values() for name in names}
+
+    assert set(hpc.__all__) == lazy | {"errors"}

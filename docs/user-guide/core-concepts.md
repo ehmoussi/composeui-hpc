@@ -60,7 +60,7 @@ lost its connection. So a run has four states, each with its own values:
 | State | Enum | Values |
 | --- | --- | --- |
 | Execution | `ExecutionState` | `waiting_for_cores`, `submitting`, `unknown`, `pending`, `running`, `completed`, `failed`, `canceled`, `timeout`, `out_of_memory`, `machine_stopped` |
-| Transfer | `TransferState` | `waiting_to_send`, `sending`, `sent`, `waiting_to_retrieve`, `retrieving`, `retrieved`, `partly_retrieved`, `failed`, `destination_missing` |
+| Transfer | `TransferState` | `waiting_to_send`, `sending`, `sent`, `waiting_to_retrieve`, `retrieving`, `retrieved`, `partly_retrieved`, `failed`, `destination_missing`, `taken_over` |
 | Connection | `ConnectionState` | `connected`, `reconnecting`, `lost` |
 | Request | none yet | none, `cancel_requested` |
 
@@ -72,6 +72,8 @@ lost its connection. So a run has four states, each with its own values:
   `pending` is a scheduler's queue.
 - **`machine_stopped`:** the run's process is gone and no exit code was written, such as after
   a reboot.
+- **`taken_over`:** another computer took the run over, and retrieves it. Your computer
+  doesn't: it is no failure.
 - **The native state stays readable.** `RunState.native` holds what the provider read, such as
   the folder's `state` file, beside the normalized `execution`.
 

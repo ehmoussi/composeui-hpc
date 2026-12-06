@@ -210,6 +210,7 @@ class TransferState(enum.Enum):
     partly_retrieved = "partly_retrieved"
     failed = "failed"
     destination_missing = "destination_missing"
+    taken_over = "taken_over"
 
 
 class ConnectionState(enum.Enum):

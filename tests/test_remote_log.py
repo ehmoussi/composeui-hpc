@@ -120,3 +120,22 @@ def test_a_failed_transfer_is_logged_then_raised(tmp_path: Path) -> None:
         )
 
     assert "  error: The files were not sent (tar exited with 2): tar: " in _text(transport)
+
+
+def test_a_wrapper_still_runs_tar_when_logged(tmp_path: Path) -> None:
+    """The log never drops a wrapper: one that refuses still refuses, with its exit code."""
+    transport = _log(tmp_path)
+    (tmp_path / "case.json").write_bytes(b"{}")
+
+    def consume(stream: BinaryIO) -> None:
+        stream.read()
+
+    with pytest.raises(TransferError) as raised:
+        transport.receive_tar(
+            [PurePosixPath("case.json")],
+            PurePosixPath(tmp_path.as_posix()),
+            consume,
+            wrapper=("sh", "-c", "exit 7", "sh"),
+        )
+
+    assert raised.value.returncode == 7

@@ -330,8 +330,11 @@ def retrieve(  # noqa: PLR0913 (each setting is a keyword argument)
     *,
     windows: bool = sys.platform == "win32",
     progress: Optional[Callable[[int], None]] = None,
+    wrapper: Sequence[str] = (),
 ) -> None:
     """Retrieve ``files`` from the run's working folder into ``destination``.
+
+    ``wrapper`` runs the remote ``tar``, as in ``Transport.receive_tar``.
 
     The files are unpacked into ``destination/.<run-id>.partial/``, each member checked first,
     then moved into place. Before the move, a failure removes the partial folder, and nothing in
@@ -376,6 +379,7 @@ def retrieve(  # noqa: PLR0913 (each setting is a keyword argument)
                 folder / RESULTS,
                 lambda stream: _unpack(stream, partial, set(names)),
                 progress,
+                wrapper=wrapper,
             )
         _move_into_place(partial, destination, names)
     finally:

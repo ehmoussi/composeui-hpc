@@ -1,7 +1,8 @@
 # Stored runs
 
 A run's folder stays on the machine after the run ends, until it is removed. This page shows
-how to list the run folders of a machine, also the runs that another computer started.
+how to list the run folders of a machine, and how to take over a run that another computer
+started, to retrieve it on yours.
 
 ## List the runs of a machine
 
@@ -47,3 +48,55 @@ and `state` are `None`, and their `problem` says why:
 ComposeUI HPC leaves these folders alone. Nothing proves that it made a folder without a valid
 `request.json`, so it never removes one. Look at the folder, and remove it yourself if you
 don't need it.
+
+## Take a run over
+
+One computer holds each run: the one that started it, at first. Only the computer that holds a
+run retrieves it. To retrieve on your desktop a run that your laptop started, take it over
+from the desktop:
+
+```python
+from pathlib import Path
+
+import composeui_hpc as hpc
+
+desktop = hpc.PlainProvider(server, hpc.SSHTransport(server.address), computer="desktop")
+run = next(run for run in desktop.stored_runs() if run.holder == "laptop")
+attempt = desktop.take_over(run.ref)  # the desktop holds the run now
+state = desktop.wait(run.ref)
+files = hpc.list_results(desktop.transport, run.ref.folder, timeout=30)
+desktop.retrieve(run.ref, files, Path("/home/user/studies/plate"))
+```
+
+`take_over` returns the run's attempt, read from its `request.json`: record it, as for a run
+that you started. Taking over a run that your computer holds changes nothing.
+
+- **Any computer still follows and cancels the run.** `states`, `wait`, `follow_log` and
+  `cancel` don't depend on the holder.
+- **The computer that held the run sees its retrieval refused.** The laptop's `retrieve` raises
+  `RunTakenOverError`, with `holder == "desktop"`, and writes nothing. It isn't a failed
+  transfer: its transfer state is `taken_over`. To retrieve the run on the laptop, take it over
+  again.
+- **The last takeover holds the run.** When two computers take a run over, the second one
+  holds it. The other one finds it out at its next retrieval.
+
+### One action at a time
+
+A takeover and a retrieval run under the run folder's lock, with `flock`. A retrieval holds the
+lock for the whole of its transfer, so no other computer takes the run over, or retrieves it,
+meanwhile.
+
+- **The lock waits for `timeout`.** When another app holds it longer, such as during a long
+  retrieval, the action raises `RunBusyError` and changes nothing. Try again once the other
+  action has ended.
+- **A dropped connection frees the lock.** The processes on the machine that held it end with
+  the connection. Nothing is retrieved, `holder` names one computer, whole, and a new try
+  starts from the start.
+
+| Error | Meaning |
+| --- | --- |
+| `RunTakenOverError` | Another computer holds the run, named in its `holder` |
+| `RunBusyError` | Another app retrieves the run, or takes it over, now |
+| `RemoteCopyGoneError` | The run folder no longer exists, perhaps retrieved from another computer |
+| `NewerFormatError` | A newer version started the run: `take_over` leaves it alone |
+| `UnreadableError` | The folder's `request.json` is missing or damaged: `take_over` leaves it alone |

@@ -846,7 +846,7 @@ Tests: the tests of `tests/sshd/` themselves. Run them with Docker, or with
 
 ### Step 11: stored runs and takeover (§10, §13)
 
-In progress: `PlainProvider.stored_runs`.
+In progress: `PlainProvider.stored_runs`, `take_over` and `retrieve`.
 
 - `create_run_folder` writes `holder`, the computer that holds the run, with `request.json`.
   The computer that starts a run holds it.
@@ -857,6 +857,19 @@ In progress: `PlainProvider.stored_runs`.
   `retrieved` list of `Retrieval`s and the `problem`.
 - `retrieved` is versioned JSON, `RetrievedFile` in `runner/runfolder.py`: each retrieval with
   its computer, its time and its files.
+- `PlainProvider.take_over(ref) -> Attempt` runs one command under `flock` on the folder's
+  `lock`: it prints `request.json`, checks its format version line, and writes `holder`.
+  Python reads the attempt from the output. A newer version's run raises `NewerFormatError`,
+  and a folder without a valid `request.json` raises `UnreadableError`: `holder` stays.
+- `PlainProvider.retrieve(ref, files, destination, *, progress)` calls `transfers.retrieve`
+  with a `wrapper`: the remote `tar` runs under the lock, after a check that `holder` names
+  this computer. `Transport.receive_tar` and `transfers.retrieve` take the `wrapper`, a command
+  put before `tar`. Then the machine's `python3`, under the lock, adds a `Retrieval` to
+  `retrieved`. After `PartlyRetrievedError`, only the files in place are recorded.
+- The errors: `RunTakenOverError(ref, holder)`, `RunBusyError(ref)` when the lock isn't free
+  within the provider's `timeout` (`flock -w`, `-E 75`), and `RemoteCopyGoneError(ref)`.
+- `TransferState.taken_over` is the transfer state of a run that another computer took over.
+- `transfers.retrieve` is no longer in the package's namespace: it doesn't check the holder.
 
 Pitfalls:
 
@@ -868,12 +881,36 @@ Pitfalls:
   the companion made it, so the companion never removes it.
 - **A folder of a newer version is left alone:** its `NewerFormatError` is the `problem`, and
   its state isn't read, as its files may mean something else.
+- **The holder check and the `tar` are one command.** Checked in a command of its own, the
+  holder could change before the `tar` starts: two computers would retrieve the run.
+- **A lock file, not a lock folder or a marker.** `flock` holds the lock in the kernel, for the
+  processes that hold its file open. A dropped connection ends them, and frees the lock: there
+  is never a stale lock to clean up. A marker file would outlive a crashed app.
+- **`RemoteLogTransport` must pass the `wrapper` on.** A wrapper dropped there would retrieve
+  without the lock and the check, and nothing would say so.
+- **A record that the machine refuses doesn't fail the retrieval.** The files are in place
+  already. A `retrieved` that is damaged or from a newer version is left as it is, and the
+  refusal is logged. A dropped connection during the record raises: retrieving again is safe.
+  The record doesn't check the holder: it says who retrieved, which stays true.
+- **A `tar` that fails before its first byte is a `TransferError`; one that fails later is
+  not always.** When a requested file is missing, `tar` still ends the archive: the check of
+  the members fails first, with `UnsafeArchiveError`. Either way, nothing is written.
 
 Tests: `tests/contract/test_provider.py` lists a run that ended, with a hand-written
 `retrieved`, and a run that was sent; a plain file of the workspace is no run. Each kind of
 folder that can't be read is listed with its problem. A Hypothesis property draws folder names
 with spaces, line breaks, quotes and a dash, and `request.json` files that are valid, broken,
 hold a NUL or come from a newer version: each folder is listed once, with its own file read.
+A second app finds a held run, takes it over and retrieves it; the first app's retrieval is
+refused and writes nothing. The last of two takeovers holds the run. A folder without `holder`
+is retrieved once taken over. With the lock held by the test, a takeover and a retrieval raise
+`RunBusyError` and change nothing. A takeover during a retrieval's stream, held by a result
+bigger than the pipes, is refused. Over the fake `ssh`, a connection dropped during a takeover
+or a retrieval leaves the lock free. A newer, missing or hand-written `request.json` is never
+taken over. A `retrieved` that can't be read is never overwritten. A partial retrieval
+records only the files in place. A takeover that can't write `holder`, and a `tar` that fails
+on the machine, are errors that change nothing. `tests/test_remote_log.py` checks that the log
+passes the `wrapper` on, and `tests/test_namespace.py` that `__all__` names each export.
 
 ### Steps 12 to 14: the app layer (§12 to §14)
 

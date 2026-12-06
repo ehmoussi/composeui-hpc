@@ -217,7 +217,7 @@ lost its connection. So a run has four states, each with its own values:
 | State | Values |
 | --- | --- |
 | Execution | `waiting_for_cores`, `submitting`, `unknown`, `pending`, `running`, `completed`, `failed`, `canceled`, `timeout`, `out_of_memory`, `machine_stopped` |
-| Transfer | `waiting_to_send`, `sending`, `sent`, `waiting_to_retrieve`, `retrieving`, `retrieved`, `partly_retrieved`, `failed`, `destination_missing` |
+| Transfer | `waiting_to_send`, `sending`, `sent`, `waiting_to_retrieve`, `retrieving`, `retrieved`, `partly_retrieved`, `failed`, `destination_missing`, `taken_over` |
 | Connection | `connected`, `reconnecting`, `lost` |
 | Request | none, `cancel_requested` |
 
@@ -228,6 +228,8 @@ lost its connection. So a run has four states, each with its own values:
 - `pending` is a scheduler's queue. `waiting_for_cores` is the companion's own queue on a plain
   machine (section 9).
 - `machine_stopped`: the process is gone and no exit code was written, such as after a reboot.
+- `taken_over`: another computer took the run over (section 10). It retrieves the results; this
+  computer doesn't, and it is no failure.
 - Schedulers also requeue, suspend and preempt jobs: the provider maps these to `pending` or
   `running`, and keeps the native state.
 - Each transfer shows its bytes: "Sending: 120 / 450 MB".
@@ -434,6 +436,10 @@ class Provider(Protocol):
     def cancel(self, ref: RunRef) -> None: ...
     def follow_log(self, ref: RunRef, offset: int = 0) -> tuple[str, ...]: ...  # an argv
     def stored_runs(self) -> tuple[StoredRun, ...]: ...  # the workspace's run folders
+    def take_over(self, ref: RunRef) -> Attempt: ...  # this computer holds the run now
+    def retrieve(
+        self, ref: RunRef, files: Sequence[RemoteFile], destination: Path, progress=None
+    ) -> None: ...  # only by the computer that holds the run
 ```
 
 Each call blocks, and runs in a ComposeUI job, never on the main thread. Each command has a
@@ -601,6 +607,7 @@ app follow an older app's runs.
   exit_code       written when the command ends
   state           sent | running | ended
   retrieved       which files have been retrieved, by which computer and when; a format version
+  lock            flock's lock: a takeover or a retrieval at a time
 ```
 
 - **Format versions.** `request.json`, `retrieved` and the bookings carry a format version.
@@ -623,6 +630,16 @@ nothing proves that the companion made it, so the companion never removes it.
 - Remove one run, several, or all completely retrieved ones.
 - **Take over** a run started from another computer of the same user: follow it, cancel it, and
   retrieve it into a folder the user chooses. It is then recorded on this computer too.
+- **One computer holds a run at a time**, named in `holder`: the one that started it, or the
+  last one that took it over. Only it retrieves the run, or removes it. Any computer of the
+  user still follows or cancels it. The computer that held the run before sees its retrieval
+  refused, "held by <computer>": its transfer state is `taken_over`, not `failed`.
+- **The run folder's lock.** A takeover, a retrieval for the whole of its `tar` stream, and
+  the record in `retrieved` run under `flock` on the folder's `lock`. The check of `holder` is
+  in the same command as the `tar`. So no takeover happens during a retrieval, and two
+  retrievals never run at once. The lock is the kernel's: a dropped connection ends the
+  processes that hold it, and frees it. A lock that stays taken past the timeout refuses the
+  action, "try again once it has ended".
 - The workspace's total size, with a warning past the machine's `workspace_warn_gb`. Nothing is
   deleted without a click.
 - **The remote copy** is removed once everything is retrieved, if the machine says so. Otherwise
@@ -778,7 +795,10 @@ app" may then be unnecessary: an app that needs it uses the companion.
 | Retrieving failed | Transfer `failed`, retried alone; the execution state stays `completed` |
 | The destination folder is gone | Transfer `destination_missing`; "Retrieve into…" |
 | The app crashed | The local record and the run folders are on disk; Open finds the runs again |
-| A run from a newer app | "Started by a newer version", left alone |
+| A run from a newer app | "Started by a newer version", left alone; it can't be taken over |
+| Another computer took the run over | Retrieving refused, "held by <computer>"; transfer `taken_over`. Take it over again to retrieve it here |
+| Two apps take over or retrieve one run at once | One at a time, under the run folder's lock; the last takeover holds the run. A retrieval in progress refuses a takeover |
+| The connection drops during a takeover or a retrieval | The lock goes with the session. `holder` names one computer, whole; nothing is retrieved; try again |
 
 ## 14. Views
 

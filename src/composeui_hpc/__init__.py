@@ -1,7 +1,7 @@
 """Send long computations to a server, and get the results back later.
 
 Import it as ``hpc``: ``import composeui_hpc as hpc``, then ``hpc.Machine``, ``hpc.PlainProvider``,
-``hpc.retrieve``. Every error is also in ``hpc.errors``.
+``hpc.list_results``. Every error is also in ``hpc.errors``.
 """
 
 from __future__ import annotations
@@ -52,7 +52,10 @@ _EXPORTS = {
         "PlainProvider",
         "Provider",
         "ProviderError",
+        "RemoteCopyGoneError",
         "RequestRefusedError",
+        "RunBusyError",
+        "RunTakenOverError",
         "StoredRun",
         "WaitingForCoresError",
     ),
@@ -76,7 +79,6 @@ _EXPORTS = {
         "build_file_list",
         "list_results",
         "next_transfers",
-        "retrieve",
     ),
     "composeui_hpc.runner.transport": (
         "CommandTimeoutError",
@@ -134,10 +136,14 @@ if TYPE_CHECKING:
         PlainProvider,
         Provider,
         ProviderError,
+        RemoteCopyGoneError,
         RequestRefusedError,
+        RunBusyError,
+        RunTakenOverError,
+        StoredRun,
         WaitingForCoresError,
     )
-    from composeui_hpc.runner.runfolder import RunFolderError, RunFolderExistsError
+    from composeui_hpc.runner.runfolder import Retrieval, RunFolderError, RunFolderExistsError
     from composeui_hpc.runner.serialization import (
         NewerFormatError,
         UnreadableError,
@@ -157,7 +163,6 @@ if TYPE_CHECKING:
         build_file_list,
         list_results,
         next_transfers,
-        retrieve,
     )
     from composeui_hpc.runner.transport import (
         CommandTimeoutError,
@@ -205,19 +210,24 @@ __all__ = [
     "Provider",
     "ProviderError",
     "QueuedTransfer",
+    "RemoteCopyGoneError",
     "RemoteFile",
     "RequestRefusedError",
     "Resources",
+    "Retrieval",
     "RetrievalError",
     "Run",
+    "RunBusyError",
     "RunFolderError",
     "RunFolderExistsError",
     "RunRef",
     "RunRequest",
     "RunState",
+    "RunTakenOverError",
     "SSHErrorKind",
     "SSHTransport",
     "SharedMachine",
+    "StoredRun",
     "TransferError",
     "TransferState",
     "Transport",
@@ -244,7 +254,6 @@ __all__ = [
     "next_runs",
     "next_transfers",
     "parse_cores",
-    "retrieve",
     "save_machines",
     "to_json",
     "update_machines",

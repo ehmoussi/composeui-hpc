@@ -6,6 +6,7 @@ over the fake ``ssh``.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -41,7 +42,10 @@ from composeui_hpc.runner.model import (
 from composeui_hpc.runner.providers import (
     PlainProvider,
     ProviderError,
+    RemoteCopyGoneError,
     RequestRefusedError,
+    RunBusyError,
+    RunTakenOverError,
     StoredRun,
     WaitingForCoresError,
 )
@@ -57,20 +61,22 @@ from composeui_hpc.runner.transfers import (
     FileList,
     ListedFile,
     NotEnoughSpaceError,
+    PartlyRetrievedError,
+    RemoteFile,
     build_file_list,
     list_results,
-    retrieve,
 )
 from composeui_hpc.runner.transport import (
     ConnectionFailedError,
     LocalTransport,
     SSHErrorKind,
     SSHTransport,
+    TransferError,
 )
 from tests.conftest import remote_path
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Generator, Iterator
 
     from composeui_hpc.runner.transport import Transport
 
@@ -399,7 +405,7 @@ def test_the_inputs_are_sent_and_the_results_retrieved(
     study.mkdir()
 
     results = list_results(provider.transport, ref.folder, timeout=DEADLINE_S)
-    retrieve(provider.transport, ref.folder, results, study, "run-1")
+    provider.retrieve(ref, results, study)
 
     assert sent
     assert sent[-1] >= inputs.total
@@ -1307,3 +1313,326 @@ def test_stored_runs_lists_each_folder_whatever_its_name_and_files(
             assert type(run.problem) is NewerFormatError
         else:
             assert type(run.problem) is UnreadableError
+
+
+# ---------------------------------------------------------------------------------------------
+# Take over
+
+
+def _other(provider: PlainProvider, computer: str, *, timeout: float = DEADLINE_S) -> PlainProvider:
+    """Return the provider of another app, on ``computer``, with its own connection."""
+    return PlainProvider(
+        provider.machine,
+        _transport(provider.machine),
+        computer=computer,
+        timeout=timeout,
+        cancel_grace=1,
+        clock=lambda: OBSERVED_AT,
+    )
+
+
+def _ended(provider: PlainProvider) -> RunRef:
+    ref = _start(provider)
+    _wait_for_state(provider, ref, ExecutionState.completed)
+    return ref
+
+
+def _results(provider: PlainProvider, ref: RunRef) -> tuple[RemoteFile, ...]:
+    return list_results(provider.transport, ref.folder, timeout=DEADLINE_S)
+
+
+def _empty_folder(path: Path) -> Path:
+    path.mkdir()
+    return path
+
+
+@contextlib.contextmanager
+def _lock_held(ref: RunRef) -> Generator[None, None, None]:
+    """Hold the run folder's lock from another process until the block ends."""
+    held, gate = _folder(ref) / "lock_held", _folder(ref) / "lock_gate"
+    holding = subprocess.Popen(  # noqa: S603 (an argv list)
+        [  # noqa: S607 (flock, from PATH as on the machine)
+            "flock",
+            str(_folder(ref) / "lock"),
+            "sh",
+            "-c",
+            'touch "$1"; while [ ! -e "$2" ]; do sleep 0.02; done',
+            "sh",
+            str(held),
+            str(gate),
+        ]
+    )
+    try:
+        _wait_for_file(held)
+        yield
+    finally:
+        gate.touch()
+        holding.wait(timeout=DEADLINE_S)
+
+
+def test_a_run_taken_over_is_retrieved_by_its_new_holder_alone(
+    provider: PlainProvider, tmp_path: Path
+) -> None:
+    """Another computer finds a run, takes it over, and retrieves it; the first can't any more."""
+    ref = _start_held(provider)
+    desktop = _other(provider, "desktop")
+    (found,) = desktop.stored_runs()
+    assert found.state is not None
+    assert (found.ref, found.holder, found.state.execution) == (
+        ref,
+        "laptop",
+        ExecutionState.running,
+    )
+
+    assert desktop.take_over(found.ref) == _attempt(provider, "--wait-for", f"../{GATE}")
+    (_folder(ref) / GATE).touch()
+    _wait_for_state(provider, ref, ExecutionState.completed)
+    files = _results(provider, ref)
+    laptop_study = _empty_folder(tmp_path / "laptop")
+    with pytest.raises(RunTakenOverError) as raised:
+        provider.retrieve(ref, files, laptop_study)
+    desktop.retrieve(ref, files, _empty_folder(tmp_path / "desktop"))
+
+    assert raised.value.holder == "desktop"
+    assert list(laptop_study.iterdir()) == []
+    assert json.loads((tmp_path / "desktop" / "result.json").read_text())["steps"] == 3
+    (run,) = provider.stored_runs()
+    assert run.holder == "desktop"
+    assert run.retrieved == (Retrieval("desktop", OBSERVED_AT, tuple(file.name for file in files)),)
+
+
+def test_the_last_takeover_wins_and_the_other_learns_it_from_the_folder(
+    provider: PlainProvider, tmp_path: Path
+) -> None:
+    """Two computers take a run over one after the other: the run folder names the last."""
+    ref = _ended(provider)
+    desktop, office = _other(provider, "desktop"), _other(provider, "office")
+    desktop.take_over(ref)
+    office.take_over(ref)
+
+    with pytest.raises(RunTakenOverError) as raised:
+        desktop.retrieve(ref, _results(provider, ref), _empty_folder(tmp_path / "study"))
+
+    assert raised.value.holder == "office"
+    assert list((tmp_path / "study").iterdir()) == []
+
+
+def test_a_folder_without_holder_is_retrieved_only_once_taken_over(
+    provider: PlainProvider, tmp_path: Path
+) -> None:
+    """A folder that no computer holds, as one made before holders: its starter takes it over."""
+    ref = _ended(provider)
+    (_folder(ref) / "holder").unlink()
+    files = _results(provider, ref)
+
+    with pytest.raises(RunTakenOverError) as raised:
+        provider.retrieve(ref, files, _empty_folder(tmp_path / "refused"))
+    provider.take_over(ref)
+    provider.retrieve(ref, files, _empty_folder(tmp_path / "study"))
+
+    assert raised.value.holder == ""
+    assert "No computer holds the run" in str(raised.value)
+    assert (tmp_path / "study" / "result.json").exists()
+
+
+@pytest.mark.parametrize("operation", ["take over", "retrieve"])
+def test_the_run_folder_s_lock_keeps_other_apps_out(
+    provider: PlainProvider, tmp_path: Path, operation: str
+) -> None:
+    """While another app holds the lock, a takeover or a retrieval waits, then changes nothing."""
+    ref = _ended(provider)
+    files = _results(provider, ref)
+    study = _empty_folder(tmp_path / "study")
+    computer = "desktop" if operation == "take over" else "laptop"
+    impatient = _other(provider, computer, timeout=0.5)
+
+    def act() -> None:
+        if operation == "take over":
+            impatient.take_over(ref)
+        else:
+            impatient.retrieve(ref, files, study)
+
+    with _lock_held(ref), pytest.raises(RunBusyError):
+        act()
+    assert (_folder(ref) / "holder").read_text() == "laptop\n"
+    assert not (_folder(ref) / "retrieved").exists()
+    assert list(study.iterdir()) == []
+
+    act()  # the lock is free again
+
+
+def test_a_retrieval_holds_the_lock_until_its_stream_ends(
+    provider: PlainProvider, tmp_path: Path
+) -> None:
+    """A takeover during the stream waits for its end: no one takes the run mid-retrieval."""
+    ref = _ended(provider)
+    # bigger than the pipes: the remote tar can't end before this computer reads it all
+    (_folder(ref) / "run" / "big.bin").write_bytes(b"\x03" * 8_000_000)
+    desktop = _other(provider, "desktop", timeout=0.5)
+    during: list[str] = []
+
+    def take_over_once(_: int) -> None:
+        if not during:
+            try:
+                desktop.take_over(ref)
+                during.append("taken")
+            except RunBusyError:
+                during.append("busy")
+
+    provider.retrieve(
+        ref, _results(provider, ref), _empty_folder(tmp_path / "study"), progress=take_over_once
+    )
+
+    assert during == ["busy"]
+    assert (tmp_path / "study" / "big.bin").stat().st_size == 8_000_000
+    desktop.take_over(ref)
+
+
+@pytest.mark.parametrize("provider", ["ssh"], indirect=True)
+@pytest.mark.parametrize("operation", ["take over", "retrieve"])
+def test_a_connection_dropped_under_the_lock_leaves_it_free(
+    provider: PlainProvider, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, operation: str
+) -> None:
+    """The drop ends the remote processes that hold the lock: nothing waits on a dead session."""
+    ref = _ended(provider)
+    (_folder(ref) / "run" / "big.bin").write_bytes(b"\x04" * 2_000_000)
+    files = _results(provider, ref)
+    study = _empty_folder(tmp_path / "study")
+    desktop = _other(provider, "desktop")
+    monkeypatch.setenv("FAKE_SSH_FAIL", "drop_after=100")
+
+    def act() -> None:
+        if operation == "take over":
+            desktop.take_over(ref)
+        else:
+            provider.retrieve(ref, files, study)
+
+    with pytest.raises(ConnectionFailedError):
+        act()
+
+    monkeypatch.delenv("FAKE_SSH_FAIL")
+    assert (_folder(ref) / "holder").read_text() in {"laptop\n", "desktop\n"}
+    assert not (_folder(ref) / "retrieved").exists()
+    assert list(study.iterdir()) == []
+    # not busy: the lock went with the dropped session
+    _other(provider, "office", timeout=0.5).take_over(ref)
+
+
+@pytest.mark.parametrize(
+    ("request_json", "error", "message"),
+    [
+        ('{"format_version": 2}', NewerFormatError, "in format 2"),
+        (None, UnreadableError, "request.json: not valid JSON"),
+        ("REWRITTEN", UnreadableError, "isn't written as format 1 is"),
+    ],
+    ids=["a newer version's run", "no request.json", "request.json written by hand"],
+)
+def test_a_run_that_can_t_be_read_is_never_taken_over(
+    provider: PlainProvider,
+    request_json: str | None,
+    error: type[UnreadableError],
+    message: str,
+) -> None:
+    """A newer version's run, or a folder that this version can't read, keeps its holder."""
+    ref = _make_folder(provider)
+    path = _folder(ref) / "request.json"
+    if request_json is None:
+        path.unlink()
+    elif request_json == "REWRITTEN":
+        path.write_text(json.dumps(json.loads(path.read_text())))  # valid, on one line
+    else:
+        path.write_text(request_json)
+
+    with pytest.raises(UnreadableError, match=message) as raised:
+        _other(provider, "desktop").take_over(ref)
+
+    assert type(raised.value) is error
+    assert (_folder(ref) / "holder").read_text() == "laptop\n"
+
+
+def test_a_run_folder_gone_can_t_be_taken_over_or_retrieved(
+    provider: PlainProvider, tmp_path: Path
+) -> None:
+    """Removed, perhaps after a retrieval elsewhere: a state to show, not a failure."""
+    ref = RunRef("server", provider.machine.workspace / "gone")
+
+    with pytest.raises(RemoteCopyGoneError):
+        provider.take_over(ref)
+    with pytest.raises(RemoteCopyGoneError):
+        provider.retrieve(
+            ref, (RemoteFile(PurePosixPath("log"), 1),), _empty_folder(tmp_path / "study")
+        )
+
+
+@pytest.mark.parametrize(
+    "retrieved", ['{"format_version": 2, "retrievals": []}', "not json"], ids=["newer", "damaged"]
+)
+def test_a_retrieved_file_that_can_t_be_read_is_left_as_it_is(
+    provider: PlainProvider,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    retrieved: str,
+) -> None:
+    """The files are in place; the record that can't be added is logged, never overwritten."""
+    ref = _ended(provider)
+    (_folder(ref) / "retrieved").write_text(retrieved)
+
+    with caplog.at_level(logging.WARNING):
+        provider.retrieve(ref, _results(provider, ref), _empty_folder(tmp_path / "study"))
+
+    assert (tmp_path / "study" / "result.json").exists()
+    assert (_folder(ref) / "retrieved").read_text() == retrieved
+    assert "wasn't recorded" in caplog.text
+
+
+def test_a_takeover_that_can_t_write_the_holder_is_an_error(provider: PlainProvider) -> None:
+    """A run folder that the account can't write to: the holder stays, and the error says so."""
+    ref = _ended(provider)
+    _folder(ref).chmod(0o500)
+    try:
+        with pytest.raises(ProviderError, match="couldn't be taken over") as raised:
+            _other(provider, "desktop").take_over(ref)
+    finally:
+        _folder(ref).chmod(0o700)
+
+    assert type(raised.value) is ProviderError
+    assert (_folder(ref) / "holder").read_text() == "laptop\n"
+
+
+def test_a_partial_retrieval_records_only_the_files_in_place(
+    provider: PlainProvider, tmp_path: Path
+) -> None:
+    """The record in ``retrieved`` names what is in the destination, not what was asked for."""
+    ref = _ended(provider)
+    (_folder(ref) / "run" / "results").mkdir()
+    (_folder(ref) / "run" / "results" / "b.txt").write_text("b")
+    (_folder(ref) / "run" / "a.txt").write_text("a")
+    files = tuple(file for file in _results(provider, ref) if file.name.stem in {"a", "b"})
+    study = _empty_folder(tmp_path / "study")
+    (study / "results").mkdir()
+    (study / "results").chmod(0o500)  # a folder that this account can't write to
+    try:
+        with pytest.raises(PartlyRetrievedError):
+            provider.retrieve(ref, files, study)
+    finally:
+        (study / "results").chmod(0o700)
+
+    (run,) = provider.stored_runs()
+    assert [retrieval.files for retrieval in run.retrieved] == [(PurePosixPath("a.txt"),)]
+
+
+def test_a_tar_that_fails_on_the_machine_is_a_transfer_error(
+    provider: PlainProvider, tmp_path: Path
+) -> None:
+    """The run's working folder gone: the machine's ``tar`` fails, and nothing is written."""
+    ref = _ended(provider)
+    files = _results(provider, ref)
+    shutil.rmtree(_folder(ref) / "run")
+    study = _empty_folder(tmp_path / "study")
+
+    with pytest.raises(TransferError) as raised:
+        provider.retrieve(ref, files, study)
+
+    assert type(raised.value) is TransferError
+    assert list(study.iterdir()) == []
+    assert not (_folder(ref) / "retrieved").exists()

@@ -53,7 +53,9 @@ only its package today.
 7. **`run.sh` runs the command** under its caps, then writes `exit_code` and `ended`.
 8. **`states` reads every run folder of a machine in one command**: `state`, `exit_code`,
    `cancel_requested`, `canceled`, `launched`, and whether `run.sh`'s session goes on.
-9. **`list_results` and `retrieve`** bring the results back through `.<run-id>.partial/`.
+9. **`list_results` and `PlainProvider.retrieve`** bring the results back through
+   `.<run-id>.partial/`. The remote `tar` runs under the run folder's `flock`, once `holder`
+   names this computer. Then `retrieved` records the files.
 
 Each step that writes a file of the run folder writes it beside, then moves it. Another process
 that reads the folder never sees a half-written file.

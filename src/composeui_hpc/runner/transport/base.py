@@ -78,9 +78,14 @@ class Transport(Protocol):
         source: PurePosixPath,
         consume: Callable[[BinaryIO], None],
         progress: Callable[[int], None] | None = None,
+        *,
+        wrapper: Sequence[str] = (),
     ) -> None:
         """Give ``consume`` a tar stream of ``files``, named relative to ``source``.
 
+        ``wrapper`` is a command that runs ``tar`` on the machine, its arguments after its own,
+        such as one that holds a lock while ``tar`` reads the files. It may refuse, and end
+        without running ``tar``: its exit code then reaches the ``TransferError``.
         The transport never unpacks the stream: the caller checks each member first.
         Raise ``TransferError`` when the remote ``tar`` fails, even after ``consume``
         returned: what it read is then incomplete. A dropped connection or a failed ``tar``

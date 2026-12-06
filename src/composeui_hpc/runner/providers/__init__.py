@@ -5,7 +5,10 @@ from __future__ import annotations
 from composeui_hpc.runner.providers.base import (
     Provider,
     ProviderError,
+    RemoteCopyGoneError,
     RequestRefusedError,
+    RunBusyError,
+    RunTakenOverError,
     StoredRun,
     WaitingForCoresError,
 )
@@ -15,7 +18,10 @@ __all__ = [
     "PlainProvider",
     "Provider",
     "ProviderError",
+    "RemoteCopyGoneError",
     "RequestRefusedError",
+    "RunBusyError",
+    "RunTakenOverError",
     "StoredRun",
     "WaitingForCoresError",
 ]

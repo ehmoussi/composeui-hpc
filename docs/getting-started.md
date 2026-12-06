@@ -145,9 +145,9 @@ print(state.execution.value, state.exit_code)  # completed 0
 
 ### 6. Get the results back
 
-`list_results` lists the files that the command wrote, and `retrieve` copies them into a local
-folder: here, the study's own folder, `case/`. `retrieve` checks every file before it writes
-anything.
+`list_results` lists the files that the command wrote, and `provider.retrieve` copies them into
+a local folder: here, the study's own folder, `case/`. `retrieve` checks every file before it
+writes anything.
 
 The destination must exist. If it is gone, `retrieve` raises `DestinationMissingError` rather
 than make it: in an app, the study was moved or deleted, and the user chooses where the
@@ -155,7 +155,7 @@ results go.
 
 ```python
 files = hpc.list_results(provider.transport, ref.folder, timeout=30)
-hpc.retrieve(provider.transport, ref.folder, files, here / "case", attempt.run_id)
+provider.retrieve(ref, files, here / "case")
 ```
 
 **More:** [List the results](user-guide/transfers.md#list-the-results) and
@@ -207,7 +207,7 @@ print(state.execution.value, state.exit_code)  # completed 0
 
 # 6. Get the results back
 files = hpc.list_results(provider.transport, ref.folder, timeout=30)
-hpc.retrieve(provider.transport, ref.folder, files, here / "case", attempt.run_id)
+provider.retrieve(ref, files, here / "case")
 ```
 
 Run the script. It prints the solver's log, then `completed 0`:

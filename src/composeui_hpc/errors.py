@@ -8,7 +8,10 @@ from composeui_hpc.runner.machines import MachinesError
 from composeui_hpc.runner.model import UnsupportedResourcesError
 from composeui_hpc.runner.providers import (
     ProviderError,
+    RemoteCopyGoneError,
     RequestRefusedError,
+    RunBusyError,
+    RunTakenOverError,
     WaitingForCoresError,
 )
 from composeui_hpc.runner.runfolder import RunFolderError, RunFolderExistsError
@@ -41,10 +44,13 @@ __all__ = [
     "NotEnoughSpaceError",
     "PartlyRetrievedError",
     "ProviderError",
+    "RemoteCopyGoneError",
     "RequestRefusedError",
     "RetrievalError",
+    "RunBusyError",
     "RunFolderError",
     "RunFolderExistsError",
+    "RunTakenOverError",
     "SSHErrorKind",
     "TransferError",
     "TransportError",
