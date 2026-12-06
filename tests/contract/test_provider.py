@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -23,7 +24,7 @@ import pytest
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
-from composeui_hpc.runner.bookings import BookingError
+from composeui_hpc.runner.bookings import BookingError, book_cores
 from composeui_hpc.runner.model import (
     Attempt,
     Command,
@@ -423,6 +424,37 @@ def test_a_run_runs_on_its_booked_cores_and_the_next_waits_for_them(
     _wait_for_state(pinned, ref, ExecutionState.completed)
     for run in (first, ref):
         assert (_folder(run) / "run" / "log").read_text().splitlines()[0].endswith(f"cores {core}")
+
+
+def test_a_run_booked_and_never_launched_waits_and_starts_on_its_cores(
+    provider: PlainProvider, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A launch that booked, then never started ``run.sh``, leaves the run waiting, not starting.
+
+    That is the folder that a connection dropped between the booking and the launch leaves, or
+    an app closed at that moment: ``sent``, with a ``cores`` file and no ``launched``.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path))  # the machine's bookings
+    core = max(os.sched_getaffinity(0))
+    pinned = _pinned(provider, (core,))
+    other = tmp_path / "other-run"  # another app's run, booked and starting
+    other.mkdir()
+    book_cores(pinned.transport, remote_path(other), 1, (core,), computer="pc", timeout=DEADLINE_S)
+    attempt = _attempt(pinned, run_id="dropped")
+    with pytest.raises(WaitingForCoresError):
+        pinned.start(attempt)
+    shutil.rmtree(other)  # its folder is gone: its booking is stale
+    booking = book_cores(
+        pinned.transport, attempt.folder, 1, (core,), computer="laptop", timeout=DEADLINE_S
+    )
+    assert booking.cores == (core,)
+    ref = RunRef("server", attempt.folder)
+
+    assert pinned.states([ref])[ref].execution is ExecutionState.waiting_for_cores
+
+    pinned.launch(attempt)
+    _wait_for_state(pinned, ref, ExecutionState.completed)
+    assert (_folder(ref) / "run" / "log").read_text().splitlines()[0].endswith(f"cores {core}")
 
 
 @pytest.mark.parametrize(("pinned", "error"), [(False, ProviderError), (True, BookingError)])

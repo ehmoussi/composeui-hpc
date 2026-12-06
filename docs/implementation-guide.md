@@ -428,7 +428,7 @@ Done: `runner/providers/`, and the fake solver `examples/solver.py`.
     `ProviderError` when `run.sh` didn't start, such as without `setsid`, and keeps the
     folder: `run.sh` may still start.
   - `states(refs)`: one command for all runs. It prints one line per run folder:
-    `<index>\tfolder\t<state>\t<exit_code>\t<cancel_requested>\t<canceled>\t<pid written>\t<alive>\t<cores>`,
+    `<index>\tfolder\t<state>\t<exit_code>\t<cancel_requested>\t<canceled>\t<pid written>\t<alive>\t<launched>`,
     or
     `<index>\tmissing`. A line that doesn't parse leaves its run out, and is logged: its last
     known state stays (the same rule as for `squeue`, §9). A command that fails, such as
@@ -738,7 +738,7 @@ Done: `runner/bookings.py`, `runner/bookings_remote.py`, and the bookings in `Pl
   aren't free, it raises `WaitingForCoresError(ref, free)`: the run stays `sent`, and the app
   calls `launch` again later. Then it starts `run.sh`, as in step 5.
 - `PlainProvider.states` reports `waiting_for_cores` for a run that is `sent`, without a
-  `cores` file, on a machine with a core list.
+  `launched` file, on a machine with a core list.
 - `PlainProvider.check` refuses a run that takes more cores than the machine's list holds:
   `cores_wanted(resources)` is `threads × max(ranks, 1)`.
 - The queue is pure logic: `next_runs(queue, free) -> tuple[WaitingRun, ...]` gives the runs
@@ -761,6 +761,10 @@ Pitfalls:
 - **A second booking of one run must keep its cores.** A retry after a drop books again, and
   the first launch's `run.sh` may already read the `cores` file. New cores would leave it on
   cores that no booking holds.
+- **A booked run can still wait.** A connection that drops between the booking and the
+  launch, or an app closed then, leaves a run `sent`, with a `cores` file and no `launched`.
+  The `cores` file stays when the booking turns stale, so it doesn't say that the run started:
+  `launched` does.
 - **Two launches of one run would run the command twice.** `run.sh` writes its `pid` only once
   it runs, so the `pid` can't guard. The launch creates `launched` with `noclobber` (`set -C`),
   which only one launch can do. A launch that failed keeps it, as `run.sh` may still start.
@@ -776,8 +780,9 @@ the test holds the lock. Each kind of stale booking is freed, and each kind of l
 kept. A run booked again keeps its cores. A Hypothesis property checks the queue, and another
 checks that the script reads and writes core lists as `runner/cores.py` does.
 `tests/contract/test_provider.py` runs a pinned run on its core while the next one waits as
-`waiting_for_cores`, refuses a second launch with and without a core list, and removes a folder
-that can't be marked `sent`.
+`waiting_for_cores`, shows a run booked and never launched as `waiting_for_cores` and starts it
+on its cores, refuses a second launch with and without a core list, and removes a folder that
+can't be marked `sent`.
 
 ### Step 10: the `sshd` image (§16)
 
