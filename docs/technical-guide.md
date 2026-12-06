@@ -1,6 +1,6 @@
 # Technical guide
 
-This guide explains how composeui-hpc works and how to contribute to it. To use the library,
+This guide explains how ComposeUI HPC works and how to contribute to it. To use the library,
 read the [user guide](user-guide.md) instead.
 
 ## Start here

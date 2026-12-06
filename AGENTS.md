@@ -1,6 +1,6 @@
 # AGENTS.md
 
-composeui-hpc is a companion library of ComposeUI. It runs an app's computations on another
+ComposeUI HPC is a companion library of ComposeUI. It runs an app's computations on another
 machine, detached: on a Linux machine over SSH, in WSL, on this computer, and later on a
 cluster's scheduler. The app follows the run, closes, and finds the run again when the study
 opens. See `ROADMAP.md` for the plan and the design of each part, and

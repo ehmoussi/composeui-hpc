@@ -1,4 +1,4 @@
-"""Sphinx configuration of the composeui-hpc documentation (`make docs`)."""
+"""Sphinx configuration of the ComposeUI HPC documentation (`make docs`)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from sphinx.application import Sphinx
 
-project = "composeui-hpc"
+project = "ComposeUI HPC"
 author = "El Hadi Moussi"
 project_copyright = f"%Y, {author}"
 release = package_version("composeui-hpc")
@@ -42,7 +42,7 @@ autodoc_class_signature = "separated"
 intersphinx_mapping = {"python": ("https://docs.python.org/3", None)}
 
 html_theme = "furo"
-html_title = "composeui-hpc: run an app's computations on other machines"
+html_title = "ComposeUI HPC: run an app's computations on other machines"
 
 # The guides link to the repository's files (`../ROADMAP.md`, `../examples/solver.py`), which
 # the site does not hold: those links go to the files in the repository.

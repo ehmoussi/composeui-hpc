@@ -1,6 +1,6 @@
 ---
 name: state-machines
-description: "Use before adding, changing or reviewing a state machine in composeui-hpc, explicit or implicit: code that holds state over time, even when nobody calls it one. Signs: a run's execution, transfer, connection or request state; a file of the run folder (state, pid, exit_code, retrieved) that another process reads; a detached process, a stream or a check that ends later than the code that started it; start, cancel, retry, take over or find again after Open; a booking under flock; a queue of runs or transfers; a partial folder moved into place; a format version; a ComposeUI job or Task that drives the runner. Also when fixing a bug in such code."
+description: "Use before adding, changing or reviewing a state machine in ComposeUI HPC, explicit or implicit: code that holds state over time, even when nobody calls it one. Signs: a run's execution, transfer, connection or request state; a file of the run folder (state, pid, exit_code, retrieved) that another process reads; a detached process, a stream or a check that ends later than the code that started it; start, cancel, retry, take over or find again after Open; a booking under flock; a queue of runs or transfers; a partial folder moved into place; a format version; a ComposeUI job or Task that drives the runner. Also when fixing a bug in such code."
 ---
 
 # State Machines

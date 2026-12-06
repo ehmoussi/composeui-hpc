@@ -1,0 +1,213 @@
+# Getting started
+
+This page takes you from installation to a first run in about ten minutes. You run a small fake
+solver on your computer, follow its log, and get its results back. Then you send the same run
+to a Linux server over SSH.
+
+## Install
+
+ComposeUI HPC needs Python 3.9 or newer. It is not on PyPI yet: install it from a clone of the
+repository.
+
+```bash
+git clone https://github.com/ehmoussi/composeui-hpc
+cd composeui-hpc
+pip install .            # the runner layer: attrs and cattrs only
+```
+
+You don't need [ComposeUI](https://github.com/ehmoussi/composeui): this page, like the whole runner layer, works in any
+Python program.
+Later, `pip install ".[ui]"` will add ComposeUI for the app layer, which is not built yet.
+
+To retrieve results, the Python on your computer must be recent enough to unpack files safely
+(`tarfile.data_filter`):
+
+| Your Python | Version needed |
+| --- | --- |
+| 3.9 | 3.9.17 or a later 3.9 |
+| 3.10 | 3.10.12 or a later 3.10 |
+| 3.11 | 3.11.4 or a later 3.11 |
+| 3.12 and newer | any |
+
+With an older one, such as 3.10.6, runs still work, but ComposeUI HPC refuses to retrieve
+their results.
+
+## Your first run, on your computer
+
+Make a folder for the tutorial, with a `case/` folder that holds a copy of the fake solver:
+
+```bash
+mkdir -p tutorial/case
+cp examples/solver.py tutorial/case/
+cd tutorial
+```
+
+Then put the blocks below, in order, in one file such as `first_run.py`, and run it from the
+`tutorial` folder with `python first_run.py`. It works on Linux and macOS.
+
+### 1. Describe the machine
+
+A `Machine` says where runs go. Here it is your computer (`MachineKind.local`). Its workspace is
+the folder where each run gets its own run folder. An `Environment` is an installation of the
+solver: here, the system's Python.
+
+```python
+import subprocess
+import time
+from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath
+
+from composeui_hpc.runner.model import (
+    Attempt,
+    Command,
+    Environment,
+    ExecutionState,
+    LocalPath,
+    Machine,
+    MachineKind,
+    Resources,
+    RunRequest,
+    new_run_id,
+)
+from composeui_hpc.runner.providers import PlainProvider
+from composeui_hpc.runner.transfers import build_file_list, list_results, retrieve
+from composeui_hpc.runner.transport import LocalTransport
+
+here = Path.cwd()
+(here / "work").mkdir(exist_ok=True)
+(here / "results").mkdir(exist_ok=True)
+
+machine = Machine(
+    name="local",
+    kind=MachineKind.local,
+    workspace=PurePosixPath(here / "work"),
+    tmpdir=PurePosixPath("/tmp"),
+    environments=(Environment(name="system", path=PurePosixPath("/usr")),),
+)
+```
+
+### 2. Connect to it
+
+Two objects reach a machine. The *transport* runs commands and moves files: `LocalTransport`
+for your computer, `SshTransport` for a server. The *provider* starts, follows and cancels runs
+through the transport. `PlainProvider` needs nothing installed on the machine.
+
+```python
+provider = PlainProvider(machine, LocalTransport())
+```
+
+### 3. Say what to run
+
+A `RunRequest` holds everything about one computation: the machine, the environment, the
+command, the input folder, and the resources. The command runs in the run folder's `run/`, and
+the inputs are copied to `inputs/` beside it: so the solver is at `../inputs/solver.py`.
+
+`provider.check` refuses a request that the machine can't run, before anything happens on it.
+
+```python
+request = RunRequest(
+    machine="local",
+    environment="system",
+    command=Command("python3", ("../inputs/solver.py", "--steps", "5", "--step-time", "0.2")),
+    input_folder=LocalPath(str(here / "case")),
+    resources=Resources(threads=2, time_limit_s=600),
+)
+provider.check(request)
+```
+
+### 4. Start the run
+
+Each start of a run is an `Attempt`, with a run ID and a folder in the workspace. `start` sends
+the inputs, then starts the run detached: if your script stops now, the run goes on. Keep the
+`RunRef` that it returns. With it, you find the run again later, even after a restart.
+
+```python
+run_id = new_run_id(datetime.now(timezone.utc))
+attempt = Attempt(run_id=run_id, number=1, request=request, folder=machine.workspace / run_id)
+ref = provider.start(attempt, inputs=build_file_list(here / "case"))
+```
+
+### 5. Follow it
+
+`follow_log` gives a command that streams the run's log until the run ends. Then `states` reads
+the run's state from its folder.
+
+```python
+subprocess.run(provider.follow_log(ref), check=True)
+
+while (state := provider.states([ref])[ref]).execution is ExecutionState.running:
+    time.sleep(1)
+print(state.execution.value, state.exit_code)  # completed 0
+```
+
+### 6. Get the results back
+
+`list_results` lists the files that the command wrote, and `retrieve` copies them into a local
+folder. `retrieve` checks every file before it writes anything.
+
+```python
+files = list_results(provider.transport, ref.folder, timeout=30)
+retrieve(provider.transport, ref.folder, files, here / "results", run_id)
+```
+
+Run the script. It prints the solver's log, then `completed 0`:
+
+```text
+fake solver · 2 threads · 5 steps · cores 0,1,2,3
+step 1/5 · residual 1.0e-01
+...
+step 5/5 · residual 1.0e-05
+done, exit code 0
+completed 0
+```
+
+The `results/` folder now holds `log` and `result.json`. The run folder in `work/` holds what the
+run left on the machine: see [How runs work](user-guide/how-runs-work.md).
+
+## Run it on a server over SSH
+
+To run on a Linux server, change only the machine and the transport. The rest of the script
+stays the same, with `machine="server"` in the request.
+
+```python
+from composeui_hpc.runner.transport import SshTransport
+
+machine = Machine(
+    name="server",
+    kind=MachineKind.ssh,
+    address="user@server.example.org",
+    workspace=PurePosixPath("/home/user/runs"),
+    tmpdir=PurePosixPath("/tmp"),
+    cores=(0, 1, 2, 3),
+    environments=(Environment(name="system", path=PurePosixPath("/usr")),),
+)
+transport = SshTransport(machine.address, compress=machine.compress)
+
+# the workspace must exist before the first run
+transport.run(["mkdir", "-p", "--", str(machine.workspace)], timeout=30)
+
+provider = PlainProvider(machine, transport)
+```
+
+- **`address`** is anything that `ssh` accepts: `user@host`, or a `Host` alias of your
+  `~/.ssh/config`, with its port, key and `ProxyJump`. ComposeUI HPC uses your system's `ssh`.
+- **The login must work without a prompt:** use a key, unlocked in an agent if it has a
+  passphrase.
+- **`cores`** lists the cores that your runs may use. Each run is pinned to its share of them,
+  and two of your runs never share a core. When none are free, `start` raises
+  `WaitingForCoresError`: see [Wait for cores](user-guide/runs.md#wait-for-cores).
+
+The server needs Linux, `sh`, and these tools: `tar`, `taskset`, `timeout`, `setsid`, `nohup`,
+`flock`, GNU `tail`, `pgrep`, `pkill` and `python3`. To cap a run's memory, it also needs
+`systemd-run --user`. ComposeUI HPC installs nothing there.
+
+If the run doesn't start, run [Test connection](user-guide/test-connection.md). It checks the
+server step by step, and says what to do at each failure.
+
+## Next steps
+
+- [Add your machines](user-guide/machines.md) and save them in `machines.json`.
+- [Run and follow](user-guide/runs.md): caps on time and memory, cancel, errors.
+- [Send and retrieve](user-guide/transfers.md): exclusions, large inputs, safe retrieval.
+- Make the fake solver [fail, last or hang](examples-guide.md#make-a-run-fail-last-or-hang), to
+  see what your app must handle.

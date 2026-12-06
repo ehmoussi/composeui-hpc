@@ -1,8 +1,8 @@
 # Test connection
 
 Test connection checks a machine step by step, and stops at the first failure. Each failure
-comes with what to do, such as the command that installs your key. Run it after you add a
-machine, after an import, and when a run can't start. It is in
+comes with what to do, such as the command that installs your key. Run it when a run
+can't start, or after you import a machine. It is in
 `composeui_hpc.runner.check`.
 
 ## Run the checks
@@ -46,7 +46,7 @@ Each `CheckResult` has:
   that the probe read.
 - **`output`**, the output of the command that failed, for a reader who wants the details.
 
-`timeout` bounds each command (60 s by default). `windows` chooses the help for this computer's
+`timeout` bounds each command (60 s by default). `windows` chooses the help for your computer's
 system: by default, the system that runs the app.
 
 ## The steps
@@ -55,7 +55,7 @@ The steps run in this order:
 
 | Step | What it checks |
 | --- | --- |
-| `ssh_client` | The `ssh` command exists on this computer. `ssh` machines only |
+| `ssh_client` | The `ssh` command exists on your computer. `ssh` machines only |
 | `login` | The login works, with no prompt. `ssh` machines only |
 | `system` | The machine runs Linux, and has the tools of `TOOLS`: `tar`, `taskset`, `timeout`, `setsid`, `nohup`, `flock`, GNU `tail`, `pgrep`, `pkill`, `python3` |
 | `cores` | The machine's cores exist (`/sys/devices/system/cpu/online`). Without a core list, their count |
@@ -125,7 +125,7 @@ and gives an `SshErrorKind`. Test connection shows the help of each kind:
 
 | Kind | Message | Help shown |
 | --- | --- | --- |
-| `login_refused` | The machine accepts none of this computer's keys | `ssh-keygen -t ed25519`, then `ssh-copy-id <target>` (on Windows, the command that appends the key to `authorized_keys`), then test again |
+| `login_refused` | The machine accepts none of your keys | `ssh-keygen -t ed25519`, then `ssh-copy-id <target>` (on Windows, the command that appends the key to `authorized_keys`), then test again |
 | `key_locked` | The key is locked by a passphrase, and no agent holds it unlocked | `ssh-add`. On Windows, first start the "OpenSSH Authentication Agent" service |
 | `key_permissions` | `ssh` ignores the key: other users can read its file | `chmod 600 <key>`. On Windows, the `icacls` command that removes the other users |
 | `host_unknown` | The host key is unknown | `ssh <target>` in a terminal: check the key with the administrator, and accept it |

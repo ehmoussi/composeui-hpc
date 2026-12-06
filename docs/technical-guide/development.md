@@ -7,7 +7,7 @@ documentation. The rules for contributors, human or agent, are in
 ## Setup
 
 The repository uses [uv](https://docs.astral.sh/uv/). `.python-version` pins Python 3.9, so that
-you develop on the oldest version that the companion supports.
+you develop on the oldest version that ComposeUI HPC supports.
 
 ```bash
 uv sync --group dev --all-extras   # the `ui` extra installs ComposeUI from its git main branch

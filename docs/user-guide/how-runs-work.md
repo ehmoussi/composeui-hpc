@@ -1,0 +1,152 @@
+# How runs work
+
+This page shows what happens on the machine during a run: the run folder, `run.sh`, the caps,
+the core bookings, how the state is read, and what the transports do. You don't need it to
+start runs. Read it to understand a run's files, or to find out why a run behaves as it does.
+
+## The run folder
+
+On a plain machine, each attempt has a run folder in the machine's workspace. The run folder is
+the authority on the run, not a record in the app. So another computer can take a run over,
+and a newer app can follow an older app's runs.
+
+```text
+<workspace>/<run-id>/
+  inputs/           the copy of the input folder
+  external/         inputs from outside the input folder, if any
+  run/              the command's working folder, and its log run/log
+  run.sh            the wrapper that runs the command under its caps
+  request.json      the attempt, the computer that started it, a format version
+  cores             the run's booked cores, on a machine with a core list
+  launched          written once, when run.sh starts: a run never starts twice
+  boot_id           the machine's boot when run.sh started, written before pid
+  pid               run.sh's process, the leader of the run's session
+  cancel_requested  written by a cancel, or by run.sh when it gets TERM
+  canceled          the cancel reached the run before its command ended
+  exit_code         written when the command ends
+  state             sent, running or ended
+```
+
+- **The folder is private.** It is made with `umask 077`: only the account can read it.
+- **Each file is written beside, then moved.** A reader never finds an empty `pid` or
+  `exit_code`.
+- **Format versions.** `request.json` carries a format version. A newer version of
+  ComposeUI HPC reads the folders of an older one. An older version refuses a newer folder's
+  `request.json` with `NewerFormatError`, and leaves the folder alone.
+
+## What `run.sh` does
+
+`run.sh` is the wrapper of the run, written for each attempt. `run_script` in
+`composeui_hpc.runner.runfolder` writes it. In order, it:
+
+1. Sets `umask 077`, and traps `TERM`, `INT` and `HUP`.
+2. Writes `boot_id`, then `pid`.
+3. Enters `run/`, and sends its output to `run/log`. If `run/` is missing, it writes the exit
+   code `90` (`EXIT_NO_RUN_FOLDER`).
+4. Writes `running` to `state`.
+5. Runs the environment's setup lines, as given.
+6. Sets `OMP_NUM_THREADS` to the threads, `TMPDIR` to the machine's `tmpdir`, and the
+   environment's `bin` first on `PATH`. It turns off the MPI libraries' own binding.
+7. Ends with the exit code `143` if a cancel came before this point: the command never starts.
+8. Starts the command under its caps, and waits for it.
+9. Writes `canceled` if the cancel reached the run before the command ended, then
+   `exit_code`, then `ended` to `state`.
+
+`run.sh` starts in a session of its own, with `setsid nohup`. So it outlives the connection
+and the app. A run starts once: the launch creates the `launched` file with `noclobber`, and a
+second launch, from your computer or another, is refused.
+
+## Caps
+
+The command runs under these caps, when the request sets them:
+
+```text
+timeout --kill-after=30 <time limit> \
+  systemd-run --user --scope --quiet --unit=chpc-<run-id>-<attempt> \
+    -p MemoryMax=<memory>M -p MemorySwapMax=0 -- \
+  taskset -c "$(cat "$chpc_dir/cores")" \
+  <command>
+```
+
+- **`MemorySwapMax=0` is needed.** With swap, a run past `MemoryMax` would go on in the swap,
+  never killed.
+- **The ranks stay on the run's cores.** `run.sh` turns off the MPI libraries' own binding
+  (`OMPI_MCA_hwloc_base_binding_policy=none`, `HYDRA_BIND=none`).
+
+[Caps on time, memory and cores](runs.md#caps-on-time-memory-and-cores) says what each cap
+does to a run.
+
+## Core bookings
+
+- **The bookings are on the machine**, per account, in
+  `~/.local/state/composeui-hpc/bookings.json`. Every app that uses ComposeUI HPC shares the
+  file.
+- **One command books, under `flock`.** It reads the bookings, frees the stale ones, takes the
+  lowest free cores, and writes the run's `cores` file and its booking. Two apps can't book the
+  same cores. The booking script runs on the machine's `python3`, which can be as old as 3.6.
+- **A booking ends with its run.** It is stale when its folder is gone, when `exit_code` is
+  written, when its `pid` is from another boot or is no longer its `run.sh` with no process left
+  in its session, or when it has no `pid` 5 minutes after the booking.
+- **A run booked again keeps its cores**, as its `run.sh` may already read them.
+- **A run that waits for its cores** is `sent`, without a `launched` file.
+
+[Wait for cores](runs.md#wait-for-cores) shows how an app handles a run that waits.
+
+## How the state is read
+
+`PlainProvider.states` reads the execution state from the run folder's files:
+
+| The folder holds | Execution state |
+| --- | --- |
+| `exit_code` `0` | `completed` |
+| `exit_code` `124` | `timeout`, "The run reached its time limit." |
+| `exit_code`, with `canceled` | `canceled` |
+| `exit_code` `90` | `failed`, "The run's working folder run/ was missing at the start." |
+| `exit_code` `137` | `failed`, "The command was killed (signal KILL)." |
+| another `exit_code` | `failed`, "The command ended with exit code N." |
+| `pid`, and `run.sh`'s session goes on | `running` |
+| no `pid`, with `cancel_requested` | `canceled` |
+| no `pid`, `sent` without `launched`, on a machine with a core list | `waiting_for_cores` |
+| no `pid`, otherwise | `submitting` |
+| `pid`, the session gone, with `cancel_requested` | `canceled` |
+| `pid`, the session gone, no `exit_code` | `machine_stopped` |
+| no folder | `unknown`, "The run folder no longer exists: it was removed, or retrieved elsewhere." |
+
+**A `pid` alone is not the run.** The process `pid` must be the folder's `run.sh`, on the same
+boot. Without it, the run's session must still hold a process.
+
+## Transports
+
+A transport runs commands on a machine and moves files to and from it. It doesn't schedule.
+The transports are in `composeui_hpc.runner.transport`. Beside `SshTransport` and
+`LocalTransport`, `LoggingTransport(inner, path)` runs the `inner` transport and logs each
+command (see [Log a run's commands](runs.md#log-a-runs-commands)).
+
+```python
+from composeui_hpc.runner.transport import SshTransport
+
+transport = SshTransport("user@server.example.org", compress=True)
+completed = transport.run(["uname", "-r"], timeout=30)
+print(completed.returncode, completed.stdout.decode())
+```
+
+- **`run(command, timeout=, stdin=)`** runs a command, given as a list, and waits for it. It
+  returns a `Completed`: the exit code, the output, the error output and the duration. A
+  command that fails returns its exit code. Without `stdin`, the command gets an empty standard
+  input, never the app's.
+- **`stream(command)`** returns the argv that runs the command, for the caller to run and read
+  as it goes, such as with ComposeUI's `Job.run_process`.
+- **`send_tar` and `receive_tar`** move files in one tar stream. `receive_tar` never unpacks the
+  stream: [`retrieve`](transfers.md#retrieve-the-results) checks each member first.
+
+**What `SshTransport` gives `ssh`.** Each command runs with `BatchMode=yes`,
+`ConnectTimeout=15`, and `ServerAliveInterval=15` with `ServerAliveCountMax=4`. `-C` is added
+when `compress` is on. The command is one line, each argument quoted with `shlex.quote`, after
+`--` and the target. So a target that starts with `-` is never read as an option.
+
+**Shared connections.** On Linux and macOS, the commands of a machine share one connection
+(`ControlMaster=auto`, `ControlPersist=60`). The sockets are in `$XDG_RUNTIME_DIR/chpc`, or in
+`/tmp/chpc-<uid>` when that path is too long for a socket. The folder must belong to the account
+and have mode 700: otherwise `SshTransport` raises `TransportError` and runs nothing, as another
+account could use the open connections. Windows' OpenSSH has no `ControlMaster`: there each
+command opens its own connection, slower but working.
