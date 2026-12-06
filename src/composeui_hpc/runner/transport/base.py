@@ -83,6 +83,8 @@ class Transport(Protocol):
 
         The transport never unpacks the stream: the caller checks each member first.
         Raise ``TransferError`` when the remote ``tar`` fails, even after ``consume``
-        returned: what it read is then incomplete.
+        returned: what it read is then incomplete. A dropped connection or a failed ``tar``
+        that cuts the stream raises its own error, not the error that ``consume`` raised at
+        the cut.
         """
         ...

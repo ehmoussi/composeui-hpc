@@ -218,12 +218,18 @@ def test_a_consumer_that_stops_early_does_not_block(transport: Transport, tmp_pa
     assert tarfile.TarInfo.frombuf(first[0], "utf-8", "strict").name == "a.txt"
 
 
-def test_a_consumer_error_reaches_the_caller(transport: Transport, tmp_path: Path) -> None:
-    """A consumer that refuses the stream stops the transfer with its own error."""
+@pytest.mark.parametrize("read", [1, -1], ids=["early", "after-the-end"])
+def test_a_consumer_error_reaches_the_caller(
+    transport: Transport, tmp_path: Path, read: int
+) -> None:
+    """A consumer that refuses the stream stops the transfer with its own error.
+
+    Also after the end of the stream, as a check of the members does, when tar succeeded.
+    """
     (tmp_path / "a.txt").write_bytes(b"x" * 2_000_000)
 
     def refuse(stream: BinaryIO) -> None:
-        stream.read(1)
+        stream.read(read)
         msg = "a member leads outside the folder"
         raise ValueError(msg)
 

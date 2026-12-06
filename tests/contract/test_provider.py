@@ -36,7 +36,12 @@ from composeui_hpc.runner.model import (
 from composeui_hpc.runner.providers import PlainProvider, ProviderError, RequestRefusedError
 from composeui_hpc.runner.runfolder import RequestFile, create_run_folder, run_script
 from composeui_hpc.runner.serialization import from_versioned_json, to_json
-from composeui_hpc.runner.transport import LocalTransport, SshTransport
+from composeui_hpc.runner.transport import (
+    ConnectionFailedError,
+    LocalTransport,
+    SshErrorKind,
+    SshTransport,
+)
 from tests.conftest import remote_path
 
 if TYPE_CHECKING:
@@ -422,6 +427,24 @@ def test_a_states_command_that_fails_is_an_error(
 
     with pytest.raises(ProviderError, match="sh: not found"):
         provider.states([ref])
+
+
+@pytest.mark.parametrize("provider", ["ssh"], indirect=True)
+def test_a_connection_dropped_during_states_leaves_the_runs_as_they_are(
+    provider: PlainProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cut output is never read as states: the runs go on, and a later check finds them."""
+    ref = _start_held(provider)
+    monkeypatch.setenv("FAKE_SSH_FAIL", "drop_after=1")
+
+    with pytest.raises(ConnectionFailedError) as raised:
+        provider.states([ref])
+
+    assert raised.value.kind is SshErrorKind.connection_lost
+    monkeypatch.delenv("FAKE_SSH_FAIL")
+    assert _wait_for_state(provider, ref, ExecutionState.running).native == "running"
+    (_folder(ref) / GATE).touch()
+    assert _wait_for_state(provider, ref, ExecutionState.completed).exit_code == 0
 
 
 _BOOT_ID = "/proc/sys/kernel/random/boot_id"

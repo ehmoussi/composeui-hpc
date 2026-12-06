@@ -17,6 +17,7 @@ from composeui_hpc.runner.transport.base import Completed, relative_name
 from composeui_hpc.runner.transport.errors import (
     CommandTimeoutError,
     TransferError,
+    TransportError,
     decode_output,
 )
 
@@ -55,12 +56,13 @@ class _CountingWriter(io.RawIOBase):
 
 
 class _CountingReader(io.RawIOBase):
-    """Reads from ``inner`` and reports the bytes read so far."""
+    """Reads from ``inner`` and reports the bytes read so far, and whether it ended."""
 
     def __init__(self, inner: BinaryIO, progress: Callable[[int], None] | None) -> None:
         self._inner = inner
         self._progress = progress
         self._count = 0
+        self.ended = False
 
     @override
     def readable(self) -> bool:
@@ -75,6 +77,8 @@ class _CountingReader(io.RawIOBase):
             self._count += len(data)
             if self._progress is not None:
                 self._progress(self._count)
+        elif len(view):
+            self.ended = True
         return len(data)
 
 
@@ -198,15 +202,29 @@ class ProcessTransport:
         stdout, stderr_stream = cast("BinaryIO", process.stdout), cast("BinaryIO", process.stderr)
         stderr: list[bytes] = []
         drainer = _drain(stderr_stream, stderr)
+        counter = _CountingReader(stdout, progress)
         try:
-            with io.BufferedReader(_CountingReader(stdout, progress)) as reader:
+            with io.BufferedReader(counter) as reader:
                 consume(reader)
                 # a consumer that stops before the end would leave tar blocked on a full pipe
                 while reader.read(_CHUNK):
                     pass
-        except BaseException:
-            process.kill()
-            process.wait()
+        except BaseException as error:
+            # an interruption, or a consumer that stopped before the end: tar may still write
+            if not counter.ended or not isinstance(error, Exception):
+                process.kill()
+                process.wait()
+                raise
+            # the stream ended, and the process ends on its own: a dropped connection or a
+            # failed tar that cut the stream is the cause of the consumer's error
+            returncode = process.wait()
+            drainer.join()
+            try:
+                self._finish_transfer(
+                    argv, returncode, b"".join(stderr), "The files were not received"
+                )
+            except TransportError as transport_error:
+                raise transport_error from error
             raise
         returncode = process.wait()
         drainer.join()

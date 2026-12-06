@@ -3,14 +3,99 @@
 
 It skips the options up to ``--`` and the target after it, then joins the command's words with
 spaces, as OpenSSH does, so that the shell parses the line again, as a remote shell would.
+
+``$FAKE_SSH_FAIL`` makes it fail as OpenSSH does: it prints the real error output of
+``tests/data/ssh_errors/linux-<kind>.txt`` and exits with 255.
+
+- ``login_refused``, ``key_locked``, ``key_permissions``, ``host_unknown``, ``host_changed``,
+  ``name_not_found``, ``timeout``, ``refused``: before the command runs.
+- ``drop_after=<bytes>``: the command runs, and the connection drops once that many bytes have
+  passed, standard input and output together. The command's process group gets ``HUP``, as
+  ``sshd`` sends it; a process that left the group, such as a detached run, goes on.
 """
 
 import os
+import signal
+import subprocess
 import sys
+import threading
+from pathlib import Path
+
+SAMPLES = Path(__file__).resolve().parent.parent / "data" / "ssh_errors"
+_CHUNK = 1 << 16
+
+
+def fail(kind: str) -> None:
+    """Print OpenSSH's error output for ``kind``, and exit with ssh's own 255."""
+    sys.stderr.buffer.write((SAMPLES / f"linux-{kind}.txt").read_bytes())
+    sys.stderr.flush()
+    os._exit(255)
+
+
+def run_until_drop(line: str, limit: int) -> int:
+    """Run ``line``, relaying its input and output, and drop the connection after ``limit``."""
+    child = subprocess.Popen(
+        ["sh", "-c", line], stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True
+    )
+    lock = threading.Lock()
+    passed = [0]
+
+    def allow(size: int) -> int:
+        """Return how many of ``size`` bytes may pass; drop the connection at the limit."""
+        with lock:
+            allowed = min(size, limit - passed[0])
+            passed[0] += allowed
+            return allowed
+
+    def drop() -> None:
+        """End the session as ``sshd`` does when the connection drops."""
+        try:
+            os.killpg(child.pid, signal.SIGHUP)
+        except ProcessLookupError:
+            pass
+        fail("connection_lost")
+
+    def relay_input() -> None:
+        assert child.stdin is not None
+        while True:
+            data = os.read(0, _CHUNK)
+            if not data:
+                break
+            allowed = allow(len(data))
+            try:
+                child.stdin.write(data[:allowed])
+                child.stdin.flush()
+            except BrokenPipeError:
+                break
+            if passed[0] >= limit:
+                drop()
+        try:
+            child.stdin.close()
+        except BrokenPipeError:
+            pass
+
+    threading.Thread(target=relay_input, daemon=True).start()
+    assert child.stdout is not None
+    while True:
+        data = os.read(child.stdout.fileno(), _CHUNK)
+        if not data:
+            break
+        allowed = allow(len(data))
+        sys.stdout.buffer.write(data[:allowed])
+        sys.stdout.flush()
+        if passed[0] >= limit:
+            drop()
+    return child.wait()
+
 
 args = sys.argv[1:]
 if "--" not in args:
     sys.exit("fake ssh: the companion always ends its options with --")
-words = args[args.index("--") + 2 :]
+command = " ".join(args[args.index("--") + 2 :])
 os.chdir(os.environ["FAKE_SSH_ROOT"])
-os.execvp("sh", ["sh", "-c", " ".join(words)])
+failure = os.environ.get("FAKE_SSH_FAIL", "")
+if failure.startswith("drop_after="):
+    sys.exit(run_until_drop(command, int(failure.split("=", 1)[1])))
+if failure:
+    fail(failure)
+os.execvp("sh", ["sh", "-c", command])
