@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
+import platform
 import re
 import shutil
 import sys
@@ -342,7 +343,10 @@ def retrieve(  # noqa: PLR0913 (each setting is a keyword argument)
     open on Windows: the files moved before it stay in place.
     """
     if not hasattr(tarfile, "data_filter"):  # pragma: no cover (the CI job on 3.9.16)
-        msg = "Python 3.9.17 or newer is needed to unpack results safely."
+        msg = (
+            f"Python {platform.python_version()} can't unpack results safely. Use Python 3.9.17, "
+            "3.10.12, 3.11.4 or a later release of the same series, or Python 3.12 or newer."
+        )
         raise RetrievalError(msg)
     names = [file.name for file in files]
     partial = destination / f".{run_id}.partial"

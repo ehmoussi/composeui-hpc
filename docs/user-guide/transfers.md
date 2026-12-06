@@ -128,8 +128,9 @@ To retrieve results, the Python on your computer must be recent enough to unpack
 | 3.11 | 3.11.4 or a later 3.11 |
 | 3.12 and newer | any |
 
-With an older one, such as 3.10.6, `retrieve` raises `RetrievalError`: "Python 3.9.17 or
-newer is needed to unpack results safely." There is no unsafe fallback.
+With an older one, such as 3.10.6, `retrieve` raises `RetrievalError`: "Python 3.10.6 can't
+unpack results safely. Use Python 3.9.17, 3.10.12, 3.11.4 or a later release of the same
+series, or Python 3.12 or newer." There is no unsafe fallback.
 
 A failed retrieval doesn't change the run's execution state: the run stays `completed`, and the
 remote copy stays on the machine. Retry it, or retrieve into another folder.

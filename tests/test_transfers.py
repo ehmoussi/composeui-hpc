@@ -462,5 +462,7 @@ def test_a_hostile_stream_writes_nothing(
 @pytest.mark.skipif(hasattr(tarfile, "data_filter"), reason="this Python unpacks safely")
 def test_without_tarfile_s_data_filter_nothing_is_retrieved(tmp_path: Path) -> None:
     """There is no unsafe fallback: the retrieval is refused, before anything is received."""
-    with pytest.raises(RetrievalError, match=r"Python 3\.9\.17 or newer"):
+    with pytest.raises(
+        RetrievalError, match=r"Python 3\.9\.\d+ can't unpack results safely\. Use Python 3\.9\.17"
+    ):
         retrieve(LocalTransport(), P("/"), [], tmp_path, "run-1")

@@ -26,7 +26,9 @@ something you can run and test. The section numbers (§) point to the roadmap.
    supports. This has three effects:
    - `filter="data"` only exists from 3.9.17 and 3.10.12 (§21). Our own member checks (step 8)
      always run. Where `hasattr(tarfile, "data_filter")` is false, the retrieval is refused with
-     "Python 3.9.17 or newer is needed to unpack results safely". There is no unsafe fallback.
+     a message that names the running Python and the release needed for each series: "Python
+     3.10.6 can't unpack results safely. Use Python 3.9.17, 3.10.12, 3.11.4 or a later release of
+     the same series, or Python 3.12 or newer." There is no unsafe fallback.
      CI runs one old patch release (3.9.16) to test the refusal.
    - **No `X | Y` in annotations that `cattrs` reads.** `cattrs` evaluates the annotations at
      runtime, and `int | None` fails on 3.9 even with `from __future__ import annotations`. In
@@ -667,8 +669,8 @@ Done: `runner/transfers.py`, and the inputs in `PlainProvider.start`.
   with their sizes, as `RemoteFile`s. `find -printf '%s %P\0'` separates them with NUL, the only
   byte a name can't hold.
 - `retrieve(transport, folder, files, destination, run_id, *, windows, progress)`:
-  1. Refuse on a Python without `tarfile.data_filter`, with "Python 3.9.17 or newer is needed
-     to unpack results safely".
+  1. Refuse on a Python without `tarfile.data_filter`, with a message that names the running
+     Python and the release needed for each series (step 1's pitfalls).
   2. Refuse a name that this computer can't hold, or the partial folder's, before anything
      is received.
      `name_problem(name, windows=...)` tells which, so that the app lists them and retrieves

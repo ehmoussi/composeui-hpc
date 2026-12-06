@@ -180,7 +180,7 @@ def _check_ssh_client(windows: bool) -> CheckResult:  # noqa: FBT001 (a private 
         CheckResult(
             CheckStep.ssh_client,
             CheckStatus.failed,
-            "The ssh command isn't installed on this computer.",
+            "The ssh command isn't installed on your computer.",
             help_lines,
         )
     )
@@ -554,9 +554,9 @@ def _login_refused(failure: _Failure) -> tuple[str, tuple[HelpLine, ...]]:
     else:
         install = f"ssh-copy-id {quoted}"
     return (
-        f"{failure.machine.name} refused the login: it accepts none of this computer's keys.",
+        f"{failure.machine.name} refused the login: it accepts none of your keys.",
         (
-            HelpLine("Make a key, if this computer has none:"),
+            HelpLine("Make a key, if you have none:"),
             HelpLine("ssh-keygen -t ed25519", is_command=True),
             HelpLine("Install it on the machine, with its password:"),
             HelpLine(install, is_command=True),
