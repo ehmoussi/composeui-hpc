@@ -65,13 +65,17 @@ class SshTransport(ProcessTransport):
     ``target`` is anything ``ssh`` accepts, such as a ``Host`` alias of ``~/.ssh/config``.
     """
 
-    def __init__(self, target: str, *, compress: bool = True) -> None:
-        """Reach ``target``; ``compress`` turns on ``ssh -C``."""
+    def __init__(self, target: str, *, compress: bool = True, verbose: bool = False) -> None:
+        """Reach ``target``; ``compress`` turns on ``ssh -C``, and ``verbose`` ``ssh -v``.
+
+        ``ssh -v`` tells a key locked by a passphrase from a refused login.
+        """
         if not target:
             msg = "An SSH machine needs an address"
             raise ValueError(msg)
         self.target = target
         self.compress = compress
+        self.verbose = verbose
 
     def options(self) -> list[str]:
         """Return the options that every ``ssh`` of this transport gets."""
@@ -100,6 +104,8 @@ class SshTransport(ProcessTransport):
             ]
         if self.compress:
             options.append("-C")
+        if self.verbose:
+            options.append("-v")
         return options
 
     @override

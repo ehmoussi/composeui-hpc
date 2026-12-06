@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import stat
 import subprocess
 import sys
@@ -90,6 +91,22 @@ def test_a_failed_command_returns_its_exit_code(transport: Transport) -> None:
     completed = transport.run(["sh", "-c", "echo oops >&2; exit 3"], timeout=30)
 
     assert (completed.returncode, completed.stderr) == (3, b"oops\n")
+
+
+def test_a_program_that_doesn_t_exist_fails_as_in_a_shell(
+    transport: Transport, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The local machine answers 127 and the program's name, as the machine's shell does."""
+    # a folder of PATH that can't be searched makes the search answer "permission denied"
+    readable = [
+        folder for folder in os.environ["PATH"].split(os.pathsep) if os.access(folder, os.X_OK)
+    ]
+    monkeypatch.setenv("PATH", os.pathsep.join(readable))
+
+    completed = transport.run(["chpc-no-such-program", "x"], timeout=30)
+
+    assert completed.returncode == 127
+    assert b"chpc-no-such-program" in completed.stderr
 
 
 def test_a_command_past_its_timeout_is_stopped(transport: Transport) -> None:
