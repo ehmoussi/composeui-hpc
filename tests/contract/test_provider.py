@@ -6,6 +6,7 @@ over the fake ``ssh``.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import signal
@@ -36,6 +37,14 @@ from composeui_hpc.runner.model import (
 from composeui_hpc.runner.providers import PlainProvider, ProviderError, RequestRefusedError
 from composeui_hpc.runner.runfolder import RequestFile, create_run_folder, run_script
 from composeui_hpc.runner.serialization import from_versioned_json, to_json
+from composeui_hpc.runner.transfers import (
+    FileList,
+    ListedFile,
+    NotEnoughSpaceError,
+    build_file_list,
+    list_results,
+    retrieve,
+)
 from composeui_hpc.runner.transport import (
     ConnectionFailedError,
     LocalTransport,
@@ -300,6 +309,63 @@ def test_a_refused_request_makes_no_run_folder(provider: PlainProvider) -> None:
         provider.start(attempt)
 
     assert not _folder(RunRef("server", attempt.folder)).exists()
+
+
+def test_the_inputs_are_sent_and_the_results_retrieved(
+    provider: PlainProvider, tmp_path: Path
+) -> None:
+    """The command reads its case from inputs/, and its results come back into the study."""
+    case = tmp_path / "case"
+    case.mkdir()
+    (case / "case.json").write_text('{"steps": 2}')
+    inputs = build_file_list(case)
+    sent: list[int] = []
+    ref = provider.start(
+        _attempt(provider, "../inputs/case.json"), inputs=inputs, progress=sent.append
+    )
+    _wait_for_state(provider, ref, ExecutionState.completed)
+    study = tmp_path / "study"
+    study.mkdir()
+
+    results = list_results(provider.transport, ref.folder, timeout=DEADLINE_S)
+    retrieve(provider.transport, ref.folder, results, study, "run-1")
+
+    assert sent
+    assert sent[-1] >= inputs.total
+    assert json.loads((study / "result.json").read_text())["steps"] == 2
+    assert "step 2/2" in (study / "log").read_text()
+
+
+def test_inputs_bigger_than_the_free_space_make_no_run_folder(
+    provider: PlainProvider, tmp_path: Path
+) -> None:
+    """The refusal gives both sizes, before anything is made on the machine."""
+    (tmp_path / "case.json").write_text("{}")
+    inputs = FileList(
+        (ListedFile(tmp_path / "case.json", PurePosixPath("inputs/case.json"), 10**18),)
+    )
+
+    with pytest.raises(NotEnoughSpaceError, match="GB needed"):
+        provider.start(_attempt(provider), inputs=inputs)
+
+    assert list(Path(provider.machine.workspace.as_posix()).iterdir()) == []
+
+
+@pytest.mark.parametrize("provider", ["ssh"], indirect=True)
+def test_a_send_that_fails_removes_the_run_folder(
+    provider: PlainProvider, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A retry starts again from the start: no half-sent folder is left on the machine."""
+    case = tmp_path / "case"
+    case.mkdir()
+    (case / "mesh.med").write_bytes(b"\x01" * 2_000_000)
+    # the folder's creation sends a few kB: the drop comes while sending the mesh
+    monkeypatch.setenv("FAKE_SSH_FAIL", "drop_after=1000000")
+
+    with pytest.raises(ConnectionFailedError):
+        provider.start(_attempt(provider), inputs=build_file_list(case))
+
+    assert list(Path(provider.machine.workspace.as_posix()).iterdir()) == []
 
 
 def test_a_run_that_doesn_t_start_is_reported(

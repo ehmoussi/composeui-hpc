@@ -1,0 +1,391 @@
+"""Sending inputs and retrieving results: file lists, free space, safe unpacking, the queue.
+
+The inputs go to the run folder's ``inputs/`` and ``external/`` (ROADMAP §10, §11). The results
+are read from its ``run/``, checked member by member, and unpacked beside their destination
+first, in ``.<run-id>.partial/``: a failed retrieval never leaves a file half-written in place.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import os
+import re
+import shutil
+import sys
+import tarfile
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, BinaryIO, Optional
+
+import attrs
+
+from composeui_hpc.runner.transport import LocalFile
+from composeui_hpc.runner.transport.base import relative_name
+from composeui_hpc.runner.transport.errors import decode_output
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Collection, Iterable, Sequence
+
+    from composeui_hpc.runner.transport import Transport
+
+INPUTS = PurePosixPath("inputs")
+"""The run folder's copy of the input folder."""
+
+EXTERNAL = PurePosixPath("external")
+"""The run folder's copy of the inputs from outside the input folder."""
+
+RESULTS = PurePosixPath("run")
+"""The run folder's working folder: what the command wrote, and its log."""
+
+DEFAULT_EXCLUSIONS = (".git", "__pycache__", "*.pyc", ".*.swp", "*~", ".#*", ".DS_Store")
+"""The files never sent: version control, Python's caches, and editors' files."""
+
+SMALL_TRANSFER_BYTES = 5 * 1024 * 1024
+"""A transfer this small never waits in the queue (ROADMAP §11)."""
+
+_BYTES_PER_KB = 1024
+_GB = 1024**3
+# names that Windows refuses: these characters, a reserved device name, a trailing dot or space
+_WINDOWS_CHARACTERS = re.compile(r'[<>:"|?*\\\x00-\x1f]')
+_WINDOWS_DEVICES = frozenset(
+    ["CON", "PRN", "AUX", "NUL"]
+    + [f"{name}{digit}" for name in ("COM", "LPT") for digit in "123456789"]
+)
+
+
+class InputsError(ValueError):
+    """Inputs that can't be sent as they are: missing, or links that lead out of the folder."""
+
+    def __init__(self, problems: Sequence[str]) -> None:
+        """Keep each problem, one per input."""
+        super().__init__("These inputs can't be sent:\n" + "\n".join(problems))
+        self.problems = tuple(problems)
+
+
+class NotEnoughSpaceError(Exception):
+    """Less free space than the files need, on the machine or on this computer."""
+
+    def __init__(self, where: str, needed: int, free: int) -> None:
+        """Keep the bytes needed and the bytes free."""
+        super().__init__(
+            f"Not enough space {where}: {needed / _GB:.1f} GB needed, {free / _GB:.1f} GB free."
+        )
+        self.needed = needed
+        self.free = free
+
+
+class RetrievalError(Exception):
+    """Results that weren't retrieved: nothing was written into their destination."""
+
+
+class DestinationMissingError(RetrievalError):
+    """The destination folder no longer exists: the user chooses where the results go."""
+
+
+class UnsafeArchiveError(RetrievalError):
+    """A member of the received stream that isn't a requested file, such as a link out."""
+
+
+@attrs.frozen
+class ListedFile:
+    """A file to send: its path on this computer, its name in the run folder, its size."""
+
+    path: Path
+    name: PurePosixPath
+    size: int
+
+
+@attrs.frozen
+class FileList:
+    """The files to send, sorted by name, with their total size."""
+
+    files: tuple[ListedFile, ...]
+
+    @property
+    def total(self) -> int:
+        """Return the size of all the files, in bytes."""
+        return sum(file.size for file in self.files)
+
+    def biggest(self, count: int = 10) -> tuple[ListedFile, ...]:
+        """Return the ``count`` biggest files, the biggest first, for the dialog."""
+        return tuple(sorted(self.files, key=lambda file: (-file.size, file.name))[:count])
+
+    def local_files(self) -> tuple[LocalFile, ...]:
+        """Return the files as the transport sends them."""
+        return tuple(LocalFile(file.path, file.name) for file in self.files)
+
+
+def _excluded(name: PurePosixPath, patterns: Iterable[str]) -> bool:
+    """Return whether ``name``, relative to the input folder, matches one of ``patterns``.
+
+    A pattern without ``/`` matches a file's or a folder's name at any depth, such as
+    ``__pycache__`` or ``*.pyc``. A pattern with ``/`` matches the path from the input folder,
+    or a folder that holds the file, such as ``results/*`` or ``mesh/old``.
+    """
+    parents = [PurePosixPath(*name.parts[: index + 1]) for index in range(len(name.parts))]
+    for pattern in patterns:
+        if "/" in pattern.strip("/"):
+            if any(fnmatch.fnmatchcase(str(path), pattern.strip("/")) for path in parents):
+                return True
+        elif any(fnmatch.fnmatchcase(part, pattern.strip("/")) for part in name.parts):
+            return True
+    return False
+
+
+def build_file_list(
+    root: Path, exclusions: Sequence[str] = (), external_inputs: Sequence[Path] = ()
+) -> FileList:
+    """List the files to send: the input folder, minus the exclusions, plus the external inputs.
+
+    The input folder's files go to ``inputs/``, the external inputs to ``external/``, by name;
+    an external folder keeps its tree. A link that leads inside its folder is sent as the file
+    it leads to; a link out of the folder, a broken link and a missing input are refused, all
+    of them at once, in an ``InputsError``. The default exclusions always apply.
+    """
+    problems: list[str] = []
+    files: dict[PurePosixPath, ListedFile] = {}
+    if not root.is_dir():
+        problems.append(f"{root}: the input folder doesn't exist")
+    else:
+        patterns = (*DEFAULT_EXCLUSIONS, *exclusions)
+        _walk(root, INPUTS, patterns, files, problems)
+    names: set[str] = set()
+    for external in external_inputs:
+        if external.name in names:
+            problems.append(f"{external}: another external input has the same name")
+            continue
+        names.add(external.name)
+        if external.is_dir():
+            _walk(external, EXTERNAL / external.name, DEFAULT_EXCLUSIONS, files, problems)
+        elif external.is_file():
+            name = EXTERNAL / external.name
+            files[name] = ListedFile(external, name, external.stat().st_size)
+        else:
+            problems.append(f"{external}: the input doesn't exist")
+    if problems:
+        raise InputsError(problems)
+    return FileList(tuple(files[name] for name in sorted(files)))
+
+
+def _walk(
+    root: Path,
+    prefix: PurePosixPath,
+    patterns: Sequence[str],
+    files: dict[PurePosixPath, ListedFile],
+    problems: list[str],
+) -> None:
+    """Add the files under ``root``, following the links that stay inside it.
+
+    A folder reached through a link is listed again under the link's name. A link to a folder
+    that holds it would never end: it is skipped.
+    """
+    real_root = Path(os.path.realpath(root))
+    stack: list[tuple[Path, frozenset[Path]]] = [(root, frozenset())]
+    while stack:
+        folder, holders = stack.pop()
+        real = Path(os.path.realpath(folder))
+        if real in holders:
+            continue
+        for path in sorted(folder.iterdir()):
+            relative = PurePosixPath(path.relative_to(root).as_posix())
+            if _excluded(relative, patterns):
+                continue
+            target = Path(os.path.realpath(path))
+            if path.is_symlink() and not _inside(target, real_root):
+                problems.append(f"{path}: a link that leads out of its folder, to {target}")
+            elif path.is_dir():
+                stack.append((path, holders | {real}))
+            elif path.is_file():
+                files[prefix / relative] = ListedFile(path, prefix / relative, path.stat().st_size)
+            elif path.is_symlink():
+                problems.append(f"{path}: a link to nothing")
+            # sockets, pipes and devices are no inputs
+
+
+def _inside(path: Path, folder: Path) -> bool:
+    return path == folder or folder in path.parents
+
+
+def check_free_space(
+    transport: Transport, folder: PurePosixPath, needed: int, *, timeout: float
+) -> None:
+    """Raise ``NotEnoughSpaceError`` when ``folder`` on the machine has less than ``needed`` free.
+
+    Raise ``OSError``, with ``df``'s error output, when the free space can't be read.
+    """
+    completed = transport.run(["df", "-Pk", "--", folder.as_posix()], timeout=timeout)
+    lines = decode_output(completed.stdout).splitlines()
+    fields = lines[1].split() if completed.returncode == 0 and len(lines) > 1 else []
+    if len(fields) < 4 or not fields[3].isdigit():  # noqa: PLR2004 (df -P's fourth column)
+        msg = f"The free space of {folder} couldn't be read: {decode_output(completed.stderr)}"
+        raise OSError(msg)
+    free = int(fields[3]) * _BYTES_PER_KB
+    if free < needed:
+        where = f"in {folder}"
+        raise NotEnoughSpaceError(where, needed, free)
+
+
+@attrs.frozen
+class RemoteFile:
+    """A result on the machine: its name in the run's working folder, and its size."""
+
+    name: PurePosixPath
+    size: int
+
+
+# Each regular file under run/, as "<size> <name>\0": a name may hold any byte but NUL.
+_LIST = r"""cd "$1" || exit 1
+find . -type f -printf '%s %P\0'
+"""
+
+
+def list_results(
+    transport: Transport, folder: PurePosixPath, *, timeout: float
+) -> tuple[RemoteFile, ...]:
+    """Return the files that the run wrote in its working folder, sorted by name.
+
+    Raise ``OSError`` when they can't be listed, such as when the run folder is gone.
+    """
+    completed = transport.run(
+        ["sh", "-c", _LIST, "sh", (folder / RESULTS).as_posix()], timeout=timeout
+    )
+    if completed.returncode != 0:
+        msg = f"The results in {folder} couldn't be listed: {decode_output(completed.stderr)}"
+        raise OSError(msg)
+    files = []
+    for entry in completed.stdout.split(b"\0"):
+        size, _, name = entry.partition(b" ")
+        if size.isdigit() and name:
+            files.append(RemoteFile(PurePosixPath(os.fsdecode(name)), int(size)))
+    return tuple(sorted(files, key=lambda file: file.name))
+
+
+def name_problem(name: PurePosixPath, *, windows: bool = sys.platform == "win32") -> Optional[str]:
+    """Return why ``name`` can't be written on this computer, or ``None``.
+
+    On Windows, ``a:b.txt``, ``NUL`` or ``notes.`` are refused: the app lists them, and
+    retrieves the others.
+    """
+    try:
+        relative_name(name)
+    except ValueError as error:
+        return str(error)
+    if not windows:
+        return None
+    for part in name.parts:
+        if _WINDOWS_CHARACTERS.search(part):
+            return f'Windows refuses the characters <>:"|?*\\ in a name: {name}'
+        if part.split(".")[0].upper() in _WINDOWS_DEVICES:
+            return f"Windows keeps the name {part.split('.')[0]} for a device: {name}"
+        if part.endswith((".", " ")):
+            return f"Windows refuses a name that ends with a dot or a space: {name}"
+    return None
+
+
+def retrieve(  # noqa: PLR0913 (each setting is a keyword argument)
+    transport: Transport,
+    folder: PurePosixPath,
+    files: Sequence[RemoteFile],
+    destination: Path,
+    run_id: str,
+    *,
+    windows: bool = sys.platform == "win32",
+    progress: Optional[Callable[[int], None]] = None,
+) -> None:
+    """Retrieve ``files`` from the run's working folder into ``destination``.
+
+    The files are unpacked into ``destination/.<run-id>.partial/``, each member checked first,
+    then moved into place. On a failure, the partial folder is removed and nothing in
+    ``destination`` changes. Raise ``DestinationMissingError`` when ``destination`` is gone,
+    ``NotEnoughSpaceError`` when this computer lacks the space, ``UnsafeArchiveError`` for a
+    member that isn't a requested file, and ``RetrievalError`` on a Python that can't unpack
+    safely.
+    """
+    if not hasattr(tarfile, "data_filter"):  # pragma: no cover (the CI job on 3.9.16)
+        msg = "Python 3.9.17 or newer is needed to unpack results safely."
+        raise RetrievalError(msg)
+    names = [file.name for file in files]
+    partial = destination / f".{run_id}.partial"
+    for name in names:
+        problem = name_problem(name, windows=windows)
+        if problem is None and name.parts[0] == partial.name:
+            problem = f"the name of the folder that results are unpacked into: {name}"
+        if problem is not None:
+            raise UnsafeArchiveError(problem)
+    if not destination.is_dir():
+        msg = f"The destination of the results no longer exists: {destination}"
+        raise DestinationMissingError(msg)
+    needed = sum(file.size for file in files)
+    free = shutil.disk_usage(destination).free
+    if free < needed:
+        where = f"in {destination}"
+        raise NotEnoughSpaceError(where, needed, free)
+    if partial.exists():  # a retrieval that failed before: the companion made it
+        shutil.rmtree(partial)
+    partial.mkdir()
+    try:
+        if names:
+            transport.receive_tar(
+                names,
+                folder / RESULTS,
+                lambda stream: _unpack(stream, partial, set(names)),
+                progress,
+            )
+        for name in names:
+            target = destination.joinpath(*name.parts)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            partial.joinpath(*name.parts).replace(target)
+    finally:
+        shutil.rmtree(partial, ignore_errors=True)
+
+
+def _unpack(stream: BinaryIO, partial: Path, expected: set[PurePosixPath]) -> None:
+    """Unpack the requested files of ``stream`` into ``partial``, each member checked first."""
+    unpacked: set[PurePosixPath] = set()
+    with tarfile.open(fileobj=stream, mode="r|") as archive:
+        for member in archive:
+            # the requested names were checked: a member is one of them, unpacked once
+            name = PurePosixPath(member.name)
+            problem: Optional[str] = None
+            if name not in expected or name in unpacked:
+                problem = "a file that wasn't requested, or twice"
+            elif member.islnk() and PurePosixPath(member.linkname) not in unpacked:
+                problem = f"a link to {member.linkname}, which isn't a file received before"
+            elif not (member.isfile() or member.islnk()):
+                problem = "not a regular file"
+            if problem is not None:
+                msg = f"The results hold {member.name!r}: {problem}. Nothing was retrieved."
+                raise UnsafeArchiveError(msg)
+            archive.extract(member, partial, filter="data")
+            unpacked.add(name)
+    if expected - unpacked:
+        missing = ", ".join(sorted(map(str, expected - unpacked)))
+        msg = f"The results stream lacks: {missing}. Nothing was retrieved."
+        raise UnsafeArchiveError(msg)
+
+
+@attrs.frozen
+class Transfer:
+    """A transfer waiting or running: its key, its machine, its size in bytes."""
+
+    key: str
+    machine: str
+    size: int
+
+
+def next_transfers(
+    waiting: Sequence[Transfer], running: Collection[Transfer]
+) -> tuple[Transfer, ...]:
+    """Return the waiting transfers to start now, in their order.
+
+    One transfer at a time per machine, in the order of ``waiting``; machines transfer in
+    parallel. A transfer under ``SMALL_TRANSFER_BYTES`` never waits, and never holds a machine.
+    """
+    busy = {transfer.machine for transfer in running if transfer.size >= SMALL_TRANSFER_BYTES}
+    starting = []
+    for transfer in waiting:
+        if transfer.size < SMALL_TRANSFER_BYTES:
+            starting.append(transfer)
+        elif transfer.machine not in busy:
+            busy.add(transfer.machine)
+            starting.append(transfer)
+    return tuple(starting)
