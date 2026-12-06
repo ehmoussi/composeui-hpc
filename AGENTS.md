@@ -186,6 +186,11 @@ Load the `documentation-style` skill before you write or review documentation: `
 `ROADMAP.md`, `docs/`, `CHANGELOG.md`, docstrings, the runner's help texts, this file, or a
 skill. It holds the writing rules, which document owns what, and the checks.
 
+- **Write the docs with each code change,** a fix included, not only with a new feature. Check
+  each document that describes the code you change: the user guide, `ROADMAP.md` (§13's
+  recovery rules for a new case), the implementation guide (its pitfalls and tests), the
+  docstrings. Say what changes, and the limits that remain. Ask for permission first (see
+  "Permission for documentation and tests"), then write them.
 - **Change the docs in the commit that changes the behavior.** Once `CHANGELOG.md` exists, a
   change that users see gets a line under "Unreleased".
 - **One authoritative copy.** The design lives in `ROADMAP.md`; the implementation guide links

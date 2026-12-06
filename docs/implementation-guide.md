@@ -902,7 +902,14 @@ Pitfalls:
   with one in another format, is kept: it may be someone else's. The check is the version line
   that `to_versioned_json` writes, read by `grep` under the lock.
 - **A run launched without a `pid` may still start.** `run.sh` can be on its way: `remove`
-  refuses it, unless a cancel came first, which `run.sh` reads before the command.
+  refuses it, unless a cancel came first, which `run.sh` reads before the command. A `run.sh`
+  that writes its `pid` while `remove` deletes the folder may miss the cancel (§10, a known
+  limit).
+- **The folder can go between its test and `flock`.** Another app may remove it in that
+  instant: `flock` then can't create `lock`, and exits with 66, as for any other error. So
+  `flock` doesn't replace the shell (no `exec`): once `flock` fails, the shell tests the folder
+  again, and a folder gone exits with the code of a folder gone. A folder removed while the
+  action waits for the lock is found by the test that each command makes under the lock.
 - **A `tar` that fails before its first byte is a `TransferError`; one that fails later is
   not always.** When a requested file is missing, `tar` still ends the archive: the check of
   the members fails first, with `UnsafeArchiveError`. Either way, nothing is written.
@@ -921,8 +928,8 @@ is refused. A fake `flock` removes the folder just before the real one: the take
 retrieval raise `RemoteCopyGoneError`, and the removal does nothing. Over the fake `ssh`, a
 connection dropped during a takeover or a retrieval leaves the lock free. A newer, missing or
 hand-written `request.json` is never taken over. A `retrieved` that can't be read is never
-overwritten. A partial retrieval records only the files in place. A takeover that can't write `holder`, and a `tar` that fails
-on the machine, are errors that change nothing. `tests/test_remote_log.py` checks that the log
+overwritten. A partial retrieval records only the files in place. A takeover that can't
+write `holder`, and a `tar` that fails on the machine, are errors that change nothing. `tests/test_remote_log.py` checks that the log
 passes the `wrapper` on, and `tests/test_namespace.py` that `__all__` names each export.
 The holder removes an ended run, twice without error. A run that goes on, a run that may still
 start, another computer's run and a folder not proven ours are kept; a run canceled before its
