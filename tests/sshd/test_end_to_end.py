@@ -166,10 +166,13 @@ def _cores(provider: PlainProvider) -> str:
 
 
 @pytest.mark.parametrize(("code", "execution"), [(0, "completed"), (3, "failed")])
-def test_a_run_outlives_its_connection_and_its_results_come_back(
+def test_a_run_ends_with_its_code_and_its_results_come_back(
     provider: PlainProvider, tmp_path: Path, code: int, execution: str
 ) -> None:
-    """``run.sh`` goes on after ``ssh`` returns, ends with the code, and the results come back."""
+    """The run folder, the run's end and the results go through the system's OpenSSH.
+
+    That the run is detached from the connection is the contract tests': ``setsid`` there.
+    """
     attempt = _attempt(
         provider,
         _solver("--steps", "3", "--step-time", "0.3", "--exit-code", str(code)),
