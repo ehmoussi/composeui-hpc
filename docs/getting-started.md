@@ -47,9 +47,11 @@ Then put the blocks below, in order, in one file such as `first_run.py`, and run
 
 ### 1. Describe the machine
 
+Every name of the library is in one namespace, imported as `hpc`, as NumPy is as `np`.
+
 A `Machine` says where runs go. Here it is your computer (`MachineKind.local`). Its workspace is
-the folder where each run gets its own run folder: the first run makes it. An `Environment` is an installation of the
-solver: here, the system's Python.
+the folder where each run gets its own run folder: the first run makes it. An `Environment` is
+an installation of the solver: here, the system's Python.
 
 ```python
 import subprocess
@@ -57,30 +59,16 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
-from composeui_hpc.runner.model import (
-    Attempt,
-    Command,
-    Environment,
-    ExecutionState,
-    LocalPath,
-    Machine,
-    MachineKind,
-    Resources,
-    RunRequest,
-    new_run_id,
-)
-from composeui_hpc.runner.providers import PlainProvider
-from composeui_hpc.runner.transfers import build_file_list, list_results, retrieve
-from composeui_hpc.runner.transport import LocalTransport
+import composeui_hpc as hpc
 
 here = Path.cwd()
 
-machine = Machine(
+machine = hpc.Machine(
     name="local",
-    kind=MachineKind.local,
+    kind=hpc.MachineKind.local,
     workspace=PurePosixPath(here / "work"),
     tmpdir=PurePosixPath("/tmp"),
-    environments=(Environment(name="system", path=PurePosixPath("/usr")),),
+    environments=(hpc.Environment(name="system", path=PurePosixPath("/usr")),),
 )
 ```
 
@@ -91,7 +79,7 @@ for your computer, `SshTransport` for a server. The *provider* starts, follows a
 through the transport. `PlainProvider` needs nothing installed on the machine.
 
 ```python
-provider = PlainProvider(machine, LocalTransport())
+provider = hpc.PlainProvider(machine, hpc.LocalTransport())
 ```
 
 ### 3. Say what to run
@@ -103,12 +91,12 @@ the inputs are copied to `inputs/` beside it: so the solver is at `../inputs/sol
 `provider.check` refuses a request that the machine can't run, before anything happens on it.
 
 ```python
-request = RunRequest(
+request = hpc.RunRequest(
     machine="local",
     environment="system",
-    command=Command("python3", ("../inputs/solver.py", "--steps", "5", "--step-time", "0.2")),
-    input_folder=LocalPath(str(here / "case")),
-    resources=Resources(threads=2, time_limit_s=600),
+    command=hpc.Command("python3", ("../inputs/solver.py", "--steps", "5", "--step-time", "0.2")),
+    input_folder=hpc.LocalPath(str(here / "case")),
+    resources=hpc.Resources(threads=2, time_limit_s=600),
 )
 provider.check(request)
 ```
@@ -120,9 +108,9 @@ the inputs, then starts the run detached: if your script stops now, the run goes
 `RunRef` that it returns. With it, you find the run again later, even after a restart.
 
 ```python
-run_id = new_run_id(datetime.now(timezone.utc))
-attempt = Attempt(run_id=run_id, number=1, request=request, folder=machine.workspace / run_id)
-ref = provider.start(attempt, inputs=build_file_list(here / "case"))
+run_id = hpc.new_run_id(datetime.now(timezone.utc))
+attempt = hpc.Attempt(run_id=run_id, number=1, request=request, folder=machine.workspace / run_id)
+ref = provider.start(attempt, inputs=hpc.build_file_list(here / "case"))
 ```
 
 ### 5. Follow it
@@ -133,7 +121,7 @@ the run's state from its folder.
 ```python
 subprocess.run(provider.follow_log(ref), check=True)
 
-while (state := provider.states([ref])[ref]).execution is ExecutionState.running:
+while (state := provider.states([ref])[ref]).execution is hpc.ExecutionState.running:
     time.sleep(1)
 print(state.execution.value, state.exit_code)  # completed 0
 ```
@@ -149,8 +137,8 @@ than make it: in an app, the study was moved or deleted, and the user chooses wh
 results go.
 
 ```python
-files = list_results(provider.transport, ref.folder, timeout=30)
-retrieve(provider.transport, ref.folder, files, here / "case", run_id)
+files = hpc.list_results(provider.transport, ref.folder, timeout=30)
+hpc.retrieve(provider.transport, ref.folder, files, here / "case", run_id)
 ```
 
 Run the script. It prints the solver's log, then `completed 0`:
@@ -173,19 +161,19 @@ To run on a Linux server, change only the machine and the transport. The rest of
 stays the same, with `machine="server"` in the request.
 
 ```python
-from composeui_hpc.runner.transport import SshTransport
+import composeui_hpc as hpc
 
-machine = Machine(
+machine = hpc.Machine(
     name="server",
-    kind=MachineKind.ssh,
+    kind=hpc.MachineKind.ssh,
     address="user@server.example.org",
     workspace=PurePosixPath("/home/user/runs"),
     tmpdir=PurePosixPath("/tmp"),
     cores=(0, 1, 2, 3),
-    environments=(Environment(name="system", path=PurePosixPath("/usr")),),
+    environments=(hpc.Environment(name="system", path=PurePosixPath("/usr")),),
 )
-transport = SshTransport(machine.address, compress=machine.compress)
-provider = PlainProvider(machine, transport)
+transport = hpc.SshTransport(machine.address, compress=machine.compress)
+provider = hpc.PlainProvider(machine, transport)
 ```
 
 - **`address`** is anything that `ssh` accepts: `user@host`, or a `Host` alias of your

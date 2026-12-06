@@ -12,9 +12,9 @@ external inputs.
 ```python
 from pathlib import Path
 
-from composeui_hpc.runner.transfers import build_file_list
+import composeui_hpc as hpc
 
-inputs = build_file_list(
+inputs = hpc.build_file_list(
     Path("/home/user/studies/plate"),
     exclusions=("results/*", "*.vtu"),
     external_inputs=(Path("/data/meshes/plate.med"),),
@@ -62,9 +62,9 @@ When the run has ended, `list_results` lists the files that the command wrote in
 their sizes:
 
 ```python
-from composeui_hpc.runner.transfers import list_results
+import composeui_hpc as hpc
 
-files = list_results(provider.transport, ref.folder, timeout=30)
+files = hpc.list_results(provider.transport, ref.folder, timeout=30)
 total = sum(file.size for file in files)
 ```
 
@@ -80,17 +80,13 @@ be listed, such as when the run folder is gone.
 ```python
 from pathlib import Path
 
-from composeui_hpc.runner.transfers import (
-    DestinationMissingError,
-    PartlyRetrievedError,
-    retrieve,
-)
+import composeui_hpc as hpc
 
 try:
-    retrieve(provider.transport, ref.folder, files, Path("/home/user/studies/plate"), run_id)
-except DestinationMissingError:
+    hpc.retrieve(provider.transport, ref.folder, files, Path("/home/user/studies/plate"), run_id)
+except hpc.DestinationMissingError:
     ...  # the folder was moved or deleted: ask the user where the results go
-except PartlyRetrievedError as partly:
+except hpc.PartlyRetrievedError as partly:
     ...  # partly.retrieved are in place; partly.missing stay on the machine
 ```
 
@@ -141,14 +137,14 @@ One transfer at a time per machine, in the order of the runs. Different machines
 the same time. `next_transfers` gives the transfers to start now:
 
 ```python
-from composeui_hpc.runner.transfers import QueuedTransfer, next_transfers
+import composeui_hpc as hpc
 
 waiting = (
-    QueuedTransfer("send run-a", machine="server", size=400_000_000),
-    QueuedTransfer("send run-b", machine="server", size=300_000_000),
-    QueuedTransfer("send run-c", machine="server-2", size=200_000_000),
+    hpc.QueuedTransfer("send run-a", machine="server", size=400_000_000),
+    hpc.QueuedTransfer("send run-b", machine="server", size=300_000_000),
+    hpc.QueuedTransfer("send run-c", machine="server-2", size=200_000_000),
 )
-next_transfers(waiting, running=())  # run-a and run-c: run-b waits for server
+hpc.next_transfers(waiting, running=())  # run-a and run-c: run-b waits for server
 ```
 
 A transfer under 5 MB (`SMALL_TRANSFER_BYTES`) never waits, and never holds a machine.

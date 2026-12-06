@@ -10,18 +10,18 @@ computer. The functions are in `composeui_hpc.runner.machines`.
 ```python
 from pathlib import PurePosixPath
 
-from composeui_hpc.runner.model import Environment, Machine, MachineKind
+import composeui_hpc as hpc
 
-server = Machine(
+server = hpc.Machine(
     name="server",
-    kind=MachineKind.ssh,
+    kind=hpc.MachineKind.ssh,
     address="user@server.example.org",
     workspace=PurePosixPath("/scratch/user/my-app"),
     tmpdir=PurePosixPath("/tmp"),
     cores=tuple(range(16)),
     environments=(
-        Environment(name="stable", path=PurePosixPath("/opt/solver/1.0")),
-        Environment(
+        hpc.Environment(name="stable", path=PurePosixPath("/opt/solver/1.0")),
+        hpc.Environment(
             name="dev",
             path=PurePosixPath("/home/user/venvs/solver-dev"),
             setup=("module load openmpi/4.1",),
@@ -68,26 +68,25 @@ from pathlib import Path, PurePosixPath
 
 import attrs
 
-from composeui_hpc.runner.machines import load_machines, update_machines
-from composeui_hpc.runner.model import Machine, MachineKind
+import composeui_hpc as hpc
 
 path = Path.home() / ".config" / "my-app" / "machines.json"
-local = Machine(
+local = hpc.Machine(
     name="local",
-    kind=MachineKind.local,
+    kind=hpc.MachineKind.local,
     workspace=PurePosixPath("/home/user/my-app/runs"),
     tmpdir=PurePosixPath("/tmp"),
 )
 
-machines = load_machines(path, local)  # (local,) while the file doesn't exist
+machines = hpc.load_machines(path, local)  # (local,) while the file doesn't exist
 
 
 # change one machine, and keep another app's changes to the others
-def add_server(current: tuple[Machine, ...]) -> list[Machine]:
+def add_server(current: tuple[hpc.Machine, ...]) -> list[hpc.Machine]:
     return [*current, server]
 
 
-machines = update_machines(path, local, add_server)
+machines = hpc.update_machines(path, local, add_server)
 ```
 
 - **`load_machines`** reads the file. A missing file gives the local machine alone.
@@ -125,11 +124,11 @@ the user name, the workspace and the cores.
 ```python
 from pathlib import PurePosixPath
 
-from composeui_hpc.runner.machines import export_machine, import_machine
+import composeui_hpc as hpc
 
-text = export_machine(server)  # JSON, with "server.example.org" as the address
+text = hpc.export_machine(server)  # JSON, with "server.example.org" as the address
 
-shared = import_machine(text)
+shared = hpc.import_machine(text)
 mine = shared.to_machine(
     workspace=PurePosixPath("/scratch/colleague/my-app"),
     cores=tuple(range(8)),
@@ -149,13 +148,13 @@ After an import, the user fills in the personal settings, then runs
 A study saves its machine and environment so that a colleague who opens it finds them again:
 
 ```python
-from composeui_hpc.runner.machines import choose_machine, match_choice
+import composeui_hpc as hpc
 
-choice = choose_machine(server, server.environments[0])
+choice = hpc.choose_machine(server, server.environments[0])
 # MachineChoice(machine="server", host="server.example.org",
 #               environment="stable", version=None)
 
-match = match_choice(choice, machines)
+match = hpc.match_choice(choice, machines)
 if match is None:
     ...  # no machine matches: say so, and select the local machine
 elif match.host_differs:
@@ -180,10 +179,10 @@ elif match.host_differs:
 the two:
 
 ```python
-from composeui_hpc.runner.cores import format_cores, parse_cores
+import composeui_hpc as hpc
 
-parse_cores("0-3,8")  # (0, 1, 2, 3, 8)
-format_cores([0, 1, 2, 8])  # "0-2,8"
+hpc.parse_cores("0-3,8")  # (0, 1, 2, 3, 8)
+hpc.format_cores([0, 1, 2, 8])  # "0-2,8"
 ```
 
 `parse_cores` raises `CoreListError` for an empty list, a reversed range such as `7-0`, a core

@@ -936,6 +936,8 @@ composeui-hpc/
 ├── pyproject.toml
 ├── README.md, CHANGELOG.md, LICENSE
 ├── src/composeui_hpc/
+│   ├── __init__.py      # the `hpc` namespace: the public names, imported on first use
+│   ├── errors.py        # every error, in one place
 │   ├── runner/          # no ComposeUI
 │   │   ├── model.py     # machines, environments, requests, runs, states
 │   │   ├── cores.py     # core lists in taskset syntax

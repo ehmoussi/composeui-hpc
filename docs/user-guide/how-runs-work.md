@@ -123,9 +123,9 @@ The transports are in `composeui_hpc.runner.transport`. Beside `SshTransport` an
 command (see [Log a run's commands](runs.md#log-a-runs-commands)).
 
 ```python
-from composeui_hpc.runner.transport import SshTransport
+import composeui_hpc as hpc
 
-transport = SshTransport("user@server.example.org", compress=True)
+transport = hpc.SshTransport("user@server.example.org", compress=True)
 completed = transport.run(["uname", "-r"], timeout=30)
 print(completed.returncode, completed.stdout.decode())
 ```

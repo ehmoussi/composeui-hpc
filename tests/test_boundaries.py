@@ -1,14 +1,17 @@
-"""The runner never imports ComposeUI or the app layer."""
+"""The package outside ``app/`` never imports ComposeUI or the app layer."""
 
 from __future__ import annotations
 
 import ast
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 PACKAGE_ROOT = Path(__file__).resolve().parent.parent / "src" / "composeui_hpc"
 RUNNER_ROOT = PACKAGE_ROOT / "runner"
+APP_ROOT = PACKAGE_ROOT / "app"
 FORBIDDEN = ("composeui", "composeui_hpc.app")
 
 
@@ -46,18 +49,23 @@ def _is_forbidden(module: str) -> bool:
     return any(module == name or module.startswith(f"{name}.") for name in FORBIDDEN)
 
 
-def _runner_files() -> list[Path]:
-    return sorted(RUNNER_ROOT.rglob("*.py"))
+def _files_without_ui() -> list[Path]:
+    """Return every module of the package outside ``app/``: the runner, and the package's own."""
+    return sorted(path for path in PACKAGE_ROOT.rglob("*.py") if APP_ROOT not in path.parents)
 
 
-def test_runner_has_files() -> None:
-    """The walk finds the runner, so the boundary test below can't pass on nothing."""
-    assert _runner_files(), f"no module found under {RUNNER_ROOT}"
+def test_the_walk_finds_the_runner_and_the_package_s_modules() -> None:
+    """The walk finds them, so the boundary test below can't pass on nothing."""
+    found = _files_without_ui()
+    assert RUNNER_ROOT / "model.py" in found
+    assert PACKAGE_ROOT / "__init__.py" in found
 
 
-@pytest.mark.parametrize("path", _runner_files(), ids=lambda p: str(p.relative_to(PACKAGE_ROOT)))
-def test_runner_does_not_import_composeui_or_app(path: Path) -> None:
-    """No runner module imports ``composeui`` or ``composeui_hpc.app``."""
+@pytest.mark.parametrize(
+    "path", _files_without_ui(), ids=lambda p: str(p.relative_to(PACKAGE_ROOT))
+)
+def test_no_module_outside_app_imports_composeui_or_app(path: Path) -> None:
+    """No module outside ``app/``, the package's own included, imports ComposeUI or the app."""
     imported = _imported_modules(path.read_text(encoding="utf-8"), path)
     forbidden = sorted({name for name in imported if _is_forbidden(name)})
     assert not forbidden, f"{path.relative_to(PACKAGE_ROOT)} imports {', '.join(forbidden)}"
@@ -86,3 +94,19 @@ def test_detection(source: str, expected: bool) -> None:  # noqa: FBT001
     """
     imported = _imported_modules(source, RUNNER_ROOT / "probe.py")
     assert any(_is_forbidden(name) for name in imported) is expected
+
+
+def test_importing_the_package_loads_no_library() -> None:
+    """``import composeui_hpc`` loads neither attrs, cattrs nor ComposeUI: each name comes on use.
+
+    So a module of the package that runs inside the solver's own Python, such as the worker
+    module, needs the standard library alone.
+    """
+    code = (
+        "import sys, composeui_hpc; "
+        "print(' '.join(sorted(n for n in ('attrs', 'cattrs', 'composeui') if n in sys.modules)))"
+    )
+    completed = subprocess.run(  # noqa: S603 (this Python, a fixed script)
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    )
+    assert completed.stdout.strip() == ""
