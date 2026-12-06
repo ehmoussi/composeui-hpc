@@ -234,6 +234,7 @@ _BUSY = 75  # flock -E: the lock wasn't taken in time
 _HELD_ELSEWHERE = 76  # another computer holds the run
 _GONE = 77  # the run folder no longer exists
 _NOT_THIS_FORMAT = 78  # request.json is missing, or not in this version's format
+_GOES_ON = 79  # the run goes on, or run.sh may still start
 
 # Run the command that follows under the run folder's lock, once the folder is there. The lock
 # is the kernel's: it ends with the processes that hold it, so a dropped connection never
@@ -263,6 +264,35 @@ cat -- "$d/request.json" || exit {_NOT_THIS_FORMAT}
 grep -qx '  "format_version": {FORMAT_VERSION},' "$d/request.json" || exit {_NOT_THIS_FORMAT}
 printf '%s\\n' "$2" > "$d/holder.tmp" && mv -f "$d/holder.tmp" "$d/holder"
 """
+
+# Under the lock: remove the run folder, if this computer holds the run, and the run can't go on.
+# A folder whose request.json isn't in this version's format is never removed: nothing proves
+# that the companion made it. Without exit_code, the run goes on while its session does, or
+# while run.sh may still start: launched without pid, and no cancel that it would read.
+# $1: the run folder; $2: this computer.
+_REMOVE = (
+    _ALIVE
+    + f"""d=$1; me=$2
+[ -d "$d" ] || exit 0
+grep -qx '  "format_version": {FORMAT_VERSION},' "$d/request.json" 2>/dev/null ||
+  exit {_NOT_THIS_FORMAT}
+holder=$(cat "$d/holder" 2>/dev/null)
+[ "$holder" = "$me" ] || {{ printf '%s\\n' "$holder" >&2; exit {_HELD_ELSEWHERE}; }}
+if [ ! -e "$d/exit_code" ]; then
+  if pid=$(cat "$d/pid" 2>/dev/null); then
+    case $pid in ''|0|*[!0-9]*) ;; *)
+      boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+      if [ "$(cat "$d/boot_id" 2>/dev/null)" = "$boot" ] && chpc_alive "$d" "$pid"; then
+        exit {_GOES_ON}
+      fi
+    esac
+  elif [ -e "$d/launched" ] && [ ! -e "$d/cancel_requested" ]; then
+    exit {_GOES_ON}
+  fi
+fi
+rm -rf -- "$d"
+"""
+)
 
 # Under the lock, on the machine's python3, as old as 3.6: add the retrieval on standard input
 # to retrieved. A retrieved of another version, or damaged, is left as it is.
@@ -586,6 +616,36 @@ class PlainProvider:
             raise lock_error from error
         self._record(ref, [file.name for file in files])
 
+    def remove(self, ref: RunRef) -> None:
+        """Remove the run folder from the machine, if this computer holds the run.
+
+        A run folder that is gone already stays so. The removal runs under the run folder's
+        lock: never during a retrieval. Raise ``RunTakenOverError`` when another computer
+        holds the run, ``ProviderError`` when the run goes on (cancel it first),
+        ``UnreadableError`` when ``request.json`` is missing or not in this version's format,
+        as nothing then proves that ComposeUI HPC made the folder, and ``RunBusyError`` when
+        the lock isn't free within ``timeout``. The folder is then kept.
+        """
+        folder = ref.folder
+        try:
+            removed = self._run_locked(ref, ["sh", "-c", _REMOVE, "sh", str(folder), self.computer])
+        except RemoteCopyGoneError:
+            return
+        if removed.returncode == _HELD_ELSEWHERE:
+            raise RunTakenOverError(ref, decode_output(removed.stderr).strip())
+        if removed.returncode == _NOT_THIS_FORMAT:
+            msg = (
+                f"The folder {folder} is left as it is: its request.json is missing, or not in "
+                f"format {FORMAT_VERSION}, so nothing proves that ComposeUI HPC made it."
+            )
+            raise UnreadableError(msg)
+        if removed.returncode == _GOES_ON:
+            msg = f"The run in {folder} goes on: cancel it first, then remove it."
+            raise ProviderError(msg)
+        if removed.returncode != 0:
+            msg = f"The run in {folder} couldn't be removed: {decode_output(removed.stderr)}"
+            raise ProviderError(msg)
+
     def _locked(self, ref: RunRef) -> tuple[str, ...]:
         """Return the argv prefix that runs a command under the run folder's lock."""
         return ("sh", "-c", _LOCKED, "sh", str(ref.folder), f"{self.timeout:g}")
@@ -749,7 +809,7 @@ def _parse_line(
         return ref, RunState(
             ExecutionState.unknown,
             observed_at,
-            reason="The run folder no longer exists: it was removed, or retrieved elsewhere.",
+            reason="The remote copy no longer exists (perhaps retrieved from another computer).",
         )
     folder = _FolderLine(
         native=None if match["state"] == "-" else match["state"],

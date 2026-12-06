@@ -10,8 +10,8 @@ opens. See `ROADMAP.md` for the plan and the design of each part, and
 serialization (step 1), the machines (step 2), the transports (step 3), the run folder
 (step 4), the plain-machine provider and the fake solver (step 5), the fake `ssh` and its
 failures (step 6), Test connection (step 7), sending and retrieving (step 8), the core
-bookings (step 9), the `sshd` image (step 10), and their tests. Most of the layout below is
-planned, not built.
+bookings (step 9), the `sshd` image (step 10), the stored runs and takeover (step 11), and
+their tests. Most of the layout below is planned, not built.
 
 ## Setup
 

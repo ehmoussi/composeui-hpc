@@ -32,6 +32,7 @@ Each method blocks until the machine has answered, and each command it runs has 
 | `stored_runs()` | Lists the run folders of the machine's workspace, with their states |
 | `take_over(ref)` | Makes your computer hold a run that another computer started or held |
 | `retrieve(ref, files, destination, progress)` | Retrieves the results of a run that your computer holds |
+| `remove(ref)` | Removes the run folder of a run that your computer holds and that has ended |
 | `cancel(ref)` | Stops the run, and returns once it has ended |
 
 The `Provider` protocol declares these methods. Annotate with `hpc.Provider` the code that

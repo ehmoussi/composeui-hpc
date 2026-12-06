@@ -440,6 +440,7 @@ class Provider(Protocol):
     def retrieve(
         self, ref: RunRef, files: Sequence[RemoteFile], destination: Path, progress=None
     ) -> None: ...  # only by the computer that holds the run
+    def remove(self, ref: RunRef) -> None: ...  # the remote copy, by its holder
 ```
 
 Each call blocks, and runs in a ComposeUI job, never on the main thread. Each command has a
@@ -640,6 +641,9 @@ nothing proves that the companion made it, so the companion never removes it.
   retrievals never run at once. The lock is the kernel's: a dropped connection ends the
   processes that hold it, and frees it. A lock that stays taken past the timeout refuses the
   action, "try again once it has ended".
+- **Removing a run** is refused while the run goes on: cancel it first. Only the computer that
+  holds the run removes it, under the lock, and only a folder whose `request.json` is in the
+  companion's format.
 - The workspace's total size, with a warning past the machine's `workspace_warn_gb`. Nothing is
   deleted without a click.
 - **The remote copy** is removed once everything is retrieved, if the machine says so. Otherwise

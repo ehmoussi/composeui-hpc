@@ -15,7 +15,8 @@ New here? Start with [Getting started](getting-started.md): a first run in one s
   scheduler, later with SLURM.
 - [Run and follow](user-guide/runs.md): start a run, read its state, follow its log, cancel it.
 - [Send and retrieve](user-guide/transfers.md): choose the inputs, get the results back safely.
-- [Stored runs](user-guide/stored-runs.md): list the runs kept on a machine, take one over.
+- [Stored runs](user-guide/stored-runs.md): list the runs kept on a machine, take one over,
+  remove one.
 - [Test connection](user-guide/test-connection.md): when a run can't start, check the machine
   step by step.
 

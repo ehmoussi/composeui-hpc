@@ -673,7 +673,7 @@ def test_states_reads_each_run_apart(
         gone: RunState(
             ExecutionState.unknown,
             OBSERVED_AT,
-            reason="The run folder no longer exists: it was removed, or retrieved elsewhere.",
+            reason="The remote copy no longer exists (perhaps retrieved from another computer).",
         ),
         good: RunState(ExecutionState.completed, OBSERVED_AT, native="ended", exit_code=0),
     }
@@ -1399,6 +1399,14 @@ def test_a_run_taken_over_is_retrieved_by_its_new_holder_alone(
     (run,) = provider.stored_runs()
     assert run.holder == "desktop"
     assert run.retrieved == (Retrieval("desktop", OBSERVED_AT, tuple(file.name for file in files)),)
+    desktop.remove(ref)
+    gone = provider.states([ref])[ref]
+    assert (gone.execution, gone.reason) == (
+        ExecutionState.unknown,
+        "The remote copy no longer exists (perhaps retrieved from another computer).",
+    )
+    with pytest.raises(RemoteCopyGoneError):
+        provider.retrieve(ref, files, laptop_study)
 
 
 def test_the_last_takeover_wins_and_the_other_learns_it_from_the_folder(
@@ -1435,11 +1443,11 @@ def test_a_folder_without_holder_is_retrieved_only_once_taken_over(
     assert (tmp_path / "study" / "result.json").exists()
 
 
-@pytest.mark.parametrize("operation", ["take over", "retrieve"])
+@pytest.mark.parametrize("operation", ["take over", "retrieve", "remove"])
 def test_the_run_folder_s_lock_keeps_other_apps_out(
     provider: PlainProvider, tmp_path: Path, operation: str
 ) -> None:
-    """While another app holds the lock, a takeover or a retrieval waits, then changes nothing."""
+    """While another app holds the lock, an action waits for it, then changes nothing."""
     ref = _ended(provider)
     files = _results(provider, ref)
     study = _empty_folder(tmp_path / "study")
@@ -1449,8 +1457,10 @@ def test_the_run_folder_s_lock_keeps_other_apps_out(
     def act() -> None:
         if operation == "take over":
             impatient.take_over(ref)
-        else:
+        elif operation == "retrieve":
             impatient.retrieve(ref, files, study)
+        else:
+            impatient.remove(ref)
 
     with _lock_held(ref), pytest.raises(RunBusyError):
         act()
@@ -1636,3 +1646,81 @@ def test_a_tar_that_fails_on_the_machine_is_a_transfer_error(
     assert type(raised.value) is TransferError
     assert list(study.iterdir()) == []
     assert not (_folder(ref) / "retrieved").exists()
+
+
+# ---------------------------------------------------------------------------------------------
+# Remove
+
+
+def test_the_holder_removes_a_run_that_has_ended(provider: PlainProvider) -> None:
+    """The remote copy goes; a second removal, as from another app, does nothing."""
+    ref = _ended(provider)
+
+    provider.remove(ref)
+    provider.remove(ref)
+
+    assert not _folder(ref).exists()
+    assert provider.stored_runs() == ()
+
+
+_KEPT: dict[str, tuple[type[Exception], str]] = {
+    "running": (ProviderError, "goes on: cancel it first"),
+    "starting": (ProviderError, "goes on: cancel it first"),
+    "held elsewhere": (RunTakenOverError, "The computer desktop holds the run"),
+    "no request.json": (UnreadableError, "nothing proves that ComposeUI HPC made it"),
+    "newer request.json": (UnreadableError, "nothing proves that ComposeUI HPC made it"),
+}
+
+
+@pytest.mark.parametrize("case", list(_KEPT))
+def test_a_run_folder_is_removed_only_when_nothing_is_lost(
+    provider: PlainProvider, case: str
+) -> None:
+    """A run that goes on, another computer's run, or a folder not proven ours, is kept."""
+    ref = _start_held(provider) if case == "running" else _make_folder(provider)
+    folder = _folder(ref)
+    if case == "starting":
+        (folder / "launched").touch()  # run.sh may still start
+    elif case == "held elsewhere":
+        (folder / "holder").write_text("desktop\n")
+    elif case == "no request.json":
+        (folder / "request.json").unlink()
+    elif case == "newer request.json":
+        (folder / "request.json").write_text('{\n  "format_version": 2,\n  "a": 1\n}\n')
+    error, message = _KEPT[case]
+
+    with pytest.raises(error, match=message) as raised:
+        provider.remove(ref)
+
+    assert type(raised.value) is error
+    assert (folder / "run").is_dir()
+    if case == "running":
+        assert _session_alive(ref)
+
+
+@pytest.mark.parametrize("how", ["canceled before its start", "never launched"])
+def test_a_run_that_can_t_start_any_more_is_removed(provider: PlainProvider, how: str) -> None:
+    """Launched without a pid but canceled, or never launched: nothing goes on."""
+    ref = _make_folder(provider)
+    if how == "canceled before its start":
+        (_folder(ref) / "launched").touch()
+        provider.cancel(ref)
+
+    provider.remove(ref)
+
+    assert not _folder(ref).exists()
+
+
+def test_a_removal_that_fails_is_an_error(provider: PlainProvider) -> None:
+    """A workspace that the account can't write to: the folder stays, and the error says so."""
+    ref = _ended(provider)
+    workspace = Path(provider.machine.workspace.as_posix())
+    workspace.chmod(0o500)
+    try:
+        with pytest.raises(ProviderError, match="couldn't be removed") as raised:
+            provider.remove(ref)
+    finally:
+        workspace.chmod(0o700)
+
+    assert type(raised.value) is ProviderError
+    assert _folder(ref).is_dir()

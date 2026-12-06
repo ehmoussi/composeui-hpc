@@ -113,7 +113,7 @@ does to a run.
 | no `pid`, otherwise | `submitting` |
 | `pid`, the session gone, with `cancel_requested` | `canceled` |
 | `pid`, the session gone, no `exit_code` | `machine_stopped` |
-| no folder | `unknown`, "The run folder no longer exists: it was removed, or retrieved elsewhere." |
+| no folder | `unknown`, "The remote copy no longer exists (perhaps retrieved from another computer)." |
 
 **A `pid` alone is not the run.** The process `pid` must be the folder's `run.sh`, on the same
 boot. Without it, the run's session must still hold a process.
