@@ -13,11 +13,10 @@ import re
 import shlex
 import tarfile
 import time
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 
 import attrs
 
-from composeui_hpc.runner.cores import format_cores
 from composeui_hpc.runner.model import Attempt
 from composeui_hpc.runner.serialization import FORMAT_VERSION, to_versioned_json
 
@@ -56,14 +55,13 @@ class FolderState(enum.Enum):
 
 @attrs.frozen
 class RequestFile:
-    """What ``request.json`` holds: the attempt, the computer that started it, its cores.
+    """What ``request.json`` holds: the attempt, and the computer that started it.
 
-    ``cores`` is ``None`` when the machine has no core list, such as the local machine.
+    The run's cores are in its ``cores`` file, written when they are booked.
     """
 
     attempt: Attempt
     computer: str
-    cores: Optional[tuple[int, ...]] = None
 
 
 class RunFolderError(Exception):
@@ -74,12 +72,19 @@ class RunFolderExistsError(RunFolderError):
     """A run folder with this name exists already: draw a new run ID and try again."""
 
 
-def run_script(request_file: RequestFile, environment: Environment, tmpdir: PurePosixPath) -> str:
+def run_script(
+    request_file: RequestFile,
+    environment: Environment,
+    tmpdir: PurePosixPath,
+    *,
+    pinned: bool = False,
+) -> str:
     """Return the text of ``run.sh``, the wrapper that runs the attempt's command under its caps.
 
     The command runs in the folder's ``run/``, with its output in ``run/log``, under
-    ``timeout`` for a time limit, ``systemd-run`` for a memory limit and ``taskset`` for the
-    cores. The environment's setup lines are trusted (ROADMAP §15) and run as given.
+    ``timeout`` for a time limit, ``systemd-run`` for a memory limit and, when ``pinned``,
+    ``taskset`` for the cores of the folder's ``cores`` file. The environment's setup lines are
+    trusted (ROADMAP §15) and run as given.
     """
     attempt = request_file.attempt
     folder = attempt.folder
@@ -100,8 +105,9 @@ def run_script(request_file: RequestFile, environment: Environment, tmpdir: Pure
             f"systemd-run --user --scope --quiet --unit={unit} "
             f"-p MemoryMax={resources.memory_mb}M --"
         )
-    if request_file.cores is not None:
-        caps.append(f"taskset -c {format_cores(request_file.cores)}")
+    if pinned:
+        # booked after run.sh was written: the booking writes the cores file
+        caps.append('taskset -c "$(cat "$chpc_dir/cores")"')
     caps.append(shlex.join([command.program, *command.arguments]))
     bin_folder = shlex.quote(str(environment.path / "bin"))
     lines = [

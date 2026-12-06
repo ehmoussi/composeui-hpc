@@ -1,0 +1,153 @@
+"""Book a run's cores on the machine: read the bookings, free the stale ones, write the new one.
+
+The companion sends this script on the standard input of ``flock <lock> python3 -``: it runs
+under the lock, on the machine's Python, which can be as old as 3.6 (RHEL 8). It uses the
+standard library only, and no syntax newer than 3.6.
+
+    python3 - <bookings folder> <run folder> <cores wanted> <the machine's cores> <computer>
+
+It prints one line of JSON: ``{"cores": [4, 5], "free": 6}``, with ``"cores": null`` when the
+cores wanted aren't free; ``free`` counts the free cores before the booking. It writes the
+run's ``cores`` file, in ``taskset`` syntax, before the booking: ``run.sh`` reads it.
+"""
+
+# Python 3.6 has no "from __future__ import annotations": the annotations come from typing.
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence
+
+FORMAT_VERSION = 1
+LAUNCH_GRACE_S = 300
+"""How long a booking waits for its ``run.sh`` to write ``pid`` before it is stale."""
+
+EXIT_NEWER = 3  # the bookings were written by a newer companion
+EXIT_STARTED = 4  # the run has been launched already
+
+
+def choose_cores(free: Sequence[int], wanted: int) -> Optional[List[int]]:
+    """Return the ``wanted`` lowest of the ``free`` cores, or ``None`` when too few are free."""
+    if wanted < 1 or len(free) < wanted:
+        return None
+    return sorted(free)[:wanted]
+
+
+def parse_cores(text: str) -> List[int]:
+    """Return the cores of a list in ``taskset`` syntax, such as ``0-3,8``."""
+    cores = []  # type: List[int]
+    for item in text.split(","):
+        first, _, last = item.partition("-")
+        cores.extend(range(int(first), int(last or first) + 1))
+    return cores
+
+
+def format_cores(cores: Sequence[int]) -> str:
+    """Return ``cores`` in ``taskset`` syntax, each range as short as it can be."""
+    ranges = []  # type: List[str]
+    for core in sorted(cores):
+        if ranges and core == int(ranges[-1].rpartition("-")[2]) + 1:
+            ranges[-1] = ranges[-1].partition("-")[0] + "-" + str(core)
+        else:
+            ranges.append(str(core))
+    return ",".join(ranges)
+
+
+def _read(path: Path) -> Optional[str]:
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return None
+
+
+def _session_holds_a_process(session: int) -> bool:
+    for process in Path("/proc").iterdir():
+        if process.name.isdigit():
+            stat = _read(process / "stat")
+            # the fields after the command's name, which is in parentheses: the session is 4th
+            if stat is not None and stat.rpartition(")")[2].split()[3:4] == [str(session)]:
+                return True
+    return False
+
+
+def _alive(folder: Path, pid: int) -> bool:
+    """Return whether the run's session goes on: the provider's rule for a ``pid``."""
+    try:
+        arguments = Path("/proc", str(pid), "cmdline").read_bytes().split(b"\0")
+    except OSError:
+        return _session_holds_a_process(pid)
+    return arguments[1:2] == [os.fsencode(str(folder / "run.sh"))]
+
+
+def is_stale(booking: Dict[str, Any], boot: Optional[str], now: float) -> bool:
+    """Return whether ``booking``'s run has ended: its cores are free again."""
+    folder = Path(booking["folder"])
+    if not folder.is_dir() or (folder / "exit_code").exists():
+        return True
+    pid = _read(folder / "pid")
+    if pid is None:  # run.sh hasn't started: it may still, or its start failed
+        return now - float(booking["booked_at"]) > LAUNCH_GRACE_S
+    if not pid.isdigit() or int(pid) == 0:
+        return True
+    if _read(folder / "boot_id") != boot:  # the machine restarted since
+        return True
+    return not _alive(folder, int(pid))
+
+
+def _write(path: Path, text: str) -> None:
+    """Write ``path`` beside, then move it: a reader never sees half of it."""
+    temporary = path.with_name(path.name + ".tmp")
+    with temporary.open("w") as file:
+        file.write(text)
+        file.flush()
+        os.fsync(file.fileno())
+    temporary.replace(path)
+
+
+def main(argv: List[str]) -> int:
+    """Book the cores of a run, and print them; return the script's exit code."""
+    state, folder, wanted, machine_cores, computer = argv
+    path = Path(state, "bookings.json")
+    text = _read(path)
+    data = json.loads(text) if text else {"format_version": FORMAT_VERSION, "bookings": []}
+    if data.get("format_version", 0) > FORMAT_VERSION:
+        sys.stderr.write("The bookings were written by a newer version of the companion.\n")
+        return EXIT_NEWER
+    if Path(folder, "launched").exists():
+        sys.stderr.write("The run has started already: it is never launched twice.\n")
+        return EXIT_STARTED
+    now = time.time()
+    boot = _read(Path("/proc/sys/kernel/random/boot_id"))
+    kept = [booking for booking in data["bookings"] if not is_stale(booking, boot, now)]
+    booked = {core for booking in kept for core in parse_cores(booking["cores"])}
+    free = [core for core in parse_cores(machine_cores) if core not in booked]
+    own = [booking for booking in kept if booking["folder"] == folder]
+    if own:
+        # booked by a launch that didn't get to start run.sh, or that goes on elsewhere: the
+        # same cores, so that the cores file and the booking still agree
+        cores = parse_cores(own[0]["cores"])
+        free.extend(cores)
+        chosen = cores  # type: Optional[List[int]]
+    else:
+        chosen = choose_cores(free, int(wanted))
+        if chosen is not None:
+            # the cores file first: a booking always has it
+            _write(Path(folder, "cores"), format_cores(chosen) + "\n")
+            kept.append(
+                {
+                    "folder": folder,
+                    "cores": format_cores(chosen),
+                    "computer": computer,
+                    "booked_at": now,
+                }
+            )
+    answer = {"cores": chosen, "free": len(free)}
+    bookings = {"format_version": FORMAT_VERSION, "bookings": kept}
+    _write(path, json.dumps(bookings, indent=2) + "\n")
+    sys.stdout.write(json.dumps(answer) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

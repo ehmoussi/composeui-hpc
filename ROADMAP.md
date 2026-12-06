@@ -427,7 +427,8 @@ class Provider(Protocol):
     def check(self, request: RunRequest) -> None: ...
     def start(
         self, attempt: Attempt, inputs: Optional[FileList] = None, progress=None
-    ) -> RunRef: ...
+    ) -> RunRef: ...  # sends, then launches
+    def launch(self, attempt: Attempt) -> RunRef: ...  # a sent run, such as one that waited
     def states(self, refs: Sequence[RunRef]) -> dict[RunRef, RunState]: ...  # one call for all
     def cancel(self, ref: RunRef) -> None: ...
     def follow_log(self, ref: RunRef, offset: int = 0) -> tuple[str, ...]: ...  # an argv
@@ -450,8 +451,11 @@ port. The companion writes a wrapper, `run.sh`, for each run:
   ```
   timeout --kill-after=30 <time limit> \
     [systemd-run --user --scope -p MemoryMax=<total> --] \
-      taskset -c <the run's cores> <command>
+      taskset -c "$(cat cores)" <command>
   ```
+
+  The cores are booked after `run.sh` is written: the booking writes them to the folder's
+  `cores` file.
 
 - Write the output to the run's log, then the exit code to `exit_code`, and `state`. `sh` runs
   no `EXIT` trap when a signal kills it, so `run.sh` traps `TERM`, `INT` and `HUP`, forwards
@@ -495,12 +499,22 @@ ssh <target> "setsid nohup sh <dir>/run.sh </dev/null >/dev/null 2>&1 &
 Between people, cores are booked outside the app. The companion keeps one user's runs from
 overlapping, across all their apps and computers:
 
-- Bookings are kept on the machine, per account, in a file outside the workspace
-  (`~/.local/state/<app>/bookings.json`).
-- Each booking: the run's folder, its cores, its `pid`, the computer, the time.
+- Bookings are kept on the machine, per account, in one file outside the workspace, shared by
+  every app that uses the companion (`~/.local/state/composeui-hpc/bookings.json`). A file per
+  app would let two apps book the same cores.
+- Each booking: the run's folder, its cores, the computer, the time. The run's `pid` and
+  `boot_id` are read from its folder.
 - The app books in one command, under `flock` on the file: it reads the bookings, frees the stale
-  ones (process gone, or `exit_code` written), and writes its new booking. Two apps can't book the
-  same cores.
+  ones, and writes its new booking and the run's `cores` file. Two apps can't book the same
+  cores. A stale booking is one whose run is proven gone:
+  - its folder is gone, or `exit_code` is written;
+  - its `pid` is unreadable, from another boot, or no longer its `run.sh` and its session holds
+    no process;
+  - it has no `pid` 5 minutes after the booking: its launch failed.
+- A run booked again, such as by a retry after a drop, keeps the cores of its booking: its
+  `run.sh` may already read them.
+- A launch starts `run.sh` once: it creates the folder's `launched` file with `noclobber`, and
+  a booking refuses a run that has it. Two computers that launch the same run start it once.
 - A run takes `threads × max(ranks, 1)` cores of the machine's list, the lowest free ones.
 - A run that doesn't fit is `waiting_for_cores`, in its app's queue for that machine. The app
   tries again when one of its runs ends, and every 30 s.
@@ -509,6 +523,8 @@ overlapping, across all their apps and computers:
   - "Start next" moves a waiting run to the front.
   - Between two apps, the first to find free cores gets them.
   - A run bigger than the whole list is refused at Run.
+  - The run folder says it waits: it is `sent`, without a `cores` file. So the queue comes back
+    after Open, and another computer sees it.
 - On `local`, no core list: a slot count, as ComposeUI's `JobSlots`.
 
 ### SLURM (second stage)
@@ -569,7 +585,9 @@ app follow an older app's runs.
   external/       inputs from outside the input folder, if any
   run/            the command's working folder and its log
   run.sh          the wrapper
-  request.json    the request, the computer that started it, the cores, a format version
+  request.json    the request, the computer that started it, a format version
+  cores           the run's booked cores, in taskset syntax, on a machine with a core list
+  launched        written once, when run.sh is started: a run is never launched twice
   boot_id         the machine's boot when run.sh started, written before pid
   pid             run.sh's process, the leader of the run's session
   cancel_requested  written by a cancel, or by run.sh when it gets TERM
@@ -921,7 +939,8 @@ composeui-hpc/
 │   │   ├── providers/   # plain machine, slurm, later psij and submitit
 │   │   ├── runfolder.py # run.sh, request.json, state, format versions
 │   │   ├── transfers.py # file lists, tar streams and their checks, the queue
-│   │   ├── bookings.py  # cores under flock
+│   │   ├── bookings.py  # cores under flock, the queue of waiting runs
+│   │   ├── bookings_remote.py  # the booking script, run by the machine's python3
 │   │   ├── check.py     # Test connection and its help
 │   │   ├── hooks.py     # the app's version probe and checks
 │   │   └── worker.py    # report_progress, report_metrics

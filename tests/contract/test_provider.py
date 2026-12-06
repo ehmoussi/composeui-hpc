@@ -18,10 +18,12 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Callable
 
+import attrs
 import pytest
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
+from composeui_hpc.runner.bookings import BookingError
 from composeui_hpc.runner.model import (
     Attempt,
     Command,
@@ -34,7 +36,12 @@ from composeui_hpc.runner.model import (
     RunRequest,
     RunState,
 )
-from composeui_hpc.runner.providers import PlainProvider, ProviderError, RequestRefusedError
+from composeui_hpc.runner.providers import (
+    PlainProvider,
+    ProviderError,
+    RequestRefusedError,
+    WaitingForCoresError,
+)
 from composeui_hpc.runner.runfolder import RequestFile, create_run_folder, run_script
 from composeui_hpc.runner.serialization import from_versioned_json, to_json
 from composeui_hpc.runner.transfers import (
@@ -366,6 +373,74 @@ def test_a_send_that_fails_removes_the_run_folder(
         provider.start(_attempt(provider), inputs=build_file_list(case))
 
     assert list(Path(provider.machine.workspace.as_posix()).iterdir()) == []
+
+
+# mv: refuses to move a run folder's state file into place, as a full disk would
+_FULL_MV = """for file do :; done
+[ "$(basename "$file")" != state ] || { echo "mv: No space left on device" >&2; exit 1; }
+exec /bin/mv "$@"
+"""
+
+
+def test_a_run_folder_that_can_t_be_marked_sent_is_removed(
+    provider: PlainProvider, on_path: Callable[[str, str], None]
+) -> None:
+    """The inputs are sent but ``state`` can't say so: no half-made folder is left behind."""
+    on_path("mv", _FULL_MV)
+
+    with pytest.raises(ProviderError, match="couldn't be marked sent: mv: No space left"):
+        provider.start(_attempt(provider))
+
+    assert list(Path(provider.machine.workspace.as_posix()).iterdir()) == []
+
+
+def _pinned(provider: PlainProvider, cores: tuple[int, ...]) -> PlainProvider:
+    """Return the provider of the same machine with a core list: its runs are booked."""
+    machine = attrs.evolve(provider.machine, cores=cores)
+    return PlainProvider(machine, provider.transport, computer="laptop", cancel_grace=1)
+
+
+def test_a_run_runs_on_its_booked_cores_and_the_next_waits_for_them(
+    provider: PlainProvider, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second run is sent, and waits; it starts once the first has ended and freed its core."""
+    monkeypatch.setenv("HOME", str(tmp_path))  # the machine's bookings
+    core = max(os.sched_getaffinity(0))
+    pinned = _pinned(provider, (core,))
+    first = pinned.start(_attempt(pinned, "--wait-for", f"../{GATE}", run_id="first"))
+    _wait_for_log(first, "waiting for")
+    second = _attempt(pinned, run_id="second")
+
+    with pytest.raises(WaitingForCoresError) as raised:
+        pinned.start(second)
+
+    assert raised.value.free == 0
+    waiting = raised.value.ref
+    assert pinned.states([waiting])[waiting].execution is ExecutionState.waiting_for_cores
+    (_folder(first) / GATE).touch()
+    _wait_for_state(pinned, first, ExecutionState.completed)
+    ref = pinned.launch(second)
+    _wait_for_state(pinned, ref, ExecutionState.completed)
+    for run in (first, ref):
+        assert (_folder(run) / "run" / "log").read_text().splitlines()[0].endswith(f"cores {core}")
+
+
+@pytest.mark.parametrize(("pinned", "error"), [(False, ProviderError), (True, BookingError)])
+def test_a_run_that_has_started_is_never_launched_again(
+    provider: PlainProvider,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    pinned: bool,  # noqa: FBT001 (pytest parameter)
+    error: type[Exception],
+) -> None:
+    """A second launch would run the command twice: booked or not, it is refused."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    runner = _pinned(provider, tuple(sorted(os.sched_getaffinity(0)))) if pinned else provider
+    attempt = _attempt(runner, "--wait-for", f"../{GATE}")
+    runner.start(attempt)
+
+    with pytest.raises(error, match="started already"):
+        runner.launch(attempt)
 
 
 def test_a_run_that_doesn_t_start_is_reported(

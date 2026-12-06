@@ -65,6 +65,9 @@ required-imports = ["from __future__ import annotations"]
 "tests/**" = ["PLR2004", "S101"]
 # scripts run by their path, on a machine, not a package
 "examples/**" = ["INP001"]
+# runs on the machine's Python, as old as 3.6: no "from __future__ import annotations", no
+# generics of the built-in types, no newer syntax
+"src/composeui_hpc/runner/bookings_remote.py" = ["FA100", "I002", "UP"]
 
 
 [tool.mypy]
@@ -118,6 +121,9 @@ all = "error"
 [tool.coverage.report]
 # every line and branch: a new one comes with its test, or a pragma saying why
 fail_under = 100
+# runs on the machine as "python3 -", where coverage can't follow it: tests/test_bookings.py
+# runs it there, through each transport
+omit = ["src/composeui_hpc/runner/bookings_remote.py"]
 exclude_also = [
     "if TYPE_CHECKING:",
     "raise NotImplementedError",

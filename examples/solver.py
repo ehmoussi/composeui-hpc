@@ -48,7 +48,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.ignore_term:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
     threads = os.environ.get("OMP_NUM_THREADS", "1")
-    _say(f"fake solver · {threads} threads · {args.steps} steps")
+    # the cores it may run on: taskset's, where the system tells them
+    affinity = getattr(os, "sched_getaffinity", None)
+    cores = ",".join(map(str, sorted(affinity(0)))) if affinity is not None else "?"
+    _say(f"fake solver · {threads} threads · {args.steps} steps · cores {cores}")
     for step in range(1, args.steps + 1):
         time.sleep(args.step_time)
         _say(f"step {step}/{args.steps} · residual {10.0**-step:.1e}")

@@ -16,13 +16,18 @@ from typing import TYPE_CHECKING, Callable, Optional
 
 import attrs
 
+from composeui_hpc.runner.bookings import book_cores, cores_wanted
 from composeui_hpc.runner.model import (
     ExecutionState,
     Resources,
     RunRef,
     RunState,
 )
-from composeui_hpc.runner.providers.base import ProviderError, RequestRefusedError
+from composeui_hpc.runner.providers.base import (
+    ProviderError,
+    RequestRefusedError,
+    WaitingForCoresError,
+)
 from composeui_hpc.runner.runfolder import (
     EXIT_NO_RUN_FOLDER,
     FolderState,
@@ -51,16 +56,24 @@ _EXIT_KILLED = 137  # 128 + KILL
 _TENTHS = 10  # the scripts below wait in steps of 0.1 s
 _AFTER_KILL_S = 10  # how long KILL may take to empty the session
 
+# The inputs are in the run folder: it waits for its cores. $1: the run folder.
+_SENT = f"""umask 077
+echo {FolderState.sent.value} > "$1/state.tmp" && mv -f "$1/state.tmp" "$1/state"
+"""
+
 # Start run.sh in a session of its own, so that it outlives the connection and the app, then
 # wait until it has written its pid: from then on, it has trapped TERM and a cancel reaches it.
-# $1: the run folder; $2: the wait for the pid, in tenths of a second.
-_LAUNCH = f"""umask 077
+# launched is made with noclobber, which creates it only if it doesn't exist: of two launches,
+# one at most starts run.sh, which would otherwise run the command twice. A launch that failed
+# keeps it, as run.sh may still start. $1: the run folder; $2: the wait for the pid, in tenths
+# of a second.
+_LAUNCH = """umask 077
 d=$1
-echo {FolderState.sent.value} > "$d/state.tmp" && mv -f "$d/state.tmp" "$d/state" || exit 1
+(set -C; : > "$d/launched") 2>/dev/null || { echo "The run has started already." >&2; exit 1; }
 setsid nohup sh "$d/run.sh" </dev/null >/dev/null 2>&1 &
 i=0
 while [ ! -e "$d/pid" ]; do
-  [ "$i" -lt "$2" ] || {{ echo "run.sh didn't start: is setsid installed?" >&2; exit 1; }}
+  [ "$i" -lt "$2" ] || { echo "run.sh didn't start: is setsid installed?" >&2; exit 1; }
   sleep 0.1; i=$((i + 1))
 done
 """
@@ -80,7 +93,7 @@ _ALIVE = r"""chpc_alive() {
 
 # One line per run folder, in the order of the arguments, with its index first:
 #   <index> folder <state or -> <exit_code or -> <cancel_requested 0/1> <canceled 0/1>
-#     <pid 0/1> <alive 0/1>
+#     <pid 0/1> <alive 0/1> <cores 0/1>
 #   <index> missing
 # "alive" is read before exit_code: run.sh writes exit_code before it ends, so a process
 # found gone has either written exit_code by then, or never will. Tabs and newlines in a file
@@ -102,8 +115,9 @@ for d do
     state=$(tr '\t\n' '  ' 2>/dev/null < "$d/state") || state=-
     asked=0; [ -e "$d/cancel_requested" ] && asked=1
     canceled=0; [ -e "$d/canceled" ] && canceled=1
-    printf '%s\tfolder\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-      "$i" "$state" "$code" "$asked" "$canceled" "$started" "$alive"
+    booked=0; [ -e "$d/cores" ] && booked=1
+    printf '%s\tfolder\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "$i" "$state" "$code" "$asked" "$canceled" "$started" "$alive" "$booked"
   else
     printf '%s\tmissing\n' "$i"
   fi
@@ -202,12 +216,23 @@ class PlainProvider:
         self._clock = clock
 
     def check(self, request: RunRequest) -> None:
-        """Refuse a request for another machine, or with an environment the machine lacks."""
+        """Refuse a request that this machine can't run.
+
+        It may be for another machine, need an environment the machine lacks, or take more cores
+        than the machine's list holds.
+        """
         if request.machine != self.machine.name:
             msg = f"The request is for the machine {request.machine}, not for {self.machine.name}."
             raise RequestRefusedError(msg)
         self._environment(request.environment)
         request.resources.check(_SUPPORTED)
+        wanted = cores_wanted(request.resources)
+        if self.machine.cores is not None and wanted > len(self.machine.cores):
+            msg = (
+                f"The run takes {wanted} cores, and the machine {self.machine.name} has "
+                f"{len(self.machine.cores)}. Ask for fewer threads or ranks."
+            )
+            raise RequestRefusedError(msg)
 
     def start(
         self,
@@ -215,14 +240,13 @@ class PlainProvider:
         inputs: Optional[FileList] = None,
         progress: Optional[Callable[[int], None]] = None,
     ) -> RunRef:
-        """Make the attempt's run folder, send its inputs, and start ``run.sh`` detached.
+        """Make the attempt's run folder, send its inputs, then ``launch`` it.
 
-        It returns once ``run.sh`` has written its ``pid``. ``progress`` gets the bytes of the
-        inputs sent so far. Raise ``NotEnoughSpaceError`` when the workspace lacks the space
-        for the inputs, before anything is made. Raise ``RunFolderExistsError`` when the folder
-        exists: draw a new run ID and try again. A send that fails removes the folder, so that a
-        retry starts again from the start. Raise ``ProviderError`` when ``run.sh`` didn't start
-        in time; the folder is then kept, as ``run.sh`` may still start.
+        ``progress`` gets the bytes of the inputs sent so far. Raise ``NotEnoughSpaceError``
+        when the workspace lacks the space for the inputs, before anything is made. Raise
+        ``RunFolderExistsError`` when the folder exists: draw a new run ID and try again. A
+        send that fails removes the folder, so that a retry starts again from the start. The
+        errors of ``launch`` come after the inputs are sent: the run is then ``sent``.
         """
         self.check(attempt.request)
         environment = self._environment(attempt.request.environment)
@@ -231,15 +255,40 @@ class PlainProvider:
                 self.transport, self.machine.workspace, inputs.total, timeout=self.timeout
             )
         request_file = RequestFile(attempt=attempt, computer=self.computer)
-        script = run_script(request_file, environment, self.machine.tmpdir)
+        pinned = self.machine.cores is not None
+        script = run_script(request_file, environment, self.machine.tmpdir, pinned=pinned)
         create_run_folder(self.transport, request_file, script, timeout=self.timeout)
         folder = attempt.folder
-        if inputs is not None:
-            try:
+        try:
+            if inputs is not None:
                 self.transport.send_tar(inputs.local_files(), folder, progress)
-            except BaseException:
-                self._remove_quietly(folder)
-                raise
+            self._run_or_fail(_SENT, folder, "The run folder couldn't be marked sent")
+        except BaseException:
+            self._remove_quietly(folder)
+            raise
+        return self.launch(attempt)
+
+    def launch(self, attempt: Attempt) -> RunRef:
+        """Book the run's cores, start ``run.sh`` detached, and wait until it writes ``pid``.
+
+        Call it again for a run that waits for its cores. Raise ``WaitingForCoresError`` when
+        the cores aren't free, ``BookingError`` when they can't be booked, and
+        ``ProviderError`` when ``run.sh`` didn't start in time; the folder is then kept, as
+        ``run.sh`` may still start.
+        """
+        folder = attempt.folder
+        ref = RunRef(machine=self.machine.name, folder=folder)
+        if self.machine.cores is not None:
+            booking = book_cores(
+                self.transport,
+                folder,
+                cores_wanted(attempt.request.resources),
+                self.machine.cores,
+                computer=self.computer,
+                timeout=self.timeout,
+            )
+            if booking.cores is None:
+                raise WaitingForCoresError(ref, booking.free)
         completed = self.transport.run(
             ["sh", "-c", _LAUNCH, "sh", str(folder), str(_tenths(self.timeout))],
             timeout=2 * self.timeout,
@@ -247,7 +296,15 @@ class PlainProvider:
         if completed.returncode != 0:
             msg = f"The run in {folder} didn't start: {decode_output(completed.stderr)}"
             raise ProviderError(msg)
-        return RunRef(machine=self.machine.name, folder=folder)
+        return ref
+
+    def _run_or_fail(self, script: str, folder: PurePosixPath, message: str) -> None:
+        completed = self.transport.run(
+            ["sh", "-c", script, "sh", str(folder)], timeout=self.timeout
+        )
+        if completed.returncode != 0:
+            msg = f"{message}: {decode_output(completed.stderr)}"
+            raise ProviderError(msg)
 
     def states(self, refs: Sequence[RunRef]) -> dict[RunRef, RunState]:
         """Return the execution state of each run, read from the run folders in one command.
@@ -267,7 +324,7 @@ class PlainProvider:
             raise ProviderError(msg)
         states: dict[RunRef, RunState] = {}
         for line in completed.stdout.decode(errors="replace").splitlines():
-            parsed = _parse_line(line, refs, observed_at)
+            parsed = _parse_line(line, refs, observed_at, pinned=self.machine.cores is not None)
             if parsed is None:
                 _LOGGER.warning("Skipped a line of the run states: %r", line)
             else:
@@ -330,7 +387,8 @@ _LINE = re.compile(
     r"(?P<index>[0-9]+)\t(?:(?P<missing>missing)|folder"
     r"\t *(?P<state>-|" + "|".join(state.value for state in FolderState) + r") *"
     r"\t *(?P<exit_code>-|[0-9]+) *"
-    r"\t(?P<cancel_requested>[01])\t(?P<canceled>[01])\t(?P<started>[01])\t(?P<alive>[01]))"
+    r"\t(?P<cancel_requested>[01])\t(?P<canceled>[01])\t(?P<started>[01])\t(?P<alive>[01])"
+    r"\t(?P<booked>[01]))"
 )
 
 
@@ -344,10 +402,11 @@ class _FolderLine:
     canceled: bool
     started: bool
     alive: bool
+    booked: bool
 
 
 def _parse_line(
-    line: str, refs: Sequence[RunRef], observed_at: datetime
+    line: str, refs: Sequence[RunRef], observed_at: datetime, *, pinned: bool
 ) -> Optional[tuple[RunRef, RunState]]:
     """Read one line of the states command, or return ``None`` when it doesn't parse."""
     match = _LINE.fullmatch(line)
@@ -367,11 +426,12 @@ def _parse_line(
         canceled=match["canceled"] == "1",
         started=match["started"] == "1",
         alive=match["alive"] == "1",
+        booked=match["booked"] == "1",
     )
-    return ref, _folder_state(folder, observed_at)
+    return ref, _folder_state(folder, observed_at, pinned=pinned)
 
 
-def _folder_state(folder: _FolderLine, observed_at: datetime) -> RunState:
+def _folder_state(folder: _FolderLine, observed_at: datetime, *, pinned: bool) -> RunState:
     """Return the execution state that a run folder's files say."""
     if folder.exit_code is not None:
         execution, reason = _ended(folder.exit_code, canceled=folder.canceled)
@@ -379,11 +439,7 @@ def _folder_state(folder: _FolderLine, observed_at: datetime) -> RunState:
     if folder.alive:
         return RunState(ExecutionState.running, observed_at, folder.native)
     if not folder.started:
-        if folder.cancel_requested:
-            # run.sh, if it ever starts, reads the mark and never starts the command
-            return RunState(ExecutionState.canceled, observed_at, folder.native)
-        # run.sh is starting, or was never started
-        return RunState(ExecutionState.submitting, observed_at, folder.native)
+        return RunState(_before_start(folder, pinned=pinned), observed_at, folder.native)
     if folder.cancel_requested:
         # killed by the cancel, before the cancel wrote exit_code
         return RunState(ExecutionState.canceled, observed_at, folder.native)
@@ -393,6 +449,21 @@ def _folder_state(folder: _FolderLine, observed_at: datetime) -> RunState:
         folder.native,
         "The machine stopped during the run: its process is gone, with no exit code.",
     )
+
+
+def _before_start(folder: _FolderLine, *, pinned: bool) -> ExecutionState:
+    """Return the state of a run whose ``run.sh`` hasn't written its ``pid``.
+
+    On a machine with a core list (``pinned``), a run that is sent and has no cores waits for
+    them.
+    """
+    if folder.cancel_requested:
+        # run.sh, if it ever starts, reads the mark and never starts the command
+        return ExecutionState.canceled
+    if pinned and folder.native == FolderState.sent.value and not folder.booked:
+        return ExecutionState.waiting_for_cores
+    # sending, run.sh is starting, or was never started
+    return ExecutionState.submitting
 
 
 def _ended(code: int, *, canceled: bool) -> tuple[ExecutionState, Optional[str]]:

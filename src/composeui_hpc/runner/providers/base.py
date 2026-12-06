@@ -19,6 +19,16 @@ class ProviderError(Exception):
     """A provider's command on the machine failed: the run's execution state is unchanged."""
 
 
+class WaitingForCoresError(Exception):
+    """The run is sent, and its cores aren't free: it waits, and its app tries again later."""
+
+    def __init__(self, ref: RunRef, free: int) -> None:
+        """Keep where the run is, and how many cores were free."""
+        super().__init__(f"The run in {ref.folder} waits for its cores: {free} are free.")
+        self.ref = ref
+        self.free = free
+
+
 class Provider(Protocol):
     """Starts, follows and cancels runs on a machine, through its transport.
 
@@ -43,6 +53,14 @@ class Provider(Protocol):
         """Send ``inputs`` and start ``attempt``, detached from this process.
 
         Return where to find the run. ``progress`` gets the bytes of the inputs sent so far.
+        Raise ``WaitingForCoresError`` when the run is sent and its cores aren't free.
+        """
+        ...
+
+    def launch(self, attempt: Attempt) -> RunRef:
+        """Start a run that is sent: ``start`` sends, then launches. Call it for a waiting run.
+
+        Raise ``WaitingForCoresError`` when its cores still aren't free.
         """
         ...
 

@@ -105,7 +105,7 @@ over the fake `ssh`.
 | 6 | `tests/fake/ssh` | The fake `ssh` fails as OpenSSH does, and a drop never fails a run (done) |
 | 7 | `runner/check.py` | Test connection, with each failure kind and its help (done) |
 | 8 | `runner/transfers.py` | Send, retrieve, safe unpacking, `.partial/` (done) |
-| 9 | `runner/bookings.py` | Two concurrent bookings never overlap |
+| 9 | `runner/bookings.py` | Two concurrent bookings never overlap (done) |
 | 10 | `tests/sshd/` | End to end on a real `sshd`: caps, timeout, out of memory |
 | 11 | `app/records.py`, `app/jobs.py` | `RunRecords`, recovery on `loaded` |
 | 12 | `app/views/` | The views of §14 in a small example app |
@@ -279,14 +279,15 @@ The fake `ssh`'s failure modes came with step 6.
 
 Done: `runner/runfolder.py`.
 
-- `RequestFile`: what `request.json` holds, the `attempt`, the `computer` that started it and its
-  `cores` (`None` without a core list, as on the local machine). It is written with
-  `to_versioned_json`, so a newer app's file reads as "started by a newer version".
+- `RequestFile`: what `request.json` holds, the `attempt` and the `computer` that started it.
+  It is written with `to_versioned_json`, so a newer app's file reads as "started by a newer
+  version". The run's cores are in its `cores` file, written by the booking (step 9).
 - `FolderState`: the values of the `state` file, `sent`, `running` and `ended`. `state` holds
   one word: its format is the format of `request.json` (§10).
-- `run_script(request_file, environment, tmpdir) -> str`: the text of `run.sh`, filled with
-  `shlex.quote`d values. Each cap comes only with its resource: `timeout` with
-  `time_limit_s`, `systemd-run` with `memory_mb`, `taskset` with `cores`. A provider that
+- `run_script(request_file, environment, tmpdir, *, pinned=False) -> str`: the text of
+  `run.sh`, filled with `shlex.quote`d values. Each cap comes only with its resource: `timeout`
+  with `time_limit_s`, `systemd-run` with `memory_mb`, `taskset` with `pinned`, for a machine
+  with a core list. A provider that
   can't apply a cap refuses the request first, with `Resources.check`.
 - `create_run_folder(transport, request_file, script, *, timeout)`: one command makes the
   folder, its `run/`, `request.json` and `run.sh`, readable by the account only. The files
@@ -335,7 +336,7 @@ if [ -n "$chpc_cancel" ] || [ -e "$chpc_dir/cancel_requested" ]; then
 fi
 timeout --kill-after=30 3600 \
   systemd-run --user --scope --quiet --unit=chpc-20261128-142501-3f9a2c7e-1 -p MemoryMax=8192M -- \
-  taskset -c 4-7 \
+  taskset -c "$(cat "$chpc_dir/cores")" \
   python3 solver.py case.json </dev/null &
 chpc_child=$!
 [ -z "$chpc_cancel" ] || kill -TERM "$chpc_child" 2>/dev/null
@@ -421,11 +422,12 @@ Done: `runner/providers/`, and the fake solver `examples/solver.py`.
   - `check(request)`: refuses a request for another machine, or with an environment that the
     machine lacks. A plain machine applies each field of `Resources`.
   - `start(attempt)`: makes the run folder (step 4), sends the inputs (step 8), writes
-    `state=sent`, starts `run.sh` detached, and waits until `run.sh` has written `pid`, at most `timeout`. It raises
+    `state=sent`, then calls `launch(attempt)`. `launch` books the cores (step 9), starts
+    `run.sh` detached, and waits until `run.sh` has written `pid`, at most `timeout`. It raises
     `ProviderError` when `run.sh` didn't start, such as without `setsid`, and keeps the
     folder: `run.sh` may still start.
   - `states(refs)`: one command for all runs. It prints one line per run folder:
-    `<index>\tfolder\t<state>\t<exit_code>\t<cancel_requested>\t<canceled>\t<pid written>\t<alive>`,
+    `<index>\tfolder\t<state>\t<exit_code>\t<cancel_requested>\t<canceled>\t<pid written>\t<alive>\t<cores>`,
     or
     `<index>\tmissing`. A line that doesn't parse leaves its run out, and is logged: its last
     known state stays (the same rule as for `squeue`, §9). A command that fails, such as
@@ -499,7 +501,8 @@ Pitfalls:
   is then the older observation, and the app drops it (§13).
 - **Cancelling a run that is sent but not started** (waiting for its cores, or while sending)
   removes the folder instead (§11). The app holds such a run, not the provider: it comes with
-  steps 8 and 9. `start` makes the folder and starts `run.sh` in one call.
+  step 11. Until then, the cancel leaves `cancel_requested`, and a later launch's `run.sh`
+  reads it before the command starts.
 - **A container without an init** never reaps the processes of an ended run: `pgrep -s` then
   finds zombies until the grace ends. Run the `sshd` image of step 10 with `--init`.
 - **`137` without a cancel** is the memory cap, or the time limit's `KILL`: the code alone
@@ -712,18 +715,68 @@ that a send that fails removes the run folder.
 
 ### Step 9: core bookings (§9)
 
-`runner/bookings_remote.py` is a standard-library script, sent on standard input:
+Done: `runner/bookings.py`, `runner/bookings_remote.py`, and the bookings in `PlainProvider`.
 
-```sh
-mkdir -p ~/.local/state/<app> && flock ~/.local/state/<app>/bookings.lock python3 - <args>
-```
+- `runner/bookings_remote.py` is the booking script. It is sent on the standard input of one
+  command, so nothing is installed on the machine:
 
-It reads `bookings.json`, frees the stale bookings (process gone with the same `boot_id`
-check, or `exit_code` written), picks the lowest free cores, writes the file atomically, and
-prints the cores as JSON or `none`. The pure function `choose_cores(free, wanted)` is tested
-apart. The test that matters: 20 bookings started in parallel threads on a 16-core list never
-share a core. The waiting queue (`waiting_for_cores`, "Start next", a small run passing a big
-one) is pure logic too: `next_runs(queue, free_cores) -> list[RunId]`.
+  ```sh
+  mkdir -p -- "$HOME/.local/state/composeui-hpc" &&
+    exec flock -- "$HOME/.local/state/composeui-hpc/bookings.lock" python3 - <args>
+  ```
+
+  Under the lock, it reads `bookings.json`, frees the stale bookings (§9), chooses the lowest
+  free cores, writes the run's `cores` file, then the bookings. It prints
+  `{"cores": [...], "free": n}`, with `null` cores when the run doesn't fit.
+- `book_cores(transport, folder, wanted, cores, *, computer, timeout) -> Booking` runs it.
+  `BookingError` says why it failed: no `python3` or `flock`, bookings of a newer companion, or
+  a run that was launched already.
+- `PlainProvider.start(attempt, inputs, progress)` makes the folder, sends the inputs, writes
+  `state` `sent`, then calls `launch(attempt)`. A failure up to `sent` removes the folder.
+- `PlainProvider.launch(attempt)` books the cores on a machine with a core list. When they
+  aren't free, it raises `WaitingForCoresError(ref, free)`: the run stays `sent`, and the app
+  calls `launch` again later. Then it starts `run.sh`, as in step 5.
+- `PlainProvider.states` reports `waiting_for_cores` for a run that is `sent`, without a
+  `cores` file, on a machine with a core list.
+- `PlainProvider.check` refuses a run that takes more cores than the machine's list holds:
+  `cores_wanted(resources)` is `threads × max(ranks, 1)`.
+- The queue is pure logic: `next_runs(queue, free) -> tuple[WaitingRun, ...]` gives the runs
+  that fit, in line order, so a small run may pass a big one. `move_to_front(queue, key)` is
+  "Start next". The app layer drives them from its jobs (step 11).
+- The fake solver prints the cores it may run on, from `os.sched_getaffinity`.
+- Left for later: the 30 s retry of the waiting runs and the queue's order across Open belong
+  to the records and jobs of step 11.
+
+Pitfalls:
+
+- **The machine's `python3` can be 3.6** (RHEL 8). The script uses no syntax newer than 3.6:
+  no `from __future__ import annotations`, and the generics of `typing`. Ruff's `FA`, `I002`
+  and `UP` rules are off for this file only.
+- **One file for every app.** A file per app would let two apps book the same cores. The
+  bookings live in `~/.local/state/composeui-hpc/`.
+- **The cores are known only once booked,** after `run.sh` is written. So `run.sh` reads them
+  from the `cores` file when it starts the command, and `request.json` no longer holds them.
+  The booking writes the `cores` file before the booking: a booking always has its file.
+- **A second booking of one run must keep its cores.** A retry after a drop books again, and
+  the first launch's `run.sh` may already read the `cores` file. New cores would leave it on
+  cores that no booking holds.
+- **Two launches of one run would run the command twice.** `run.sh` writes its `pid` only once
+  it runs, so the `pid` can't guard. The launch creates `launched` with `noclobber` (`set -C`),
+  which only one launch can do. A launch that failed keeps it, as `run.sh` may still start.
+- **A `pid` is not proof of life.** A booking is freed only when its run is proven gone, with
+  the same rules as `states()`: `boot_id`, the `cmdline` of `run.sh`, or a process left in its
+  session.
+- **`coverage` can't follow the script,** which runs as `python3 -` in another process. It is
+  left out of the measure (`omit`), and the tests run it through each transport instead.
+
+Tests: `tests/test_bookings.py` runs the script through each transport, with `HOME` in the
+test's folder. Twenty bookings at once on sixteen cores never share one. A booking waits while
+the test holds the lock. Each kind of stale booking is freed, and each kind of live one is
+kept. A run booked again keeps its cores. A Hypothesis property checks the queue, and another
+checks that the script reads and writes core lists as `runner/cores.py` does.
+`tests/contract/test_provider.py` runs a pinned run on its core while the next one waits as
+`waiting_for_cores`, refuses a second launch with and without a core list, and removes a folder
+that can't be marked `sent`.
 
 ### Step 10: the `sshd` image (§16)
 
