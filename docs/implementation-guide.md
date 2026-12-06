@@ -102,7 +102,7 @@ over the fake `ssh`.
 | 3 | `runner/transport/` | `LocalTransport` and `SshTransport` run `echo` and move a tar (done) |
 | 4 | `runner/runfolder.py` | `run.sh` and `request.json` are generated and checked in tests (done) |
 | 5 | `runner/providers/plain.py`, `examples/solver.py` | The fake solver runs detached locally: it is followed, cancelled, and survives the test process (done) |
-| 6 | `tests/fake/ssh` | The same contract tests pass over the fake `ssh` |
+| 6 | `tests/fake/ssh` | The fake `ssh` fails as OpenSSH does, and a drop never fails a run (done) |
 | 7 | `runner/check.py` | Test connection, with each failure kind and its help |
 | 8 | `runner/transfers.py` | Send, retrieve, safe unpacking, `.partial/` |
 | 9 | `runner/bookings.py` | Two concurrent bookings never overlap |
@@ -273,7 +273,7 @@ over a minimal fake `ssh` (`tests/fake/ssh`, which runs the command with `sh -c`
 through the remote shell (a Hypothesis property), standard input, timeouts, tar both ways and
 their failures. `tests/test_ssh_transport.py` checks the exact `ssh` command line and the
 sockets' folder; `tests/test_ssh_errors.py` the samples; `tests/test_remote_log.py` the log.
-The fake `ssh`'s failure modes come with step 6.
+The fake `ssh`'s failure modes came with step 6.
 
 ### Step 4: the run folder and `run.sh` (§9, §10)
 
@@ -532,14 +532,43 @@ read the same.
 
 ### Step 6: the fake `ssh` and `wsl.exe` (§16)
 
-`tests/fake/ssh` is a Python script with `#!/usr/bin/env python3`, placed first on `PATH` by a
-fixture. It skips the options up to `--`, `cd`s into `$FAKE_SSH_ROOT`, and runs `sh -c "$cmd"`.
-`FAKE_SSH_FAIL` chooses a failure: `auth`, `locked_key`, `host_unknown`, `host_changed`,
-`dns`, `timeout`, `refused`, `drop_after=<bytes>`. Each failure prints the real OpenSSH stderr
-sample and exits with 255.
+Done for `ssh`: `tests/fake/ssh`. The fake `wsl.exe` comes with the WSL transport, which it
+tests.
 
-Also map the workspace to a real temporary folder, so that remote absolute paths work. The
-simplest way is to use the temporary folder's real path as the workspace.
+- `tests/fake/ssh` is a Python script with `#!/usr/bin/env python3`. The `fake_ssh` fixture
+  puts it first on `PATH`. It skips the options up to `--` and the target, `cd`s into
+  `$FAKE_SSH_ROOT`, and runs `sh -c "$cmd"`.
+- The fixture uses the real path of a temporary folder as the machine's folder. Remote absolute
+  paths then work without a mapping.
+- `FAKE_SSH_FAIL` chooses a failure, named by its `SshErrorKind`: `login_refused`,
+  `key_locked`, `key_permissions`, `host_unknown`, `host_changed`, `name_not_found`,
+  `timeout` or `refused`. The fake prints the real Linux sample of `tests/data/ssh_errors/`
+  and exits with 255. The command never runs.
+- `FAKE_SSH_FAIL=drop_after=<bytes>` runs the command. The connection drops once that many
+  bytes have passed, standard input and output together. The fake sends `HUP` to the command's
+  process group, as `sshd` does, prints the `connection_lost` sample, and exits with 255.
+
+Pitfalls:
+
+- **A drop during `receive_tar` cuts the stream.** The consumer then fails first, such as
+  `tarfile` with "unexpected end of data". The caller must get the drop, not a damaged archive.
+  So when the stream has ended, `receive_tar` waits for the process. A dropped connection
+  raises `ConnectionFailedError`, and a failed `tar` raises `TransferError`, each with the
+  consumer's error as its cause. A consumer that stops before the end still kills the process.
+- **A drop during `send_tar` also makes the remote `tar` fail.** Check the connection before
+  `tar`'s exit code, or the drop reads as a refused transfer.
+- **The output read before a drop is never a result.** `ssh`'s 255 raises before the provider
+  parses the output. `states()` then raises `ConnectionFailedError`, and each run keeps its
+  last state (§13).
+- **A locked key without `ssh -v`** prints what a refused key prints, and so does the fake:
+  `key_locked` reads as `login_refused`. Step 7 adds `-v`, and teaches the fake to print the
+  verbose sample.
+
+Tests: `tests/test_ssh_transport.py` checks that a failure raises its kind, and that a drop
+during a send or a receive raises `ConnectionFailedError`. `tests/test_transport.py` checks
+that a consumer that refuses the whole stream keeps its own error when `tar` succeeds.
+`tests/contract/test_provider.py` drops the connection during `states()` while a run is
+`running`: the run goes on, and a later check finds it `running`, then `completed`.
 
 ### Step 7: Test connection (§8)
 

@@ -3,24 +3,24 @@
 from __future__ import annotations
 
 import os
-import shlex
-from pathlib import Path
+import tarfile
+from pathlib import Path, PurePosixPath
+from typing import BinaryIO
 
 import pytest
 
 from composeui_hpc.runner.transport import (
     ConnectionFailedError,
+    LocalFile,
     LocalTransport,
     SshErrorKind,
     SshTransport,
     TransportError,
 )
 from composeui_hpc.runner.transport.ssh import control_folder
-from tests.conftest import posix_only
+from tests.conftest import posix_only, remote_path
 
 pytestmark = posix_only
-
-SAMPLES = Path(__file__).resolve().parent / "data" / "ssh_errors"
 
 
 def test_the_command_line_never_prompts_and_shares_the_connection(control_root: Path) -> None:
@@ -67,23 +67,58 @@ def test_a_percent_in_the_folder_is_not_expanded(
 
 
 @pytest.mark.parametrize(
-    ("sample", "kind"),
-    [
-        ("linux-refused", SshErrorKind.refused),
-        ("windows-name_not_found", SshErrorKind.name_not_found),
-    ],
+    ("failure", "kind"),
+    [("refused", SshErrorKind.refused), ("name_not_found", SshErrorKind.name_not_found)],
 )
 def test_a_failed_connection_raises_its_kind(
-    fake_ssh: Path, sample: str, kind: SshErrorKind
+    fake_ssh: Path, monkeypatch: pytest.MonkeyPatch, failure: str, kind: SshErrorKind
 ) -> None:
     """The exit code 255 of ssh is a connection failure, never a result of the command."""
     del fake_ssh
-    script = f"cat {shlex.quote(str(SAMPLES / f'{sample}.txt'))} >&2; exit 255"
+    monkeypatch.setenv("FAKE_SSH_FAIL", failure)
 
     with pytest.raises(ConnectionFailedError) as raised:
-        SshTransport("server").run(["sh", "-c", script], timeout=30)
+        SshTransport("server").run(["true"], timeout=30)
 
     assert raised.value.kind is kind
+
+
+def test_a_connection_dropped_while_sending_is_not_a_tar_error(
+    fake_ssh: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The machine's tar never refused the files: the connection dropped under it."""
+    big = tmp_path / "big.bin"
+    big.write_bytes(b"\x01" * 2_000_000)
+    monkeypatch.setenv("FAKE_SSH_FAIL", "drop_after=100000")
+
+    with pytest.raises(ConnectionFailedError) as raised:
+        SshTransport("server").send_tar(
+            [LocalFile(big, PurePosixPath("big.bin"))], remote_path(fake_ssh)
+        )
+
+    assert raised.value.kind is SshErrorKind.connection_lost
+
+
+def test_a_connection_dropped_while_receiving_is_not_a_damaged_archive(
+    fake_ssh: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stream cut by the drop makes the consumer fail: the drop is the error the caller gets."""
+    (fake_ssh / "big.bin").write_bytes(b"\x02" * 2_000_000)
+    monkeypatch.setenv("FAKE_SSH_FAIL", "drop_after=100000")
+
+    def read_all(stream: BinaryIO) -> None:
+        with tarfile.open(fileobj=stream, mode="r|") as tar:
+            for member in tar:
+                content = tar.extractfile(member)
+                assert content is not None
+                content.read()
+
+    with pytest.raises(ConnectionFailedError) as raised:
+        SshTransport("server").receive_tar(
+            [PurePosixPath("big.bin")], remote_path(fake_ssh), read_all
+        )
+
+    assert raised.value.kind is SshErrorKind.connection_lost
 
 
 def test_a_local_command_that_exits_with_255_is_its_result() -> None:
