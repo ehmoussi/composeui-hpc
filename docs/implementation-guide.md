@@ -929,8 +929,9 @@ retrieval raise `RemoteCopyGoneError`, and the removal does nothing. Over the fa
 connection dropped during a takeover or a retrieval leaves the lock free. A newer, missing or
 hand-written `request.json` is never taken over. A `retrieved` that can't be read is never
 overwritten. A partial retrieval records only the files in place. A takeover that can't
-write `holder`, and a `tar` that fails on the machine, are errors that change nothing. `tests/test_remote_log.py` checks that the log
-passes the `wrapper` on, and `tests/test_namespace.py` that `__all__` names each export.
+write `holder`, and a `tar` that fails on the machine, are errors that change nothing.
+`tests/test_remote_log.py` checks that the log passes the `wrapper` on, and
+`tests/test_namespace.py` that `__all__` names each export.
 The holder removes an ended run, twice without error. A run that goes on, a run that may still
 start, another computer's run and a folder not proven ours are kept; a run canceled before its
 start, or never launched, is removed. `tests/sshd/` runs the case of §16 through the real
