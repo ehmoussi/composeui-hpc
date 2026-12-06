@@ -1,0 +1,679 @@
+"""Test connection: check a machine step by step, and say what to fix (ROADMAP §8).
+
+The checks run in order and stop at the first failure. Each one gives a ``CheckResult`` as it
+ends, so that a view shows the steps one at a time.
+"""
+
+from __future__ import annotations
+
+import enum
+import re
+import shlex
+import shutil
+import sys
+from typing import TYPE_CHECKING, Optional
+
+import attrs
+
+from composeui_hpc.runner.cores import CoreListError, format_cores, parse_cores
+from composeui_hpc.runner.hooks import HelpLine
+from composeui_hpc.runner.model import Machine, MachineKind
+from composeui_hpc.runner.transport import (
+    CommandTimeoutError,
+    ConnectionFailedError,
+    SshErrorKind,
+    SshTransport,
+    TransportError,
+)
+from composeui_hpc.runner.transport.errors import decode_output
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator, Sequence
+
+    from composeui_hpc.runner.hooks import Check, CheckHooks
+    from composeui_hpc.runner.model import Environment
+    from composeui_hpc.runner.transport import Completed, Transport
+
+TOOLS = (
+    "tar",
+    "taskset",
+    "timeout",
+    "setsid",
+    "nohup",
+    "flock",
+    "tail",
+    "pgrep",
+    "pkill",
+    "python3",
+)
+"""The tools that a plain machine needs: the run folder, the caps, the cancel, the bookings."""
+
+_OUTPUT_LIMIT = 4000  # the characters of a command's output kept in a result
+_EXIT_NO_FOLDER = 97  # the environment script's code when the environment's folder is missing
+_KB_PER_GB = 1024 * 1024
+
+
+class CheckStep(enum.Enum):
+    """A step of Test connection, in the order they run."""
+
+    ssh_client = "ssh_client"
+    login = "login"
+    system = "system"
+    cores = "cores"
+    workspace = "workspace"
+    tmpdir = "tmpdir"
+    environment = "environment"
+    extra = "extra"
+    memory_cap = "memory_cap"
+    ready = "ready"
+
+
+class CheckStatus(enum.Enum):
+    """How a step ended. A warning doesn't stop the checks."""
+
+    ok = "ok"
+    warning = "warning"
+    failed = "failed"
+
+
+@attrs.frozen
+class CheckResult:
+    """The end of one step: its status, a message, and the help for a failure or a warning.
+
+    ``subject`` names the environment or the app's check of the step. ``found`` is what the
+    step found: an environment's version. ``output`` is the output of the command that failed,
+    for a reader who wants the details.
+    """
+
+    step: CheckStep
+    status: CheckStatus
+    message: str
+    help: tuple[HelpLine, ...] = ()
+    subject: Optional[str] = None
+    found: Optional[str] = None
+    output: str = ""
+
+
+class _Stop(Exception):  # noqa: N818 (a signal between the steps, not an error)
+    def __init__(self, result: CheckResult) -> None:
+        super().__init__(result.message)
+        self.result = result
+
+
+# One line per fact, key=value. $1: the workspace; $2: the tmpdir; then the tools.
+_PROBE = r"""ws=$1; tmp=$2; shift 2
+echo "os=$(uname -s 2>/dev/null)"
+missing=
+for t do command -v "$t" >/dev/null 2>&1 || missing="$missing $t"; done
+echo "missing=${missing# }"
+case $(tail --version 2>/dev/null | head -n 1) in *GNU*) echo gnu_tail=1;; *) echo gnu_tail=0;; esac
+echo "online=$(cat /sys/devices/system/cpu/online 2>/dev/null)"
+umask 077
+folder() {
+  f=
+  if error=$(mkdir -p -- "$2" 2>&1) && f=$(mktemp "$2/.chpc-check.XXXXXX" 2>&1); then
+    rm -f -- "$f"; echo "$1_writable=1"
+  else
+    echo "$1_writable=0"; echo "$1_error=$(printf '%s %s' "$error" "$f" | tr '\n' ' ')"
+  fi
+  echo "$1_free_kb=$(df -Pk -- "$2" 2>/dev/null | awk 'NR == 2 { print $4 }')"
+  echo "$1_mode=$(stat -c %a -- "$2" 2>/dev/null)"
+}
+folder workspace "$ws"
+folder tmpdir "$tmp"
+"""
+
+_MEMORY_CAP = ["systemd-run", "--user", "--scope", "--quiet", "--", "true"]
+
+
+def check_machine(
+    machine: Machine,
+    transport: Transport,
+    hooks: Optional[CheckHooks] = None,
+    *,
+    timeout: float = 60,
+    windows: bool = sys.platform == "win32",
+) -> Iterator[CheckResult]:
+    """Check ``machine`` through ``transport``, and give each step's result as it ends.
+
+    The steps stop at the first failure; a warning doesn't stop them. The last result is
+    ``ready`` when every step passed. ``hooks`` gives the app's version probe and its own
+    checks. ``windows`` chooses the help for this computer's system. ``timeout`` bounds each
+    command.
+    """
+    try:
+        if machine.kind is MachineKind.ssh:
+            yield _check_ssh_client(windows)
+            yield _check_login(machine, transport, timeout=timeout, windows=windows)
+        facts = _probe(machine, transport, timeout=timeout, windows=windows)
+        yield _check_system(machine, facts)
+        online = _online_cores(machine, facts)
+        yield _check_cores(machine, online)
+        yield _check_folder(machine, facts, CheckStep.workspace, machine.workspace.as_posix())
+        yield _check_folder(machine, facts, CheckStep.tmpdir, machine.tmpdir.as_posix())
+        versions: list[tuple[str, Optional[str]]] = []
+        for environment in machine.environments:
+            result = _check_environment(
+                machine, transport, environment, hooks, timeout=timeout, windows=windows
+            )
+            versions.append((environment.name, result.found))
+            yield result
+        for check in hooks.extra_checks(machine) if hooks is not None else ():
+            yield _check_extra(machine, transport, check, timeout=timeout, windows=windows)
+        yield _check_memory_cap(machine, transport, timeout=timeout, windows=windows)
+    except _Stop as stop:
+        yield stop.result
+        return
+    cores = len(machine.cores if machine.cores is not None else online)
+    found = [f"{name} — {version}" if version else name for name, version in versions]
+    yield CheckResult(CheckStep.ready, CheckStatus.ok, ", ".join([f"ready: {cores} cores", *found]))
+
+
+def _check_ssh_client(windows: bool) -> CheckResult:  # noqa: FBT001 (a private helper)
+    if shutil.which("ssh") is not None:
+        return CheckResult(CheckStep.ssh_client, CheckStatus.ok, "The ssh command is installed.")
+    if windows:
+        help_lines = (HelpLine("Install the OpenSSH client from Optional features."),)
+    else:
+        help_lines = (HelpLine("Install the OpenSSH client, such as the openssh-client package."),)
+    raise _Stop(
+        CheckResult(
+            CheckStep.ssh_client,
+            CheckStatus.failed,
+            "The ssh command isn't installed on this computer.",
+            help_lines,
+        )
+    )
+
+
+def _check_login(
+    machine: Machine, transport: Transport, *, timeout: float, windows: bool
+) -> CheckResult:
+    try:
+        transport.run(["true"], timeout=timeout)
+    except ConnectionFailedError as error:
+        kind, stderr = error.kind, error.stderr
+        if kind is SshErrorKind.login_refused and isinstance(transport, SshTransport):
+            # with BatchMode, a locked key prints what a refused key prints: ssh -v tells them
+            kind, stderr = _login_again_verbose(transport, timeout=timeout) or (kind, stderr)
+        raise _Stop(_connection_failed(CheckStep.login, machine, kind, stderr, windows)) from None
+    except CommandTimeoutError as error:
+        raise _Stop(_timed_out(CheckStep.login, machine, error)) from None
+    return CheckResult(CheckStep.login, CheckStatus.ok, f"Logged in to {machine.name}.")
+
+
+def _login_again_verbose(
+    transport: SshTransport, *, timeout: float
+) -> Optional[tuple[SshErrorKind, str]]:
+    verbose = SshTransport(transport.target, compress=transport.compress, verbose=True)
+    try:
+        verbose.run(["true"], timeout=timeout)
+    except ConnectionFailedError as error:
+        return error.kind, error.stderr
+    except CommandTimeoutError:  # pragma: no cover (a machine that answered a moment before)
+        return None
+    return None  # pragma: no cover (a login that works a moment after it was refused)
+
+
+def _probe(
+    machine: Machine, transport: Transport, *, timeout: float, windows: bool
+) -> dict[str, str]:
+    completed = _run(
+        CheckStep.system,
+        machine,
+        transport,
+        [
+            "sh",
+            "-c",
+            _PROBE,
+            "sh",
+            machine.workspace.as_posix(),
+            machine.tmpdir.as_posix(),
+            *TOOLS,
+        ],
+        timeout=timeout,
+        windows=windows,
+    )
+    if completed.returncode != 0:
+        raise _Stop(
+            CheckResult(
+                CheckStep.system,
+                CheckStatus.failed,
+                f"The checks of {machine.name} couldn't run: is it a Linux machine with sh?",
+                output=_output(completed),
+            )
+        )
+    facts: dict[str, str] = {}
+    for line in decode_output(completed.stdout).splitlines():
+        key, sep, value = line.partition("=")
+        if sep:
+            facts[key] = value.strip()
+    return facts
+
+
+def _check_system(machine: Machine, facts: dict[str, str]) -> CheckResult:
+    system = facts.get("os", "")
+    if system != "Linux":
+        raise _Stop(
+            CheckResult(
+                CheckStep.system,
+                CheckStatus.failed,
+                f"{machine.name} runs {system or 'an unknown system'}, not Linux.",
+                (HelpLine("Choose a Linux machine."),),
+            )
+        )
+    missing = facts.get("missing", "").split()
+    if facts.get("gnu_tail") != "1" and "tail" not in missing:
+        missing.append("tail (GNU)")
+    if missing:
+        raise _Stop(
+            CheckResult(
+                CheckStep.system,
+                CheckStatus.failed,
+                f"{machine.name} lacks these tools: {', '.join(missing)}.",
+                (HelpLine("Ask the machine's administrator to install them."),),
+            )
+        )
+    return CheckResult(
+        CheckStep.system, CheckStatus.ok, f"{machine.name} runs Linux, with the tools it needs."
+    )
+
+
+def _online_cores(machine: Machine, facts: dict[str, str]) -> tuple[int, ...]:
+    try:
+        return parse_cores(facts.get("online", ""))
+    except CoreListError:
+        raise _Stop(
+            CheckResult(
+                CheckStep.cores,
+                CheckStatus.failed,
+                f"The cores of {machine.name} couldn't be read.",
+                output=facts.get("online", ""),
+            )
+        ) from None
+
+
+def _check_cores(machine: Machine, online: tuple[int, ...]) -> CheckResult:
+    if machine.cores is None:
+        return CheckResult(
+            CheckStep.cores, CheckStatus.ok, f"{machine.name} has {len(online)} cores."
+        )
+    absent = sorted(set(machine.cores) - set(online))
+    if absent:
+        raise _Stop(
+            CheckResult(
+                CheckStep.cores,
+                CheckStatus.failed,
+                f"The cores {format_cores(absent)} don't exist on {machine.name}: "
+                f"its cores are {format_cores(online)}.",
+                (HelpLine("Change the machine's core list."),),
+            )
+        )
+    return CheckResult(
+        CheckStep.cores,
+        CheckStatus.ok,
+        f"The cores {format_cores(machine.cores)} exist on {machine.name}.",
+    )
+
+
+def _check_folder(
+    machine: Machine, facts: dict[str, str], step: CheckStep, path: str
+) -> CheckResult:
+    name = step.value
+    if facts.get(f"{name}_writable") != "1":
+        raise _Stop(
+            CheckResult(
+                step,
+                CheckStatus.failed,
+                f"The {name} {path} can't be made or written to on {machine.name}.",
+                (HelpLine(f"Choose a {name} that this account can write to."),),
+                output=facts.get(f"{name}_error", ""),
+            )
+        )
+    free = facts.get(f"{name}_free_kb", "")
+    space = f"{int(free) / _KB_PER_GB:.1f} GB free" if free.isdigit() else "free space unknown"
+    mode = facts.get(f"{name}_mode", "")
+    if step is CheckStep.workspace and _open_to_others(mode):
+        return CheckResult(
+            step,
+            CheckStatus.warning,
+            f"Other accounts can open the workspace {path} (mode {mode}), {space}. The run "
+            "folders stay private, but their names can be read.",
+            (
+                HelpLine("Make the workspace private:"),
+                HelpLine(f"chmod 700 {shlex.quote(path)}", is_command=True),
+            ),
+        )
+    return CheckResult(step, CheckStatus.ok, f"The {name} {path} can be written to, {space}.")
+
+
+def _open_to_others(mode: str) -> bool:
+    try:
+        return int(mode, 8) & 0o077 != 0
+    except ValueError:
+        return False
+
+
+def _in_environment(environment: Environment, command: Sequence[str]) -> list[str]:
+    """Return the argv that runs ``command`` after the environment's setup, its bin on PATH.
+
+    The setup's output goes to the error output, so that the standard output is the command's.
+    The values are written into the script: a setup line may change the positional arguments.
+    """
+    path = shlex.quote(environment.path.as_posix())
+    lines = [
+        "{ :",  # a group can't be empty: an environment may have no setup line
+        *environment.setup,
+        "} >&2",
+        f"[ -d {path} ] || exit {_EXIT_NO_FOLDER}",
+        f'export PATH={shlex.quote((environment.path / "bin").as_posix())}:"$PATH"',
+    ]
+    if command:
+        lines.append(f"exec {shlex.join(command)}")
+    return ["sh", "-c", "\n".join(lines)]
+
+
+def _check_environment(  # noqa: PLR0913 (the step's inputs)
+    machine: Machine,
+    transport: Transport,
+    environment: Environment,
+    hooks: Optional[CheckHooks],
+    *,
+    timeout: float,
+    windows: bool,
+) -> CheckResult:
+    probe = hooks.version_probe(environment) if hooks is not None else None
+    command = [probe.program, *probe.arguments] if probe is not None else []
+    step = CheckStep.environment
+    completed = _run(
+        step,
+        machine,
+        transport,
+        _in_environment(environment, command),
+        timeout=timeout,
+        windows=windows,
+        subject=environment.name,
+    )
+    if completed.returncode == _EXIT_NO_FOLDER:
+        message = f"The folder of the environment {environment.name}, {environment.path}, "
+        message += f"doesn't exist on {machine.name}."
+    elif completed.returncode != 0:
+        message = f"The version of the environment {environment.name} couldn't be read."
+    else:
+        version = decode_output(completed.stdout).strip() or None
+        if probe is not None and version is None:
+            message = f"The version probe of the environment {environment.name} wrote nothing."
+        else:
+            text = f", version {version}" if version else ""
+            return CheckResult(
+                step,
+                CheckStatus.ok,
+                f"The environment {environment.name} is ready{text}.",
+                subject=environment.name,
+                found=version,
+            )
+    raise _Stop(
+        CheckResult(
+            step,
+            CheckStatus.failed,
+            message,
+            (HelpLine("Check the environment's folder and setup lines, in the output below."),),
+            subject=environment.name,
+            output=_output(completed),
+        )
+    )
+
+
+def _check_extra(
+    machine: Machine, transport: Transport, check: Check, *, timeout: float, windows: bool
+) -> CheckResult:
+    command = [check.command.program, *check.command.arguments]
+    if check.environment is not None:
+        environment = next(
+            (env for env in machine.environments if env.name == check.environment), None
+        )
+        if environment is None:
+            raise _Stop(
+                CheckResult(
+                    CheckStep.extra,
+                    CheckStatus.failed,
+                    f"The check {check.name} needs the environment {check.environment}, "
+                    f"which {machine.name} lacks.",
+                    check.help,
+                    subject=check.name,
+                )
+            )
+        command = _in_environment(environment, command)
+    completed = _run(
+        CheckStep.extra,
+        machine,
+        transport,
+        command,
+        timeout=timeout,
+        windows=windows,
+        subject=check.name,
+    )
+    if completed.returncode != 0:
+        raise _Stop(
+            CheckResult(
+                CheckStep.extra,
+                CheckStatus.failed,
+                f"The check {check.name} failed on {machine.name}.",
+                check.help,
+                subject=check.name,
+                output=_output(completed),
+            )
+        )
+    return CheckResult(
+        CheckStep.extra, CheckStatus.ok, f"The check {check.name} passed.", subject=check.name
+    )
+
+
+def _check_memory_cap(
+    machine: Machine, transport: Transport, *, timeout: float, windows: bool
+) -> CheckResult:
+    completed = _run(
+        CheckStep.memory_cap, machine, transport, _MEMORY_CAP, timeout=timeout, windows=windows
+    )
+    if completed.returncode == 0:
+        return CheckResult(CheckStep.memory_cap, CheckStatus.ok, "Memory can be capped.")
+    return CheckResult(
+        CheckStep.memory_cap,
+        CheckStatus.warning,
+        "Memory is not capped on this machine: systemd-run --user doesn't work.",
+        (
+            HelpLine(
+                "systemd-run --user needs a user session that outlives the login. Ask the "
+                "machine's administrator to enable it:"
+            ),
+            HelpLine("loginctl enable-linger", is_command=True),
+        ),
+        output=_output(completed),
+    )
+
+
+def _run(  # noqa: PLR0913 (the step's inputs)
+    step: CheckStep,
+    machine: Machine,
+    transport: Transport,
+    command: Sequence[str],
+    *,
+    timeout: float,
+    windows: bool,
+    subject: Optional[str] = None,
+) -> Completed:
+    """Run ``command``; a lost connection or a timeout ends the checks with its help."""
+    try:
+        return transport.run(command, timeout=timeout)
+    except ConnectionFailedError as error:
+        result = _connection_failed(step, machine, error.kind, error.stderr, windows)
+    except CommandTimeoutError as error:
+        result = _timed_out(step, machine, error)
+    except TransportError as error:  # pragma: no cover (run raises only the two above)
+        result = CheckResult(step, CheckStatus.failed, str(error))
+    raise _Stop(attrs.evolve(result, subject=subject))
+
+
+def _output(completed: Completed) -> str:
+    text = decode_output(completed.stderr + completed.stdout).strip()
+    return text[-_OUTPUT_LIMIT:]
+
+
+def _timed_out(step: CheckStep, machine: Machine, error: CommandTimeoutError) -> CheckResult:
+    return CheckResult(
+        step,
+        CheckStatus.failed,
+        f"{machine.name} didn't answer within {error.timeout:g} s.",
+        _NETWORK_HELP,
+    )
+
+
+_NETWORK_HELP = (HelpLine("Check the machine's address, the network or VPN, and ~/.ssh/config."),)
+
+
+@attrs.frozen
+class _Failure:
+    """What a failed connection tells: the machine, ``ssh``'s output, this computer's system."""
+
+    machine: Machine
+    stderr: str
+    windows: bool
+
+    @property
+    def target(self) -> str:
+        return self.machine.address or self.machine.name
+
+
+def _login_refused(failure: _Failure) -> tuple[str, tuple[HelpLine, ...]]:
+    quoted = shlex.quote(failure.target)
+    if failure.windows:
+        install = (
+            f"type $env:USERPROFILE\\.ssh\\id_ed25519.pub | ssh {quoted} "
+            '"cat >> .ssh/authorized_keys"'
+        )
+    else:
+        install = f"ssh-copy-id {quoted}"
+    return (
+        f"{failure.machine.name} refused the login: it accepts none of this computer's keys.",
+        (
+            HelpLine("Make a key, if this computer has none:"),
+            HelpLine("ssh-keygen -t ed25519", is_command=True),
+            HelpLine("Install it on the machine, with its password:"),
+            HelpLine(install, is_command=True),
+            HelpLine("Then test the connection again."),
+        ),
+    )
+
+
+def _key_locked(failure: _Failure) -> tuple[str, tuple[HelpLine, ...]]:
+    agent: tuple[HelpLine, ...] = ()
+    if failure.windows:
+        agent = (
+            HelpLine('Start the "OpenSSH Authentication Agent" service, as administrator:'),
+            HelpLine(
+                "Get-Service ssh-agent | Set-Service -StartupType Automatic -PassThru "
+                "| Start-Service",
+                is_command=True,
+            ),
+        )
+    return (
+        "The key is locked by a passphrase, and no agent holds it unlocked.",
+        (
+            *agent,
+            HelpLine("Unlock it once for the session, then test the connection again:"),
+            HelpLine("ssh-add", is_command=True),
+        ),
+    )
+
+
+def _key_permissions(failure: _Failure) -> tuple[str, tuple[HelpLine, ...]]:
+    match = _KEY_PATH.search(failure.stderr)
+    key = shlex.quote(match.group(1)) if match else "<key>"
+    if failure.windows:
+        fix = (
+            HelpLine("Remove the other users from the key file's permissions:"),
+            HelpLine(f'icacls {key} /inheritance:r /grant:r "$($env:USERNAME):F"', is_command=True),
+        )
+    else:
+        fix = (
+            HelpLine("Make the key file readable by this account only:"),
+            HelpLine(f"chmod 600 {key}", is_command=True),
+        )
+    return "ssh ignores the key: other users can read its file.", fix
+
+
+def _host_unknown(failure: _Failure) -> tuple[str, tuple[HelpLine, ...]]:
+    return (
+        f"The host key of {failure.machine.name} is unknown: ssh never accepts one alone.",
+        (
+            HelpLine(
+                "Connect once in a terminal, check the key with the administrator, and accept it:"
+            ),
+            HelpLine(f"ssh {shlex.quote(failure.target)}", is_command=True),
+        ),
+    )
+
+
+def _host_changed(failure: _Failure) -> tuple[str, tuple[HelpLine, ...]]:
+    match = _CHANGED_HOST.search(failure.stderr)
+    host = match.group(1) if match else failure.target
+    return (
+        f"The host key of {failure.machine.name} has changed. This can be an attack.",
+        (
+            HelpLine("Ask the machine's administrator before removing the old key:"),
+            HelpLine(f"ssh-keygen -R {shlex.quote(host)}", is_command=True),
+        ),
+    )
+
+
+def _unreachable(message: str) -> Callable[[_Failure], tuple[str, tuple[HelpLine, ...]]]:
+    """Return the answer to a machine out of reach: ``message`` takes the machine's name."""
+
+    def answer(failure: _Failure) -> tuple[str, tuple[HelpLine, ...]]:
+        return message.format(name=failure.machine.name, target=failure.target), _NETWORK_HELP
+
+    return answer
+
+
+def _unknown(failure: _Failure) -> tuple[str, tuple[HelpLine, ...]]:
+    return (
+        f"ssh couldn't reach {failure.machine.name}.",
+        (
+            HelpLine("Connect in a terminal to see more:"),
+            HelpLine(f"ssh {shlex.quote(failure.target)}", is_command=True),
+        ),
+    )
+
+
+_ANSWERS: dict[SshErrorKind, Callable[[_Failure], tuple[str, tuple[HelpLine, ...]]]] = {
+    SshErrorKind.login_refused: _login_refused,
+    SshErrorKind.key_locked: _key_locked,
+    SshErrorKind.key_permissions: _key_permissions,
+    SshErrorKind.host_unknown: _host_unknown,
+    SshErrorKind.host_changed: _host_changed,
+    SshErrorKind.name_not_found: _unreachable("The name of {name} wasn't found: {target}."),
+    SshErrorKind.timeout: _unreachable("{name} didn't answer."),
+    SshErrorKind.refused: _unreachable(
+        "{name} refused the connection: no SSH server answers on its port."
+    ),
+    SshErrorKind.connection_lost: _unreachable("The connection to {name} was lost."),
+    SshErrorKind.unknown: _unknown,
+}
+
+
+def _connection_failed(
+    step: CheckStep,
+    machine: Machine,
+    kind: SshErrorKind,
+    stderr: str,
+    windows: bool,  # noqa: FBT001 (a private helper)
+) -> CheckResult:
+    text = stderr.replace("\r\n", "\n")
+    message, help_lines = _ANSWERS[kind](_Failure(machine, text, windows))
+    return CheckResult(
+        step, CheckStatus.failed, message, help_lines, output=text.strip()[-_OUTPUT_LIMIT:]
+    )
+
+
+_KEY_PATH = re.compile(r"^Permissions (?:\S+ )?for '(.+)' are too open\.$", re.MULTILINE)
+_CHANGED_HOST = re.compile(r"^Host key for (\S+) has changed", re.MULTILINE)

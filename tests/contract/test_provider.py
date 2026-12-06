@@ -160,23 +160,6 @@ def _make_folder(provider: PlainProvider, *solver_args: str, run_id: str = "run-
     return RunRef("server", attempt.folder)
 
 
-@pytest.fixture
-def on_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str, str], None]:
-    """Return a function that puts a fake tool, a shell script, first on ``PATH``.
-
-    The machine's commands find it too: the fake ``ssh`` and ``run.sh`` inherit ``PATH``.
-    """
-    tools = tmp_path / "tools"
-    tools.mkdir()
-    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
-
-    def put(name: str, script: str) -> None:
-        (tools / name).write_text(f"#!/bin/sh\n{script}")
-        (tools / name).chmod(0o755)
-
-    return put
-
-
 def _folder(ref: RunRef) -> Path:
     return Path(ref.folder.as_posix())  # the fake machine shares this file system
 

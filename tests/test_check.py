@@ -1,0 +1,583 @@
+"""Test connection: each step on a machine that the fake ``ssh`` or this computer plays.
+
+The checks run for real through the transport. A fake tool first on ``PATH`` plays a machine
+that lacks something, and ``FAKE_SSH_FAIL`` a login that fails as OpenSSH does.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, Callable, Optional
+
+import attrs
+import pytest
+
+from composeui_hpc.runner.check import TOOLS, CheckResult, CheckStatus, CheckStep, check_machine
+from composeui_hpc.runner.cores import parse_cores
+from composeui_hpc.runner.hooks import Check, HelpLine
+from composeui_hpc.runner.model import Command, Environment, Machine, MachineKind
+from composeui_hpc.runner.transport import LocalTransport, SshTransport
+from tests.conftest import remote_path
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from composeui_hpc.runner.transport import Transport
+
+pytestmark = pytest.mark.skipif(
+    sys.platform != "linux", reason="the machine is this computer: Linux, its tools and /sys"
+)
+
+SOLVER = Path(__file__).resolve().parents[1] / "examples" / "solver.py"
+ONLINE = parse_cores(Path("/sys/devices/system/cpu/online").read_text())
+
+
+VERSION_PROBE = Command(sys.executable, (str(SOLVER), "--version"))
+
+
+class Hooks:
+    """The example's hooks: the fake solver's version, and the app's own checks."""
+
+    def __init__(
+        self, probe: Optional[Command] = VERSION_PROBE, checks: Sequence[Check] = ()
+    ) -> None:
+        """Give ``probe`` as the version probe of each environment, and ``checks``."""
+        self.probe = probe
+        self.checks = tuple(checks)
+
+    def version_probe(self, environment: Environment) -> Optional[Command]:
+        """Return the probe given."""
+        del environment
+        return self.probe
+
+    def extra_checks(self, machine: Machine) -> Sequence[Check]:
+        """Return the checks given."""
+        del machine
+        return self.checks
+
+
+@pytest.fixture(params=["local", "ssh"])
+def reach(
+    request: pytest.FixtureRequest, tmp_path: Path, on_path: Callable[[str, str], None]
+) -> tuple[Machine, Transport]:
+    """Return a machine of each kind and its transport, with ``systemd-run`` that works."""
+    # the real systemd-run would depend on this computer's session
+    on_path("systemd-run", 'shift 4; exec "$@"\n')
+    if request.param == "ssh":
+        root = request.getfixturevalue("fake_ssh")
+        assert isinstance(root, Path)
+        transport: Transport = SshTransport("server")
+        kind, address = MachineKind.ssh, "server"
+    else:
+        root, kind, address, transport = (
+            tmp_path / "local",
+            MachineKind.local,
+            None,
+            LocalTransport(),
+        )
+        root.mkdir()
+    machine = Machine(
+        name="server",
+        kind=kind,
+        address=address,
+        workspace=remote_path(root / "workspace"),
+        tmpdir=remote_path(root),
+        cores=ONLINE[:2],
+        environments=(Environment(name="dev", path=PurePosixPath(sys.prefix)),),
+    )
+    return machine, transport
+
+
+def _results(
+    machine: Machine, transport: Transport, hooks: Optional[Hooks] = None, **options: bool
+) -> list[CheckResult]:
+    return list(check_machine(machine, transport, hooks or Hooks(), timeout=30, **options))
+
+
+def _steps(results: list[CheckResult]) -> list[tuple[CheckStep, CheckStatus]]:
+    return [(result.step, result.status) for result in results]
+
+
+def _commands(result: CheckResult) -> list[str]:
+    return [line.text for line in result.help if line.is_command]
+
+
+_REMOTE_STEPS = [
+    (CheckStep.system, CheckStatus.ok),
+    (CheckStep.cores, CheckStatus.ok),
+    (CheckStep.workspace, CheckStatus.ok),
+    (CheckStep.tmpdir, CheckStatus.ok),
+    (CheckStep.environment, CheckStatus.ok),
+    (CheckStep.extra, CheckStatus.ok),
+    (CheckStep.memory_cap, CheckStatus.ok),
+    (CheckStep.ready, CheckStatus.ok),
+]
+
+
+def test_a_ready_machine_passes_each_step_in_order(reach: tuple[Machine, Transport]) -> None:
+    """The last step sums up the cores and each environment's version, read by the app's probe."""
+    machine, transport = reach
+    hooks = Hooks(checks=[Check("the solver", Command("test", ("-f", str(SOLVER))))])
+
+    results = _results(machine, transport, hooks)
+
+    login = [(CheckStep.ssh_client, CheckStatus.ok), (CheckStep.login, CheckStatus.ok)]
+    assert _steps(results) == (login if machine.kind is MachineKind.ssh else []) + _REMOTE_STEPS
+    assert results[-1].message == "ready: 2 cores, dev — fake solver 1.0"
+    assert Path(machine.workspace.as_posix()).stat().st_mode & 0o777 == 0o700
+
+
+def test_without_a_core_list_the_machine_s_count_is_given(reach: tuple[Machine, Transport]) -> None:
+    """The local machine has no core list: the summary counts the cores that are online."""
+    machine, transport = reach
+
+    results = _results(attrs.evolve(machine, cores=None, environments=()), transport, Hooks())
+
+    cores = next(result for result in results if result.step is CheckStep.cores)
+    assert cores.message == f"server has {len(ONLINE)} cores."
+    assert results[-1].message == f"ready: {len(ONLINE)} cores"
+
+
+# ---------------------------------------------------------------------------------------------
+# ssh and the login
+
+
+_SSH = pytest.mark.parametrize("reach", ["ssh"], indirect=True)
+
+
+@_SSH
+def test_without_ssh_on_this_computer_nothing_runs(
+    reach: tuple[Machine, Transport], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first step tells how to install the OpenSSH client, for this computer's system."""
+    machine, transport = reach
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+
+    linux, windows = _results(machine, transport), _results(machine, transport, windows=True)
+
+    assert _steps(linux) == [(CheckStep.ssh_client, CheckStatus.failed)]
+    assert "openssh-client" in linux[0].help[0].text
+    assert "Optional features" in windows[0].help[0].text
+
+
+_AGENT_SERVICE = (
+    "Get-Service ssh-agent | Set-Service -StartupType Automatic -PassThru | Start-Service"
+)
+
+
+@_SSH
+@pytest.mark.parametrize(
+    ("sample", "commands"),
+    [
+        ("linux-login_refused", ["ssh-keygen -t ed25519", "ssh-copy-id server"]),
+        (
+            "windows-login_refused",
+            [
+                "ssh-keygen -t ed25519",
+                (
+                    "type $env:USERPROFILE\\.ssh\\id_ed25519.pub | ssh server "
+                    '"cat >> .ssh/authorized_keys"'
+                ),
+            ],
+        ),
+        # BatchMode prints a refused login: the check asks ssh -v, which tells the locked key
+        ("linux-key_locked", ["ssh-add"]),
+        ("windows-key_locked", [_AGENT_SERVICE, "ssh-add"]),
+        ("linux-key_permissions", ["chmod 600 /home/user/.ssh/open_key"]),
+        (
+            "windows-key_permissions",
+            [
+                (
+                    "icacls 'C:\\\\Users\\\\user\\\\.ssh\\\\open_key' /inheritance:r "
+                    '/grant:r "$($env:USERNAME):F"'
+                ),
+            ],
+        ),
+        ("linux-host_unknown", ["ssh server"]),
+        ("linux-host_changed", ["ssh-keygen -R '[127.0.0.1]:2222'"]),
+        ("windows-host_changed", ["ssh-keygen -R '[127.0.0.1]:2222'"]),
+        ("linux-name_not_found", []),
+        ("windows-timeout", []),
+        ("linux-refused", []),
+    ],
+)
+def test_a_failed_login_tells_what_to_fix(
+    reach: tuple[Machine, Transport],
+    monkeypatch: pytest.MonkeyPatch,
+    sample: str,
+    commands: list[str],
+) -> None:
+    """Each kind of failure has its help, with the commands to copy, and the checks stop.
+
+    The help is for this computer's system, the one whose OpenSSH wrote the sample.
+    """
+    machine, transport = reach
+    system, failure = sample.split("-")
+    monkeypatch.setenv("FAKE_SSH_FAIL", failure)
+    monkeypatch.setenv("FAKE_SSH_SYSTEM", system)
+
+    results = _results(machine, transport, windows=system == "windows")
+
+    assert _steps(results) == [
+        (CheckStep.ssh_client, CheckStatus.ok),
+        (CheckStep.login, CheckStatus.failed),
+    ]
+    assert _commands(results[-1]) == commands
+    assert results[-1].help
+    assert results[-1].output  # ssh's own words, for the details
+
+
+@_SSH
+def test_an_ssh_failure_of_no_known_kind_points_to_a_terminal(
+    reach: tuple[Machine, Transport], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failure that no kind matches shows ssh's words, and how to see more."""
+    machine, transport = reach
+    tools = tmp_path / "reset"
+    tools.mkdir()
+    (tools / "ssh").write_text(
+        "#!/bin/sh\necho 'kex_exchange_identification: read: Connection reset by peer' >&2\n"
+        "exit 255\n"
+    )
+    (tools / "ssh").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
+
+    results = _results(machine, transport)
+
+    assert _steps(results)[-1] == (CheckStep.login, CheckStatus.failed)
+    assert _commands(results[-1]) == ["ssh server"]
+    assert "Connection reset by peer" in results[-1].output
+
+
+@_SSH
+def test_a_connection_lost_during_a_later_step_ends_there(
+    reach: tuple[Machine, Transport], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The login passed: the step whose command lost the connection fails, with its help."""
+    machine, transport = reach
+    monkeypatch.setenv("FAKE_SSH_FAIL", "drop_after=20")  # the login's true writes nothing
+
+    results = _results(machine, transport)
+
+    assert _steps(results)[-2:] == [
+        (CheckStep.login, CheckStatus.ok),
+        (CheckStep.system, CheckStatus.failed),
+    ]
+    assert results[-1].message == "The connection to server was lost."
+
+
+@_SSH
+def test_a_login_that_doesn_t_answer_fails(
+    reach: tuple[Machine, Transport], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A login past the timeout fails, with the network's help."""
+    machine, transport = reach
+    monkeypatch.setenv("FAKE_SSH_FAIL", "hang")
+
+    results = list(check_machine(machine, transport, Hooks(), timeout=1))
+
+    assert _steps(results)[-1] == (CheckStep.login, CheckStatus.failed)
+    assert results[-1].message == "server didn't answer within 1 s."
+    assert "VPN" in results[-1].help[0].text
+
+
+# ---------------------------------------------------------------------------------------------
+# The machine: system, tools, cores, folders
+
+
+@pytest.fixture
+def without(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], None]:
+    """Return a function that leaves a program out of ``PATH``: every other one stays.
+
+    Each folder of ``PATH`` that holds the program is replaced by a copy without it, made of
+    links to the folder's other programs.
+    """
+
+    def leave_out(name: str) -> None:
+        folders: list[str] = []
+        for index, directory in enumerate(os.environ["PATH"].split(os.pathsep)):
+            if not os.access(Path(directory, name), os.X_OK):
+                folders.append(directory)
+                continue
+            copy = tmp_path / f"without-{name}-{index}"
+            copy.mkdir()
+            for program in Path(directory).iterdir():
+                if program.name != name:
+                    (copy / program.name).symlink_to(program)
+            folders.append(str(copy))
+        monkeypatch.setenv("PATH", os.pathsep.join(folders))
+
+    return leave_out
+
+
+# the fake ssh is a python3 script: python3 is left out of the local machine only
+@pytest.mark.parametrize(
+    ("reach", "tool"),
+    [("local", "flock"), ("ssh", "flock"), ("local", "python3")],
+    indirect=["reach"],
+)
+def test_a_missing_tool_is_named(
+    reach: tuple[Machine, Transport], without: Callable[[str], None], tool: str
+) -> None:
+    """The machine's administrator gets the tool's name."""
+    machine, transport = reach
+    assert tool in TOOLS
+    without(tool)
+
+    results = _results(machine, transport)
+
+    assert _steps(results)[-1] == (CheckStep.system, CheckStatus.failed)
+    assert results[-1].message == f"server lacks these tools: {tool}."
+    assert "administrator" in results[-1].help[0].text
+
+
+@pytest.mark.parametrize(
+    ("fake", "step", "message"),
+    [
+        (("uname", "echo Darwin\n"), CheckStep.system, "server runs Darwin, not Linux."),
+        (
+            ("tail", "echo 'usage: tail [-F | -f | -r] [file ...]' >&2; exit 1\n"),
+            CheckStep.system,
+            "server lacks these tools: tail (GNU).",
+        ),
+        (("cat", "exit 1\n"), CheckStep.cores, "The cores of server couldn't be read."),
+    ],
+)
+def test_a_machine_that_isn_t_fit_fails_its_step(
+    reach: tuple[Machine, Transport],
+    on_path: Callable[[str, str], None],
+    fake: tuple[str, str],
+    step: CheckStep,
+    message: str,
+) -> None:
+    """Another system, a tail that isn't GNU's, cores that can't be read: the checks stop."""
+    machine, transport = reach
+    on_path(*fake)
+
+    results = _results(machine, transport)
+
+    assert _steps(results)[-1] == (step, CheckStatus.failed)
+    assert results[-1].message == message
+
+
+def test_a_machine_without_sh_can_t_be_checked(
+    reach: tuple[Machine, Transport], on_path: Callable[[str, str], None]
+) -> None:
+    """The checks themselves can't run: the output says why."""
+    machine, transport = reach
+    on_path("sh", 'echo "sh: not found" >&2; exit 127\n')
+
+    results = _results(machine, transport)
+
+    assert _steps(results)[-1] == (CheckStep.system, CheckStatus.failed)
+    assert "sh: not found" in results[-1].output
+
+
+def test_cores_that_don_t_exist_are_named(reach: tuple[Machine, Transport]) -> None:
+    """A core list with a typo names the cores that the machine lacks, and those it has."""
+    machine, transport = reach
+    absent = max(ONLINE) + 1
+
+    results = _results(attrs.evolve(machine, cores=(0, absent)), transport)
+
+    assert _steps(results)[-1] == (CheckStep.cores, CheckStatus.failed)
+    assert results[-1].message.startswith(f"The cores {absent} don't exist on server")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into any folder")
+def test_a_workspace_that_can_t_be_made_fails(
+    reach: tuple[Machine, Transport], tmp_path: Path
+) -> None:
+    """The reason of mkdir is kept for the details."""
+    machine, transport = reach
+    locked = tmp_path / "locked"
+    locked.mkdir(mode=0o500)
+    try:
+        results = _results(
+            attrs.evolve(machine, workspace=remote_path(locked / "workspace")), transport
+        )
+    finally:
+        locked.chmod(0o700)
+
+    assert _steps(results)[-1] == (CheckStep.workspace, CheckStatus.failed)
+    assert "Permission denied" in results[-1].output
+
+
+def test_a_workspace_open_to_others_is_a_warning(
+    reach: tuple[Machine, Transport], on_path: Callable[[str, str], None]
+) -> None:
+    """The run folders stay private: the checks go on, and the help makes the workspace private.
+
+    A free space that can't be read is said so.
+    """
+    machine, transport = reach
+    workspace = Path(machine.workspace.as_posix())
+    workspace.mkdir()
+    workspace.chmod(0o755)
+    on_path("df", "exit 1\n")
+
+    results = _results(machine, transport)
+
+    warning = next(result for result in results if result.step is CheckStep.workspace)
+    assert warning.status is CheckStatus.warning
+    assert "(mode 755), free space unknown" in warning.message
+    assert _commands(warning) == [f"chmod 700 {workspace}"]
+    assert results[-1].step is CheckStep.ready
+
+
+def test_a_folder_mode_that_can_t_be_read_is_no_warning(
+    reach: tuple[Machine, Transport], on_path: Callable[[str, str], None]
+) -> None:
+    """Without ``stat``, the mode is unknown: the workspace is checked as written to only."""
+    machine, transport = reach
+    on_path("stat", "exit 1\n")
+
+    results = _results(machine, transport)
+
+    assert _steps(results)[-1] == (CheckStep.ready, CheckStatus.ok)
+
+
+# ---------------------------------------------------------------------------------------------
+# Environments and the app's checks
+
+
+def _with_environment(
+    machine: Machine, setup: tuple[str, ...], path: Optional[PurePosixPath] = None
+) -> Machine:
+    environment = machine.environments[0]
+    environment = attrs.evolve(environment, setup=setup, path=path or environment.path)
+    return attrs.evolve(machine, environments=(environment,))
+
+
+def test_the_probe_runs_after_the_setup_and_reads_only_its_own_output(
+    reach: tuple[Machine, Transport],
+) -> None:
+    """The setup lines change the probe's environment; their output never reads as the version."""
+    machine, transport = reach
+    # a sourced script may change the positional arguments
+    machine = _with_environment(
+        machine, ("echo loading the solver", "export SOLVER_VERSION=2.1", "set -- x")
+    )
+    probe = Command("sh", ("-c", 'echo "$SOLVER_VERSION"'))
+
+    results = _results(machine, transport, Hooks(probe))
+
+    environment = next(result for result in results if result.step is CheckStep.environment)
+    assert (environment.found, environment.subject) == ("2.1", "dev")
+    assert results[-1].message == "ready: 2 cores, dev — 2.1"
+
+
+def test_without_a_probe_the_environment_s_folder_is_checked(
+    reach: tuple[Machine, Transport],
+) -> None:
+    """An app without a version probe gets the environments' names alone."""
+    machine, transport = reach
+
+    results = _results(machine, transport, Hooks(probe=None))
+
+    assert results[-1].message == "ready: 2 cores, dev"
+    assert list(check_machine(machine, transport, timeout=30))[-1].message == results[-1].message
+
+
+@pytest.mark.parametrize(
+    ("path", "probe", "message"),
+    [
+        (
+            PurePosixPath("/nonexistent/solver"),
+            None,
+            "The folder of the environment dev, /nonexistent/solver, doesn't exist on server.",
+        ),
+        (
+            None,
+            Command("sh", ("-c", "echo 'solver: not found' >&2; exit 127")),
+            "The version of the environment dev couldn't be read.",
+        ),
+        (None, Command("true"), "The version probe of the environment dev wrote nothing."),
+    ],
+)
+def test_an_environment_that_fails_shows_its_setup_s_output(
+    reach: tuple[Machine, Transport],
+    path: Optional[PurePosixPath],
+    probe: Optional[Command],
+    message: str,
+) -> None:
+    """The help points at the output: the setup's lines and the probe's error."""
+    machine, transport = reach
+    machine = _with_environment(machine, ("echo loading",), path)
+
+    results = _results(machine, transport, Hooks(probe))
+
+    assert _steps(results)[-1] == (CheckStep.environment, CheckStatus.failed)
+    assert results[-1].message == message
+    assert "loading" in results[-1].output
+
+
+def test_an_app_check_that_fails_shows_its_help(reach: tuple[Machine, Transport]) -> None:
+    """The app's check runs in its environment; its failure stops before the memory cap."""
+    machine, transport = reach
+    help_lines = (HelpLine("Install the solver in the environment's bin."),)
+    checks = [
+        Check("solver in dev", Command("sh", ("-c", 'test -n "$IN_DEV"')), environment="dev"),
+        Check("missing", Command("false"), help=help_lines),
+    ]
+    machine = _with_environment(machine, ("export IN_DEV=1",))
+
+    results = _results(machine, transport, Hooks(checks=checks))
+
+    assert _steps(results)[-2:] == [
+        (CheckStep.extra, CheckStatus.ok),
+        (CheckStep.extra, CheckStatus.failed),
+    ]
+    assert (results[-1].subject, results[-1].help) == ("missing", help_lines)
+
+
+def test_an_app_check_in_an_environment_the_machine_lacks_fails(
+    reach: tuple[Machine, Transport],
+) -> None:
+    """The machine's environments changed since the app wrote its check: it says which."""
+    machine, transport = reach
+    checks = [Check("solver", Command("true"), environment="stable")]
+
+    results = _results(machine, transport, Hooks(checks=checks))
+
+    assert _steps(results)[-1] == (CheckStep.extra, CheckStatus.failed)
+    assert results[-1].message == (
+        "The check solver needs the environment stable, which server lacks."
+    )
+
+
+# ---------------------------------------------------------------------------------------------
+# The memory cap, and a command that doesn't answer
+
+
+def test_without_systemd_run_memory_isn_t_capped(
+    reach: tuple[Machine, Transport], on_path: Callable[[str, str], None]
+) -> None:
+    """A warning, not a failure: the machine runs, without a memory cap."""
+    machine, transport = reach
+    on_path("systemd-run", 'echo "Failed to connect to bus: No medium found" >&2; exit 1\n')
+
+    results = _results(machine, transport)
+
+    assert _steps(results)[-2:] == [
+        (CheckStep.memory_cap, CheckStatus.warning),
+        (CheckStep.ready, CheckStatus.ok),
+    ]
+    assert "Failed to connect to bus" in results[-2].output
+
+
+def test_a_step_that_doesn_t_answer_ends_the_checks(reach: tuple[Machine, Transport]) -> None:
+    """A command past its timeout fails its step, named by its environment."""
+    machine, transport = reach
+
+    results = list(check_machine(machine, transport, Hooks(Command("sleep", ("30",))), timeout=1))
+
+    assert _steps(results)[-1] == (CheckStep.environment, CheckStatus.failed)
+    assert (results[-1].message, results[-1].subject) == (
+        "server didn't answer within 1 s.",
+        "dev",
+    )

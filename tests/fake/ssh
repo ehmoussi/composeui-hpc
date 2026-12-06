@@ -5,10 +5,13 @@ It skips the options up to ``--`` and the target after it, then joins the comman
 spaces, as OpenSSH does, so that the shell parses the line again, as a remote shell would.
 
 ``$FAKE_SSH_FAIL`` makes it fail as OpenSSH does: it prints the real error output of
-``tests/data/ssh_errors/linux-<kind>.txt`` and exits with 255.
+``tests/data/ssh_errors/linux-<kind>.txt`` and exits with 255. With ``-v``, it prints the
+verbose sample, ``linux-<kind>-verbose.txt``, where there is one. ``$FAKE_SSH_SYSTEM=windows``
+prints the samples of Windows' OpenSSH instead.
 
 - ``login_refused``, ``key_locked``, ``key_permissions``, ``host_unknown``, ``host_changed``,
   ``name_not_found``, ``timeout``, ``refused``: before the command runs.
+- ``hang``: never answers, as a machine behind a firewall that drops the packets.
 - ``drop_after=<bytes>``: the command runs, and the connection drops once that many bytes have
   passed, standard input and output together. The command's process group gets ``HUP``, as
   ``sshd`` sends it; a process that left the group, such as a detached run, goes on.
@@ -19,6 +22,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 SAMPLES = Path(__file__).resolve().parent.parent / "data" / "ssh_errors"
@@ -27,7 +31,11 @@ _CHUNK = 1 << 16
 
 def fail(kind: str) -> None:
     """Print OpenSSH's error output for ``kind``, and exit with ssh's own 255."""
-    sys.stderr.buffer.write((SAMPLES / f"linux-{kind}.txt").read_bytes())
+    system = os.environ.get("FAKE_SSH_SYSTEM", "linux")
+    sample = SAMPLES / f"{system}-{kind}-verbose.txt"
+    if not (VERBOSE and sample.exists()):
+        sample = SAMPLES / f"{system}-{kind}.txt"
+    sys.stderr.buffer.write(sample.read_bytes())
     sys.stderr.flush()
     os._exit(255)
 
@@ -91,9 +99,12 @@ def run_until_drop(line: str, limit: int) -> int:
 args = sys.argv[1:]
 if "--" not in args:
     sys.exit("fake ssh: the companion always ends its options with --")
+VERBOSE = "-v" in args[: args.index("--")]
 command = " ".join(args[args.index("--") + 2 :])
 os.chdir(os.environ["FAKE_SSH_ROOT"])
 failure = os.environ.get("FAKE_SSH_FAIL", "")
+if failure == "hang":
+    time.sleep(3600)
 if failure.startswith("drop_after="):
     sys.exit(run_until_drop(command, int(failure.split("=", 1)[1])))
 if failure:

@@ -38,8 +38,8 @@ something you can run and test. The section numbers (§) point to the roadmap.
      3.9 so that they catch these.
 3. **Python on the machine.** The core bookings (§9) need "read, compute, write" in one command
    under `flock`. In plain `sh` that is fragile. A short standard-library Python script piped to
-   `flock <file> python3 -` is much simpler. Recommendation: add `python3` to the tools checked in
-   Test connection step 3 (§8). Machines that run a Python solver have it anyway.
+   `flock <file> python3 -` is much simpler. So Test connection checks `python3` with the other
+   tools (§8, step 7). Machines that run a Python solver have it anyway.
 
 ## 1. Project setup
 
@@ -103,7 +103,7 @@ over the fake `ssh`.
 | 4 | `runner/runfolder.py` | `run.sh` and `request.json` are generated and checked in tests (done) |
 | 5 | `runner/providers/plain.py`, `examples/solver.py` | The fake solver runs detached locally: it is followed, cancelled, and survives the test process (done) |
 | 6 | `tests/fake/ssh` | The fake `ssh` fails as OpenSSH does, and a drop never fails a run (done) |
-| 7 | `runner/check.py` | Test connection, with each failure kind and its help |
+| 7 | `runner/check.py` | Test connection, with each failure kind and its help (done) |
 | 8 | `runner/transfers.py` | Send, retrieve, safe unpacking, `.partial/` |
 | 9 | `runner/bookings.py` | Two concurrent bookings never overlap |
 | 10 | `tests/sshd/` | End to end on a real `sshd`: caps, timeout, out of memory |
@@ -572,14 +572,70 @@ that a consumer that refuses the whole stream keeps its own error when `tar` suc
 
 ### Step 7: Test connection (§8)
 
-- `check_machine(transport, machine, hooks) -> Iterator[CheckResult]`: a generator, so the view
-  can show each step as it ends. `CheckResult(step, ok, message, help: tuple[HelpLine, ...])`,
-  where a `HelpLine` is text or a command to copy.
-- Run steps 3 to 5 in one remote command that prints `key=value` lines: OS, tools, `nproc`,
-  `/sys/devices/system/cpu/online`, workspace and tmpdir writable, `df`, and the workspace
-  mode. It is faster, and easier to test.
-- The app's hooks: `version_probe(env) -> Command` and `extra_checks(machine) -> list[Check]`.
-  Define them as a `Protocol` in `runner/hooks.py`.
+Done: `runner/check.py` and `runner/hooks.py`.
+
+- `check_machine(machine, transport, hooks=None, *, timeout, windows) -> Iterator[CheckResult]`
+  is a generator, so the view can show each step as it ends. The steps stop at the first
+  failure; a warning doesn't stop them. The last result is `ready`, such as
+  "ready: 64 cores, stable — 18.1.0, dev — 18.1.0".
+- `CheckResult(step, status, message, help, subject, found, output)`:
+  - `step` is a `CheckStep`: `ssh_client`, `login`, `system`, `cores`, `workspace`, `tmpdir`,
+    `environment`, `extra`, `memory_cap`, then `ready`.
+  - `status` is a `CheckStatus`: `ok`, `warning` or `failed`.
+  - `help` is a tuple of `HelpLine(text, is_command)`: a command has a copy button.
+  - `subject` names the environment or the app's check. `found` is an environment's version.
+    `output` is the output of the command that failed, cut to its last 4000 characters.
+- `windows` chooses the help for this computer's system: `ssh-copy-id` or its PowerShell
+  equivalent, `chmod 600` or `icacls`, and the agent's service.
+- The steps of §8, in order:
+  1. `ssh_client`: `shutil.which("ssh")`, for an `ssh` machine only.
+  2. `login`: `true` through the transport. A refused login runs again with `ssh -v`
+     (`SshTransport(verbose=True)`), which tells a locked key.
+  3. `system`, `cores`, `workspace` and `tmpdir` read the output of one remote command, which
+     prints `key=value` lines: the system, the missing tools from `TOOLS`, GNU `tail`,
+     `/sys/devices/system/cpu/online`, and for each folder whether it can be made and written to,
+     its free space and its mode. It makes the workspace, mode 700.
+  4. `environment`, for each environment: its setup lines, a check that its folder exists, then
+     the app's version probe, with the environment's `bin` first on `PATH`.
+  5. `extra`: the app's checks, each in its environment when it names one.
+  6. `memory_cap`: `systemd-run --user --scope --quiet -- true`. A failure is a warning.
+- `runner/hooks.py` holds what the app gives: `CheckHooks`, a `Protocol` with
+  `version_probe(environment) -> Optional[Command]` and `extra_checks(machine) ->
+  Sequence[Check]`. A `Check(name, command, environment, help)` passes when its command exits
+  with 0. The example's probe is the fake solver's `--version`.
+- Left for later: caching the versions, the tools and the memory cap with the machine (§7) is
+  the app's (step 11). `run.sh` without `systemd-run` where the cap doesn't work comes with the
+  provenance (§6).
+
+Pitfalls:
+
+- **A locked key looks like a refused login.** With `BatchMode=yes`, `ssh` prints
+  "Permission denied (publickey)" for both. Only `ssh -v` shows "Server accepts key" before the
+  refusal. The second login runs only after a refusal, so a working machine costs one login.
+- **The help takes its values from `ssh`'s own words** where they are exact: the key's path
+  from "Permissions … for '<key>' are too open", and the host from "Host key for <host> has
+  changed", such as `[127.0.0.1]:2222` for a port other than 22.
+- **A setup line can change the positional arguments.** A sourced script may run `set --`. So
+  the environment's script holds its values, the folder and the probe's command, as quoted text,
+  never as `$1` or `"$@"`.
+- **The setup's output must not read as the version.** The setup lines run in a group whose
+  standard output goes to the error output: the standard output is the probe's alone. The
+  group starts with `:`, because `sh` refuses an empty group.
+- **A program that doesn't exist fails differently on each transport.** The machine's shell
+  answers 127; `subprocess` raises `FileNotFoundError`. `LocalTransport.run` answers 127 too,
+  or 126 for a program that can't run, as a shell does. Otherwise a local machine without
+  `systemd-run` would end the checks with an exception.
+- **`nproc` is not the number of cores.** It follows `OMP_NUM_THREADS` and the process's
+  affinity. Without a core list, the `cores` step counts the cores that are online.
+
+Tests: `tests/test_check.py` runs each step on the local machine and over the fake `ssh`. A
+fake tool first on `PATH` plays a machine that isn't fit: another system, a tail that isn't
+GNU's, cores that can't be read, no `sh`, no `systemd-run`, no free space or mode. A copy of
+`PATH` without one program plays a missing tool. `FAKE_SSH_FAIL` plays each failed login, with
+the Linux and the Windows samples (`FAKE_SSH_SYSTEM=windows`), and `hang` a login that doesn't
+answer. Other tests cover the cores, the workspace, the environments, the app's checks, and a
+command past its timeout. `tests/test_transport.py` checks the 127 of a missing program on both
+transports.
 
 ### Step 8: sending and retrieving (§11)
 

@@ -5,6 +5,7 @@ code it is given. It can be held running until a file appears, and made to ignor
 
     python3 solver.py --steps 3 --step-time 0.5 --exit-code 0
     python3 solver.py --wait-for release --ignore-term
+    python3 solver.py --version
 
 It uses the standard library only, as a solver on a machine has nothing else.
 """
@@ -18,6 +19,8 @@ import signal
 import sys
 import time
 from pathlib import Path
+
+VERSION = "1.0"
 
 
 def _say(line: str) -> None:
@@ -34,6 +37,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--exit-code", type=int, default=0, help="the code to exit with")
     parser.add_argument("--wait-for", type=Path, help="wait until this file exists, then end")
     parser.add_argument("--ignore-term", action="store_true", help="ignore TERM, as a hung run")
+    parser.add_argument("--version", action="version", version=f"fake solver {VERSION}")
     args = parser.parse_args(argv)
     if args.ignore_term:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)

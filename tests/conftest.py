@@ -14,7 +14,7 @@ import pytest
 from composeui_hpc.runner.transport import LocalTransport, SshTransport
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
     from composeui_hpc.runner.transport import Transport
 
@@ -65,3 +65,20 @@ def transport(request: pytest.FixtureRequest) -> Transport:
 def remote_path(path: Path) -> PurePosixPath:
     """Return ``path`` as the machine names it: the fake machine shares this file system."""
     return PurePosixPath(path.as_posix())
+
+
+@pytest.fixture
+def on_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str, str], None]:
+    """Return a function that puts a fake tool, a shell script, first on ``PATH``.
+
+    The machine's commands find it too: the fake ``ssh`` and ``run.sh`` inherit ``PATH``.
+    """
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
+
+    def put(name: str, script: str) -> None:
+        (tools / name).write_text(f"#!/bin/sh\n{script}")
+        (tools / name).chmod(0o755)
+
+    return put

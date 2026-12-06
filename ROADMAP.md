@@ -391,10 +391,12 @@ Checks in order, stopping at the first failure:
 1. `ssh` exists on this computer (Windows: "Install the OpenSSH client from Optional features").
    For WSL: WSL is installed, the distribution exists and starts.
 2. The login works.
-3. The machine is Linux, and has `tar`, `taskset`, `timeout`, `setsid`, `flock` and GNU `tail`.
-4. The cores in the list exist (`/sys/devices/system/cpu/online`).
+3. The machine is Linux, and has `tar`, `taskset`, `timeout`, `setsid`, `nohup`, `flock`, GNU
+   `tail`, `pgrep`, `pkill` and `python3` (for the core bookings).
+4. The cores in the list exist (`/sys/devices/system/cpu/online`). Without a list, their count.
 5. The workspace exists or can be made, can be written to, and its free space. Same for `tmpdir`.
-6. Each environment, after its setup: its `python`, and the app's version probe.
+   A workspace that other accounts can open is a warning.
+6. Each environment, after its setup: its folder, and the app's version probe.
 7. The app's extra checks.
 8. Whether `systemd-run --user --scope` works. If not, a warning: "Memory is not capped on this
    machine."
@@ -913,12 +915,13 @@ composeui-hpc/
 │   │   ├── model.py     # machines, environments, requests, runs, states
 │   │   ├── cores.py     # core lists in taskset syntax
 │   │   ├── machines.py  # the JSON files, export and import
-│   │   ├── transport/   # ssh, wsl, local, error kinds and help
+│   │   ├── transport/   # ssh, wsl, local, error kinds
 │   │   ├── providers/   # plain machine, slurm, later psij and submitit
 │   │   ├── runfolder.py # run.sh, request.json, state, format versions
 │   │   ├── transfers.py # file lists, tar streams and their checks, the queue
 │   │   ├── bookings.py  # cores under flock
-│   │   ├── check.py     # Test connection
+│   │   ├── check.py     # Test connection and its help
+│   │   ├── hooks.py     # the app's version probe and checks
 │   │   └── worker.py    # report_progress, report_metrics
 │   ├── app/             # ComposeUI (`ui` extra)
 │   │   ├── records.py   # RunRecords
