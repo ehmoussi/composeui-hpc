@@ -104,7 +104,7 @@ over the fake `ssh`.
 | 5 | `runner/providers/plain.py`, `examples/solver.py` | The fake solver runs detached locally: it is followed, cancelled, and survives the test process (done) |
 | 6 | `tests/fake/ssh` | The fake `ssh` fails as OpenSSH does, and a drop never fails a run (done) |
 | 7 | `runner/check.py` | Test connection, with each failure kind and its help (done) |
-| 8 | `runner/transfers.py` | Send, retrieve, safe unpacking, `.partial/` |
+| 8 | `runner/transfers.py` | Send, retrieve, safe unpacking, `.partial/` (done) |
 | 9 | `runner/bookings.py` | Two concurrent bookings never overlap |
 | 10 | `tests/sshd/` | End to end on a real `sshd`: caps, timeout, out of memory |
 | 11 | `app/records.py`, `app/jobs.py` | `RunRecords`, recovery on `loaded` |
@@ -420,8 +420,8 @@ Done: `runner/providers/`, and the fake solver `examples/solver.py`.
   for `local` and `ssh` machines. Each method runs one command, with a timeout.
   - `check(request)`: refuses a request for another machine, or with an environment that the
     machine lacks. A plain machine applies each field of `Resources`.
-  - `start(attempt)`: makes the run folder (step 4), writes `state=sent`, starts `run.sh`
-    detached, and waits until `run.sh` has written `pid`, at most `timeout`. It raises
+  - `start(attempt)`: makes the run folder (step 4), sends the inputs (step 8), writes
+    `state=sent`, starts `run.sh` detached, and waits until `run.sh` has written `pid`, at most `timeout`. It raises
     `ProviderError` when `run.sh` didn't start, such as without `setsid`, and keeps the
     folder: `run.sh` may still start.
   - `states(refs)`: one command for all runs. It prints one line per run folder:
@@ -639,16 +639,76 @@ transports.
 
 ### Step 8: sending and retrieving (§11)
 
-- `build_file_list(root, exclusions, extra_inputs) -> FileList`: list the files with sizes, sort
-  out the links (inside the folder: kept; outside: refused), and compute the total and the
-  biggest files for the dialog. Use `fnmatch` patterns, matched on POSIX relative paths.
-- Check the free space with `df -Pk <workspace>` before sending.
-- **Safe unpacking**, in `safe_extract(tar, dest)`: check each member first (no absolute path,
-  no `..`, links that stay inside, names valid on Windows: `<>:"|?*`, `CON`, `NUL`, trailing
-  dots), then `extractall(filter="data")` into `.<run-id>.partial/`, then `os.replace` each
-  file into place. Test it with a hostile tar built in the test.
-- `TransferQueue`: one transfer at a time per machine, transfers under 5 MB skip the queue.
-  Keep the queue logic pure (which transfer goes next), so the app layer drives it from jobs.
+Done: `runner/transfers.py`, and the inputs in `PlainProvider.start`.
+
+- `build_file_list(root, exclusions, external_inputs) -> FileList` lists the files to send,
+  sorted by name, with their sizes. The input folder goes to `inputs/`, each external input to
+  `external/<name>`; an external folder keeps its tree. `FileList.total` and
+  `FileList.biggest(count)` serve the dialog of §11.
+- **The exclusions** are `fnmatch` patterns on POSIX relative paths. A pattern without `/`
+  matches a file's or a folder's name at any depth (`__pycache__`, `*.pyc`). A pattern with `/`
+  matches the path from the input folder, or a folder that holds the file (`results/*`,
+  `mesh/old`). `DEFAULT_EXCLUSIONS` always apply: `.git`, `__pycache__`, `*.pyc` and editors'
+  files.
+- **Links:** a link that leads inside its folder is sent as the file it leads to, under its own
+  name; a folder reached through a link is listed again. A link out of the folder, a broken link
+  and a missing input are refused, all at once, in an `InputsError`.
+- `check_free_space(transport, folder, needed, *, timeout)` reads `df -Pk`, and raises
+  `NotEnoughSpaceError` with both sizes.
+- `PlainProvider.start(attempt, inputs=None, progress=None)` checks the workspace's free space,
+  makes the run folder, sends the inputs in one tar stream, then starts `run.sh`. A send that
+  fails removes the folder, so that a retry starts again from the start (§11).
+- `list_results(transport, folder, *, timeout)` lists the files under the run folder's `run/`,
+  with their sizes, as `RemoteFile`s. `find -printf '%s %P\0'` separates them with NUL, the only
+  byte a name can't hold.
+- `retrieve(transport, folder, files, destination, run_id, *, windows, progress)`:
+  1. Refuse on a Python without `tarfile.data_filter`, with "Python 3.9.17 or newer is needed
+     to unpack results safely".
+  2. Refuse a name that this computer can't hold, or the partial folder's, before anything
+     is received.
+     `name_problem(name, windows=...)` tells which, so that the app lists them and retrieves
+     the others.
+  3. Raise `DestinationMissingError` when `destination` is gone, and `NotEnoughSpaceError`
+     when this computer lacks the space.
+  4. Unpack into `destination/.<run-id>.partial/`, each member checked before it is written,
+     with `extract(filter="data")`. Then move each file into place, and remove the partial
+     folder, also on a failure.
+- `next_transfers(waiting, running) -> tuple[Transfer, ...]` is the queue's pure logic: one
+  transfer at a time per machine, in order; machines in parallel; a transfer under
+  `SMALL_TRANSFER_BYTES` (5 MB) never waits and never holds a machine. The app layer drives it
+  from its jobs.
+- The fake solver reads an optional case file, `python3 solver.py ../inputs/case.json`: the
+  example sends an input and reads it on the machine.
+- Left for later: the remote `retrieved` file (§10), "Fetch a copy" of a running run's file,
+  the retries with a growing delay, and the removal of the folder on a cancel while sending
+  (§11). They need the records of step 11.
+
+Pitfalls:
+
+- **A member is checked before it is written.** A stream (`mode="r|"`) can't be read twice, so
+  the check and the unpacking go member by member. A member written before a hostile one stays
+  in the partial folder, which is removed: nothing reaches the destination.
+- **Only the requested files are accepted:** each name once, a regular file, or a hard link to a
+  file received before. A remote `tar` given a list of regular files writes nothing else, so
+  anything else is hostile: an absolute name, `..`, a symbolic link, a device, a folder.
+  `filter="data"` checks again.
+- **`tar` writes a hard link for two names of one file.** A solver that links its results
+  would otherwise fail its retrieval. The link must lead to a member already unpacked.
+- **A partial folder can outlive its app,** when the app is killed during a retrieval. The next
+  retrieval removes it before it starts: the companion made it, and its files are incomplete.
+- **A folder half-sent by an app that crashed** has no `state` and no `pid`: it reads as
+  `submitting`. The records of step 11 tell it from a run that starts.
+- **Two retrievals of one run into one folder** would share the partial folder. The records of
+  step 11 hold one retrieval per run.
+
+Tests: `tests/test_transfers.py` checks the file list, the links and the names, also on
+Windows, and the queue with a Hypothesis property. Through each transport, it checks the free
+space, the listing, a retrieval that lands in place, a destination gone or too small, and a
+hostile stream sent by a fake `tar`: an absolute name, `..`, a file not requested or sent twice,
+a symbolic link, a hard link out, a device, a folder, a file missing. Each one must leave
+nothing in the destination, or beside it. `tests/contract/test_provider.py` sends a case to the
+fake solver and retrieves its results, refuses inputs bigger than the free space, and checks
+that a send that fails removes the run folder.
 
 ### Step 9: core bookings (§9)
 

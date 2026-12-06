@@ -1,9 +1,11 @@
 """A fake solver, the reference workload of the examples and the tests.
 
 It writes a log line per step, then ``result.json`` in its working folder, and exits with the
-code it is given. It can be held running until a file appears, and made to ignore ``TERM``:
+code it is given. A case file, in JSON, can give its number of steps. It can be
+held running until a file appears, and made to ignore ``TERM``:
 
     python3 solver.py --steps 3 --step-time 0.5 --exit-code 0
+    python3 solver.py ../inputs/case.json
     python3 solver.py --wait-for release --ignore-term
     python3 solver.py --version
 
@@ -32,6 +34,7 @@ def _say(line: str) -> None:
 def main(argv: list[str] | None = None) -> int:
     """Run the fake solver and return its exit code."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("case", nargs="?", type=Path, help="a JSON file of settings: steps")
     parser.add_argument("--steps", type=int, default=3, help="the number of steps")
     parser.add_argument("--step-time", type=float, default=0.0, help="seconds per step")
     parser.add_argument("--exit-code", type=int, default=0, help="the code to exit with")
@@ -39,6 +42,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ignore-term", action="store_true", help="ignore TERM, as a hung run")
     parser.add_argument("--version", action="version", version=f"fake solver {VERSION}")
     args = parser.parse_args(argv)
+    if args.case is not None:
+        case = json.loads(args.case.read_text(encoding="utf-8"))
+        args.steps = int(case.get("steps", args.steps))
     if args.ignore_term:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
     threads = os.environ.get("OMP_NUM_THREADS", "1")

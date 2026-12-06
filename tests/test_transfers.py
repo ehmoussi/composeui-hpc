@@ -1,0 +1,417 @@
+"""Sending and retrieving: the file list, the free space, safe unpacking, and the queue.
+
+The file list, the names and the queue are client-side: they run on Windows too. Retrieval
+runs through each transport, local and over the fake ``ssh``; a fake ``tar`` first on ``PATH``
+plays a machine that sends a hostile stream.
+"""
+
+from __future__ import annotations
+
+import io
+import os
+import tarfile
+import tempfile
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, Callable
+
+import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
+
+from composeui_hpc.runner.transfers import (
+    SMALL_TRANSFER_BYTES,
+    DestinationMissingError,
+    InputsError,
+    NotEnoughSpaceError,
+    RemoteFile,
+    RetrievalError,
+    Transfer,
+    UnsafeArchiveError,
+    build_file_list,
+    check_free_space,
+    list_results,
+    name_problem,
+    next_transfers,
+    retrieve,
+)
+from composeui_hpc.runner.transport import LocalTransport
+from tests.conftest import posix_only, remote_path
+
+if TYPE_CHECKING:
+    from composeui_hpc.runner.transport import Transport
+
+P = PurePosixPath
+
+
+def _write(root: Path, files: dict[str, bytes]) -> None:
+    for name, content in files.items():
+        path = root.joinpath(*name.split("/"))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+
+
+def _can_link() -> bool:
+    with tempfile.TemporaryDirectory() as folder:
+        try:
+            Path(folder, "link").symlink_to(folder)
+        except OSError:  # Windows without the right to make links
+            return False
+    return True
+
+
+needs_links = pytest.mark.skipif(not _can_link(), reason="this account can't make links")
+
+
+# ---------------------------------------------------------------------------------------------
+# The file list
+
+
+def test_the_file_list_leaves_out_the_exclusions_and_adds_the_external_inputs(
+    tmp_path: Path,
+) -> None:
+    """The input folder goes to inputs/, external inputs to external/, sorted, with sizes."""
+    case = tmp_path / "case"
+    _write(
+        case,
+        {
+            "case.json": b"{}",
+            "mesh/part 1.med": b"x" * 300,
+            "mesh/old/part.med": b"old",
+            "results/out.txt": b"out",
+            "notes.txt~": b"",
+            ".git/HEAD": b"ref",
+            "solver/__pycache__/solver.cpython-39.pyc": b"",
+            "deep/results/kept.txt": b"kept",
+        },
+    )
+    _write(tmp_path, {"shared/material.json": b"{}", "library/a.txt": b"aa", "library/.git/x": b""})
+
+    files = build_file_list(
+        case,
+        exclusions=("results/*", "mesh/old"),
+        external_inputs=(tmp_path / "shared" / "material.json", tmp_path / "library"),
+    )
+
+    assert [(file.name, file.size) for file in files.files] == [
+        (P("external/library/a.txt"), 2),
+        (P("external/material.json"), 2),
+        (P("inputs/case.json"), 2),
+        (P("inputs/deep/results/kept.txt"), 4),
+        (P("inputs/mesh/part 1.med"), 300),
+    ]
+    assert files.total == 310
+    assert [file.name for file in files.biggest(2)] == [
+        P("inputs/mesh/part 1.med"),
+        P("inputs/deep/results/kept.txt"),
+    ]
+    assert files.local_files()[0].path == tmp_path / "library" / "a.txt"
+
+
+@needs_links
+def test_links_inside_the_folder_are_sent_as_their_files(tmp_path: Path) -> None:
+    """A link to a file or a folder inside is sent under its own name; a loop is skipped."""
+    case = tmp_path / "case"
+    _write(case, {"data/values.csv": b"1,2"})
+    (case / "values.csv").symlink_to(Path("data", "values.csv"))
+    (case / "copy").symlink_to("data", target_is_directory=True)
+    (case / "data" / "again").symlink_to("..", target_is_directory=True)
+
+    files = build_file_list(case)
+
+    assert [file.name for file in files.files] == [
+        P("inputs/copy/values.csv"),
+        P("inputs/data/values.csv"),
+        P("inputs/values.csv"),
+    ]
+
+
+@needs_links
+def test_inputs_that_can_t_be_sent_are_all_named(tmp_path: Path) -> None:
+    """A link out of the folder, a broken link and a missing input are refused together."""
+    case = tmp_path / "case"
+    _write(case, {"case.json": b"{}"})
+    _write(tmp_path, {"secret.txt": b"no", "a/same.txt": b"", "b/same.txt": b""})
+    (case / "secret").symlink_to(tmp_path / "secret.txt")
+    (case / "broken").symlink_to(case / "nothing")
+
+    with pytest.raises(InputsError) as raised:
+        build_file_list(
+            case,
+            external_inputs=(
+                tmp_path / "missing.json",
+                tmp_path / "a" / "same.txt",
+                tmp_path / "b" / "same.txt",
+            ),
+        )
+
+    problems = raised.value.problems
+    assert len(problems) == 4
+    assert any("secret" in problem and "out of its folder" in problem for problem in problems)
+    assert any("broken" in problem and "to nothing" in problem for problem in problems)
+    assert any("missing.json" in problem for problem in problems)
+    assert any("same name" in problem for problem in problems)
+
+
+def test_a_missing_input_folder_is_refused(tmp_path: Path) -> None:
+    """The input folder was moved or removed since the request was made."""
+    with pytest.raises(InputsError, match="input folder doesn't exist"):
+        build_file_list(tmp_path / "gone")
+
+
+# ---------------------------------------------------------------------------------------------
+# Names on this computer
+
+
+@pytest.mark.parametrize(
+    ("name", "windows", "refused"),
+    [
+        ("results/out.txt", True, False),
+        ("a:b.txt", False, False),
+        ("a:b.txt", True, True),
+        ("logs/NUL", True, True),
+        ("com1.txt", True, True),
+        ("console.txt", True, False),
+        ("notes.", True, True),
+        ("notes ", True, True),
+        ("back\\slash", True, True),
+        ("tab\there", True, True),
+        ("../escape", False, True),
+        ("/etc/passwd", False, True),
+    ],
+)
+def test_a_name_that_this_computer_can_t_hold_is_refused(
+    name: str,
+    windows: bool,  # noqa: FBT001 (pytest parameter)
+    refused: bool,  # noqa: FBT001 (pytest parameter)
+) -> None:
+    """Windows refuses some characters, device names and trailing dots; no name leaves home."""
+    assert (name_problem(P(name), windows=windows) is not None) is refused
+
+
+# ---------------------------------------------------------------------------------------------
+# The queue
+
+
+def _transfer(key: str, machine: str, size: int) -> Transfer:
+    return Transfer(key, machine, size)
+
+
+BIG = SMALL_TRANSFER_BYTES
+
+
+def test_one_big_transfer_at_a_time_per_machine_and_small_ones_never_wait() -> None:
+    """Machines transfer in parallel; a small transfer neither waits nor holds a machine."""
+    waiting = [
+        _transfer("a1", "a", BIG),
+        _transfer("a2", "a", BIG),
+        _transfer("b1", "b", BIG * 3),
+        _transfer("a3", "a", BIG - 1),
+    ]
+    running = [_transfer("c0", "c", BIG), _transfer("b0", "b", 10)]
+
+    assert [transfer.key for transfer in next_transfers(waiting, running)] == ["a1", "b1", "a3"]
+    assert next_transfers(waiting[1:2], waiting[:1]) == ()
+
+
+_TRANSFERS = st.lists(
+    st.builds(
+        Transfer,
+        key=st.text("abc", min_size=1, max_size=3),
+        machine=st.sampled_from(["a", "b"]),
+        size=st.sampled_from([0, BIG - 1, BIG, BIG * 2]),
+    ),
+    max_size=6,
+)
+
+
+@given(waiting=_TRANSFERS, running=_TRANSFERS)
+@example(waiting=[Transfer("x", "a", BIG)], running=[Transfer("y", "a", BIG - 1)])
+def test_the_queue_never_runs_two_big_transfers_on_one_machine(
+    waiting: list[Transfer], running: list[Transfer]
+) -> None:
+    """Each small transfer starts; a big one starts only as the first of its idle machine."""
+    starting = next_transfers(waiting, running)
+
+    assert [t for t in waiting if t.size < BIG] == [t for t in starting if t.size < BIG]
+    for machine in ("a", "b"):
+        big_waiting = [t for t in waiting if t.machine == machine and t.size >= BIG]
+        idle = not any(t.machine == machine and t.size >= BIG for t in running)
+        expected = big_waiting[:1] if idle else []
+        assert [t for t in starting if t.machine == machine and t.size >= BIG] == expected
+
+
+# ---------------------------------------------------------------------------------------------
+# Free space and the results on the machine
+
+
+@posix_only
+def test_free_space_is_read_from_the_machine(transport: Transport, tmp_path: Path) -> None:
+    """Enough space passes; too little refuses with both sizes; a folder gone can't be read."""
+    folder = remote_path(tmp_path)
+    check_free_space(transport, folder, 1, timeout=30)
+
+    with pytest.raises(NotEnoughSpaceError, match=r"GB needed, [\d.]+ GB free"):
+        check_free_space(transport, folder, 10**18, timeout=30)
+    with pytest.raises(OSError, match="couldn't be read"):
+        check_free_space(transport, folder / "gone", 1, timeout=30)
+
+
+def _run_folder(tmp_path: Path, files: dict[str, bytes]) -> Path:
+    folder = tmp_path / "workspace" / "run-1"
+    _write(folder / "run", files)
+    return folder
+
+
+@posix_only
+def test_the_results_are_listed_with_their_sizes(transport: Transport, tmp_path: Path) -> None:
+    """Every file the run wrote, at any depth, whatever its name holds."""
+    folder = _run_folder(
+        tmp_path, {"log": b"12345", "results/a b.txt": b"x", "results/line\nbreak": b""}
+    )
+
+    assert list_results(transport, remote_path(folder), timeout=30) == (
+        RemoteFile(P("log"), 5),
+        RemoteFile(P("results/a b.txt"), 1),
+        RemoteFile(P("results/line\nbreak"), 0),
+    )
+    with pytest.raises(OSError, match="couldn't be listed"):
+        list_results(transport, remote_path(tmp_path / "gone"), timeout=30)
+
+
+# ---------------------------------------------------------------------------------------------
+# Retrieving
+
+
+@posix_only
+def test_the_results_land_in_place_and_nothing_is_left_beside(
+    transport: Transport, tmp_path: Path
+) -> None:
+    """The files land with their tree and modes, over an older copy; hard links come whole.
+
+    A partial folder left by an app killed during a retrieval is replaced, never moved in.
+    """
+    folder = _run_folder(tmp_path, {"log": b"done\n", "results/out.bin": bytes(range(256)) * 9})
+    (folder / "run" / "results" / "out.bin").chmod(0o755)
+    os.link(folder / "run" / "results" / "out.bin", folder / "run" / "results" / "same.bin")
+    destination = tmp_path / "study"
+    _write(destination, {"log": b"older\n", "kept.txt": b"mine"})
+    # an app killed during a retrieval left its partial folder
+    _write(destination, {".run-1.partial/stale.txt": b"half"})
+    counts: list[int] = []
+
+    files = list_results(transport, remote_path(folder), timeout=30)
+    retrieve(transport, remote_path(folder), files, destination, "run-1", progress=counts.append)
+
+    assert (destination / "log").read_bytes() == b"done\n"
+    assert (destination / "results" / "same.bin").read_bytes() == bytes(range(256)) * 9
+    assert (destination / "results" / "out.bin").stat().st_mode & 0o100
+    assert (destination / "kept.txt").read_bytes() == b"mine"
+    assert sorted(path.name for path in destination.iterdir()) == ["kept.txt", "log", "results"]
+    assert counts
+    assert counts[-1] >= 256 * 9
+
+
+@posix_only
+def test_a_destination_gone_or_too_small_retrieves_nothing(
+    transport: Transport, tmp_path: Path
+) -> None:
+    """The user chooses where to retrieve, or frees space: nothing is received."""
+    folder = remote_path(_run_folder(tmp_path, {"log": b"done\n"}))
+    log = RemoteFile(P("log"), 5)
+    destination = tmp_path / "study"
+    destination.mkdir()
+
+    with pytest.raises(DestinationMissingError):
+        retrieve(transport, folder, [log], tmp_path / "moved", "run-1")
+    with pytest.raises(NotEnoughSpaceError, match="GB needed"):
+        retrieve(transport, folder, [RemoteFile(P("log"), 10**18)], destination, "run-1")
+    assert list(destination.iterdir()) == []
+
+
+@posix_only
+@pytest.mark.parametrize(
+    ("name", "windows", "message"),
+    [("a:b.txt", True, "Windows refuses"), (".run-1.partial/x", False, "unpacked into")],
+)
+def test_a_name_that_can_t_land_is_refused_before_retrieving(
+    transport: Transport,
+    tmp_path: Path,
+    name: str,
+    windows: bool,  # noqa: FBT001 (pytest parameter)
+    message: str,
+) -> None:
+    """On Windows, a:b.txt is refused, and the app lists it; nothing is received.
+
+    A result named as the partial folder would be removed with it.
+    """
+    folder = remote_path(_run_folder(tmp_path, {name: b"x"}))
+    destination = tmp_path / "study"
+    destination.mkdir()
+
+    with pytest.raises(UnsafeArchiveError, match=message):
+        retrieve(transport, folder, [RemoteFile(P(name), 1)], destination, "run-1", windows=windows)
+    assert list(destination.iterdir()) == []
+
+
+def _member(
+    name: str, kind: bytes = tarfile.REGTYPE, data: bytes = b"x", link: str = ""
+) -> tuple[tarfile.TarInfo, bytes]:
+    info = tarfile.TarInfo(name)
+    info.type = kind
+    info.size = len(data) if kind == tarfile.REGTYPE else 0
+    info.linkname = link
+    info.mode = 0o644
+    return info, data
+
+
+# each stream holds every requested file but for "missing": only the check named stops it
+_LOG = _member("log")
+_HOSTILE: dict[str, tuple[list[tuple[tarfile.TarInfo, bytes]], str]] = {
+    "absolute": ([_LOG, _member("/tmp/chpc-escape")], "wasn't requested"),  # noqa: S108
+    "parent": ([_LOG, _member("../escape")], "wasn't requested"),
+    "unrequested": ([_LOG, _member("extra")], "wasn't requested"),
+    "twice": ([_LOG, _LOG], "or twice"),
+    "symlink out": ([_member("log", tarfile.SYMTYPE, link="/etc/passwd")], "not a regular file"),
+    "hard link out": ([_member("log", tarfile.LNKTYPE, link="../../outside")], "a link to"),
+    "device": ([_member("log", tarfile.CHRTYPE)], "not a regular file"),
+    "folder": ([_member("log", tarfile.DIRTYPE)], "not a regular file"),
+    "missing": ([], "lacks: log"),
+}
+
+
+@posix_only
+@pytest.mark.parametrize("case", list(_HOSTILE))
+def test_a_hostile_stream_writes_nothing(
+    transport: Transport,
+    tmp_path: Path,
+    on_path: Callable[[str, str], None],
+    case: str,
+) -> None:
+    """Each member is checked before it is written: nothing reaches the destination, or beside."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w", format=tarfile.GNU_FORMAT) as archive:
+        for info, data in [_member("results/good.txt"), *_HOSTILE[case][0]]:
+            archive.addfile(info, io.BytesIO(data) if info.size else None)
+    stream = tmp_path / "hostile.tar"
+    stream.write_bytes(buffer.getvalue())
+    on_path("tar", f"cat {stream}\n")  # the machine's tar sends the hostile stream
+    folder = remote_path(_run_folder(tmp_path, {}))
+    destination = tmp_path / "study" / "inner"
+    destination.mkdir(parents=True)
+    requested = [RemoteFile(P("results/good.txt"), 1), RemoteFile(P("log"), 1)]
+
+    with pytest.raises(UnsafeArchiveError, match=_HOSTILE[case][1]) as raised:
+        retrieve(transport, folder, requested, destination, "run-1")
+
+    assert "Nothing was retrieved" in str(raised.value)
+
+    assert list(destination.iterdir()) == []
+    assert sorted(path.name for path in destination.parent.iterdir()) == ["inner"]
+    assert not Path("/tmp/chpc-escape").exists()  # noqa: S108 (the name the stream tries)
+
+
+@pytest.mark.skipif(hasattr(tarfile, "data_filter"), reason="this Python unpacks safely")
+def test_without_tarfile_s_data_filter_nothing_is_retrieved(tmp_path: Path) -> None:
+    """There is no unsafe fallback: the retrieval is refused, before anything is received."""
+    with pytest.raises(RetrievalError, match=r"Python 3\.9\.17 or newer"):
+        retrieve(LocalTransport(), P("/"), [], tmp_path, "run-1")

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Optional, Protocol
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from composeui_hpc.runner.model import Attempt, RunRef, RunRequest, RunState
+    from composeui_hpc.runner.transfers import FileList
 
 
 class RequestRefusedError(ValueError):
@@ -33,8 +34,16 @@ class Provider(Protocol):
         """
         ...
 
-    def start(self, attempt: Attempt) -> RunRef:
-        """Start ``attempt``, detached from this process, and return where to find it."""
+    def start(
+        self,
+        attempt: Attempt,
+        inputs: Optional[FileList] = None,
+        progress: Optional[Callable[[int], None]] = None,
+    ) -> RunRef:
+        """Send ``inputs`` and start ``attempt``, detached from this process.
+
+        Return where to find the run. ``progress`` gets the bytes of the inputs sent so far.
+        """
         ...
 
     def states(self, refs: Sequence[RunRef]) -> dict[RunRef, RunState]:

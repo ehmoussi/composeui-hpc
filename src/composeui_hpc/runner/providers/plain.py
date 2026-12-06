@@ -7,6 +7,7 @@ authority on a run (ROADMAP §10): ``run.sh`` writes its ``boot_id``, ``pid``, `
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import platform
 import re
@@ -29,10 +30,12 @@ from composeui_hpc.runner.runfolder import (
     create_run_folder,
     run_script,
 )
-from composeui_hpc.runner.transport.errors import decode_output
+from composeui_hpc.runner.transfers import FileList, check_free_space
+from composeui_hpc.runner.transport.errors import TransportError, decode_output
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from pathlib import PurePosixPath
 
     from composeui_hpc.runner.model import Attempt, Environment, Machine, RunRequest
     from composeui_hpc.runner.transport import Transport
@@ -206,19 +209,37 @@ class PlainProvider:
         self._environment(request.environment)
         request.resources.check(_SUPPORTED)
 
-    def start(self, attempt: Attempt) -> RunRef:
-        """Make the attempt's run folder, start ``run.sh`` detached, and wait for its ``pid``.
+    def start(
+        self,
+        attempt: Attempt,
+        inputs: Optional[FileList] = None,
+        progress: Optional[Callable[[int], None]] = None,
+    ) -> RunRef:
+        """Make the attempt's run folder, send its inputs, and start ``run.sh`` detached.
 
-        Raise ``RunFolderExistsError`` when the folder exists: draw a new run ID and try
-        again. Raise ``ProviderError`` when ``run.sh`` didn't start in time; the folder is
-        then kept, as ``run.sh`` may still start.
+        It returns once ``run.sh`` has written its ``pid``. ``progress`` gets the bytes of the
+        inputs sent so far. Raise ``NotEnoughSpaceError`` when the workspace lacks the space
+        for the inputs, before anything is made. Raise ``RunFolderExistsError`` when the folder
+        exists: draw a new run ID and try again. A send that fails removes the folder, so that a
+        retry starts again from the start. Raise ``ProviderError`` when ``run.sh`` didn't start
+        in time; the folder is then kept, as ``run.sh`` may still start.
         """
         self.check(attempt.request)
         environment = self._environment(attempt.request.environment)
+        if inputs is not None:
+            check_free_space(
+                self.transport, self.machine.workspace, inputs.total, timeout=self.timeout
+            )
         request_file = RequestFile(attempt=attempt, computer=self.computer)
         script = run_script(request_file, environment, self.machine.tmpdir)
         create_run_folder(self.transport, request_file, script, timeout=self.timeout)
         folder = attempt.folder
+        if inputs is not None:
+            try:
+                self.transport.send_tar(inputs.local_files(), folder, progress)
+            except BaseException:
+                self._remove_quietly(folder)
+                raise
         completed = self.transport.run(
             ["sh", "-c", _LAUNCH, "sh", str(folder), str(_tenths(self.timeout))],
             timeout=2 * self.timeout,
@@ -283,6 +304,11 @@ class PlainProvider:
             msg = f"A log offset counts bytes from 0, not {offset}"
             raise ValueError(msg)
         return self.transport.stream(["sh", "-c", _FOLLOW, "sh", str(ref.folder), str(offset + 1)])
+
+    def _remove_quietly(self, folder: PurePosixPath) -> None:
+        """Remove a run folder that ``run.sh`` never started in, if the machine answers."""
+        with contextlib.suppress(TransportError):
+            self.transport.run(["rm", "-rf", "--", str(folder)], timeout=self.timeout)
 
     def _environment(self, name: str) -> Environment:
         for environment in self.machine.environments:
