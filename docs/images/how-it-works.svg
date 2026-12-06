@@ -41,10 +41,14 @@
 
   <rect class="box" x="470" y="50" width="250" height="200" rx="8"/>
   <text class="title" x="595" y="78" text-anchor="middle">&lt;workspace&gt;/&lt;run-id&gt;/</text>
-  <text class="text" x="490" y="106">inputs/        run/log</text>
-  <text class="text" x="490" y="128">request.json   run.sh</text>
-  <text class="text" x="490" y="150">cores          launched</text>
-  <text class="text" x="490" y="172">pid            state</text>
+  <text class="text" x="490" y="106">inputs/</text>
+  <text class="text" x="610" y="106">run/log</text>
+  <text class="text" x="490" y="128">request.json</text>
+  <text class="text" x="610" y="128">run.sh</text>
+  <text class="text" x="490" y="150">cores</text>
+  <text class="text" x="610" y="150">launched</text>
+  <text class="text" x="490" y="172">pid</text>
+  <text class="text" x="610" y="172">state</text>
   <text class="text" x="490" y="194">exit_code</text>
   <text class="note" x="490" y="228">run.sh runs detached, under its caps,</text>
   <text class="note" x="490" y="244">and writes the files that tell its state</text>
@@ -53,5 +57,5 @@
   <path class="line" d="M310,120 L310,178"/>
   <path class="line" d="M390,200 L468,200"/>
   <path class="line" d="M468,232 L392,232" stroke-dasharray="4 3"/>
-  <text class="note" x="430" y="220" text-anchor="middle">files</text>
+  <text class="note" x="425" y="220" text-anchor="middle">files</text>
 </svg>
