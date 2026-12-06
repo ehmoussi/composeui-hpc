@@ -660,7 +660,9 @@ The Machines screen lists the run folders of each machine, read from their `requ
   is retrieved automatically: "Retrieve into…" picks where. The remote copy is kept until then.
 - **Local space:** not enough refuses the retrieval, with "N GB needed, M GB free".
 - Written first into `.<run-id>.partial/`, then moved into place, so a failed download never
-  leaves a half-filled folder. The app decides what goes where (Code_Aster Studio: only the files
+  leaves a half-filled folder. A move that fails, such as on a file that another program holds
+  open, leaves the files moved before it in place: the run is `partly_retrieved`, and the other
+  files stay on the machine. The app decides what goes where (Code_Aster Studio: only the files
   the run created or changed).
 - **Unpacked with `tarfile`'s `filter="data"`**, plus our own checks: no absolute path, no `..`,
   no links pointing outside, names valid on the local OS (on Windows, `a:b.txt` is refused and

@@ -673,10 +673,12 @@ Done: `runner/transfers.py`, and the inputs in `PlainProvider.start`.
      `name_problem(name, windows=...)` tells which, so that the app lists them and retrieves
      the others.
   3. Raise `DestinationMissingError` when `destination` is gone, and `NotEnoughSpaceError`
-     when this computer lacks the space.
+     when this computer lacks the space. Raise `RetrievalError` when a folder of `destination`
+     takes the place of a result file, or a file the place of a result folder.
   4. Unpack into `destination/.<run-id>.partial/`, each member checked before it is written,
      with `extract(filter="data")`. Then move each file into place, and remove the partial
-     folder, also on a failure.
+     folder, also on a failure. A move that fails raises `PartlyRetrievedError`, with the
+     names in place (`retrieved`) and the others (`missing`): the run is `partly_retrieved`.
 - `next_transfers(waiting, running) -> tuple[Transfer, ...]` is the queue's pure logic: one
   transfer at a time per machine, in order; machines in parallel; a transfer under
   `SMALL_TRANSFER_BYTES` (5 MB) never waits and never holds a machine. The app layer drives it
@@ -702,15 +704,20 @@ Pitfalls:
   retrieval removes it before it starts: the companion made it, and its files are incomplete.
 - **A folder half-sent by an app that crashed** has no `state` and no `pid`: it reads as
   `submitting`. The records of step 11 tell it from a run that starts.
+- **The move into place can fail half-way,** as for a result file that another program holds
+  open on Windows. The files can't all move at once, so the files moved before it stay. The
+  places are checked before the first move, so that a folder or a file in the way changes
+  nothing.
 - **Two retrievals of one run into one folder** would share the partial folder. The records of
   step 11 hold one retrieval per run.
 
 Tests: `tests/test_transfers.py` checks the file list, the links and the names, also on
 Windows, and the queue with a Hypothesis property. Through each transport, it checks the free
-space, the listing, a retrieval that lands in place, a destination gone or too small, and a
-hostile stream sent by a fake `tar`: an absolute name, `..`, a file not requested or sent twice,
-a symbolic link, a hard link out, a device, a folder, a file missing. Each one must leave
-nothing in the destination, or beside it. `tests/contract/test_provider.py` sends a case to the
+space, the listing, a retrieval that lands in place, a destination gone or too small, a result
+whose place a folder or a file takes, a move that fails half-way, and a hostile stream sent by
+a fake `tar`: an absolute name, `..`, a file not requested or sent twice, a symbolic link, a
+hard link out, a device, a folder, a file missing. Each hostile stream must leave nothing in
+the destination, or beside it. `tests/contract/test_provider.py` sends a case to the
 fake solver and retrieves its results, refuses inputs bigger than the free space, and checks
 that a send that fails removes the run folder.
 

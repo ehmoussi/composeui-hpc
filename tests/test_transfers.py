@@ -23,6 +23,7 @@ from composeui_hpc.runner.transfers import (
     DestinationMissingError,
     InputsError,
     NotEnoughSpaceError,
+    PartlyRetrievedError,
     RemoteFile,
     RetrievalError,
     Transfer,
@@ -326,6 +327,54 @@ def test_a_destination_gone_or_too_small_retrieves_nothing(
     with pytest.raises(NotEnoughSpaceError, match="GB needed"):
         retrieve(transport, folder, [RemoteFile(P("log"), 10**18)], destination, "run-1")
     assert list(destination.iterdir()) == []
+
+
+@posix_only
+@pytest.mark.parametrize(
+    ("taken", "message"),
+    [({"log/notes.txt": b"mine"}, "folder"), ({"results": b"mine"}, "file")],
+    ids=["a folder where a file goes", "a file where a folder goes"],
+)
+def test_a_result_whose_place_is_taken_retrieves_nothing(
+    transport: Transport, tmp_path: Path, taken: dict[str, bytes], message: str
+) -> None:
+    """The results that come before it in the list don't land either: nothing changes."""
+    results = {"a.txt": b"new", "log": b"done\n", "results/out.bin": b"x"}
+    folder = remote_path(_run_folder(tmp_path, results))
+    destination = tmp_path / "study"
+    _write(destination, {"a.txt": b"older", **taken})
+    before = sorted(path.relative_to(destination) for path in destination.rglob("*"))
+    files = list_results(transport, folder, timeout=30)
+
+    with pytest.raises(RetrievalError, match=f"The {message} .* takes the place"):
+        retrieve(transport, folder, files, destination, "run-1")
+
+    assert sorted(path.relative_to(destination) for path in destination.rglob("*")) == before
+    assert (destination / "a.txt").read_bytes() == b"older"
+
+
+@posix_only
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root writes anywhere")
+def test_a_move_that_fails_says_which_results_landed(transport: Transport, tmp_path: Path) -> None:
+    """The results moved before it stay in place; the others are named, and none is half there."""
+    folder = remote_path(_run_folder(tmp_path, {"a.txt": b"new", "results/out.bin": b"x"}))
+    destination = tmp_path / "study"
+    (destination / "results").mkdir(parents=True)
+    files = list_results(transport, folder, timeout=30)
+    (destination / "results").chmod(0o500)  # a folder that this account can't write to
+    try:
+        with pytest.raises(PartlyRetrievedError) as raised:
+            retrieve(transport, folder, files, destination, "run-1")
+    finally:
+        (destination / "results").chmod(0o700)
+
+    assert (raised.value.retrieved, raised.value.missing) == (
+        (P("a.txt"),),
+        (P("results/out.bin"),),
+    )
+    assert (destination / "a.txt").read_bytes() == b"new"
+    assert sorted(path.name for path in destination.iterdir()) == ["a.txt", "results"]
+    assert list((destination / "results").iterdir()) == []
 
 
 @posix_only
