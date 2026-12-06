@@ -53,9 +53,10 @@ _EXPORTS = {
         "Provider",
         "ProviderError",
         "RequestRefusedError",
+        "StoredRun",
         "WaitingForCoresError",
     ),
-    "composeui_hpc.runner.runfolder": ("RunFolderError", "RunFolderExistsError"),
+    "composeui_hpc.runner.runfolder": ("Retrieval", "RunFolderError", "RunFolderExistsError"),
     "composeui_hpc.runner.serialization": (
         "NewerFormatError",
         "UnreadableError",

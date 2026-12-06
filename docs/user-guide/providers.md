@@ -29,6 +29,7 @@ Each method blocks until the machine has answered, and each command it runs has 
 | `states(refs)` | Reads the states of many runs in one command |
 | `wait(ref, poll, timeout)` | Reads the state until the run has ended, and returns it |
 | `follow_log(ref, offset)` | Gives the command that streams the run's log until the run ends |
+| `stored_runs()` | Lists the run folders of the machine's workspace, with their states |
 | `cancel(ref)` | Stops the run, and returns once it has ended |
 
 The `Provider` protocol declares these methods. Annotate with `hpc.Provider` the code that

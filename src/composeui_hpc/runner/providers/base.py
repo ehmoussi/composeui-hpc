@@ -4,11 +4,36 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Optional, Protocol
 
+import attrs
+
+from composeui_hpc.runner.model import Attempt, RunRef, RunState
+from composeui_hpc.runner.runfolder import Retrieval
+from composeui_hpc.runner.serialization import UnreadableError
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
-    from composeui_hpc.runner.model import Attempt, RunRef, RunRequest, RunState
+    from composeui_hpc.runner.model import RunRequest
     from composeui_hpc.runner.transfers import FileList
+
+
+@attrs.frozen
+class StoredRun:
+    """A run folder found in a machine's workspace, read from its files.
+
+    ``attempt`` and ``computer``, the computer that started the run, come from
+    ``request.json``; ``holder`` is the computer that holds the run now. ``state`` is ``None``
+    when it couldn't be read. ``problem`` says why a file of the folder couldn't be read: a
+    ``NewerFormatError`` for a run started by a newer version, which is left alone.
+    """
+
+    ref: RunRef
+    attempt: Optional[Attempt] = None
+    computer: Optional[str] = None
+    holder: Optional[str] = None
+    state: Optional[RunState] = None
+    retrieved: tuple[Retrieval, ...] = ()
+    problem: Optional[UnreadableError] = None
 
 
 class RequestRefusedError(ValueError):
@@ -91,5 +116,13 @@ class Provider(Protocol):
 
         ``offset`` counts bytes already received, not lines or characters: a stream that
         stopped starts again where it stopped.
+        """
+        ...
+
+    def stored_runs(self) -> tuple[StoredRun, ...]:
+        """Return the run folders of the machine's workspace, sorted by name, with their states.
+
+        A folder whose files can't be read is listed too, with its ``problem``. A workspace
+        that doesn't exist yet holds no runs.
         """
         ...

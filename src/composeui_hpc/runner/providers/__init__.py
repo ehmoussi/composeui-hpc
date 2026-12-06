@@ -6,6 +6,7 @@ from composeui_hpc.runner.providers.base import (
     Provider,
     ProviderError,
     RequestRefusedError,
+    StoredRun,
     WaitingForCoresError,
 )
 from composeui_hpc.runner.providers.plain import PlainProvider
@@ -15,5 +16,6 @@ __all__ = [
     "Provider",
     "ProviderError",
     "RequestRefusedError",
+    "StoredRun",
     "WaitingForCoresError",
 ]

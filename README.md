@@ -10,7 +10,8 @@ script or command line can use it. ComposeUI comes in only with the app layer (r
 views), which is not built yet.
 
 > **Status:** early. The runner layer is built and tested: machines, transports, Test
-> connection, runs on a plain machine, sending and retrieving, and core bookings. The app layer
+> connection, runs on a plain machine, sending and retrieving, core bookings, and the stored
+> runs of a machine. The app layer
 > on ComposeUI (records, jobs and views), WSL, SLURM and the `composeui-hpc` command are
 > planned. The API can change in any release.
 

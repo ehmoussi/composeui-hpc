@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import os
 import platform
 import re
 import time
@@ -29,14 +30,22 @@ from composeui_hpc.runner.model import (
 from composeui_hpc.runner.providers.base import (
     ProviderError,
     RequestRefusedError,
+    StoredRun,
     WaitingForCoresError,
 )
 from composeui_hpc.runner.runfolder import (
     EXIT_NO_RUN_FOLDER,
     FolderState,
     RequestFile,
+    Retrieval,
+    RetrievedFile,
     create_run_folder,
     run_script,
+)
+from composeui_hpc.runner.serialization import (
+    NewerFormatError,
+    UnreadableError,
+    from_versioned_json,
 )
 from composeui_hpc.runner.transfers import FileList, check_free_space
 from composeui_hpc.runner.transport.errors import TransportError, decode_output
@@ -190,6 +199,23 @@ chpc_alive "$d" "$pid" || whole
 exec tail -c "+$from" -F --pid="$pid" -- "$d/run/log"
 """
 )
+
+
+# Each folder of the workspace, by name, then its files that the listing reads, each "-" when
+# missing or "+" and its text. NUL ends each field: a name may hold any byte but NUL, and a
+# file's NULs are left out, so that a damaged file never shifts the fields that follow.
+# $1: the workspace.
+_STORED = r"""[ -d "$1" ] || exit 0
+for d in "$1"/*; do
+  { [ -d "$d" ] && [ ! -L "$d" ]; } || continue
+  printf '%s\0' "${d##*/}"
+  for f in request.json holder retrieved; do
+    if [ -f "$d/$f" ]; then printf +; tr -d '\000' < "$d/$f"; else printf -; fi
+    printf '\0'
+  done
+done
+"""
+_STORED_FIELDS = 4  # the name, then request.json, holder and retrieved
 
 
 def _now() -> datetime:
@@ -406,6 +432,32 @@ class PlainProvider:
             raise ValueError(msg)
         return self.transport.stream(["sh", "-c", _FOLLOW, "sh", str(ref.folder), str(offset + 1)])
 
+    def stored_runs(self) -> tuple[StoredRun, ...]:
+        """Return the run folders of the workspace, sorted by name, read in two commands.
+
+        Each folder is listed, also one that ComposeUI HPC didn't make or that a newer version
+        made: its ``problem`` says why it can't be read, and its state isn't read. Raise
+        ``ProviderError`` when the workspace can't be listed.
+        """
+        workspace = self.machine.workspace
+        completed = self.transport.run(
+            ["sh", "-c", _STORED, "sh", str(workspace)], timeout=self.timeout
+        )
+        if completed.returncode != 0:
+            msg = f"The runs in {workspace} couldn't be listed: {decode_output(completed.stderr)}"
+            raise ProviderError(msg)
+        fields = completed.stdout.split(b"\0")
+        runs = sorted(
+            (
+                _stored_run(self.machine.name, workspace, fields[start : start + _STORED_FIELDS])
+                for start in range(0, len(fields) - _STORED_FIELDS + 1, _STORED_FIELDS)
+            ),
+            key=lambda run: run.ref.folder,
+        )
+        refs = [run.ref for run in runs if run.attempt is not None]
+        states = self.states(refs) if refs else {}
+        return tuple(attrs.evolve(run, state=states.get(run.ref)) for run in runs)
+
     def _remove_quietly(self, folder: PurePosixPath) -> None:
         """Remove a run folder that ``run.sh`` never started in, if the machine answers."""
         with contextlib.suppress(TransportError):
@@ -424,6 +476,43 @@ class PlainProvider:
 
 def _tenths(seconds: float) -> int:
     return max(1, round(seconds * _TENTHS))
+
+
+def _stored_run(machine: str, workspace: PurePosixPath, fields: Sequence[bytes]) -> StoredRun:
+    """Read one run folder of the listing: its name, then its files, each ``-`` or ``+text``."""
+    name, request, holder, retrieved = fields
+    ref = RunRef(machine=machine, folder=workspace / os.fsdecode(name))
+    problem: Optional[UnreadableError] = None
+    request_file: Optional[RequestFile] = None
+    if not request.startswith(b"+"):
+        problem = UnreadableError(
+            "The folder has no request.json: ComposeUI HPC didn't make it, or its creation was cut."
+        )
+    else:
+        try:
+            request_file = from_versioned_json(request[1:].decode(errors="replace"), RequestFile)
+        except NewerFormatError as error:
+            problem = error
+        except UnreadableError as error:
+            problem = UnreadableError(f"request.json: {error}")
+    retrievals: tuple[Retrieval, ...] = ()
+    if retrieved.startswith(b"+"):
+        try:
+            text = retrieved[1:].decode(errors="replace")
+            retrievals = from_versioned_json(text, RetrievedFile).retrievals
+        except NewerFormatError as error:
+            problem = problem or error
+        except UnreadableError as error:
+            problem = problem or UnreadableError(f"retrieved: {error}")
+    holder_name = holder[1:].decode(errors="replace").strip() if holder.startswith(b"+") else ""
+    return StoredRun(
+        ref=ref,
+        attempt=None if request_file is None else request_file.attempt,
+        computer=None if request_file is None else request_file.computer,
+        holder=holder_name or None,
+        retrieved=retrievals,
+        problem=problem,
+    )
 
 
 # a line of the states command; a file's spaces around its value are left out
