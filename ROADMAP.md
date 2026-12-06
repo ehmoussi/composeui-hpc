@@ -433,6 +433,7 @@ class Provider(Protocol):
     def states(self, refs: Sequence[RunRef]) -> dict[RunRef, RunState]: ...  # one call for all
     def cancel(self, ref: RunRef) -> None: ...
     def follow_log(self, ref: RunRef, offset: int = 0) -> tuple[str, ...]: ...  # an argv
+    def stored_runs(self) -> tuple[StoredRun, ...]: ...  # the workspace's run folders
 ```
 
 Each call blocks, and runs in a ComposeUI job, never on the main thread. Each command has a
@@ -588,6 +589,7 @@ app follow an older app's runs.
   external/       inputs from outside the input folder, if any
   run/            the command's working folder and its log
   run.sh          the wrapper
+  holder          the computer that holds the run: the one that started it, or took it over
   request.json    the request, the computer that started it, a format version
   cores           the run's booked cores, in taskset syntax, on a machine with a core list
   launched        written once, when run.sh is started: a run is never launched twice
@@ -598,12 +600,12 @@ app follow an older app's runs.
                   or by the cancel after KILL
   exit_code       written when the command ends
   state           sent | running | ended
-  retrieved       which files have been retrieved, and by which computer
+  retrieved       which files have been retrieved, by which computer and when; a format version
 ```
 
-- **Format versions.** `request.json` and the bookings carry a format version. `state` holds one
-  word: its format is the format of the folder's `request.json`. A newer app follows and
-  retrieves runs started by an older one. An older app shows a run from a newer one as "started
+- **Format versions.** `request.json`, `retrieved` and the bookings carry a format version.
+  `state` and `holder` hold one word: their format is the format of the folder's
+  `request.json`. A newer app follows and retrieves runs started by an older one. An older app shows a run from a newer one as "started
   by a newer version" and leaves it alone.
 - **The app names the folders' contents**: Code_Aster Studio's `run/` holds `study.export`,
   `console.log` and `results/`.
@@ -614,7 +616,9 @@ app follow an older app's runs.
 ### Stored on a machine
 
 The Machines screen lists the run folders of each machine, read from their `request.json`,
-`state` and `retrieved`:
+`holder`, `retrieved` and their state, in two commands. A folder that can't be read, such as
+one without `request.json` or from a newer version, is listed with the reason, and left alone:
+nothing proves that the companion made it, so the companion never removes it.
 
 - Remove one run, several, or all completely retrieved ones.
 - **Take over** a run started from another computer of the same user: follow it, cancel it, and

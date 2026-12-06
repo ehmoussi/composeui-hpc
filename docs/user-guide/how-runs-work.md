@@ -16,6 +16,7 @@ and a newer app can follow an older app's runs.
   external/         inputs from outside the input folder, if any
   run/              the command's working folder, and its log run/log
   run.sh            the wrapper that runs the command under its caps
+  holder            the computer that holds the run
   request.json      the attempt, the computer that started it, a format version
   cores             the run's booked cores, on a machine with a core list
   launched          written once, when run.sh starts: a run never starts twice
@@ -25,13 +26,14 @@ and a newer app can follow an older app's runs.
   canceled          the cancel reached the run before its command ended
   exit_code         written when the command ends
   state             sent, running or ended
+  retrieved         each retrieval: the computer, its time, its files; a format version
 ```
 
 - **The folder is private.** It is made with `umask 077`: only the account can read it.
 - **Each file is written beside, then moved.** A reader never finds an empty `pid` or
   `exit_code`.
-- **Format versions.** `request.json` carries a format version. A newer version of
-  ComposeUI HPC reads the folders of an older one. An older version refuses a newer folder's
+- **Format versions.** `request.json` and `retrieved` carry a format version. A newer version
+  of ComposeUI HPC reads the folders of an older one. An older version refuses a newer folder's
   `request.json` with `NewerFormatError`, and leaves the folder alone.
 
 ## What `run.sh` does

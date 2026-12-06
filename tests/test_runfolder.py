@@ -229,15 +229,20 @@ def _mode(path: Path) -> int:
 def test_the_run_folder_holds_its_files_for_the_account_only(
     transport: Transport, tmp_path: Path
 ) -> None:
-    """``run/``, ``request.json`` and ``run.sh``, readable by the account only (ROADMAP §15)."""
+    """``run/``, ``holder``, ``request.json`` and ``run.sh``, for the account only (ROADMAP §15).
+
+    The computer that starts the run holds it.
+    """
     folder = tmp_path / RUN_ID
     request_file = _request_file(remote_path(folder), SOLVER)
 
     create_run_folder(transport, request_file, "#!/bin/sh\n", timeout=30)
 
-    assert sorted(p.name for p in folder.iterdir()) == ["request.json", "run", "run.sh"]
+    assert sorted(p.name for p in folder.iterdir()) == ["holder", "request.json", "run", "run.sh"]
     assert from_versioned_json((folder / "request.json").read_text(), RequestFile) == request_file
+    assert (folder / "holder").read_text() == f"{request_file.computer}\n"
     assert (folder / "run.sh").read_text() == "#!/bin/sh\n"
+    assert _mode(folder / "holder") == 0o600
     assert _mode(folder) == 0o700
     assert _mode(folder / "run") == 0o700
     assert _mode(folder / "request.json") == 0o600

@@ -42,10 +42,17 @@ from composeui_hpc.runner.providers import (
     PlainProvider,
     ProviderError,
     RequestRefusedError,
+    StoredRun,
     WaitingForCoresError,
 )
-from composeui_hpc.runner.runfolder import RequestFile, create_run_folder, run_script
-from composeui_hpc.runner.serialization import from_versioned_json, to_json
+from composeui_hpc.runner.runfolder import RequestFile, Retrieval, create_run_folder, run_script
+from composeui_hpc.runner.serialization import (
+    NewerFormatError,
+    UnreadableError,
+    from_versioned_json,
+    to_json,
+    to_versioned_json,
+)
 from composeui_hpc.runner.transfers import (
     FileList,
     ListedFile,
@@ -667,15 +674,18 @@ def test_states_reads_each_run_apart(
     assert "x y" in caplog.text
 
 
-def test_a_states_command_that_fails_is_an_error(
-    provider: PlainProvider, on_path: Callable[[str, str], None]
+@pytest.mark.parametrize("call", ["states", "stored_runs"])
+def test_a_reading_command_that_fails_is_an_error(
+    provider: PlainProvider, on_path: Callable[[str, str], None], call: str
 ) -> None:
     """A machine without ``sh``: no run is left out in silence, as if each were unreadable."""
     ref = _make_folder(provider)
     on_path("sh", 'echo "sh: not found" >&2; exit 127\n')
 
+    read = (lambda: provider.states([ref])) if call == "states" else provider.stored_runs
+
     with pytest.raises(ProviderError, match="sh: not found"):
-        provider.states([ref])
+        read()
 
 
 @pytest.mark.parametrize("provider", ["ssh"], indirect=True)
@@ -1137,3 +1147,163 @@ def _folder_ref(provider: PlainProvider, run_id: str) -> RunRef:
     """Return the run folder ``run_id``, made the first time, without ``run.sh`` started."""
     ref = RunRef("server", provider.machine.workspace / run_id)
     return ref if _folder(ref).exists() else _make_folder(provider, run_id=run_id)
+
+
+# ---------------------------------------------------------------------------------------------
+# Stored runs
+
+_RETRIEVED = """{
+  "format_version": 1,
+  "retrievals": [
+    {
+      "computer": "desktop",
+      "retrieved_at": "2026-12-05T15:00:00+00:00",
+      "files": ["result.json", "log"]
+    }
+  ]
+}
+"""
+
+
+def test_stored_runs_reads_each_run_folder_of_the_workspace(provider: PlainProvider) -> None:
+    """Each run's attempt, starter, holder, state and retrievals; a plain file is no run."""
+    ended = _start(provider, run_id="run-1")
+    _wait_for_state(provider, ended, ExecutionState.completed)
+    (_folder(ended) / "retrieved").write_text(_RETRIEVED)
+    sent = _make_folder(provider, run_id="run-2")
+    (Path(provider.machine.workspace.as_posix()) / "notes.txt").write_text("not a run")
+
+    runs = provider.stored_runs()
+
+    assert runs == (
+        StoredRun(
+            ref=ended,
+            attempt=_attempt(provider, run_id="run-1"),
+            computer="laptop",
+            holder="laptop",
+            state=RunState(ExecutionState.completed, OBSERVED_AT, native="ended", exit_code=0),
+            retrieved=(
+                Retrieval(
+                    computer="desktop",
+                    retrieved_at=datetime(2026, 12, 5, 15, 0, tzinfo=timezone.utc),
+                    files=(PurePosixPath("result.json"), PurePosixPath("log")),
+                ),
+            ),
+        ),
+        StoredRun(
+            ref=sent,
+            attempt=_attempt(provider, run_id="run-2"),
+            computer="laptop",
+            holder="laptop",
+            state=RunState(ExecutionState.submitting, OBSERVED_AT),
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("files", "error", "message"),
+    [
+        (
+            {"request.json": '{"format_version": 2, "a key of version 2": 1}'},
+            NewerFormatError,
+            "Written by a newer version, in format 2",
+        ),
+        ({"request.json": None}, UnreadableError, "The folder has no request.json"),
+        ({"request.json": "{"}, UnreadableError, "request.json: not valid JSON"),
+        (
+            {"request.json": '{"format_version": 1, "computer": "laptop"}'},
+            UnreadableError,
+            "request.json: ",
+        ),
+        ({"retrieved": '{"format_version": 1, "retrievals": 3}'}, UnreadableError, "retrieved: "),
+        ({"retrieved": '{"format_version": 9}'}, NewerFormatError, "in format 9"),
+    ],
+    ids=[
+        "a newer request.json",
+        "no request.json",
+        "request.json isn't JSON",
+        "request.json lacks the attempt",
+        "a damaged retrieved",
+        "a newer retrieved",
+    ],
+)
+def test_a_run_folder_that_can_t_be_read_is_listed_with_its_problem(
+    provider: PlainProvider,
+    files: dict[str, str | None],
+    error: type[UnreadableError],
+    message: str,
+) -> None:
+    """A folder of a newer version, or one that ComposeUI HPC didn't make, is listed, not read."""
+    ref = _make_folder(provider)
+    for name, text in files.items():
+        path = _folder(ref) / name
+        if text is None:
+            path.unlink()
+        else:
+            path.write_text(text)
+
+    (run,) = provider.stored_runs()
+
+    assert run.ref == ref
+    assert type(run.problem) is error
+    assert message in str(run.problem)
+    # a run that can't be read is left alone: its state isn't read either
+    assert (run.attempt is None) is (run.state is None)
+
+
+def test_a_workspace_that_doesn_t_exist_holds_no_runs(provider: PlainProvider) -> None:
+    """A new machine, before its first run: no runs, and no error."""
+    fresh = _in_workspace(provider, provider.machine.workspace / "new")
+
+    assert fresh.stored_runs() == ()
+
+
+# names that the shell and the listing could split: spaces, line breaks, tabs, quotes, a dash
+_FOLDER_NAMES = st.text(alphabet=" \n\t'\"\\$-ab", min_size=1, max_size=6)
+# what each folder's request.json holds: a run's, a broken text, a NUL, a newer format's
+_CONTENTS = st.sampled_from(["run", "broken", "nul", "newer"])
+
+
+def _request_text(provider: PlainProvider, name: str, content: str) -> str:
+    if content == "run":
+        attempt = attrs.evolve(
+            _attempt(provider, run_id=name), folder=provider.machine.workspace / name
+        )
+        return to_versioned_json(RequestFile(attempt=attempt, computer="laptop"))
+    return {
+        "broken": '{"format',
+        "nul": '{"format_version": 1\0}',
+        "newer": '{"format_version": 2}',
+    }[content]
+
+
+@given(folders=st.dictionaries(_FOLDER_NAMES, _CONTENTS, min_size=1, max_size=4))
+@example(folders={"a\nb": "nul", "b": "run"})
+@example(folders={"-a": "run", "a b": "newer", "'$a": "broken"})
+@settings(
+    max_examples=25, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture]
+)
+def test_stored_runs_lists_each_folder_whatever_its_name_and_files(
+    provider: PlainProvider, folders: dict[str, str]
+) -> None:
+    """Each folder is listed once, under its own name, with its own request.json read."""
+    workspace = Path(provider.machine.workspace.as_posix())
+    for old in workspace.iterdir():
+        shutil.rmtree(old)
+    for name, content in folders.items():
+        (workspace / name).mkdir()
+        (workspace / name / "request.json").write_text(_request_text(provider, name, content))
+
+    runs = provider.stored_runs()
+
+    assert sorted(run.ref.folder.name for run in runs) == sorted(folders)
+    for run in runs:
+        content = folders[run.ref.folder.name]
+        if content == "run":
+            assert run.problem is None
+            assert run.attempt is not None
+            assert run.attempt.folder == run.ref.folder
+        elif content == "newer":
+            assert type(run.problem) is NewerFormatError
+        else:
+            assert type(run.problem) is UnreadableError

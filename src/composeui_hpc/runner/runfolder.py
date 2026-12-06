@@ -2,7 +2,8 @@
 
 The run folder is the authority on a run (ROADMAP §10). ``run.sh`` writes the files that the
 provider reads: ``boot_id``, ``pid``, ``state``, ``exit_code``, ``cancel_requested`` and
-``canceled``.
+``canceled``. ``holder`` names the computer that holds the run, and ``retrieved`` what was
+retrieved, and by which computer.
 """
 
 from __future__ import annotations
@@ -13,6 +14,8 @@ import re
 import shlex
 import tarfile
 import time
+from datetime import datetime
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
 import attrs
@@ -21,8 +24,6 @@ from composeui_hpc.runner.model import Attempt
 from composeui_hpc.runner.serialization import FORMAT_VERSION, to_versioned_json
 
 if TYPE_CHECKING:
-    from pathlib import PurePosixPath
-
     from composeui_hpc.runner.model import Environment
     from composeui_hpc.runner.transport import Transport
 
@@ -62,6 +63,25 @@ class RequestFile:
 
     attempt: Attempt
     computer: str
+
+
+@attrs.frozen
+class Retrieval:
+    """One retrieval of a run's results: the computer, its time, the files now in place.
+
+    The names are relative to the run's working folder, ``run/``.
+    """
+
+    computer: str
+    retrieved_at: datetime
+    files: tuple[PurePosixPath, ...]
+
+
+@attrs.frozen
+class RetrievedFile:
+    """What ``retrieved`` holds: each retrieval of the run's results, the oldest first."""
+
+    retrievals: tuple[Retrieval, ...] = ()
 
 
 class RunFolderError(Exception):
@@ -200,16 +220,19 @@ mkdir -- "$1/run" && tar -x -f - -C "$1" || {{ rm -rf -- "$1"; exit 1; }}
 def create_run_folder(
     transport: Transport, request_file: RequestFile, script: str, *, timeout: float
 ) -> None:
-    """Make the attempt's run folder, with ``run/``, ``request.json`` and ``run.sh``.
+    """Make the attempt's run folder, with ``run/``, ``holder``, ``request.json`` and ``run.sh``.
 
-    The folder is readable by the account only. Raise ``RunFolderExistsError`` when the folder
-    exists, and ``RunFolderError`` when it can't be made; a folder half made is removed.
+    The computer that starts the run holds it. The folder is readable by the account only.
+    Raise ``RunFolderExistsError`` when the folder exists, and ``RunFolderError`` when it can't
+    be made; a folder half made is removed.
     """
     folder = request_file.attempt.folder
     if not folder.is_absolute():
         msg = f"A run folder must be an absolute path: {folder}"
         raise ValueError(msg)
     files = {
+        # before request.json: a run folder with a request.json has its holder
+        "holder": f"{request_file.computer}\n".encode(),
         "request.json": (to_versioned_json(request_file) + "\n").encode(),
         "run.sh": script.encode(),
     }

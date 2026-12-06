@@ -109,11 +109,12 @@ over the fake `ssh`.
 | 8 | `runner/transfers.py` | Send, retrieve, safe unpacking, `.partial/` (done) |
 | 9 | `runner/bookings.py` | Two concurrent bookings never overlap (done) |
 | 10 | `tests/sshd/` | End to end on a real `sshd`: caps, timeout, out of memory (done) |
-| 11 | `app/records.py`, `app/jobs.py` | `RunRecords`, recovery on `loaded` |
-| 12 | `app/views/` | The views of §14 in a small example app |
-| 13 | `examples/app.py` | The reference app: the fake solver, locally and over SSH, with the three hooks |
+| 11 | `runner/providers/plain.py` | The stored runs are listed; a second app takes a run over and retrieves it |
+| 12 | `app/records.py`, `app/jobs.py` | `RunRecords`, recovery on `loaded` |
+| 13 | `app/views/` | The views of §14 in a small example app |
+| 14 | `examples/app.py` | The reference app: the fake solver, locally and over SSH, with the three hooks |
 
-Steps 1 to 10 need no ComposeUI. After step 8 the runner is usable from a script, by any app.
+Steps 1 to 11 need no ComposeUI. After step 8 the runner is usable from a script, by any app.
 
 ## 3. Step by step
 
@@ -510,7 +511,7 @@ Pitfalls:
   is then the older observation, and the app drops it (§13).
 - **Cancelling a run that is sent but not started** (waiting for its cores, or while sending)
   removes the folder instead (§11). The app holds such a run, not the provider: it comes with
-  step 11. Until then, the cancel leaves `cancel_requested`, and a later launch's `run.sh`
+  step 12. Until then, the cancel leaves `cancel_requested`, and a later launch's `run.sh`
   reads it before the command starts.
 - **A container without an init** never reaps the processes of an ended run: `pgrep -s` then
   finds zombies until the grace ends. Run the `sshd` image of step 10 with `--init`.
@@ -616,7 +617,7 @@ Done: `runner/check.py` and `runner/hooks.py`.
   Sequence[ExtraCheck]`. An `ExtraCheck(name, command, environment, help)` passes when its command
   exits with 0. The example's probe is the fake solver's `--version`.
 - Left for later: caching the versions, the tools and the memory cap with the machine (§7) is
-  the app's (step 11). `run.sh` without `systemd-run` where the cap doesn't work comes with the
+  the app's (step 12). `run.sh` without `systemd-run` where the cap doesn't work comes with the
   provenance (§6).
 
 Pitfalls:
@@ -694,9 +695,9 @@ Done: `runner/transfers.py`, and the inputs in `PlainProvider.start`.
   from its jobs.
 - The fake solver reads an optional case file, `python3 solver.py ../inputs/case.json`: the
   example sends an input and reads it on the machine.
-- Left for later: the remote `retrieved` file (§10), "Fetch a copy" of a running run's file,
-  the retries with a growing delay, and the removal of the folder on a cancel while sending
-  (§11). They need the records of step 11.
+- Left for later: "Fetch a copy" of a running run's file, the retries with a growing delay,
+  and the removal of the folder on a cancel while sending (§11). They need the records of
+  step 12. Step 11 writes the remote `retrieved` file (§10).
 
 Pitfalls:
 
@@ -712,13 +713,13 @@ Pitfalls:
 - **A partial folder can outlive its app,** when the app is killed during a retrieval. The next
   retrieval removes it before it starts: the companion made it, and its files are incomplete.
 - **A folder half-sent by an app that crashed** has no `state` and no `pid`: it reads as
-  `submitting`. The records of step 11 tell it from a run that starts.
+  `submitting`. The records of step 12 tell it from a run that starts.
 - **The move into place can fail half-way,** as for a result file that another program holds
   open on Windows. The files can't all move at once, so the files moved before it stay. The
   places are checked before the first move, so that a folder or a file in the way changes
   nothing.
 - **Two retrievals of one run into one folder** would share the partial folder. The records of
-  step 11 hold one retrieval per run.
+  step 12 hold one retrieval per run.
 
 Tests: `tests/test_transfers.py` checks the file list, the links and the names, also on
 Windows, and the queue with a Hypothesis property. Through each transport, it checks the free
@@ -759,10 +760,10 @@ Done: `runner/bookings.py`, `runner/bookings_remote.py`, and the bookings in `Pl
   `cores_wanted(resources)` is `threads × max(ranks, 1)`.
 - The queue is pure logic: `next_runs(queue, free) -> tuple[WaitingRun, ...]` gives the runs
   that fit, in line order, so a small run may pass a big one. `move_to_front(queue, key)` is
-  "Start next". The app layer drives them from its jobs (step 11).
+  "Start next". The app layer drives them from its jobs (step 12).
 - The fake solver prints the cores it may run on, from `os.sched_getaffinity`.
 - Left for later: the 30 s retry of the waiting runs and the queue's order across Open belong
-  to the records and jobs of step 11.
+  to the records and jobs of step 12.
 
 Pitfalls:
 
@@ -843,7 +844,38 @@ Pitfalls:
 Tests: the tests of `tests/sshd/` themselves. Run them with Docker, or with
 `COMPOSEUI_HPC_SSHD_CONFIG=<config> uv run pytest -m sshd`.
 
-### Steps 11 to 13: the app layer (§12 to §14)
+### Step 11: stored runs and takeover (§10, §13)
+
+In progress: `PlainProvider.stored_runs`.
+
+- `create_run_folder` writes `holder`, the computer that holds the run, with `request.json`.
+  The computer that starts a run holds it.
+- `PlainProvider.stored_runs() -> tuple[StoredRun, ...]` lists the folders of the workspace,
+  sorted by name. One command reads each folder's `request.json`, `holder` and `retrieved`;
+  `states()` then reads the states of the runs that could be read. A `StoredRun` holds the
+  `ref`, the `attempt`, the `computer` that started the run, the `holder`, the `state`, the
+  `retrieved` list of `Retrieval`s and the `problem`.
+- `retrieved` is versioned JSON, `RetrievedFile` in `runner/runfolder.py`: each retrieval with
+  its computer, its time and its files.
+
+Pitfalls:
+
+- **A folder name can hold any byte but NUL,** a line break included. The listing ends each
+  field with NUL, and leaves out the NULs of a damaged file, so that the fields that follow
+  never shift.
+- **A folder that can't be read is listed, not skipped.** A folder without `request.json`
+  may be one whose creation was cut, or someone else's. The user sees it; nothing proves that
+  the companion made it, so the companion never removes it.
+- **A folder of a newer version is left alone:** its `NewerFormatError` is the `problem`, and
+  its state isn't read, as its files may mean something else.
+
+Tests: `tests/contract/test_provider.py` lists a run that ended, with a hand-written
+`retrieved`, and a run that was sent; a plain file of the workspace is no run. Each kind of
+folder that can't be read is listed with its problem. A Hypothesis property draws folder names
+with spaces, line breaks, quotes and a dash, and `request.json` files that are valid, broken,
+hold a NUL or come from a newer version: each folder is listed once, with its own file read.
+
+### Steps 12 to 14: the app layer (§12 to §14)
 
 Start these only once the runner is stable. Before that, check in `composeui-new` (or the
 lowest version of the range the companion pins, §5) the real signatures of `SqliteDatabase`, `shared`,
@@ -867,5 +899,5 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   contract tests fail.
 - Keep a short `CHANGELOG.md`. When a step finds a mistake in `ROADMAP.md`, fix the roadmap in
   the same pull request.
-- Check every step against the "done when" list of §18. Steps 5, 6, 8, 9 and 10 cover points 2
-  to 7, and step 7 covers point 1.
+- Check every step against the "done when" list of §18. Steps 5, 6, 8, 9 and 10 cover points 2,
+  3, 5 and 7, step 7 covers point 1, and step 11 covers the runner's side of points 4 and 6.
