@@ -93,7 +93,7 @@ _ALIVE = r"""chpc_alive() {
 
 # One line per run folder, in the order of the arguments, with its index first:
 #   <index> folder <state or -> <exit_code or -> <cancel_requested 0/1> <canceled 0/1>
-#     <pid 0/1> <alive 0/1> <cores 0/1>
+#     <pid 0/1> <alive 0/1> <launched 0/1>
 #   <index> missing
 # "alive" is read before exit_code: run.sh writes exit_code before it ends, so a process
 # found gone has either written exit_code by then, or never will. Tabs and newlines in a file
@@ -115,9 +115,9 @@ for d do
     state=$(tr '\t\n' '  ' 2>/dev/null < "$d/state") || state=-
     asked=0; [ -e "$d/cancel_requested" ] && asked=1
     canceled=0; [ -e "$d/canceled" ] && canceled=1
-    booked=0; [ -e "$d/cores" ] && booked=1
+    launched=0; [ -e "$d/launched" ] && launched=1
     printf '%s\tfolder\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-      "$i" "$state" "$code" "$asked" "$canceled" "$started" "$alive" "$booked"
+      "$i" "$state" "$code" "$asked" "$canceled" "$started" "$alive" "$launched"
   else
     printf '%s\tmissing\n' "$i"
   fi
@@ -388,7 +388,7 @@ _LINE = re.compile(
     r"\t *(?P<state>-|" + "|".join(state.value for state in FolderState) + r") *"
     r"\t *(?P<exit_code>-|[0-9]+) *"
     r"\t(?P<cancel_requested>[01])\t(?P<canceled>[01])\t(?P<started>[01])\t(?P<alive>[01])"
-    r"\t(?P<booked>[01]))"
+    r"\t(?P<launched>[01]))"
 )
 
 
@@ -402,7 +402,7 @@ class _FolderLine:
     canceled: bool
     started: bool
     alive: bool
-    booked: bool
+    launched: bool
 
 
 def _parse_line(
@@ -426,7 +426,7 @@ def _parse_line(
         canceled=match["canceled"] == "1",
         started=match["started"] == "1",
         alive=match["alive"] == "1",
-        booked=match["booked"] == "1",
+        launched=match["launched"] == "1",
     )
     return ref, _folder_state(folder, observed_at, pinned=pinned)
 
@@ -454,13 +454,14 @@ def _folder_state(folder: _FolderLine, observed_at: datetime, *, pinned: bool) -
 def _before_start(folder: _FolderLine, *, pinned: bool) -> ExecutionState:
     """Return the state of a run whose ``run.sh`` hasn't written its ``pid``.
 
-    On a machine with a core list (``pinned``), a run that is sent and has no cores waits for
-    them.
+    On a machine with a core list (``pinned``), a run that is sent and not launched waits for
+    its cores. It may hold a ``cores`` file: its launch booked them, then didn't start
+    ``run.sh``, such as on a dropped connection. ``launch`` books them again.
     """
     if folder.cancel_requested:
         # run.sh, if it ever starts, reads the mark and never starts the command
         return ExecutionState.canceled
-    if pinned and folder.native == FolderState.sent.value and not folder.booked:
+    if pinned and folder.native == FolderState.sent.value and not folder.launched:
         return ExecutionState.waiting_for_cores
     # sending, run.sh is starting, or was never started
     return ExecutionState.submitting

@@ -524,8 +524,9 @@ overlapping, across all their apps and computers:
   - "Start next" moves a waiting run to the front.
   - Between two apps, the first to find free cores gets them.
   - A run bigger than the whole list is refused at Run.
-  - The run folder says it waits: it is `sent`, without a `cores` file. So the queue comes back
-    after Open, and another computer sees it.
+  - The run folder says it waits: it is `sent`, without a `launched` file. So the queue comes
+    back after Open, and another computer sees it. A launch that booked, then didn't start
+    `run.sh`, leaves a `cores` file: the run still waits, and books again.
 - On `local`, no core list: a slot count, as ComposeUI's `JobSlots`.
 
 ### SLURM (second stage)
