@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import ast
 import contextlib
-import fcntl
 import json
 import os
 import signal
@@ -38,14 +37,17 @@ from composeui_hpc.runner.bookings import (
 from composeui_hpc.runner.cores import format_cores, parse_cores
 from tests.conftest import remote_path
 
+if sys.platform == "linux":
+    import fcntl
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
     from composeui_hpc.runner.transport import Transport
 
-pytestmark = pytest.mark.skipif(
-    sys.platform != "linux", reason="flock, python3 on the machine, and /proc"
-)
+# A skip of the whole module, before the module reads /proc and uses fcntl.
+if sys.platform != "linux":
+    pytest.skip("flock, python3 on the machine, and /proc", allow_module_level=True)
 
 SIXTEEN = tuple(range(16))
 DEADLINE_S = 30
