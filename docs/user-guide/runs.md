@@ -22,13 +22,9 @@ transport = hpc.SSHTransport(server.address, compress=server.compress)
 provider = hpc.PlainProvider(server, transport)
 ```
 
-`PlainProvider` needs nothing installed on the machine: no service and no open port. Its
-settings:
-
-- **`computer`** names your computer in `request.json` and in the bookings. By default,
-  `platform.node()`.
-- **`timeout`** bounds each command, and the wait for `run.sh` to start (30 s by default).
-- **`cancel_grace`** is the time between `TERM` and `KILL` in a cancel (30 s by default).
+`PlainProvider` runs on a machine without a scheduler, and needs nothing installed there.
+[Providers](providers.md) explains how it runs a command, what the machine needs, its methods and
+its settings, and the provider for SLURM that is planned.
 
 Each call blocks until the machine answers, and each command it runs has a timeout. In an app,
 call the runner from a worker thread, such as a ComposeUI job, never from the main thread.

@@ -1,0 +1,87 @@
+# Providers
+
+A *provider* starts, follows and cancels runs on a machine, through its transport. Each kind of
+machine has its provider. They all have the same methods, so the code that starts and follows a
+run doesn't change from one to the other.
+
+```python
+import composeui_hpc as hpc
+
+provider = hpc.PlainProvider(server, hpc.SSHTransport(server.address))
+```
+
+| Provider | Machines | Status |
+| --- | --- | --- |
+| `PlainProvider` | A machine without a scheduler: `local`, `ssh`, and later `wsl` | Built |
+| A SLURM provider | A cluster whose jobs SLURM schedules | Planned, not built |
+
+## The methods of a provider
+
+Each method blocks until the machine has answered, and each command it runs has a timeout.
+`check` and `new_attempt` run nothing on the machine:
+
+| Method | What it does |
+| --- | --- |
+| `check(request)` | Refuses a request that the machine can't run. Runs nothing on the machine |
+| `new_attempt(request)` | Gives the first attempt of a new run: a run ID and a folder |
+| `start(attempt, inputs, progress)` | Makes the run folder, sends the inputs, then calls `launch` |
+| `launch(attempt)` | Starts a run whose inputs are sent. On a plain machine, it books the run's cores first: call it again for a run that waits for them |
+| `states(refs)` | Reads the states of many runs in one command |
+| `wait(ref, poll, timeout)` | Reads the state until the run has ended, and returns it |
+| `follow_log(ref, offset)` | Gives the command that streams the run's log until the run ends |
+| `cancel(ref)` | Stops the run, and returns once it has ended |
+
+The `Provider` protocol declares these methods. Annotate with `hpc.Provider` the code that
+works with any provider.
+
+## The plain provider
+
+`PlainProvider` runs on a *plain machine*: a machine without a scheduler, such as your
+computer, a workstation or a lab server. On a cluster, a scheduler decides when and where a job
+runs; on a plain machine, the run starts at once, as a process of your account.
+
+**How it runs a command.** `start` makes a run folder in the machine's workspace, sends the
+inputs there, and starts `run.sh` in it. `run.sh` is a small shell script, written for each
+run. It runs the command under its caps, and writes the run's state into files of the folder:
+`pid`, `state`, `exit_code`. It starts detached (`setsid nohup`), so it outlives the connection
+and your program. Every later call reads these files again: the run folder is the authority on
+the run, not your program. [How runs work](how-runs-work.md) shows the folder and the script.
+
+**What the machine needs.** Linux, `sh`, and these tools: `tar`, `taskset`, `timeout`,
+`setsid`, `nohup`, `flock`, GNU `tail`, `pgrep`, `pkill` and `python3`. To cap a run's memory,
+also `systemd-run --user`. Nothing is installed there: no service, no daemon, no open port.
+[Test connection](test-connection.md) checks each tool.
+
+**What it doesn't do.**
+
+- **It doesn't share a machine between people.** It books cores between your own runs only,
+  across your apps and computers (see [Wait for cores](runs.md#wait-for-cores)).
+- **It keeps no queue of its own.** A run that waits for its cores starts when your program
+  calls `launch` again: nothing starts it while your program is closed.
+- **It never retries on its own.** A call that fails raises, and the run goes on as it was.
+
+**Its settings**, all optional keyword arguments:
+
+- **`computer`** names your computer in `request.json` and in the bookings. By default,
+  `platform.node()`.
+- **`timeout`** bounds each command, and the wait for `run.sh` to start (30 s by default).
+- **`cancel_grace`** is the time between `TERM` and `KILL` in a cancel (30 s by default).
+- **`clock`** gives the time of each observation and of each new run ID. By default, the UTC
+  time now. A test gives a fixed time.
+
+## SLURM, later
+
+A provider for SLURM is planned for a later stage, after the first version. It is not built,
+and its design can still change ([ROADMAP §9](../../ROADMAP.md#9-providers)). The plan:
+
+- **The scheduler starts and stops the runs.** `sbatch` submits a job, `squeue` and `sacct`
+  follow it, and `scancel` cancels it, in place of `run.sh`'s start, its `pid` and `kill`.
+- **SLURM's queue replaces the core bookings.** A run waits in the state `pending`, which
+  SLURM decides, rather than `waiting_for_cores`.
+- **The same transports.** The commands run on the cluster's login node through `SSHTransport`.
+- **The same methods.** It is planned as another implementation of the `Provider` protocol, so
+  that code written for `PlainProvider` keeps working with it.
+- **SLURM's options go in the machine's settings:** the partition, the account, the QoS, the
+  constraint.
+
+Other schedulers may come later through optional providers, such as PSI/J.
