@@ -1,6 +1,6 @@
-# Sending and retrieving
+# Send and retrieve
 
-A run's inputs go from this computer to the run folder, and its results come back. This page
+A run's inputs go from your computer to the run folder, and its results come back. This page
 shows how to list the inputs, send them, list the results, and retrieve them safely. The
 functions are in `composeui_hpc.runner.transfers`.
 
@@ -96,11 +96,11 @@ except PartlyRetrievedError as partly:
 
 `retrieve` never leaves a half-written folder:
 
-1. It checks each name: relative, without `..`, and valid on this computer. On Windows,
+1. It checks each name: relative, without `..`, and valid on your computer. On Windows,
    `a:b.txt`, `NUL` or `notes.` are refused: `name_problem` says why.
 2. It checks the destination: it must exist, and no folder or file of it may take a result's
    place.
-3. It checks the free space on this computer.
+3. It checks the free space on your computer.
 4. It unpacks the stream into `destination/.<run-id>.partial/`. It checks each member before it
    writes it: a requested file, received once, a regular file or a link to a file received
    before. It unpacks with `tarfile`'s `filter="data"`.
@@ -113,14 +113,23 @@ before it stay in place, and `PartlyRetrievedError` names both lists.
 | Error | Meaning |
 | --- | --- |
 | `DestinationMissingError` | The destination folder no longer exists: the user chooses where the results go |
-| `NotEnoughSpaceError` | This computer lacks the space: "N GB needed, M GB free" |
+| `NotEnoughSpaceError` | Your computer lacks the space: "N GB needed, M GB free" |
 | `UnsafeArchiveError` | A name or a member that isn't a requested file, such as a link out of the folder |
 | `PartlyRetrievedError` | Some files are in place, the others couldn't be moved there |
 | `RetrievalError` | The base of the errors above; alone, a result whose place is taken, or a Python that can't unpack safely |
 
-`retrieve` needs `tarfile.data_filter`, from Python 3.9.17, 3.10.12 and 3.11.4. On an older
-patch release, it raises `RetrievalError`: "Python 3.9.17 or newer is needed to unpack results
-safely." There is no unsafe fallback.
+To retrieve results, the Python on your computer must be recent enough to unpack files safely
+(`tarfile.data_filter`):
+
+| Your Python | Version needed |
+| --- | --- |
+| 3.9 | 3.9.17 or a later 3.9 |
+| 3.10 | 3.10.12 or a later 3.10 |
+| 3.11 | 3.11.4 or a later 3.11 |
+| 3.12 and newer | any |
+
+With an older one, such as 3.10.6, `retrieve` raises `RetrievalError`: "Python 3.9.17 or
+newer is needed to unpack results safely." There is no unsafe fallback.
 
 A failed retrieval doesn't change the run's execution state: the run stays `completed`, and the
 remote copy stays on the machine. Retry it, or retrieve into another folder.

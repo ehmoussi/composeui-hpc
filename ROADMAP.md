@@ -1,4 +1,4 @@
-# composeui-hpc
+# ComposeUI HPC
 
 **Status:** the runner layer is built (steps 1 to 10 of `docs/implementation-guide.md`); the
 app layer and the later stages are planned.

@@ -1,8 +1,9 @@
 # Machines and environments
 
-A machine is where runs go: this computer, or a Linux machine over SSH. This page shows how to
-describe a machine, save it in `machines.json`, share it with colleagues, and find a study's
-machine again on another computer. The functions are in `composeui_hpc.runner.machines`.
+A machine is where runs go: your computer, or a Linux machine over SSH. An environment is an
+installation of the solver on a machine. This page shows how to describe a machine, save it in
+`machines.json`, share it with colleagues, and find a study's machine again on another
+computer. The functions are in `composeui_hpc.runner.machines`.
 
 ## Describe a machine
 
@@ -36,7 +37,7 @@ server = Machine(
 | `workspace` | The folder of the run folders on the machine | required |
 | `tmpdir` | The run's `TMPDIR` | required |
 | `address` | For `ssh`, anything `ssh` accepts: `user@host`, or a `Host` alias of `~/.ssh/config` with its `ProxyJump`, port and key | `None` |
-| `cores` | The cores that runs may use, required for a remote machine | `None` |
+| `cores` | The cores that runs may use, required for a remote machine (see [Core lists](#core-lists)) | `None` |
 | `compress` | Turn on `ssh -C` | `True` |
 | `send_confirm_mb` | Above this size, the app asks before it sends the inputs | `2048` |
 | `retrieve_choose_mb` | Above this size, the user chooses the results to retrieve | `2048` |
@@ -55,23 +56,7 @@ An `Environment` has:
   `module load …` or `source …`. They are trusted: they run as given.
 - **`version`**, as the app's version probe read it.
 
-The paths of a machine are `PurePosixPath`, whatever the system of this computer.
-
-## Core lists
-
-`machines.json` writes a core list in `taskset` syntax, such as `0-15` or `0-7,32-39`. A
-`Machine` holds the cores as a tuple of numbers. `composeui_hpc.runner.cores` converts between
-the two:
-
-```python
-from composeui_hpc.runner.cores import format_cores, parse_cores
-
-parse_cores("0-3,8")  # (0, 1, 2, 3, 8)
-format_cores([0, 1, 2, 8])  # "0-2,8"
-```
-
-`parse_cores` raises `CoreListError` for an empty list, a reversed range such as `7-0`, a core
-listed twice, or a core above `MAX_CORE` (65535). The message says what to fix.
+The paths of a machine are `PurePosixPath`, whatever system your computer runs.
 
 ## Load and save `machines.json`
 
@@ -125,7 +110,7 @@ file.
 - a saved machine of kind `local`, or a remote machine named like the local machine.
 
 **Errors when reading.** `UnreadableError` says what is wrong in the file, and where.
-`NewerFormatError` says that a newer version of the companion wrote the file: the file is left
+`NewerFormatError` says that a newer version of ComposeUI HPC wrote the file: the file is left
 alone, and the app asks the user to update.
 
 **Edits while runs go on.** `diff_machine(old, new)` returns the names of the fields that
@@ -187,3 +172,19 @@ elif match.host_differs:
 
 `MachineChoice` is an `attrs` class. Save it with the study, for example with
 `composeui_hpc.runner.serialization.to_json`, and read it back with `from_json`.
+
+## Core lists
+
+`machines.json` writes a core list in `taskset` syntax, such as `0-15` or `0-7,32-39`. A
+`Machine` holds the cores as a tuple of numbers. `composeui_hpc.runner.cores` converts between
+the two:
+
+```python
+from composeui_hpc.runner.cores import format_cores, parse_cores
+
+parse_cores("0-3,8")  # (0, 1, 2, 3, 8)
+format_cores([0, 1, 2, 8])  # "0-2,8"
+```
+
+`parse_cores` raises `CoreListError` for an empty list, a reversed range such as `7-0`, a core
+listed twice, or a core above `MAX_CORE` (65535). The message says what to fix.

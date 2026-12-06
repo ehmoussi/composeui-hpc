@@ -1,18 +1,19 @@
 # Core concepts
 
-This page explains the words of the library: the layers, the domain model, the run folder, and
-the states of a run. The other pages of the guide use them.
+This page explains the words that the rest of the guide uses: the two layers, the classes of
+a run, the run folder, and the states of a run. To start a run first, read
+[Getting started](../getting-started.md).
 
 ## Two layers
 
-The companion has two layers:
+ComposeUI HPC has two layers:
 
 | Layer | Package | Depends on | Holds |
 | --- | --- | --- | --- |
 | Runner | `composeui_hpc.runner` | `attrs`, `cattrs` | The domain model, machines, transports, providers, the run folder, transfers, core bookings, Test connection |
 | App | `composeui_hpc.app` (`ui` extra) | ComposeUI | The run records, the ComposeUI jobs that drive the runner, the views (planned) |
 
-- **The runner layer never imports ComposeUI.** An app's own runner, a script, a command line or
+- **The runner layer never imports [ComposeUI](https://github.com/ehmoussi/composeui).** An app's own runner, a script, a command line or
   a test uses it without a UI.
 - **Each call of the runner layer blocks.** Each command that it runs on a machine has a
   timeout. In an app, call it from a worker thread, such as a ComposeUI job, never from the
@@ -45,33 +46,11 @@ IDs.
 
 ## The run folder is the authority
 
-On a plain machine, each attempt has a run folder in the machine's workspace. The run folder is
-the authority on the run, not a record in the app. So another computer can take a run over, and
-a newer app can follow an older app's runs.
-
-```text
-<workspace>/<run-id>/
-  inputs/           the copy of the input folder
-  external/         inputs from outside the input folder, if any
-  run/              the command's working folder, and its log run/log
-  run.sh            the wrapper that runs the command under its caps
-  request.json      the attempt, the computer that started it, a format version
-  cores             the run's booked cores, on a machine with a core list
-  launched          written once, when run.sh starts: a run never starts twice
-  boot_id           the machine's boot when run.sh started, written before pid
-  pid               run.sh's process, the leader of the run's session
-  cancel_requested  written by a cancel, or by run.sh when it gets TERM
-  canceled          the cancel reached the run before its command ended
-  exit_code         written when the command ends
-  state             sent, running or ended
-```
-
-- **The folder is private.** It is made with `umask 077`: only the account can read it.
-- **Each file is written beside, then moved.** A reader never finds an empty `pid` or
-  `exit_code`.
-- **Format versions.** `request.json` carries a format version. A newer version of the
-  companion reads the folders of an older one. An older version refuses a newer folder's
-  `request.json` with `NewerFormatError`, and leaves the folder alone.
+On a plain machine, each attempt has a run folder in the machine's workspace. The run's wrapper,
+`run.sh`, writes the files that tell the run's state there: `pid`, `exit_code`, `state`. The
+run folder is the authority on the run, not a record in the app. So another computer can take a
+run over, and a newer app can follow an older app's runs.
+[The run folder](how-runs-work.md#the-run-folder) lists its files.
 
 ## Four states, kept apart
 
@@ -89,7 +68,7 @@ lost its connection. So a run has four states, each with its own values:
   changes the connection state only. The run goes on on the machine.
 - **A failed retrieval never fails a computation.** The execution state stays `completed`; the
   transfer state is `failed`.
-- **`waiting_for_cores` is the companion's own queue** on a plain machine.
+- **`waiting_for_cores` is ComposeUI HPC's own queue** on a plain machine.
   `pending` is a scheduler's queue.
 - **`machine_stopped`:** the run's process is gone and no exit code was written, such as after
   a reboot.

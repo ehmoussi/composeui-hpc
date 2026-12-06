@@ -1,11 +1,11 @@
-# Implementing composeui-hpc: a guide
+# Implementing ComposeUI HPC: a guide
 
 This guide turns `ROADMAP.md` into steps you can build one at a time. Every step ends with
 something you can run and test. The section numbers (§) point to the roadmap.
 
 ## 0. Before you start: three decisions
 
-1. **A library of its own.** composeui-hpc is built here, for any app that runs a solver
+1. **A library of its own.** ComposeUI HPC is built here, for any app that runs a solver
    elsewhere. Code_Aster Studio is one use case among others, not the place where the code
    starts. What this means:
    - **The examples drive the API.** `examples/` holds the reference app: a small fake solver

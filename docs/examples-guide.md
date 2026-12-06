@@ -34,54 +34,11 @@ step 3/3 · residual 1.0e-03
 done, exit code 0
 ```
 
-## Run on this computer
+## Run it
 
-The [Quickstart](../README.md#quickstart) of the README runs the fake solver detached on this
-computer, with `LocalTransport` and a machine of kind `local`. The solver is sent as an input,
-so the command is `python3 ../inputs/solver.py`.
-
-## Run over SSH
-
-To run the same solver on a Linux machine over SSH, change the machine and the transport. A
-remote machine needs an address and a core list:
-
-```python
-from pathlib import PurePosixPath
-
-from composeui_hpc.runner.check import CheckStatus, check_machine
-from composeui_hpc.runner.model import Environment, Machine, MachineKind
-from composeui_hpc.runner.providers import PlainProvider
-from composeui_hpc.runner.transport import SshTransport
-
-machine = Machine(
-    name="server",
-    kind=MachineKind.ssh,
-    address="user@server.example.org",
-    workspace=PurePosixPath("/home/user/runs"),
-    tmpdir=PurePosixPath("/tmp"),
-    cores=(0, 1, 2, 3),
-    environments=(Environment(name="system", path=PurePosixPath("/usr")),),
-)
-transport = SshTransport(machine.address, compress=machine.compress)
-
-# Test connection first: it also makes the workspace
-for result in check_machine(machine, transport):
-    print(result.status.value, result.message)
-    if result.status is CheckStatus.failed:
-        raise SystemExit(1)
-
-provider = PlainProvider(machine, transport)
-```
-
-Then make the request with `machine="server"`, and start it as in the Quickstart. The
-differences from a local run:
-
-- **The login must work without a prompt:** a key, unlocked in an agent if it has a passphrase.
-  Test connection says what to do otherwise.
-- **The run is pinned to its cores.** The solver's first log line shows the booked cores.
-- **The run can wait for its cores.** `start` raises `WaitingForCoresError` when another run of
-  yours holds them: call `provider.launch(attempt)` again later. See
-  [Core bookings](user-guide/runs.md#core-bookings).
+[Getting started](getting-started.md) runs the fake solver detached on your computer, then on a
+server over SSH. The solver is sent as an input, so the command is
+`python3 ../inputs/solver.py`.
 
 ## Make a run fail, last, or hang
 

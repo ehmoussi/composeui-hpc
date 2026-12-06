@@ -1,11 +1,11 @@
 ---
 name: documentation-style
-description: "Use before creating, editing, moving, or reviewing composeui-hpc documentation: README.md, ROADMAP.md, docs/ (the implementation guide, and later the user guide), CHANGELOG.md, docstrings, the help texts the runner shows (Test connection, error kinds), and skills under .agents/skills/, including documentation updates within coding tasks such as a new module, step, or behavior change. Applies ASD-STE100 writing principles, the repo's document split, and technical accuracy against the code while allowing structure and content to evolve with the task."
+description: "Use before creating, editing, moving, or reviewing ComposeUI HPC documentation: README.md, ROADMAP.md, docs/ (the implementation guide, and later the user guide), CHANGELOG.md, docstrings, the help texts the runner shows (Test connection, error kinds), and skills under .agents/skills/, including documentation updates within coding tasks such as a new module, step, or behavior change. Applies ASD-STE100 writing principles, the repo's document split, and technical accuracy against the code while allowing structure and content to evolve with the task."
 ---
 
 # Documentation Style
 
-Use ASD-STE100 principles to make composeui-hpc documentation easier to read.
+Use ASD-STE100 principles to make ComposeUI HPC documentation easier to read.
 For language-only edits, simplify the English, not the meaning. For feature updates
 or restructuring, change the content and organization as the task requires.
 These are writing guidelines, not a fixed document template.
@@ -60,10 +60,11 @@ Each document has one audience:
 
 | Document | Audience | Owns |
 | --- | --- | --- |
-| `README.md` | First-time readers, and PyPI (`readme` in `pyproject.toml`) | What the companion is, its status, installation, a quickstart once one works, and links to the other documents |
+| `README.md` | First-time readers, and PyPI (`readme` in `pyproject.toml`) | What the companion is, its status, installation, and links to the other documents, Getting started first |
 | `ROADMAP.md` | Maintainers and the ComposeUI maintainer | The plan: goal and scope, the frontiers with ComposeUI and the apps, the design of each part, tests, packaging, the first version, later stages, open questions |
 | `docs/implementation-guide.md` | Whoever builds the companion | The build order and, per step, what to write, the pitfalls, and the tests that prove it |
-| `docs/user-guide*.md` (later) | App developers who use the companion | How to add machines, run, follow and retrieve, the three hooks, the views |
+| `docs/getting-started.md` | App developers, on their first day | Installation and a first run, block by block, on this computer then over SSH. Its blocks run as one script |
+| `docs/user-guide*.md` | App developers who use the companion | Tasks first (machines, runs, transfers, then Test connection for when a run can't start), then the concepts and how runs work. Later the views |
 | `CHANGELOG.md` (from the first release) | Users who upgrade | The changes users see, one section per release, with "Unreleased" at the top |
 | `.agents/skills/*/SKILL.md` | Coding agents | A focused workflow, such as `test-audit` |
 | Docstrings | Users of the API | What each module, class and function is or does |
@@ -120,8 +121,12 @@ sketch differs from the code, change the guide to match the code.
 - Split long lists and sentences instead of removing technical information.
 - Use one term consistently for each concept. Avoid stylistic synonyms. Use the repo's
   terms: run, attempt, request, machine, environment, workspace, run folder, transport,
-  provider, booking, Test connection, the runner layer, the app layer, the companion.
+  provider, booking, Test connection, the runner layer, the app layer.
   A *job* is ComposeUI's; a *run* is ours; a SLURM job is "a SLURM job".
+- Name the product "ComposeUI HPC" in prose and titles, not "the companion". Keep `composeui-hpc` in backticks
+  where it is an identifier: the distribution, the command, the repository, a folder.
+- In the user documentation, the user's own computer is "your computer", not "this computer".
+  A remote one is "the machine" or "a server".
 - Write states with their exact value in backticks: `machine_stopped`, `partly_retrieved`,
   `cancel_requested`. Keep the four states apart (§6): never merge them into one word.
 - Replace complex everyday words with simpler words when the meaning stays the same.

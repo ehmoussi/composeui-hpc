@@ -1,6 +1,6 @@
 # Architecture
 
-This page shows how the parts of composeui-hpc fit together. The design of each part, with its
+This page shows how the parts of ComposeUI HPC fit together. The design of each part, with its
 reasons, is in the [roadmap](../../ROADMAP.md): this page links to its sections as "§N".
 
 ## The modules
@@ -28,7 +28,7 @@ only its package today.
 - **The runner layer never imports ComposeUI or the app layer** (§4).
   `tests/test_boundaries.py` checks it.
 - **`runner.bookings_remote` runs on the machine**, on its `python3`, which can be as old as 3.6.
-  It uses the standard library only, and no syntax newer than 3.6. The companion sends it on
+  It uses the standard library only, and no syntax newer than 3.6. ComposeUI HPC sends it on
   the standard input of `flock <lock> python3 -`.
 - **Nothing solver-specific in the library.** A solver enters only through the three hooks: the
   command, the version probe, the extra checks (§3).
@@ -68,7 +68,7 @@ that reads the folder never sees a half-written file.
   port is open. The run outlives the connection and the app.
 - **Four states, kept apart** (§6). A lost connection or a failed transfer never changes a
   run's execution state.
-- **JSON for the companion's files, not TOML.** Python has no TOML writer, and `tomllib` needs
+- **JSON for ComposeUI HPC's files, not TOML.** Python has no TOML writer, and `tomllib` needs
   Python 3.11.
 - **Python 3.9, like ComposeUI** (§4). The `attrs` classes that `cattrs` reads use
   `Optional[...]`, as `cattrs` can't evaluate `X | None` on 3.9.
