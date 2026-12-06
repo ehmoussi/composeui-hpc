@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import stat
 import subprocess
@@ -110,7 +111,8 @@ if [ -n "$chpc_cancel" ] || [ -e "$chpc_dir/cancel_requested" ]; then
   chpc_cancel=1; chpc_finish 143; exit 143
 fi
 timeout --kill-after=30 3600 \\
-  systemd-run --user --scope --quiet --unit=chpc-{RUN_ID}-1 -p MemoryMax=8192M -- \\
+  systemd-run --user --scope --quiet --unit=chpc-{RUN_ID}-1 \\
+    -p MemoryMax=8192M -p MemorySwapMax=0 -- \\
   taskset -c "$(cat "$chpc_dir/cores")" \\
   python3 solver.py 'case one.json' </dev/null &
 chpc_child=$!
@@ -389,6 +391,26 @@ def test_run_sh_writes_the_command_s_exit_code_and_its_files(runs: _Runs, tmp_pa
     assert not (run.folder / "cancel_requested").exists()
     assert not (run.folder / "canceled").exists()
     assert not list(run.folder.glob("*.tmp"))
+
+
+def _memory_cap_works() -> bool:
+    """Return whether ``systemd-run --user`` makes scopes here, as Test connection checks."""
+    if sys.platform != "linux" or shutil.which("systemd-run") is None:
+        return False
+    probe = ["systemd-run", "--user", "--scope", "--quiet", "--", "true"]
+    return subprocess.run(probe, capture_output=True, check=False, timeout=30).returncode == 0  # noqa: S603 (a fixed argv)
+
+
+@pytest.mark.skipif(not _memory_cap_works(), reason="systemd-run --user doesn't work here")
+def test_a_run_past_its_memory_cap_is_killed(runs: _Runs) -> None:
+    """``MemoryMax`` kills the run, swap or not: it never goes on in the swap until its limit."""
+    command = Command("python3", ("-c", "import time; b = b'x' * (512 << 20); time.sleep(60)"))
+    run = runs.make_and_start(command, Resources(memory_mb=64, time_limit_s=20))
+
+    run.wait_for_end()
+
+    assert run.read("exit_code") == "137\n"
+    assert not (run.folder / "canceled").exists()
 
 
 @linux_only

@@ -101,9 +101,11 @@ def run_script(
         if not _UNIT_NAME.fullmatch(unit):
             msg = f"A run ID must hold letters, digits, '_', '.' and '-' only: {attempt.run_id}"
             raise ValueError(msg)
+        # Without MemorySwapMax=0, a run past MemoryMax goes on in the swap, and is never
+        # killed: the cap would only slow it down.
         caps.append(
-            f"systemd-run --user --scope --quiet --unit={unit} "
-            f"-p MemoryMax={resources.memory_mb}M --"
+            f"systemd-run --user --scope --quiet --unit={unit} \\\n"
+            f"    -p MemoryMax={resources.memory_mb}M -p MemorySwapMax=0 --"
         )
     if pinned:
         # booked after run.sh was written: the booking writes the cores file
