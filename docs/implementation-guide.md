@@ -913,13 +913,15 @@ folder that can't be read is listed with its problem. A Hypothesis property draw
 with spaces, line breaks, quotes and a dash, and `request.json` files that are valid, broken,
 hold a NUL or come from a newer version: each folder is listed once, with its own file read.
 A second app finds a held run, takes it over, retrieves it and removes it; the first app's
-retrieval is refused and writes nothing, then the first app reads the remote copy gone. The last of two takeovers holds the run. A folder without `holder`
-is retrieved once taken over. With the lock held by the test, a takeover, a retrieval and a
-removal raise `RunBusyError` and change nothing. A takeover during a retrieval's stream, held by a result
-bigger than the pipes, is refused. Over the fake `ssh`, a connection dropped during a takeover
-or a retrieval leaves the lock free. A newer, missing or hand-written `request.json` is never
-taken over. A `retrieved` that can't be read is never overwritten. A partial retrieval
-records only the files in place. A takeover that can't write `holder`, and a `tar` that fails
+retrieval is refused and writes nothing, then the first app reads the remote copy gone. The
+last of two takeovers holds the run. A folder without `holder` is retrieved once taken over.
+With the lock held by the test, a takeover, a retrieval and a removal raise `RunBusyError` and
+change nothing. A takeover during a retrieval's stream, held by a result bigger than the pipes,
+is refused. A fake `flock` removes the folder just before the real one: the takeover and the
+retrieval raise `RemoteCopyGoneError`, and the removal does nothing. Over the fake `ssh`, a
+connection dropped during a takeover or a retrieval leaves the lock free. A newer, missing or
+hand-written `request.json` is never taken over. A `retrieved` that can't be read is never
+overwritten. A partial retrieval records only the files in place. A takeover that can't write `holder`, and a `tar` that fails
 on the machine, are errors that change nothing. `tests/test_remote_log.py` checks that the log
 passes the `wrapper` on, and `tests/test_namespace.py` that `__all__` names each export.
 The holder removes an ended run, twice without error. A run that goes on, a run that may still

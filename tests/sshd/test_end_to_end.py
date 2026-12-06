@@ -302,16 +302,16 @@ def test_a_second_app_takes_a_run_over_and_retrieves_it(
     _sh(provider.transport, 'touch -- "$1/$2"', str(ref.folder), GATE)
     assert _wait_for_state(desktop, ref, *_ENDED).execution is ExecutionState.completed
     files = list_results(desktop.transport, ref.folder, timeout=DEADLINE_S)
-    laptop, office = tmp_path / "laptop", tmp_path / "desktop"
-    laptop.mkdir()
-    office.mkdir()
+    laptop_study, desktop_study = tmp_path / "laptop", tmp_path / "desktop"
+    laptop_study.mkdir()
+    desktop_study.mkdir()
     with pytest.raises(RunTakenOverError, match="desktop"):
-        provider.retrieve(ref, files, laptop)
-    desktop.retrieve(ref, files, office)
+        provider.retrieve(ref, files, laptop_study)
+    desktop.retrieve(ref, files, desktop_study)
     desktop.remove(ref)
 
-    assert list(laptop.iterdir()) == []
-    assert (office / "result.json").exists()
+    assert list(laptop_study.iterdir()) == []
+    assert (desktop_study / "result.json").exists()
     assert provider.states([ref])[ref].reason == (
         "The remote copy no longer exists (perhaps retrieved from another computer)."
     )

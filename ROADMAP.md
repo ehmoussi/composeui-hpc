@@ -613,8 +613,8 @@ app follow an older app's runs.
 
 - **Format versions.** `request.json`, `retrieved` and the bookings carry a format version.
   `state` and `holder` hold one word: their format is the format of the folder's
-  `request.json`. A newer app follows and retrieves runs started by an older one. An older app shows a run from a newer one as "started
-  by a newer version" and leaves it alone.
+  `request.json`. A newer app follows and retrieves runs started by an older one. An older app
+  shows a run from a newer one as "started by a newer version" and leaves it alone.
 - **The app names the folders' contents**: Code_Aster Studio's `run/` holds `study.export`,
   `console.log` and `results/`.
 - **Files of a running run.** "Files on server" lists what the run has written so far. "Fetch a
