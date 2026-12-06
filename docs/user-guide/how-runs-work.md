@@ -27,7 +27,7 @@ and a newer app can follow an older app's runs.
   exit_code         written when the command ends
   state             sent, running or ended
   retrieved         each retrieval: the computer, its time, its files; a format version
-  lock              the lock of a takeover or a retrieval, with flock
+  lock              the lock of a takeover, a retrieval, a removal or run.sh's pid, with flock
 ```
 
 - **The folder is private.** It is made with `umask 077`: only the account can read it.
@@ -43,7 +43,8 @@ and a newer app can follow an older app's runs.
 `composeui_hpc.runner.runfolder` writes it. In order, it:
 
 1. Sets `umask 077`, and traps `TERM`, `INT` and `HUP`.
-2. Writes `boot_id`, then `pid`.
+2. Takes the run folder's `lock`, and writes `boot_id`, then `pid`. If a removal took the
+   folder away meanwhile, it ends there, with the exit code `90`, and starts nothing.
 3. Enters `run/`, and sends its output to `run/log`. If `run/` is missing, it writes the exit
    code `90` (`EXIT_NO_RUN_FOLDER`).
 4. Writes `running` to `state`.

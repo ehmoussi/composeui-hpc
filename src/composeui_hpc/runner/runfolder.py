@@ -165,10 +165,19 @@ def run_script(
         "  fi",
         "}",
         "trap chpc_on_signal TERM INT HUP",
+        # pid is written under the run folder's lock, which a removal holds: the removal finds
+        # pid, or run.sh finds the folder gone and starts nothing. Without command, a lock file
+        # that can't be opened, in a folder gone, would end sh with its own code.
+        (
+            f'command exec 9>> "$chpc_dir/lock" && flock 9 && [ -e "$chpc_dir/request.json" ] '
+            f"|| exit {EXIT_NO_RUN_FOLDER}"
+        ),
         # boot_id first: a reader that finds pid finds the boot it belongs to. run.sh is the
         # session's leader, started by setsid: its pid is the session's.
         'chpc_put boot_id "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"',
         "chpc_put pid $$",
+        # the lock is closed before the command: a run holds no lock while it runs
+        "exec 9>&-",
         (
             f'cd "$chpc_dir/run" || {{ chpc_finish {EXIT_NO_RUN_FOLDER}; '
             f"exit {EXIT_NO_RUN_FOLDER}; }}"

@@ -24,6 +24,7 @@ from composeui_hpc.runner.model import (
     RunRequest,
 )
 from composeui_hpc.runner.runfolder import (
+    EXIT_NO_RUN_FOLDER,
     RequestFile,
     RunFolderError,
     RunFolderExistsError,
@@ -95,8 +96,10 @@ chpc_on_signal() {{
   fi
 }}
 trap chpc_on_signal TERM INT HUP
+command exec 9>> "$chpc_dir/lock" && flock 9 && [ -e "$chpc_dir/request.json" ] || exit 90
 chpc_put boot_id "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
 chpc_put pid $$
+exec 9>&-
 cd "$chpc_dir/run" || {{ chpc_finish 90; exit 90; }}
 exec >> "$chpc_dir/run/log" 2>&1
 chpc_put state running
@@ -453,6 +456,50 @@ def test_a_cancel_during_the_setup_never_starts_the_command(runs: _Runs) -> None
     assert (run.folder / "cancel_requested").exists()
     assert (run.folder / "canceled").exists()
     assert not (run.folder / "run" / "ran").exists()
+
+
+@linux_only
+def test_run_sh_waits_for_a_removal_then_starts_nothing(runs: _Runs, tmp_path: Path) -> None:
+    """A removal holds the lock as ``run.sh`` starts: ``run.sh`` waits, then finds no folder."""
+    ran, held, gate = tmp_path / "ran", tmp_path / "held", tmp_path / "go"
+    folder = runs.make(Command("touch", (str(ran),)))
+    # the removal: it holds the folder's lock, and removes the folder once the gate opens
+    removal = subprocess.Popen(  # noqa: S603 (an argv list)
+        [  # noqa: S607 (flock, from PATH as on a machine)
+            "flock",
+            str(folder / "lock"),
+            "sh",
+            "-c",
+            'touch "$1"; while [ ! -e "$2" ]; do sleep 0.01; done; rm -rf -- "$3"',
+            "sh",
+            str(held),
+            str(gate),
+            str(folder),
+        ]
+    )
+    try:
+        _wait_for(held, tmp_path)
+        run = runs.start(folder)
+        _wait_for_flock_in(run.process.pid)
+        assert not (folder / "pid").exists()
+    finally:
+        gate.touch()
+        removal.wait(timeout=_DEADLINE_S)
+
+    assert run.process.wait(timeout=_DEADLINE_S) == EXIT_NO_RUN_FOLDER
+    assert not ran.exists()
+    assert not folder.exists()
+
+
+def _wait_for_flock_in(session: int) -> None:
+    """Wait until a ``flock`` of the session waits for its lock."""
+    deadline = time.monotonic() + _DEADLINE_S
+    probe = ["pgrep", "-s", str(session), "-x", "flock"]
+    while subprocess.run(probe, capture_output=True, check=False).returncode:  # noqa: S603 (an argv list)
+        if time.monotonic() > deadline:
+            msg = f"no flock of session {session} waits for its lock"
+            raise AssertionError(msg)
+        time.sleep(0.01)
 
 
 @linux_only

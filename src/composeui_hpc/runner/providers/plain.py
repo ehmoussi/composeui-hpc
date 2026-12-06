@@ -273,7 +273,8 @@ printf '%s\\n' "$2" > "$d/holder.tmp" && mv -f "$d/holder.tmp" "$d/holder"
 # Under the lock: remove the run folder, if this computer holds the run, and the run can't go on.
 # A folder whose request.json isn't in this version's format is never removed: nothing proves
 # that the companion made it. Without exit_code, the run goes on while its session does, or
-# while run.sh may still start: launched without pid, and no cancel that it would read.
+# while run.sh may still start: launched without pid, and no cancel that it would read. run.sh
+# writes pid under this lock: once the folder is removed, it finds it gone and starts nothing.
 # $1: the run folder; $2: this computer.
 _REMOVE = (
     _ALIVE
