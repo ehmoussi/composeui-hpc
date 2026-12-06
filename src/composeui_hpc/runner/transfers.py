@@ -85,6 +85,24 @@ class UnsafeArchiveError(RetrievalError):
     """A member of the received stream that isn't a requested file, such as a link out."""
 
 
+class PartlyRetrievedError(RetrievalError):
+    """Results of which some are in place, and the others couldn't be moved there.
+
+    ``retrieved`` names the files in place, ``missing`` the others: they stay on the machine.
+    """
+
+    def __init__(
+        self, retrieved: Sequence[PurePosixPath], missing: Sequence[PurePosixPath], reason: str
+    ) -> None:
+        """Keep the names in place, the names left out, and why the first left out failed."""
+        super().__init__(
+            f"{len(retrieved)} of {len(retrieved) + len(missing)} results were retrieved. "
+            f"These weren't: {', '.join(map(str, missing))}. {reason}"
+        )
+        self.retrieved = tuple(retrieved)
+        self.missing = tuple(missing)
+
+
 @attrs.frozen
 class ListedFile:
     """A file to send: its path on this computer, its name in the run folder, its size."""
@@ -315,11 +333,13 @@ def retrieve(  # noqa: PLR0913 (each setting is a keyword argument)
     """Retrieve ``files`` from the run's working folder into ``destination``.
 
     The files are unpacked into ``destination/.<run-id>.partial/``, each member checked first,
-    then moved into place. On a failure, the partial folder is removed and nothing in
+    then moved into place. Before the move, a failure removes the partial folder, and nothing in
     ``destination`` changes. Raise ``DestinationMissingError`` when ``destination`` is gone,
     ``NotEnoughSpaceError`` when this computer lacks the space, ``UnsafeArchiveError`` for a
     member that isn't a requested file, and ``RetrievalError`` on a Python that can't unpack
-    safely.
+    safely, or for a result whose place a folder or a file of ``destination`` takes. Raise
+    ``PartlyRetrievedError`` when a move fails, such as on a file that another program holds
+    open on Windows: the files moved before it stay in place.
     """
     if not hasattr(tarfile, "data_filter"):  # pragma: no cover (the CI job on 3.9.16)
         msg = "Python 3.9.17 or newer is needed to unpack results safely."
@@ -335,6 +355,8 @@ def retrieve(  # noqa: PLR0913 (each setting is a keyword argument)
     if not destination.is_dir():
         msg = f"The destination of the results no longer exists: {destination}"
         raise DestinationMissingError(msg)
+    for name in names:
+        _check_place(destination, name)
     needed = sum(file.size for file in files)
     free = shutil.disk_usage(destination).free
     if free < needed:
@@ -351,12 +373,38 @@ def retrieve(  # noqa: PLR0913 (each setting is a keyword argument)
                 lambda stream: _unpack(stream, partial, set(names)),
                 progress,
             )
-        for name in names:
-            target = destination.joinpath(*name.parts)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            partial.joinpath(*name.parts).replace(target)
+        _move_into_place(partial, destination, names)
     finally:
         shutil.rmtree(partial, ignore_errors=True)
+
+
+def _check_place(destination: Path, name: PurePosixPath) -> None:
+    """Raise ``RetrievalError`` when a folder or a file of ``destination`` takes ``name``'s place.
+
+    A folder can't be replaced by a file, and a file can't hold a folder.
+    """
+    target = destination.joinpath(*name.parts)
+    taken = target if target.is_dir() else None
+    for parent in target.parents:
+        if parent == destination:
+            break
+        if parent.exists() and not parent.is_dir():
+            taken = parent
+    if taken is not None:
+        what = "folder" if taken.is_dir() else "file"
+        msg = f"The {what} {taken} takes the place of the result {name}. Nothing was retrieved."
+        raise RetrievalError(msg)
+
+
+def _move_into_place(partial: Path, destination: Path, names: Sequence[PurePosixPath]) -> None:
+    """Move each file from ``partial`` into ``destination``, over an older copy."""
+    for index, name in enumerate(names):
+        target = destination.joinpath(*name.parts)
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            partial.joinpath(*name.parts).replace(target)
+        except OSError as error:
+            raise PartlyRetrievedError(names[:index], names[index:], str(error)) from error
 
 
 def _unpack(stream: BinaryIO, partial: Path, expected: set[PurePosixPath]) -> None:
