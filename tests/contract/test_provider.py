@@ -10,6 +10,7 @@ import contextlib
 import json
 import logging
 import os
+import shlex
 import shutil
 import signal
 import stat
@@ -1574,6 +1575,34 @@ def test_a_run_folder_gone_can_t_be_taken_over_or_retrieved(
         )
 
 
+@pytest.mark.parametrize("operation", ["take over", "retrieve", "remove"])
+def test_a_run_folder_removed_just_before_the_lock_is_gone(
+    provider: PlainProvider,
+    on_path: Callable[[str, str], None],
+    tmp_path: Path,
+    operation: str,
+) -> None:
+    """Another app removes the folder between its test and ``flock``: gone, not a failure."""
+    ref = _ended(provider)
+    files = _results(provider, ref)
+    flock = shutil.which("flock")
+    assert flock is not None
+    # the other app's removal, at that exact step; the real flock then finds no folder
+    on_path("flock", f'rm -rf -- "${{5%/lock}}"\nexec {shlex.quote(flock)} "$@"\n')
+
+    if operation == "remove":
+        provider.remove(ref)  # gone already: nothing to do
+    elif operation == "take over":
+        with pytest.raises(RemoteCopyGoneError):
+            provider.take_over(ref)
+    else:
+        study = _empty_folder(tmp_path / "study")
+        with pytest.raises(RemoteCopyGoneError):
+            provider.retrieve(ref, files, study)
+
+    assert not _folder(ref).exists()
+
+
 @pytest.mark.parametrize(
     "retrieved", ['{"format_version": 2, "retrievals": []}', "not json"], ids=["newer", "damaged"]
 )
@@ -1595,6 +1624,7 @@ def test_a_retrieved_file_that_can_t_be_read_is_left_as_it_is(
     assert "wasn't recorded" in caplog.text
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into any folder")
 def test_a_takeover_that_can_t_write_the_holder_is_an_error(provider: PlainProvider) -> None:
     """A run folder that the account can't write to: the holder stays, and the error says so."""
     ref = _ended(provider)
@@ -1609,6 +1639,7 @@ def test_a_takeover_that_can_t_write_the_holder_is_an_error(provider: PlainProvi
     assert (_folder(ref) / "holder").read_text() == "laptop\n"
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into any folder")
 def test_a_partial_retrieval_records_only_the_files_in_place(
     provider: PlainProvider, tmp_path: Path
 ) -> None:
@@ -1711,6 +1742,7 @@ def test_a_run_that_can_t_start_any_more_is_removed(provider: PlainProvider, how
     assert not _folder(ref).exists()
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into any folder")
 def test_a_removal_that_fails_is_an_error(provider: PlainProvider) -> None:
     """A workspace that the account can't write to: the folder stays, and the error says so."""
     ref = _ended(provider)

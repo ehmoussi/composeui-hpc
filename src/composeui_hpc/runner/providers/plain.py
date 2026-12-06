@@ -238,11 +238,16 @@ _GOES_ON = 79  # the run goes on, or run.sh may still start
 
 # Run the command that follows under the run folder's lock, once the folder is there. The lock
 # is the kernel's: it ends with the processes that hold it, so a dropped connection never
-# leaves it taken. $1: the run folder; $2: the wait for the lock, in seconds; then the command.
+# leaves it taken. Another app may remove the folder between the test and flock: flock then
+# can't open the lock, and the folder is gone. $1: the run folder; $2: the wait for the lock,
+# in seconds; then the command.
 _LOCKED = f"""umask 077
 d=$1; w=$2; shift 2
 [ -d "$d" ] || exit {_GONE}
-exec flock -w "$w" -E {_BUSY} "$d/lock" "$@"
+flock -w "$w" -E {_BUSY} "$d/lock" "$@"
+code=$?
+[ "$code" -eq 0 ] || [ -d "$d" ] || exit {_GONE}
+exit "$code"
 """
 
 # Under the lock: run the command that follows if this computer holds the run, as the remote
