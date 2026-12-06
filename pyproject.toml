@@ -118,6 +118,11 @@ include = ["tests"]
 all = "error"
 
 
+[tool.pytest.ini_options]
+markers = [
+    "sshd: end to end on a real sshd (tests/sshd/); skipped without Docker or a machine",
+]
+
 [tool.coverage.report]
 # every line and branch: a new one comes with its test, or a pragma saying why
 fail_under = 100
