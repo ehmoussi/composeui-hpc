@@ -37,7 +37,7 @@ only its package today.
 
 ## A run, from start to end
 
-![The app gives a run request to a provider. The provider writes a run folder on the machine through a transport, and starts run.sh detached. The app later reads the run's state from the folder's files.](../images/how-it-works.svg)
+![Your program gives a run request to a provider. The provider writes a run folder on the machine through a transport, and starts run.sh detached. Your program later reads the run's state from the folder's files.](../images/how-it-works.svg)
 
 1. **The app makes a request**, and an attempt with a new run ID and a folder in the workspace.
 2. **`PlainProvider.start` checks the request** against the machine: its environment, its
