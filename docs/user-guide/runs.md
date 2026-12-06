@@ -74,18 +74,17 @@ on the machine:
 ## Start a run
 
 Each start of a run is an `Attempt`: a run ID, a number from 1, the request, and a folder in
-the machine's workspace.
+the machine's workspace. `new_attempt` gives the first attempt of a new run. Its run ID comes
+from the provider's clock, and nothing is made on the machine yet.
 
 ```python
-from datetime import datetime, timezone
 from pathlib import Path
 
 import composeui_hpc as hpc
 
 provider.check(request)
 
-run_id = hpc.new_run_id(datetime.now(timezone.utc))
-attempt = hpc.Attempt(run_id=run_id, number=1, request=request, folder=server.workspace / run_id)
+attempt = provider.new_attempt(request)
 inputs = hpc.build_file_list(Path(request.input_folder), request.exclusions)
 try:
     ref = provider.start(attempt, inputs=inputs, progress=lambda sent: print(sent, "bytes"))
@@ -167,7 +166,24 @@ The execution states of a run on a plain machine:
 | `unknown` | The run folder no longer exists: it was removed, or retrieved elsewhere |
 
 [How the state is read](how-runs-work.md#how-the-state-is-read) gives the files behind each
-state.
+state. `state.execution.ended` is true for the states that no longer change: `completed`,
+`failed`, `canceled`, `timeout`, `out_of_memory` and `machine_stopped`.
+
+To block until a run has ended, call `wait`. It reads the state every `poll` seconds:
+
+```python
+state = provider.wait(ref, poll=5, timeout=3600)
+```
+
+- **It returns the first state that has ended**, or `unknown` at once when the run folder is
+  gone.
+- **It never launches a run** that waits for its cores: such a run keeps it waiting.
+- **After `timeout` seconds, it raises `TimeoutError`** with the last state seen. The run goes
+  on.
+- **A transport error is raised as it is.** The run goes on too: a later `wait` finds it.
+
+In an app, a ComposeUI job that checks the runs of a machine at an interval is better than a
+`wait` per run: one `states` command reads them all.
 
 - **`observed_at`** is the time before the command ran. So an observation that crosses a cancel
   counts as the older one.

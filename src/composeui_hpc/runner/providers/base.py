@@ -44,6 +44,10 @@ class Provider(Protocol):
         """
         ...
 
+    def new_attempt(self, request: RunRequest) -> Attempt:
+        """Return the first attempt of a new run of ``request``: a new run ID, and its folder."""
+        ...
+
     def start(
         self,
         attempt: Attempt,
@@ -68,6 +72,13 @@ class Provider(Protocol):
         """Return the execution state of each run, read in one command.
 
         A run whose state can't be read is left out: its last known state stays.
+        """
+        ...
+
+    def wait(self, ref: RunRef, *, poll: float = 1, timeout: Optional[float] = None) -> RunState:
+        """Return the run's state once it has ended, or ``unknown``, reading it every ``poll`` s.
+
+        Raise ``TimeoutError`` after ``timeout`` seconds; the run goes on.
         """
         ...
 
