@@ -1624,7 +1624,7 @@ def test_a_retrieved_file_that_can_t_be_read_is_left_as_it_is(
     assert "wasn't recorded" in caplog.text
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into any folder")
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root writes anywhere")
 def test_a_takeover_that_can_t_write_the_holder_is_an_error(provider: PlainProvider) -> None:
     """A run folder that the account can't write to: the holder stays, and the error says so."""
     ref = _ended(provider)
@@ -1639,7 +1639,7 @@ def test_a_takeover_that_can_t_write_the_holder_is_an_error(provider: PlainProvi
     assert (_folder(ref) / "holder").read_text() == "laptop\n"
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into any folder")
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root writes anywhere")
 def test_a_partial_retrieval_records_only_the_files_in_place(
     provider: PlainProvider, tmp_path: Path
 ) -> None:
@@ -1742,7 +1742,7 @@ def test_a_run_that_can_t_start_any_more_is_removed(provider: PlainProvider, how
     assert not _folder(ref).exists()
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root writes into any folder")
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root writes anywhere")
 def test_a_removal_that_fails_is_an_error(provider: PlainProvider) -> None:
     """A workspace that the account can't write to: the folder stays, and the error says so."""
     ref = _ended(provider)
