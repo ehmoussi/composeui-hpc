@@ -7,6 +7,8 @@ name = "composeui-hpc"
 dynamic = ["version"]
 description = "Send long computations to a server, and get the results back later"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     { name = "El Hadi Moussi", email = "50993404+ehmoussi@users.noreply.github.com" },
 ]

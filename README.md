@@ -64,4 +64,4 @@ Build the documentation site with `make docs`, after `uv sync --group docs`. The
 
 ## License
 
-The license is not chosen yet (see [the roadmap's open questions](ROADMAP.md#21-open-questions)).
+ComposeUI HPC is under the MIT license, as ComposeUI is. See [LICENSE](LICENSE).
