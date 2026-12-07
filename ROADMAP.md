@@ -994,6 +994,11 @@ composeui-hpc/
 └── docs/
 ```
 
+### License
+
+MIT, as ComposeUI. The `LICENSE` file is at the root of the repository, and `pyproject.toml`
+declares it (`license = "MIT"`).
+
 ## 18. First version
 
 The first version is the smallest one that an app can run real computations with, on a plain
@@ -1186,7 +1191,6 @@ first. The use cases (section 3) check each step's API; they don't decide it alo
 - **Notifications on the web** need the tab open, without a service worker.
 - **Where `runs_location` points.** A folder of the user's data, or beside the study. The first
   keeps the runs when a study is copied; the second moves them with it.
-- **License.** MIT, as ComposeUI, unless the maintainer prefers another.
 
 ## 22. References
 
