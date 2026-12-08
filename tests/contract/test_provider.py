@@ -27,7 +27,7 @@ import pytest
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
-from composeui_hpc.runner.bookings import Booked, BookingError, book_cores
+from composeui_hpc.runner.bookings import Booked, BookingError, CoreCount, book_cores
 from composeui_hpc.runner.model import (
     ALL_CORES,
     SSH,
@@ -606,6 +606,30 @@ def test_a_run_bigger_than_all_the_cores_is_refused_before_its_folder_is_made(
         provider.start(attempt)
 
     assert not _folder(RunRef("server", attempt.folder)).exists()
+
+
+def test_the_cores_and_the_free_ones_are_counted_on_the_machine(provider: PlainProvider) -> None:
+    """``cores`` counts what the booking counts; ``free_cores`` leaves out a held run's core.
+
+    A core list is counted without a command.
+    """
+    count = len(os.sched_getaffinity(0))  # the fake machine's processes are this test's
+
+    assert provider.cores() == count
+    assert provider.free_cores() == CoreCount(count, count)
+    _start_held(provider)
+    assert provider.free_cores() == CoreCount(count, count - 1)
+    assert _pinned(provider, (0, 1, 2)).cores() == 3
+
+
+def test_cores_that_can_t_be_counted_are_a_provider_error(
+    provider: PlainProvider, on_path: Callable[[str, str], None]
+) -> None:
+    """Without ``nproc``'s count, ``cores`` raises rather than guess."""
+    on_path("nproc", "exit 1\n")
+
+    with pytest.raises(ProviderError, match="cores of server couldn't be counted"):
+        provider.cores()
 
 
 def test_a_run_that_doesn_t_start_is_reported(
