@@ -27,7 +27,7 @@ import pytest
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
-from composeui_hpc.runner.bookings import BookingError, book_cores
+from composeui_hpc.runner.bookings import Booked, BookingError, book_cores
 from composeui_hpc.runner.model import (
     Attempt,
     Command,
@@ -556,6 +556,7 @@ def test_a_run_booked_and_never_launched_waits_and_starts_on_its_cores(
     booking = book_cores(
         pinned.transport, attempt.folder, 1, (core,), computer="laptop", timeout=DEADLINE_S
     )
+    assert isinstance(booking, Booked)
     assert booking.cores == (core,)
     ref = RunRef("server", attempt.folder)
 

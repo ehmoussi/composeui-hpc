@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Callable, Optional, Union
 
 import attrs
 
-from composeui_hpc.runner.bookings import book_cores, cores_wanted
+from composeui_hpc.runner.bookings import NoFreeCores, book_cores, cores_wanted
 from composeui_hpc.runner.model import (
     Attempt,
     ExecutionState,
@@ -446,7 +446,7 @@ class PlainProvider:
                 computer=self.computer,
                 timeout=self.timeout,
             )
-            if booking.cores is None:
+            if isinstance(booking, NoFreeCores):
                 raise WaitingForCoresError(ref, booking.free)
         completed = self.transport.run(
             ["sh", "-c", _LAUNCH, "sh", str(folder), str(_tenths(self.timeout))],

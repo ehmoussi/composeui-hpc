@@ -27,8 +27,10 @@ from hypothesis import strategies as st
 from composeui_hpc.runner import bookings_remote
 from composeui_hpc.runner.bookings import (
     BOOKINGS_FOLDER,
+    Booked,
     Booking,
     BookingError,
+    NoFreeCores,
     WaitingRun,
     book_cores,
     move_to_front,
@@ -128,8 +130,8 @@ def test_a_booking_takes_the_lowest_free_cores_and_writes_them_for_run_sh(
     """The cores file holds them in taskset syntax; the booking says which run and computer."""
     first, second = _run_folder(tmp_path, "first"), _run_folder(tmp_path, "second")
 
-    assert _book(transport, first, 4, (2, 3, 4, 5, 6, 8)) == Booking((2, 3, 4, 5), 6)
-    assert _book(transport, second, 2, (2, 3, 4, 5, 6, 8)) == Booking((6, 8), 2)
+    assert _book(transport, first, 4, (2, 3, 4, 5, 6, 8)) == Booked((2, 3, 4, 5), 6)
+    assert _book(transport, second, 2, (2, 3, 4, 5, 6, 8)) == Booked((6, 8), 2)
 
     assert (second / "cores").read_text() == "6,8\n"
     data = _bookings(home)
@@ -147,7 +149,7 @@ def test_a_run_that_doesn_t_fit_waits_and_books_nothing(
     _book(transport, _run_folder(tmp_path, "big"), 14)
     waiting = _run_folder(tmp_path, "waiting")
 
-    assert _book(transport, waiting, 4) == Booking(None, 2)
+    assert _book(transport, waiting, 4) == NoFreeCores(2)
     assert not (waiting / "cores").exists()
     assert len(_bookings(home)["bookings"]) == 1
 
@@ -168,9 +170,9 @@ def test_twenty_bookings_at_once_never_share_a_core(
     with ThreadPoolExecutor(max_workers=20) as pool:
         answers = list(pool.map(book_one, folders))
 
-    booked = [core for answer in answers if answer.cores is not None for core in answer.cores]
+    booked = [core for answer in answers if isinstance(answer, Booked) for core in answer.cores]
     assert sorted(booked) == list(SIXTEEN)
-    assert sum(answer.cores is None for answer in answers) == 4
+    assert sum(isinstance(answer, NoFreeCores) for answer in answers) == 4
 
 
 def test_a_booking_waits_for_the_lock(transport: Transport, home: Path, tmp_path: Path) -> None:
@@ -190,7 +192,7 @@ def test_a_booking_waits_for_the_lock(transport: Transport, home: Path, tmp_path
             fcntl.flock(lock, fcntl.LOCK_UN)
         thread.join(DEADLINE_S)
 
-    assert answers == [Booking((0,), 16)]
+    assert answers == [Booked((0,), 16)]
 
 
 def _wait_for_waiting_flock(lock: Path) -> None:
@@ -288,7 +290,7 @@ def test_the_bookings_of_runs_that_ended_are_freed(
     answer = _book(transport, _run_folder(tmp_path, "new"), 7, tuple(range(10)))
 
     # the kept bookings hold cores 6, 7 and 8
-    assert answer == Booking((0, 1, 2, 3, 4, 5, 9), 7)
+    assert answer == Booked((0, 1, 2, 3, 4, 5, 9), 7)
     kept = [booking["folder"] for booking in _bookings(home)["bookings"]]
     assert kept[:-1] == [str(folders[name]) for name in ("alive", "orphan", "starting")]
 
@@ -303,10 +305,10 @@ def test_a_run_booked_again_keeps_its_cores(
     """
     first, run = _run_folder(tmp_path, "first"), _run_folder(tmp_path, "run")
     _book(transport, first, 2)
-    assert _book(transport, run, 2) == Booking((2, 3), 14)
+    assert _book(transport, run, 2) == Booked((2, 3), 14)
     (first / "exit_code").write_text("0\n")
 
-    assert _book(transport, run, 2) == Booking((2, 3), 16)
+    assert _book(transport, run, 2) == Booked((2, 3), 16)
     assert (run / "cores").read_text() == "2-3\n"
     assert [booking["folder"] for booking in _bookings(home)["bookings"]] == [str(run)]
 
