@@ -141,6 +141,21 @@ docs/              # the implementation guide; later the user guide
   `attrs.define` and `attrs.frozen`). Define these classes at module level.
 - **Domain classes are frozen `attrs` classes** (`@attrs.frozen`), with tuples instead of lists
   so they stay hashable. States are `enum.Enum`s with string values, as stored in the files.
+- **Make an invalid state impossible to write; test only what a type can't see.** A test checks
+  the cases it builds; mypy refuses the bad value everywhere. Three forms:
+  - **A decision on an enum names each value, then calls `assert_never`** (`typing_extensions`).
+    Never a `dict` or a `frozenset` of some values: a new value then takes a default without a
+    word. Python 3.9 has no `match`: write one `if value is X:` per value. Coverage skips
+    the `assert_never` line.
+  - **Fields that are set together are one field:** one `Optional` class whose fields are
+    required, not two `Optional` fields that must agree.
+  - **Kinds with other fields are other classes,** not one class with `Optional` fields. When the
+    caller handles each kind apart, return them apart (`StoredRuns.runs` and `.unreadable`), so
+    that it needs no `isinstance`.
+
+  A type sees one process. The files on a machine, the order between processes and a dropped
+  connection still need the `state-machines` table and their tests. A type change to a public
+  class changes the API: weigh it, and say so in its commit.
 - Use one `cattrs.Converter` (`runner/serialization.py`), and give its hooks their type
   explicitly (`CONVERTER.register_structure_hook(cls, func)`) rather than as a bare decorator,
   which reads the annotation.

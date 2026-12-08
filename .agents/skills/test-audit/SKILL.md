@@ -17,7 +17,7 @@ both before judging a test.
 
 ## Authoring gate
 
-Before adding any test, answer five questions; a missing answer means do not
+Before adding any test, answer six questions; a missing answer means do not
 add it yet:
 
 1. What observable behavior, invariant, or independent contract does it protect?
@@ -38,6 +38,11 @@ add it yet:
    occurred? A final result alone does not prove that a second booking waited on
    the lock, that a cancel arrived while the run was `sent`, or that a reader saw
    `exit_code` mid-write.
+6. Can a type make the failure impossible to write? An enum value left out of a
+   decision, two `Optional` fields that must agree, a field that one kind of
+   object never has: change the type (`AGENTS.md`, "Code style"), and let mypy
+   refuse it. Write a test only for what the type can't see, such as the files
+   on a machine or the order between processes.
 
 Then check the test against every [junk pattern](#junk-patterns); a match fails
 the gate unless the [retention bar](#retention-bar) names the contract it
@@ -210,7 +215,9 @@ matches one, and audits hunt for existing tests that do.
   refused by another check than the one the test names, or an `ssh` error
   classified `unknown` because the sample never reached the matcher;
 - property tests whose expected value repeats the code's own formula, or whose
-  inputs never reach the case their name promises.
+  inputs never reach the case their name promises;
+- assertions of an invariant that a type already holds, such as an `attempt` that
+  is not `None` on a class whose `attempt` can't be `None`.
 
 ## Value bar
 
