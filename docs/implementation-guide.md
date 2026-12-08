@@ -158,6 +158,10 @@ Done: `runner/model.py` and `runner/serialization.py`.
 - Left for later, each with a default so that older files still read: `RunRequest`'s
   parameters, `Attempt`'s provenance (§6: it needs steps 2, 4 and 9), and the request state
   `cancel_requested` (with cancel).
+- Left for the SLURM provider: `RunRef.job_id` and `RunRef.submitted_at` are set together or
+  not at all, because a cluster gives a job ID again to a later job. No provider sets them yet.
+  When SLURM lands, replace the two fields with one `Optional` class whose two fields are
+  required, so that a job ID without its time can't be written.
 
 Pitfalls:
 
@@ -169,6 +173,11 @@ Pitfalls:
   `bool`, `int` and homogeneous tuples, which must be JSON lists.
 - **`bool` is an `int` in Python.** `format_version: true` would pass an `isinstance(v, int)`
   check, so the check refuses `bool` explicitly.
+- **A state left out of a decision is a silent bug.** `ExecutionState.ended` names every state,
+  then calls `assert_never`: mypy refuses a new state that is in neither list. A `frozenset` of
+  the ended states would make a new state "not ended" without a word, and `wait` would wait for
+  it until its timeout. Write each decision on a state enum in this form, also
+  `check.py`'s answer to each `SSHErrorKind`. Coverage skips the `assert_never` line.
 - **`cattrs` replaces a `ValueError`'s message with "invalid value".** `UnreadableError` keeps
   the message instead, through `transform_error`'s `format_exception`: a stored `threads: 0`
   reports "'threads' must be >= 1: 0 @ $".
@@ -960,6 +969,9 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   streams and the waiting queue.
 - Views: start with `RunTable` and `RunLog`, then `MachinesScreen` and `TestConnection`, then the
   dialogs.
+- Each label, icon or action that depends on a state names every value of its enum, then calls
+  `assert_never` (see step 1's pitfalls). A new state then fails mypy in each view, instead of
+  showing a blank cell.
 
 ## 4. Working rhythm
 

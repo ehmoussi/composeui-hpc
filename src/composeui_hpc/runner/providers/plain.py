@@ -794,13 +794,18 @@ _LINE = re.compile(
 class _FolderLine:
     """What the states command read in one run folder."""
 
-    native: Optional[str]
+    state: Optional[FolderState]
     exit_code: Optional[int]
     cancel_requested: bool
     canceled: bool
     started: bool
     alive: bool
     launched: bool
+
+    @property
+    def native(self) -> Optional[str]:
+        """The ``state`` file as it is stored, the provider's native state."""
+        return None if self.state is None else self.state.value
 
 
 def _parse_line(
@@ -818,7 +823,7 @@ def _parse_line(
             reason="The remote copy no longer exists (perhaps retrieved from another computer).",
         )
     folder = _FolderLine(
-        native=None if match["state"] == "-" else match["state"],
+        state=None if match["state"] == "-" else FolderState(match["state"]),
         exit_code=None if match["exit_code"] == "-" else int(match["exit_code"]),
         cancel_requested=match["cancel_requested"] == "1",
         canceled=match["canceled"] == "1",
@@ -859,7 +864,7 @@ def _before_start(folder: _FolderLine, *, pinned: bool) -> ExecutionState:
     if folder.cancel_requested:
         # run.sh, if it ever starts, reads the mark and never starts the command
         return ExecutionState.canceled
-    if pinned and folder.native == FolderState.sent.value and not folder.launched:
+    if pinned and folder.state is FolderState.sent and not folder.launched:
         return ExecutionState.waiting_for_cores
     # sending, run.sh is starting, or was never started
     return ExecutionState.submitting

@@ -9,6 +9,7 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, NewType, Optional
 
 import attrs
+from typing_extensions import assert_never
 
 if TYPE_CHECKING:
     from collections.abc import Set as AbstractSet
@@ -183,19 +184,26 @@ class ExecutionState(enum.Enum):
 
         ``unknown`` is not ended: a source may still answer for the run.
         """
-        return self in _ENDED
-
-
-_ENDED = frozenset(
-    {
-        ExecutionState.completed,
-        ExecutionState.failed,
-        ExecutionState.canceled,
-        ExecutionState.timeout,
-        ExecutionState.out_of_memory,
-        ExecutionState.machine_stopped,
-    }
-)
+        # each state is named, so that mypy refuses a new state left out of both lists
+        state: ExecutionState = self
+        if (
+            state is ExecutionState.completed
+            or state is ExecutionState.failed
+            or state is ExecutionState.canceled
+            or state is ExecutionState.timeout
+            or state is ExecutionState.out_of_memory
+            or state is ExecutionState.machine_stopped
+        ):
+            return True
+        if (
+            state is ExecutionState.waiting_for_cores
+            or state is ExecutionState.submitting
+            or state is ExecutionState.unknown
+            or state is ExecutionState.pending
+            or state is ExecutionState.running
+        ):
+            return False
+        assert_never(state)
 
 
 class TransferState(enum.Enum):
