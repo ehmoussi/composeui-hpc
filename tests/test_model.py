@@ -4,10 +4,19 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta, timezone
+from typing import Any, Callable
 
 import pytest
 
-from composeui_hpc.runner.model import Resources, UnsupportedResourcesError, new_run_id
+from composeui_hpc.runner.model import (
+    SSH,
+    WSL,
+    AllCores,
+    Local,
+    Resources,
+    UnsupportedResourcesError,
+    new_run_id,
+)
 
 STARTED = datetime(2026, 11, 28, 14, 25, 1, tzinfo=timezone.utc)
 
@@ -71,3 +80,32 @@ def test_resources_that_the_machine_can_apply_pass_the_check(
 ) -> None:
     """A field passes when it is supported, or when it keeps its default and asks nothing."""
     resources.check(supported)
+
+
+def _local(cores: Any) -> object:  # noqa: ANN401 (a value of any type, as a script may give)
+    return Local(cores=cores)
+
+
+def _ssh(cores: Any) -> object:  # noqa: ANN401 (a value of any type, as a script may give)
+    return SSH(address="server", cores=cores)
+
+
+def _wsl(cores: Any) -> object:  # noqa: ANN401 (a value of any type, as a script may give)
+    return WSL(address="Ubuntu", cores=cores)
+
+
+@pytest.mark.parametrize("make", [_local, _ssh, _wsl], ids=["local", "ssh", "wsl"])
+@pytest.mark.parametrize(
+    "cores",
+    [AllCores, [0, 1], (0, "1"), (True,), None],
+    ids=["the-enum-class", "list", "text-in-tuple", "bool-in-tuple", "none"],
+)
+def test_cores_that_are_neither_a_core_list_nor_all_cores_are_refused(
+    make: Callable[[Any], object], cores: object
+) -> None:
+    """A script that mypy doesn't check learns it at once, not at the booking after the send.
+
+    ``AllCores``, the class, in place of ``ALL_CORES`` is the mistake that a script made.
+    """
+    with pytest.raises(TypeError, match=r"a tuple of core numbers, or ALL_CORES, not"):
+        make(cores)
