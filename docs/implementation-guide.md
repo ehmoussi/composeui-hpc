@@ -162,6 +162,11 @@ Done: `runner/model.py` and `runner/serialization.py`.
   not at all, because a cluster gives a job ID again to a later job. No provider sets them yet.
   When SLURM lands, replace the two fields with one `Optional` class whose two fields are
   required, so that a job ID without its time can't be written.
+- Left for the SLURM provider and `RunRecords`: `RunState.exit_code` belongs to an ended run
+  only, and nothing stops a `running` state with one. Split `RunState` into a run that goes on
+  and a run that has ended, which alone has `exit_code`. Do it when SLURM builds `RunState`s
+  from `sacct` and `RunRecords` stores them: these two show which fields each kind holds. Today,
+  one function builds it and nothing reads `exit_code`.
 
 Pitfalls:
 
