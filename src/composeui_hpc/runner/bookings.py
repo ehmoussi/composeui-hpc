@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 from importlib import resources
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Optional, Union
 
 import attrs
 
@@ -42,11 +42,22 @@ class BookingError(Exception):
 
 
 @attrs.frozen
-class Booking:
-    """The answer of a booking: the run's cores, or ``None``; the cores free before it."""
+class Booked:
+    """A booking made: the run's cores, and the number of cores free before it."""
 
-    cores: Optional[tuple[int, ...]]
+    cores: tuple[int, ...]
     free: int
+
+
+@attrs.frozen
+class NoFreeCores:
+    """A booking refused, as too few cores are free: their number. The run waits."""
+
+    free: int
+
+
+Booking = Union[Booked, NoFreeCores]
+"""The answer of a booking: its cores, or too few free cores."""
 
 
 def cores_wanted(resources: Resources) -> int:
@@ -90,7 +101,7 @@ def book_cores(  # noqa: PLR0913 (each setting is a keyword argument)
     answer: dict[str, Any] = json.loads(completed.stdout)
     booked: Optional[list[int]] = answer["cores"]
     free: int = answer["free"]
-    return Booking(None if booked is None else tuple(booked), free)
+    return NoFreeCores(free) if booked is None else Booked(tuple(booked), free)
 
 
 @attrs.frozen

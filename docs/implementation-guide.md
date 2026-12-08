@@ -755,7 +755,9 @@ Done: `runner/bookings.py`, `runner/bookings_remote.py`, and the bookings in `Pl
   Under the lock, it reads `bookings.json`, frees the stale bookings (§9), chooses the lowest
   free cores, writes the run's `cores` file, then the bookings. It prints
   `{"cores": [...], "free": n}`, with `null` cores when the run doesn't fit.
-- `book_cores(transport, folder, wanted, cores, *, computer, timeout) -> Booking` runs it.
+- `book_cores(transport, folder, wanted, cores, *, computer, timeout) -> Booking` runs it. A
+  `Booking` is `Booked(cores, free)` or `NoFreeCores(free)`: a booking without cores can't be
+  written.
   `BookingError` says why it failed: no `python3` or `flock`, bookings of a newer companion, or
   a run that was launched already.
 - `PlainProvider.start(attempt, inputs, progress)` makes the folder, sends the inputs, writes
