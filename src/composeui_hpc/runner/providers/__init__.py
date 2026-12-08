@@ -10,6 +10,8 @@ from composeui_hpc.runner.providers.base import (
     RunBusyError,
     RunTakenOverError,
     StoredRun,
+    StoredRuns,
+    UnreadableFolder,
     WaitingForCoresError,
 )
 from composeui_hpc.runner.providers.plain import PlainProvider
@@ -23,5 +25,7 @@ __all__ = [
     "RunBusyError",
     "RunTakenOverError",
     "StoredRun",
+    "StoredRuns",
+    "UnreadableFolder",
     "WaitingForCoresError",
 ]
