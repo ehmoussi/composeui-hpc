@@ -18,7 +18,7 @@ from typing_extensions import assert_never
 
 from composeui_hpc.runner.cores import CoreListError, format_cores, parse_cores
 from composeui_hpc.runner.hooks import HelpLine
-from composeui_hpc.runner.model import Machine, MachineKind
+from composeui_hpc.runner.model import SSH, WSL, Local, Machine
 from composeui_hpc.runner.transport import (
     CommandTimeoutError,
     ConnectionFailedError,
@@ -145,7 +145,7 @@ def check_machine(
     command.
     """
     try:
-        if _uses_ssh(machine.kind):
+        if _uses_ssh(machine):
             yield _check_ssh_client(windows)
             yield _check_login(machine, transport, timeout=timeout, windows=windows)
         facts = _probe(machine, transport, timeout=timeout, windows=windows)
@@ -167,17 +167,18 @@ def check_machine(
     except _Stop as stop:
         yield stop.result
         return
-    cores = len(machine.cores if machine.cores is not None else online)
+    cores = len(machine.kind.cores if machine.kind.cores is not None else online)
     found = [f"{name} — {version}" if version else name for name, version in versions]
     yield CheckResult(CheckStep.ready, CheckStatus.ok, ", ".join([f"ready: {cores} cores", *found]))
 
 
-def _uses_ssh(kind: MachineKind) -> bool:
-    """Return whether the app reaches a machine of ``kind`` with ``ssh``, which it checks first."""
-    if kind is MachineKind.ssh:
+def _uses_ssh(machine: Machine) -> bool:
+    """Return whether the app reaches ``machine`` with ``ssh``, which it checks first."""
+    kind = machine.kind
+    if isinstance(kind, SSH):
         return True
     # WSL's own check, that WSL and the distribution start, comes with its transport (ROADMAP §8)
-    if kind is MachineKind.local or kind is MachineKind.wsl:
+    if isinstance(kind, (Local, WSL)):
         return False
     assert_never(kind)
 
@@ -307,11 +308,12 @@ def _online_cores(machine: Machine, facts: dict[str, str]) -> tuple[int, ...]:
 
 
 def _check_cores(machine: Machine, online: tuple[int, ...]) -> CheckResult:
-    if machine.cores is None:
+    cores = machine.kind.cores
+    if cores is None:
         return CheckResult(
             CheckStep.cores, CheckStatus.ok, f"{machine.name} has {len(online)} cores."
         )
-    absent = sorted(set(machine.cores) - set(online))
+    absent = sorted(set(cores) - set(online))
     if absent:
         raise _Stop(
             CheckResult(
@@ -325,7 +327,7 @@ def _check_cores(machine: Machine, online: tuple[int, ...]) -> CheckResult:
     return CheckResult(
         CheckStep.cores,
         CheckStatus.ok,
-        f"The cores {format_cores(machine.cores)} exist on {machine.name}.",
+        f"The cores {format_cores(cores)} exist on {machine.name}.",
     )
 
 
@@ -554,7 +556,8 @@ class _Failure:
 
     @property
     def target(self) -> str:
-        return self.machine.address or self.machine.name
+        kind = self.machine.kind
+        return self.machine.name if isinstance(kind, Local) else kind.address
 
 
 if TYPE_CHECKING:

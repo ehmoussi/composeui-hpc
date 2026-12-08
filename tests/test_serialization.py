@@ -7,17 +7,19 @@ from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
+import attrs
 import pytest
 
 from composeui_hpc.runner import serialization
 from composeui_hpc.runner.model import (
+    SSH,
     Attempt,
     Command,
     Environment,
     ExecutionState,
+    Local,
     LocalPath,
     Machine,
-    MachineKind,
     Resources,
     Run,
     RunRef,
@@ -30,11 +32,9 @@ if TYPE_CHECKING:
 
 SSH_MACHINE = Machine(
     name="server",
-    kind=MachineKind.ssh,
+    kind=SSH(address="user@server.example.org", cores=(0, 1, 2, 3, 32, 33)),
     workspace=PurePosixPath("/scratch/user/my-app"),
     tmpdir=PurePosixPath("/local/tmp"),
-    address="user@server.example.org",
-    cores=(0, 1, 2, 3, 32, 33),
     compress=False,
     send_confirm_mb=512,
     retrieve_choose_mb=1024,
@@ -52,13 +52,17 @@ SSH_MACHINE = Machine(
 
 LOCAL_MACHINE = Machine(
     name="local",
-    kind=MachineKind.local,
+    kind=Local(),
     workspace=PurePosixPath("/home/user/.cache/my-app"),
     tmpdir=PurePosixPath("/local/tmp"),
 )
 
 
-@pytest.mark.parametrize("machine", [SSH_MACHINE, LOCAL_MACHINE], ids=["ssh-full", "local-minimal"])
+@pytest.mark.parametrize(
+    "machine",
+    [SSH_MACHINE, LOCAL_MACHINE, attrs.evolve(LOCAL_MACHINE, kind=Local(cores=(0, 1)))],
+    ids=["ssh-full", "local-minimal", "local-with-cores"],
+)
 def test_a_machine_round_trips_through_json_text(machine: Machine) -> None:
     """Every field, set or left at its default, comes back equal, paths as ``PurePosixPath``."""
     text = serialization.to_json(machine)
@@ -89,11 +93,9 @@ def test_a_machine_is_read_from_its_stored_form() -> None:
 
     assert serialization.from_json(text, Machine) == Machine(
         name="server",
-        kind=MachineKind.ssh,
+        kind=SSH(address="server", cores=(4, 5)),
         workspace=PurePosixPath("/scratch/user/my-app"),
         tmpdir=PurePosixPath("/local/tmp"),
-        address="server",
-        cores=(4, 5),
         environments=(
             Environment(
                 name="dev",
@@ -413,6 +415,37 @@ def test_a_value_of_the_wrong_type_is_refused_not_converted(
 
     Converted, ``"false"`` would read as true, and a setup text would become one line per
     character.
+    """
+    data = {**json.loads(serialization.to_json(SSH_MACHINE)), **change}
+
+    with pytest.raises(serialization.UnreadableError, match=message):
+        serialization.from_json(json.dumps(data), Machine)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"address": None}, r"required for a machine of kind ssh @ \$\.address"),
+        ({"cores": None}, r"required for a machine of kind ssh: a core list .* @ \$\.cores"),
+        ({"kind": "local"}, r"a local machine has no address @ \$\.address"),
+        ({"kind": "slurm"}, r"expected one of local, ssh, wsl, not 'slurm' @ \$\.kind"),
+        ({"address": 5}, r"expected text, not 5 @ \$\.address"),
+    ],
+    ids=[
+        "ssh-without-address",
+        "ssh-without-cores",
+        "local-with-address",
+        "unknown-kind",
+        "number-for-address",
+    ],
+)
+def test_a_kind_without_its_fields_or_with_others_is_refused(
+    change: dict[str, Any],
+    message: str,
+) -> None:
+    """The kind's fields sit beside the machine's in the file: each kind takes only its own.
+
+    The message names the field, at the path where the user wrote it.
     """
     data = {**json.loads(serialization.to_json(SSH_MACHINE)), **change}
 

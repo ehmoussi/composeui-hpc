@@ -10,9 +10,9 @@ import pytest
 from composeui_hpc.runner.model import (
     Command,
     Environment,
+    Local,
     LocalPath,
     Machine,
-    MachineKind,
     Resources,
     RunRef,
     RunRequest,
@@ -22,8 +22,7 @@ from composeui_hpc.runner.transport import LocalTransport
 
 MACHINE = Machine(
     name="server",
-    kind=MachineKind.ssh,
-    address="server",
+    kind=Local(),
     workspace=PurePosixPath("/scratch/user/my-app"),
     tmpdir=PurePosixPath("/local/tmp"),
     environments=(Environment(name="dev", path=PurePosixPath("/opt/solver")),),
@@ -70,7 +69,9 @@ def test_a_run_bigger_than_the_core_list_is_refused(
     refused: bool,  # noqa: FBT001 (pytest parameter)
 ) -> None:
     """A run takes its threads for each rank: more cores than the list holds would wait forever."""
-    provider = PlainProvider(attrs.evolve(MACHINE, cores=(0, 1, 2, 3)), LocalTransport())
+    provider = PlainProvider(
+        attrs.evolve(MACHINE, kind=Local(cores=(0, 1, 2, 3))), LocalTransport()
+    )
     request = _request(resources=Resources(threads, ranks))
 
     if refused:

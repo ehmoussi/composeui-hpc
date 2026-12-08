@@ -52,7 +52,7 @@ them together: copy it into `first_run.py`, and run it from the `tutorial` folde
 
 Every name of the library is in one namespace, imported as `hpc`, as NumPy is as `np`.
 
-A `Machine` says where runs go. Here it is your computer (`MachineKind.local`). Its workspace is
+A `Machine` says where runs go. Here it is your computer (`hpc.Local()`). Its workspace is
 the folder where each run gets its own run folder: the first run makes it. An `Environment` is
 an installation of the solver: here, the system's Python.
 
@@ -66,7 +66,7 @@ here = Path.cwd()
 
 machine = hpc.Machine(
     name="local",
-    kind=hpc.MachineKind.local,
+    kind=hpc.Local(),
     workspace=PurePosixPath(here / "work"),
     tmpdir=PurePosixPath("/tmp"),
     environments=(hpc.Environment(name="system", path=PurePosixPath("/usr")),),
@@ -176,7 +176,7 @@ here = Path.cwd()
 
 machine = hpc.Machine(
     name="local",
-    kind=hpc.MachineKind.local,
+    kind=hpc.Local(),
     workspace=PurePosixPath(here / "work"),
     tmpdir=PurePosixPath("/tmp"),
     environments=(hpc.Environment(name="system", path=PurePosixPath("/usr")),),
@@ -232,19 +232,20 @@ stays the same, with `machine="server"` in the request.
 ```python
 import composeui_hpc as hpc
 
+ssh = hpc.SSH(address="user@server.example.org", cores=(0, 1, 2, 3))
 machine = hpc.Machine(
     name="server",
-    kind=hpc.MachineKind.ssh,
-    address="user@server.example.org",
+    kind=ssh,
     workspace=PurePosixPath("/home/user/runs"),
     tmpdir=PurePosixPath("/tmp"),
-    cores=(0, 1, 2, 3),
     environments=(hpc.Environment(name="system", path=PurePosixPath("/usr")),),
 )
-transport = hpc.SSHTransport(machine.address, compress=machine.compress)
+transport = hpc.SSHTransport(ssh.address, compress=machine.compress)
 provider = hpc.PlainProvider(machine, transport)
 ```
 
+- **`hpc.SSH`** is the kind of a machine reached with `ssh`. It holds the fields that only this
+  kind has: the address and the cores.
 - **`address`** is anything that `ssh` accepts: `user@host`, or a `Host` alias of your
   `~/.ssh/config`, with its port, key and `ProxyJump`. ComposeUI HPC uses your system's `ssh`.
 - **The login must work without a prompt:** use a key, unlocked in an agent if it has a

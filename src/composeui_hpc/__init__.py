@@ -36,6 +36,7 @@ _EXPORTS = {
         "ConnectionState",
         "Environment",
         "ExecutionState",
+        "Local",
         "LocalPath",
         "Machine",
         "MachineKind",
@@ -44,8 +45,10 @@ _EXPORTS = {
         "RunRef",
         "RunRequest",
         "RunState",
+        "SSH",
         "TransferState",
         "UnsupportedResourcesError",
+        "WSL",
         "new_run_id",
     ),
     "composeui_hpc.runner.providers": (
@@ -117,11 +120,14 @@ if TYPE_CHECKING:
         update_machines,
     )
     from composeui_hpc.runner.model import (
+        SSH,
+        WSL,
         Attempt,
         Command,
         ConnectionState,
         Environment,
         ExecutionState,
+        Local,
         LocalPath,
         Machine,
         MachineKind,
@@ -181,6 +187,8 @@ if TYPE_CHECKING:
     )
 
 __all__ = [
+    "SSH",
+    "WSL",
     "Attempt",
     "BookingError",
     "CheckHooks",
@@ -200,6 +208,7 @@ __all__ = [
     "FileList",
     "HelpLine",
     "InputsError",
+    "Local",
     "LocalPath",
     "LocalTransport",
     "LoggingTransport",

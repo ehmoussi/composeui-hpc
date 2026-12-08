@@ -60,7 +60,7 @@ from pathlib import Path
 
 import composeui_hpc as hpc
 
-desktop = hpc.PlainProvider(server, hpc.SSHTransport(server.address), computer="desktop")
+desktop = hpc.PlainProvider(server, hpc.SSHTransport(ssh.address), computer="desktop")
 run = next(run for run in desktop.stored_runs().runs if run.holder == "laptop")
 attempt = desktop.take_over(run.ref)  # the desktop holds the run now
 state = desktop.wait(run.ref)

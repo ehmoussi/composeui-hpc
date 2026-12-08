@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Callable, Optional
+from typing import TYPE_CHECKING, Callable, Optional, Union
 
 import attrs
 import pytest
@@ -17,7 +17,7 @@ import pytest
 from composeui_hpc.runner.check import TOOLS, CheckResult, CheckStatus, CheckStep, check_machine
 from composeui_hpc.runner.cores import parse_cores
 from composeui_hpc.runner.hooks import ExtraCheck, HelpLine
-from composeui_hpc.runner.model import Command, Environment, Machine, MachineKind
+from composeui_hpc.runner.model import SSH, Command, Environment, Local, Machine
 from composeui_hpc.runner.transport import LocalTransport, SSHTransport
 from tests.conftest import remote_path
 
@@ -69,22 +69,15 @@ def reach(
         root = request.getfixturevalue("fake_ssh")
         assert isinstance(root, Path)
         transport: Transport = SSHTransport("server")
-        kind, address = MachineKind.ssh, "server"
+        kind: Union[Local, SSH] = SSH(address="server", cores=ONLINE[:2])
     else:
-        root, kind, address, transport = (
-            tmp_path / "local",
-            MachineKind.local,
-            None,
-            LocalTransport(),
-        )
+        root, kind, transport = tmp_path / "local", Local(cores=ONLINE[:2]), LocalTransport()
         root.mkdir()
     machine = Machine(
         name="server",
         kind=kind,
-        address=address,
         workspace=remote_path(root / "workspace"),
         tmpdir=remote_path(root),
-        cores=ONLINE[:2],
         environments=(Environment(name="dev", path=PurePosixPath(sys.prefix)),),
     )
     return machine, transport
@@ -124,16 +117,16 @@ def test_a_ready_machine_passes_each_step_in_order(reach: tuple[Machine, Transpo
     results = _results(machine, transport, hooks)
 
     login = [(CheckStep.ssh_client, CheckStatus.ok), (CheckStep.login, CheckStatus.ok)]
-    assert _steps(results) == (login if machine.kind is MachineKind.ssh else []) + _REMOTE_STEPS
+    assert _steps(results) == (login if isinstance(machine.kind, SSH) else []) + _REMOTE_STEPS
     assert results[-1].message == "ready: 2 cores, dev — fake solver 1.0"
     assert Path(machine.workspace.as_posix()).stat().st_mode & 0o777 == 0o700
 
 
 def test_without_a_core_list_the_machine_s_count_is_given(reach: tuple[Machine, Transport]) -> None:
-    """The local machine has no core list: the summary counts the cores that are online."""
+    """A local machine without a core list: the summary counts the cores that are online."""
     machine, transport = reach
 
-    results = _results(attrs.evolve(machine, cores=None, environments=()), transport, Hooks())
+    results = _results(attrs.evolve(machine, kind=Local(), environments=()), transport, Hooks())
 
     cores = next(result for result in results if result.step is CheckStep.cores)
     assert cores.message == f"server has {len(ONLINE)} cores."
@@ -382,7 +375,9 @@ def test_cores_that_don_t_exist_are_named(reach: tuple[Machine, Transport]) -> N
     machine, transport = reach
     absent = max(ONLINE) + 1
 
-    results = _results(attrs.evolve(machine, cores=(0, absent)), transport)
+    results = _results(
+        attrs.evolve(machine, kind=attrs.evolve(machine.kind, cores=(0, absent))), transport
+    )
 
     assert _steps(results)[-1] == (CheckStep.cores, CheckStatus.failed)
     assert results[-1].message.startswith(f"The cores {absent} don't exist on server")

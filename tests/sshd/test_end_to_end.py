@@ -16,13 +16,13 @@ from typing import TYPE_CHECKING, Callable, Optional
 import pytest
 
 from composeui_hpc.runner.model import (
+    SSH,
     Attempt,
     Command,
     Environment,
     ExecutionState,
     LocalPath,
     Machine,
-    MachineKind,
     Resources,
     RunRef,
     RunRequest,
@@ -71,14 +71,13 @@ def provider(real_ssh: None, tmp_path: Path) -> Iterator[PlainProvider]:
     root = unique_folder(home)
     _sh(transport, 'mkdir -p -- "$1/workspace" "$1/tmp"', str(root))
     affinity = _sh(transport, "python3 -c 'import os; print(*sorted(os.sched_getaffinity(0)))'")
+    cores = tuple(int(core) for core in affinity.split())[-2:]
     machine = Machine(
         name="server",
-        kind=MachineKind.ssh,
-        address=HOST,
+        kind=SSH(address=HOST, cores=cores),
         workspace=root / "workspace",
         tmpdir=root / "tmp",
         environments=(Environment(name="dev", path=PurePosixPath("/usr")),),
-        cores=tuple(int(core) for core in affinity.split())[-2:],
     )
     case = tmp_path / "case"
     case.mkdir()
@@ -161,8 +160,9 @@ def _wait_for_log(provider: PlainProvider, ref: RunRef, text: str) -> None:
 
 
 def _cores(provider: PlainProvider) -> str:
-    assert provider.machine.cores is not None
-    return ",".join(map(str, provider.machine.cores))
+    cores = provider.machine.kind.cores
+    assert cores is not None
+    return ",".join(map(str, cores))
 
 
 @pytest.mark.parametrize(("code", "execution"), [(0, "completed"), (3, "failed")])
@@ -193,7 +193,7 @@ def test_a_run_ends_with_its_code_and_its_results_come_back(
 
 def test_the_threads_run_on_the_booked_cores(provider: PlainProvider, tmp_path: Path) -> None:
     """``taskset`` pins the run to its booked cores, and ``OMP_NUM_THREADS`` is its threads."""
-    if provider.machine.cores is None or len(provider.machine.cores) < 2:
+    if len(provider.machine.kind.cores or ()) < 2:
         skip("the machine has fewer than two cores")
     ref = _start(provider, _attempt(provider, _solver(), Resources(threads=2)), tmp_path / "case")
 
@@ -205,7 +205,7 @@ def test_the_threads_run_on_the_booked_cores(provider: PlainProvider, tmp_path: 
 def test_each_mpi_rank_runs_on_the_run_s_cores(provider: PlainProvider, tmp_path: Path) -> None:
     """The ranks inherit the run's cores: the MPI library's own binding is off."""
     assert isinstance(provider.transport, SSHTransport)
-    if provider.machine.cores is None or len(provider.machine.cores) < 2:
+    if len(provider.machine.kind.cores or ()) < 2:
         skip("the machine has fewer than two cores")
     if not _sh(provider.transport, "command -v mpirun || true").strip():
         skip("the machine has no mpirun")

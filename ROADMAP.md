@@ -183,7 +183,7 @@ Frozen `attrs` classes in the runner layer, serialized with `cattrs`, with no Co
 
 | Class | Holds |
 | --- | --- |
-| `Machine` | Name, kind (`local`, `ssh`, `wsl`, later `slurm`), address, workspace, settings (section 7) |
+| `Machine` | Name, kind, workspace, settings (section 7). The kind is a class per kind (`Local`, `SSH`, `WSL`, later `Slurm`) with only its own fields, such as the address |
 | `Environment` | Name, path, setup lines, the version read by the app's probe |
 | `Resources` | Cores (threads × ranks), memory, time; nodes, tasks and GPUs for schedulers |
 | `Command` | The program and its arguments as a list, never one shell string |
@@ -271,7 +271,9 @@ A machine, in JSON:
 }
 ```
 
-- `kind` is `local`, `ssh` or `wsl`. `local` is always there.
+- `kind` is `local`, `ssh` or `wsl`. `local` is always there. In Python, each kind is a class
+  that holds the fields of that kind (`hpc.SSH(address, cores)`), so a machine without the
+  fields of its kind can't be written. In the file, these fields sit beside the others.
 - `address` is, for an `ssh` machine, anything `ssh` accepts, so a `Host` alias of
   `~/.ssh/config` works, with its `ProxyJump`, port and key.
 - `cores` is a list in `taskset` syntax (`0-15`, `0-7,32-39`). Required for a remote machine.
