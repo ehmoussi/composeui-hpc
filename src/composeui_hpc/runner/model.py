@@ -33,6 +33,31 @@ ALL_CORES = AllCores.all
 """All the cores that a machine's runs may use there, in place of a core list."""
 
 
+def _check_cores(
+    _: object,
+    __: attrs.Attribute[Union[tuple[int, ...], AllCores]],
+    cores: Union[tuple[int, ...], AllCores],
+) -> None:
+    """Refuse cores that are neither a core list nor ``ALL_CORES``, such as ``AllCores`` itself.
+
+    A script that mypy doesn't check would otherwise fail only at the booking, once its inputs
+    are sent.
+    """
+    value: object = cores  # what a script gives, whatever its type says
+    if value is ALL_CORES:
+        return
+    if isinstance(value, tuple) and all(
+        isinstance(core, int) and not isinstance(core, bool) for core in value
+    ):
+        return
+    msg = f"The cores must be a tuple of core numbers, or ALL_CORES, not {value!r}."
+    raise TypeError(msg)
+
+
+# typed as the field, so that attrs.field takes the field's type, not the default's alone
+_ALL_CORES_DEFAULT: Union[tuple[int, ...], AllCores] = ALL_CORES
+
+
 @attrs.frozen
 class Local:
     """The computer the app runs on: every app has it, and it is never saved.
@@ -40,7 +65,9 @@ class Local:
     ``cores`` are the cores that runs may use, booked between the user's apps.
     """
 
-    cores: Union[tuple[int, ...], AllCores] = ALL_CORES
+    cores: Union[tuple[int, ...], AllCores] = attrs.field(
+        default=_ALL_CORES_DEFAULT, validator=_check_cores
+    )
 
 
 @attrs.frozen
@@ -53,7 +80,7 @@ class SSH:
     """
 
     address: str
-    cores: Union[tuple[int, ...], AllCores]
+    cores: Union[tuple[int, ...], AllCores] = attrs.field(validator=_check_cores)
 
 
 @attrs.frozen
@@ -61,7 +88,7 @@ class WSL:
     """A WSL distribution of this computer, reached with ``wsl.exe``."""
 
     address: str
-    cores: Union[tuple[int, ...], AllCores]
+    cores: Union[tuple[int, ...], AllCores] = attrs.field(validator=_check_cores)
 
 
 @attrs.frozen

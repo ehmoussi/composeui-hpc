@@ -32,7 +32,6 @@ _EXPORTS = {
     ),
     "composeui_hpc.runner.model": (
         "ALL_CORES",
-        "AllCores",
         "Attempt",
         "Command",
         "ConnectionState",
@@ -125,7 +124,6 @@ if TYPE_CHECKING:
         ALL_CORES,
         SSH,
         WSL,
-        AllCores,
         Attempt,
         Command,
         ConnectionState,
@@ -194,7 +192,6 @@ __all__ = [
     "ALL_CORES",
     "SSH",
     "WSL",
-    "AllCores",
     "Attempt",
     "BookingError",
     "CheckHooks",

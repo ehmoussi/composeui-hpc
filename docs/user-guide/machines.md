@@ -210,6 +210,9 @@ import composeui_hpc as hpc
 hpc.SSH(address="user@server.example.org", cores=hpc.ALL_CORES)
 ```
 
+Any other value raises `TypeError` when the kind is made, such as a list, or the class
+`AllCores` in place of its value `hpc.ALL_CORES`.
+
 To read the cores of a machine, check for `hpc.ALL_CORES` first:
 
 ```python
