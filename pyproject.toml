@@ -143,4 +143,6 @@ exclude_also = [
     "if TYPE_CHECKING:",
     "raise NotImplementedError",
     "if __name__ == .__main__.:",
+    # reached only by a value that mypy already refuses
+    "assert_never\\(",
 ]

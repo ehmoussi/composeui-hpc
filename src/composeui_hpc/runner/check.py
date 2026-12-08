@@ -14,6 +14,7 @@ import sys
 from typing import TYPE_CHECKING, Optional
 
 import attrs
+from typing_extensions import assert_never
 
 from composeui_hpc.runner.cores import CoreListError, format_cores, parse_cores
 from composeui_hpc.runner.hooks import HelpLine
@@ -29,6 +30,8 @@ from composeui_hpc.runner.transport.errors import decode_output
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
+
+    from typing_extensions import TypeAlias
 
     from composeui_hpc.runner.hooks import CheckHooks, ExtraCheck
     from composeui_hpc.runner.model import Environment
@@ -544,6 +547,11 @@ class _Failure:
         return self.machine.address or self.machine.name
 
 
+if TYPE_CHECKING:
+    _Answer: TypeAlias = Callable[[_Failure], tuple[str, tuple[HelpLine, ...]]]
+    """A failure's message and help."""
+
+
 def _login_refused(failure: _Failure) -> tuple[str, tuple[HelpLine, ...]]:
     quoted = shlex.quote(failure.target)
     if failure.windows:
@@ -626,7 +634,7 @@ def _host_changed(failure: _Failure) -> tuple[str, tuple[HelpLine, ...]]:
     )
 
 
-def _unreachable(message: str) -> Callable[[_Failure], tuple[str, tuple[HelpLine, ...]]]:
+def _unreachable(message: str) -> _Answer:
     """Return the answer to a machine out of reach: ``message`` takes the machine's name."""
 
     def answer(failure: _Failure) -> tuple[str, tuple[HelpLine, ...]]:
@@ -645,20 +653,30 @@ def _unknown(failure: _Failure) -> tuple[str, tuple[HelpLine, ...]]:
     )
 
 
-_ANSWERS: dict[SSHErrorKind, Callable[[_Failure], tuple[str, tuple[HelpLine, ...]]]] = {
-    SSHErrorKind.login_refused: _login_refused,
-    SSHErrorKind.key_locked: _key_locked,
-    SSHErrorKind.key_permissions: _key_permissions,
-    SSHErrorKind.host_unknown: _host_unknown,
-    SSHErrorKind.host_changed: _host_changed,
-    SSHErrorKind.name_not_found: _unreachable("The name of {name} wasn't found: {target}."),
-    SSHErrorKind.timeout: _unreachable("{name} didn't answer."),
-    SSHErrorKind.refused: _unreachable(
-        "{name} refused the connection: no SSH server answers on its port."
-    ),
-    SSHErrorKind.connection_lost: _unreachable("The connection to {name} was lost."),
-    SSHErrorKind.unknown: _unknown,
-}
+# one branch per kind, so that mypy refuses a new kind without its answer
+def _answer(kind: SSHErrorKind) -> _Answer:  # noqa: C901, PLR0911
+    """Return the answer to a failure of ``kind``."""
+    if kind is SSHErrorKind.login_refused:
+        return _login_refused
+    if kind is SSHErrorKind.key_locked:
+        return _key_locked
+    if kind is SSHErrorKind.key_permissions:
+        return _key_permissions
+    if kind is SSHErrorKind.host_unknown:
+        return _host_unknown
+    if kind is SSHErrorKind.host_changed:
+        return _host_changed
+    if kind is SSHErrorKind.name_not_found:
+        return _unreachable("The name of {name} wasn't found: {target}.")
+    if kind is SSHErrorKind.timeout:
+        return _unreachable("{name} didn't answer.")
+    if kind is SSHErrorKind.refused:
+        return _unreachable("{name} refused the connection: no SSH server answers on its port.")
+    if kind is SSHErrorKind.connection_lost:
+        return _unreachable("The connection to {name} was lost.")
+    if kind is SSHErrorKind.unknown:
+        return _unknown
+    assert_never(kind)
 
 
 def _connection_failed(
@@ -669,7 +687,7 @@ def _connection_failed(
     windows: bool,  # noqa: FBT001 (a private helper)
 ) -> CheckResult:
     text = stderr.replace("\r\n", "\n")
-    message, help_lines = _ANSWERS[kind](_Failure(machine, text, windows))
+    message, help_lines = _answer(kind)(_Failure(machine, text, windows))
     return CheckResult(
         step, CheckStatus.failed, message, help_lines, output=text.strip()[-_OUTPUT_LIMIT:]
     )
