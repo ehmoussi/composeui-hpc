@@ -145,7 +145,7 @@ def check_machine(
     command.
     """
     try:
-        if machine.kind is MachineKind.ssh:
+        if _uses_ssh(machine.kind):
             yield _check_ssh_client(windows)
             yield _check_login(machine, transport, timeout=timeout, windows=windows)
         facts = _probe(machine, transport, timeout=timeout, windows=windows)
@@ -170,6 +170,16 @@ def check_machine(
     cores = len(machine.cores if machine.cores is not None else online)
     found = [f"{name} — {version}" if version else name for name, version in versions]
     yield CheckResult(CheckStep.ready, CheckStatus.ok, ", ".join([f"ready: {cores} cores", *found]))
+
+
+def _uses_ssh(kind: MachineKind) -> bool:
+    """Return whether the app reaches a machine of ``kind`` with ``ssh``, which it checks first."""
+    if kind is MachineKind.ssh:
+        return True
+    # WSL's own check, that WSL and the distribution start, comes with its transport (ROADMAP §8)
+    if kind is MachineKind.local or kind is MachineKind.wsl:
+        return False
+    assert_never(kind)
 
 
 def _check_ssh_client(windows: bool) -> CheckResult:  # noqa: FBT001 (a private helper)
