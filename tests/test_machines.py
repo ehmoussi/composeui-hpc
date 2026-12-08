@@ -592,10 +592,39 @@ def test_a_file_that_isnt_text_is_unreadable(tmp_path: Path) -> None:
         load_machines(path, LOCAL)
 
 
-def test_a_machine_without_an_address_is_not_imported() -> None:
-    """An ``ssh`` machine that can't be reached is refused at the import."""
+def test_a_machine_without_an_address_is_neither_exported_nor_imported() -> None:
+    """An ``ssh`` machine that can't be reached is refused both ways."""
+    with pytest.raises(MachinesError, match="no address"):
+        export_machine(attrs.evolve(CALCUL, address=None))
+
     stored = json.loads(export_machine(CALCUL))
     del stored["address"]
-
     with pytest.raises(MachinesError, match="no address"):
         import_machine(json.dumps(stored))
+
+
+_EXPORTED = export_machine(CALCUL)
+
+
+@pytest.mark.parametrize(
+    ("text", "error", "message"),
+    [
+        ("not JSON", serialization.UnreadableError, "not valid JSON"),
+        ("[]", serialization.UnreadableError, "expected a JSON object"),
+        (_EXPORTED.replace('"/local/tmp"', "3"), serialization.UnreadableError, "tmpdir"),
+        (
+            _EXPORTED.replace('"format_version": 1', '"format_version": 2'),
+            serialization.NewerFormatError,
+            "format 2",
+        ),
+    ],
+    ids=["not JSON", "a list", "a broken tmpdir", "a newer version"],
+)
+def test_an_import_that_isn_t_a_machine_stays_unreadable(
+    text: str, error: type[Exception], message: str
+) -> None:
+    """Only a local machine or a missing address are refused as such; the rest can't be read."""
+    with pytest.raises(error, match=message) as raised:
+        import_machine(text)
+
+    assert type(raised.value) is error

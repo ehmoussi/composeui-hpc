@@ -136,7 +136,8 @@ mine = shared.to_machine(
 )
 ```
 
-- `export_machine` refuses the local machine: every app has one.
+- `export_machine` refuses the local machine, which every app has, and a machine without an
+  address.
 - `import_machine` refuses a local machine and a machine without an address.
 - `to_machine` puts `user` into an `ssh` address only, in place of any user name there.
 
