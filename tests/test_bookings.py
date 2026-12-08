@@ -341,8 +341,10 @@ def test_a_booking_that_can_t_be_made_is_an_error(
         ('echo "Welcome to the server"; exec {python} "$@"', "not valid JSON"),
         ("""echo '{{"cores": "0-3", "free": 2}}'""", r"\$\.cores"),
         ("""echo '{{"cores": [0], "free": "2"}}'""", r"\$\.free"),
+        ("""echo '{{"cores": [], "free": 2}}'""", "'cores' must be >= 1"),
+        ("""echo '{{"cores": null, "free": -1}}'""", "'free' must be >= 0"),
     ],
-    ids=["a line before the answer", "cores as text", "free as text"],
+    ids=["a line before the answer", "cores as text", "free as text", "no cores", "free below 0"],
 )
 @pytest.mark.usefixtures("home")
 def test_an_answer_that_can_t_be_read_is_a_booking_error(

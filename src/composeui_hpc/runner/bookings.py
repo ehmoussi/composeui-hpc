@@ -64,8 +64,10 @@ Booking = Union[Booked, NoFreeCores]
 class _Answer:
     """What the bookings script prints: the run's cores or ``None``, and the cores free."""
 
-    cores: Optional[tuple[int, ...]]
-    free: int
+    cores: Optional[tuple[int, ...]] = attrs.field(
+        validator=attrs.validators.optional(attrs.validators.min_len(1))
+    )
+    free: int = attrs.field(validator=attrs.validators.ge(0))
 
 
 def cores_wanted(resources: Resources) -> int:
