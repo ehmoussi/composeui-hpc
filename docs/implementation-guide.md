@@ -986,6 +986,13 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
 - The Machines screen shows `StoredRuns.runs` and `StoredRuns.unreadable`. A run started by a
   newer version has a run ID for its name: decide there whether it shows in its place by time,
   in one table sorted by `ref.folder`, or apart.
+- `RunRecords` stores a study's `MachineChoice`. Group its `environment` and `version` into one
+  `Optional` class, such as `EnvironmentChoice`: today a `version` can be written without its
+  `environment`. Do it before the first study is saved, since the study keeps this format.
+- `TestConnection` shows the `CheckResult`s. Split `CheckResult` by status, such as
+  `CheckSucceeded`, `CheckWarning` and `CheckFailed`, each with its own fields: `help` belongs
+  to a warning or a failure, `found` to a success. Then `_Stop` takes a `CheckFailed` only. The
+  view shows which fields each status needs; today, only the tests read them.
 - Each label, icon or action that depends on a state names every value of its enum, then calls
   `assert_never` (see step 1's pitfalls). A new state then fails mypy in each view, instead of
   showing a blank cell.
