@@ -435,7 +435,7 @@ class Provider(Protocol):
     def states(self, refs: Sequence[RunRef]) -> dict[RunRef, RunState]: ...  # one call for all
     def cancel(self, ref: RunRef) -> None: ...
     def follow_log(self, ref: RunRef, offset: int = 0) -> tuple[str, ...]: ...  # an argv
-    def stored_runs(self) -> tuple[StoredRun, ...]: ...  # the workspace's run folders
+    def stored_runs(self) -> StoredRuns: ...  # the workspace's run folders, read or not
     def take_over(self, ref: RunRef) -> Attempt: ...  # this computer holds the run now
     def retrieve(
         self, ref: RunRef, files: Sequence[RemoteFile], destination: Path, progress=None

@@ -14,7 +14,7 @@ import platform
 import re
 import time
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Callable, Optional
+from typing import TYPE_CHECKING, Callable, Optional, Union
 
 import attrs
 
@@ -34,6 +34,8 @@ from composeui_hpc.runner.providers.base import (
     RunBusyError,
     RunTakenOverError,
     StoredRun,
+    StoredRuns,
+    UnreadableFolder,
     WaitingForCoresError,
 )
 from composeui_hpc.runner.runfolder import (
@@ -697,12 +699,12 @@ class PlainProvider:
                 decode_output(completed.stderr),
             )
 
-    def stored_runs(self) -> tuple[StoredRun, ...]:
-        """Return the run folders of the workspace, sorted by name, read in two commands.
+    def stored_runs(self) -> StoredRuns:
+        """Return the run folders of the workspace, read in two commands.
 
         Each folder is listed, also one that ComposeUI HPC didn't make or that a newer version
-        made: its ``problem`` says why it can't be read, and its state isn't read. Raise
-        ``ProviderError`` when the workspace can't be listed.
+        made: it is in ``unreadable``, its ``problem`` says why, and its state isn't read. Each
+        list is sorted by name. Raise ``ProviderError`` when the workspace can't be listed.
         """
         workspace = self.machine.workspace
         completed = self.transport.run(
@@ -712,16 +714,19 @@ class PlainProvider:
             msg = f"The runs in {workspace} couldn't be listed: {decode_output(completed.stderr)}"
             raise ProviderError(msg)
         fields = completed.stdout.split(b"\0")
-        runs = sorted(
+        folders = sorted(
             (
                 _stored_run(self.machine.name, workspace, fields[start : start + _STORED_FIELDS])
                 for start in range(0, len(fields) - _STORED_FIELDS + 1, _STORED_FIELDS)
             ),
-            key=lambda run: run.ref.folder,
+            key=lambda folder: folder.ref.folder,
         )
-        refs = [run.ref for run in runs if run.attempt is not None]
-        states = self.states(refs) if refs else {}
-        return tuple(attrs.evolve(run, state=states.get(run.ref)) for run in runs)
+        runs = [folder for folder in folders if isinstance(folder, StoredRun)]
+        states = self.states([run.ref for run in runs]) if runs else {}
+        return StoredRuns(
+            runs=tuple(attrs.evolve(run, state=states.get(run.ref)) for run in runs),
+            unreadable=tuple(folder for folder in folders if isinstance(folder, UnreadableFolder)),
+        )
 
     def _remove_quietly(self, folder: PurePosixPath) -> None:
         """Remove a run folder that ``run.sh`` never started in, if the machine answers."""
@@ -743,41 +748,50 @@ def _tenths(seconds: float) -> int:
     return max(1, round(seconds * _TENTHS))
 
 
-def _stored_run(machine: str, workspace: PurePosixPath, fields: Sequence[bytes]) -> StoredRun:
+def _stored_run(
+    machine: str, workspace: PurePosixPath, fields: Sequence[bytes]
+) -> Union[StoredRun, UnreadableFolder]:
     """Read one run folder of the listing: its name, then its files, each ``-`` or ``+text``."""
     name, request, holder, retrieved = fields
     ref = RunRef(machine=machine, folder=workspace / os.fsdecode(name))
-    problem: Optional[UnreadableError] = None
-    request_file: Optional[RequestFile] = None
-    if not request.startswith(b"+"):
-        problem = UnreadableError(
-            "The folder has no request.json: ComposeUI HPC didn't make it, or its creation was cut."
-        )
-    else:
-        try:
-            request_file = from_versioned_json(request[1:].decode(errors="replace"), RequestFile)
-        except NewerFormatError as error:
-            problem = error
-        except UnreadableError as error:
-            problem = UnreadableError(f"request.json: {error}")
     retrievals: tuple[Retrieval, ...] = ()
+    retrieved_problem: Optional[UnreadableError] = None
     if retrieved.startswith(b"+"):
         try:
             text = retrieved[1:].decode(errors="replace")
             retrievals = from_versioned_json(text, RetrievedFile).retrievals
         except NewerFormatError as error:
-            problem = problem or error
+            retrieved_problem = error
         except UnreadableError as error:
-            problem = problem or UnreadableError(f"retrieved: {error}")
+            retrieved_problem = UnreadableError(f"retrieved: {error}")
     holder_name = holder[1:].decode(errors="replace").strip() if holder.startswith(b"+") else ""
+    request_file = _request_file(request)
+    if isinstance(request_file, UnreadableError):
+        return UnreadableFolder(
+            ref=ref, problem=request_file, holder=holder_name or None, retrieved=retrievals
+        )
     return StoredRun(
         ref=ref,
-        attempt=None if request_file is None else request_file.attempt,
-        computer=None if request_file is None else request_file.computer,
+        attempt=request_file.attempt,
+        computer=request_file.computer,
         holder=holder_name or None,
         retrieved=retrievals,
-        problem=problem,
+        problem=retrieved_problem,
     )
+
+
+def _request_file(request: bytes) -> Union[RequestFile, UnreadableError]:
+    """Read a folder's ``request.json`` from the listing, or say why it can't be read."""
+    if not request.startswith(b"+"):
+        return UnreadableError(
+            "The folder has no request.json: ComposeUI HPC didn't make it, or its creation was cut."
+        )
+    try:
+        return from_versioned_json(request[1:].decode(errors="replace"), RequestFile)
+    except NewerFormatError as error:
+        return error
+    except UnreadableError as error:
+        return UnreadableError(f"request.json: {error}")
 
 
 # a line of the states command; a file's spaces around its value are left out

@@ -6,18 +6,17 @@ started, to retrieve it on yours, then remove its remote copy.
 
 ## List the runs of a machine
 
-`stored_runs` lists the run folders of the machine's workspace, sorted by name, with their
-states:
+`stored_runs` lists the run folders of the machine's workspace, with their states. It returns
+a `StoredRuns`: the runs it can read in `runs`, and the folders it can't read in `unreadable`.
+Each list is sorted by name.
 
 ```python
-import composeui_hpc as hpc
-
-for run in provider.stored_runs():
-    if run.problem is not None:
-        print(run.ref.folder, "can't be read:", run.problem)
-        continue
+stored = provider.stored_runs()
+for run in stored.runs:
     state = run.state.execution.value if run.state is not None else "?"
     print(run.ref.folder.name, state, "started by", run.computer, "held by", run.holder)
+for folder in stored.unreadable:
+    print(folder.ref.folder, "can't be read:", folder.problem)
 ```
 
 Each `StoredRun` holds:
@@ -30,20 +29,21 @@ Each `StoredRun` holds:
 | `holder` | The computer that holds the run now |
 | `state` | The run's execution state, as `states()` reads it, or `None` |
 | `retrieved` | Each retrieval of the results: its `computer`, its `retrieved_at` time, its `files` |
-| `problem` | Why the folder can't be read, or `None` |
+| `problem` | Why the `retrieved` file can't be read, or `None`. The run is still listed with its state |
 
 `stored_runs` reads the folders in two commands, whatever their number. A workspace that
 doesn't exist yet, before the first run, holds no runs.
 
 ## Folders that can't be read
 
-`stored_runs` lists every folder of the workspace, also those it can't read. Their `attempt`
-and `state` are `None`, and their `problem` says why:
+`stored_runs` lists every folder of the workspace, also those whose `request.json` it can't
+read. These are in `unreadable`, as `UnreadableFolder`s: their `ref`, `holder`, `retrieved`, and
+their `problem`, which says why. Their state isn't read.
 
 | `problem` | Meaning |
 | --- | --- |
 | `NewerFormatError` | A newer version of ComposeUI HPC started the run. Update the app to follow it |
-| `UnreadableError` | The folder has no `request.json`, or a file of it isn't valid: its creation was cut, or ComposeUI HPC didn't make it |
+| `UnreadableError` | The folder has no `request.json`, or it isn't valid: its creation was cut, or ComposeUI HPC didn't make it |
 
 ComposeUI HPC leaves these folders alone. Nothing proves that it made a folder without a valid
 `request.json`, so it never removes one. Look at the folder, and remove it yourself if you
@@ -61,7 +61,7 @@ from pathlib import Path
 import composeui_hpc as hpc
 
 desktop = hpc.PlainProvider(server, hpc.SSHTransport(server.address), computer="desktop")
-run = next(run for run in desktop.stored_runs() if run.holder == "laptop")
+run = next(run for run in desktop.stored_runs().runs if run.holder == "laptop")
 attempt = desktop.take_over(run.ref)  # the desktop holds the run now
 state = desktop.wait(run.ref)
 files = hpc.list_results(desktop.transport, run.ref.folder, timeout=30)

@@ -295,7 +295,7 @@ def test_a_second_app_takes_a_run_over_and_retrieves_it(
     _wait_for_log(provider, ref, "waiting for")
     desktop = _second_app(provider, "desktop")
 
-    (found,) = desktop.stored_runs()
+    (found,) = desktop.stored_runs().runs
     assert (found.ref, found.holder) == (ref, "laptop")
     assert desktop.take_over(ref) == attempt
     assert isinstance(provider.transport, SSHTransport)

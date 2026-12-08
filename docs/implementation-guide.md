@@ -859,11 +859,17 @@ Done: `PlainProvider.stored_runs`, `take_over`, `retrieve` and `remove`.
 
 - `create_run_folder` writes `holder`, the computer that holds the run, with `request.json`.
   The computer that starts a run holds it.
-- `PlainProvider.stored_runs() -> tuple[StoredRun, ...]` lists the folders of the workspace,
-  sorted by name. One command reads each folder's `request.json`, `holder` and `retrieved`;
-  `states()` then reads the states of the runs that could be read. A `StoredRun` holds the
-  `ref`, the `attempt`, the `computer` that started the run, the `holder`, the `state`, the
-  `retrieved` list of `Retrieval`s and the `problem`.
+- `PlainProvider.stored_runs() -> StoredRuns` lists the folders of the workspace. One command
+  reads each folder's `request.json`, `holder` and `retrieved`; `states()` then reads the states
+  of the runs that could be read. `StoredRuns.runs` holds a `StoredRun` per folder whose
+  `request.json` is read: the `ref`, the `attempt`, the `computer` that started the run, the
+  `holder`, the `state`, the `retrieved` list of `Retrieval`s, and the `problem` of an unreadable
+  `retrieved`. `StoredRuns.unreadable` holds an `UnreadableFolder` per other folder, with its
+  `problem`. Each list is sorted by name.
+- Two types, not one `StoredRun` with `Optional` fields: an unreadable folder then can't hold an
+  attempt or a state, and a readable one can't lack them. mypy checks it, not a test. Two lists,
+  not one tuple of both types, so that a caller needs no `isinstance`. No caller needs the two
+  kinds in one order; a view that shows them in one table sorts them again by `ref.folder`.
 - `retrieved` is versioned JSON, `RetrievedFile` in `runner/runfolder.py`: each retrieval with
   its computer, its time and its files.
 - `PlainProvider.take_over(ref) -> Attempt` runs one command under `flock` on the folder's
@@ -969,6 +975,9 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   streams and the waiting queue.
 - Views: start with `RunTable` and `RunLog`, then `MachinesScreen` and `TestConnection`, then the
   dialogs.
+- The Machines screen shows `StoredRuns.runs` and `StoredRuns.unreadable`. A run started by a
+  newer version has a run ID for its name: decide there whether it shows in its place by time,
+  in one table sorted by `ref.folder`, or apart.
 - Each label, icon or action that depends on a state names every value of its enum, then calls
   `assert_never` (see step 1's pitfalls). A new state then fails mypy in each view, instead of
   showing a blank cell.

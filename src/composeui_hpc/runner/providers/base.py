@@ -24,17 +24,39 @@ class StoredRun:
 
     ``attempt`` and ``computer``, the computer that started the run, come from
     ``request.json``; ``holder`` is the computer that holds the run now. ``state`` is ``None``
-    when it couldn't be read. ``problem`` says why a file of the folder couldn't be read: a
-    ``NewerFormatError`` for a run started by a newer version, which is left alone.
+    when it couldn't be read. ``problem`` says why the ``retrieved`` file couldn't be read.
     """
 
     ref: RunRef
-    attempt: Optional[Attempt] = None
-    computer: Optional[str] = None
+    attempt: Attempt
+    computer: str
     holder: Optional[str] = None
     state: Optional[RunState] = None
     retrieved: tuple[Retrieval, ...] = ()
     problem: Optional[UnreadableError] = None
+
+
+@attrs.frozen
+class UnreadableFolder:
+    """A folder of a machine's workspace whose ``request.json`` can't be read, left alone.
+
+    ``problem`` says why: a ``NewerFormatError`` for a run started by a newer version, an
+    ``UnreadableError`` for a folder that ComposeUI HPC didn't make or whose creation was cut.
+    Its state isn't read.
+    """
+
+    ref: RunRef
+    problem: UnreadableError
+    holder: Optional[str] = None
+    retrieved: tuple[Retrieval, ...] = ()
+
+
+@attrs.frozen
+class StoredRuns:
+    """The folders of a machine's workspace: the runs read, and the folders that can't be."""
+
+    runs: tuple[StoredRun, ...] = ()
+    unreadable: tuple[UnreadableFolder, ...] = ()
 
 
 class RequestRefusedError(ValueError):
@@ -194,10 +216,11 @@ class Provider(Protocol):
         """
         ...
 
-    def stored_runs(self) -> tuple[StoredRun, ...]:
-        """Return the run folders of the machine's workspace, sorted by name, with their states.
+    def stored_runs(self) -> StoredRuns:
+        """Return the run folders of the machine's workspace, with their states.
 
-        A folder whose files can't be read is listed too, with its ``problem``. A workspace
-        that doesn't exist yet holds no runs.
+        A folder whose ``request.json`` can't be read is in ``unreadable``, with its
+        ``problem``. Each list is sorted by name. A workspace that doesn't exist yet holds no
+        runs.
         """
         ...

@@ -48,6 +48,8 @@ from composeui_hpc.runner.providers import (
     RunBusyError,
     RunTakenOverError,
     StoredRun,
+    StoredRuns,
+    UnreadableFolder,
     WaitingForCoresError,
 )
 from composeui_hpc.runner.runfolder import RequestFile, Retrieval, create_run_folder, run_script
@@ -1182,48 +1184,57 @@ def test_stored_runs_reads_each_run_folder_of_the_workspace(provider: PlainProvi
 
     runs = provider.stored_runs()
 
-    assert runs == (
-        StoredRun(
-            ref=ended,
-            attempt=_attempt(provider, run_id="run-1"),
-            computer="laptop",
-            holder="laptop",
-            state=RunState(ExecutionState.completed, OBSERVED_AT, native="ended", exit_code=0),
-            retrieved=(
-                Retrieval(
-                    computer="desktop",
-                    retrieved_at=datetime(2026, 12, 5, 15, 0, tzinfo=timezone.utc),
-                    files=(PurePosixPath("result.json"), PurePosixPath("log")),
+    assert runs == StoredRuns(
+        runs=(
+            StoredRun(
+                ref=ended,
+                attempt=_attempt(provider, run_id="run-1"),
+                computer="laptop",
+                holder="laptop",
+                state=RunState(ExecutionState.completed, OBSERVED_AT, native="ended", exit_code=0),
+                retrieved=(
+                    Retrieval(
+                        computer="desktop",
+                        retrieved_at=datetime(2026, 12, 5, 15, 0, tzinfo=timezone.utc),
+                        files=(PurePosixPath("result.json"), PurePosixPath("log")),
+                    ),
                 ),
             ),
-        ),
-        StoredRun(
-            ref=sent,
-            attempt=_attempt(provider, run_id="run-2"),
-            computer="laptop",
-            holder="laptop",
-            state=RunState(ExecutionState.submitting, OBSERVED_AT),
-        ),
+            StoredRun(
+                ref=sent,
+                attempt=_attempt(provider, run_id="run-2"),
+                computer="laptop",
+                holder="laptop",
+                state=RunState(ExecutionState.submitting, OBSERVED_AT),
+            ),
+        )
     )
 
 
 @pytest.mark.parametrize(
-    ("files", "error", "message"),
+    ("files", "error", "message", "readable"),
     [
         (
             {"request.json": '{"format_version": 2, "a key of version 2": 1}'},
             NewerFormatError,
             "Written by a newer version, in format 2",
+            False,
         ),
-        ({"request.json": None}, UnreadableError, "The folder has no request.json"),
-        ({"request.json": "{"}, UnreadableError, "request.json: not valid JSON"),
+        ({"request.json": None}, UnreadableError, "The folder has no request.json", False),
+        ({"request.json": "{"}, UnreadableError, "request.json: not valid JSON", False),
         (
             {"request.json": '{"format_version": 1, "computer": "laptop"}'},
             UnreadableError,
             "request.json: ",
+            False,
         ),
-        ({"retrieved": '{"format_version": 1, "retrievals": 3}'}, UnreadableError, "retrieved: "),
-        ({"retrieved": '{"format_version": 9}'}, NewerFormatError, "in format 9"),
+        (
+            {"retrieved": '{"format_version": 1, "retrievals": 3}'},
+            UnreadableError,
+            "retrieved: ",
+            True,
+        ),
+        ({"retrieved": '{"format_version": 9}'}, NewerFormatError, "in format 9", True),
     ],
     ids=[
         "a newer request.json",
@@ -1239,8 +1250,12 @@ def test_a_run_folder_that_can_t_be_read_is_listed_with_its_problem(
     files: dict[str, str | None],
     error: type[UnreadableError],
     message: str,
+    readable: bool,  # noqa: FBT001 (pytest parameter)
 ) -> None:
-    """A folder of a newer version, or one that ComposeUI HPC didn't make, is listed, not read."""
+    """A folder of a newer version, or one that ComposeUI HPC didn't make, is listed, not read.
+
+    A run whose ``retrieved`` alone can't be read is still a run, with its state.
+    """
     ref = _make_folder(provider)
     for name, text in files.items():
         path = _folder(ref) / name
@@ -1249,20 +1264,25 @@ def test_a_run_folder_that_can_t_be_read_is_listed_with_its_problem(
         else:
             path.write_text(text)
 
-    (run,) = provider.stored_runs()
+    stored = provider.stored_runs()
 
-    assert run.ref == ref
-    assert type(run.problem) is error
-    assert message in str(run.problem)
-    # a run that can't be read is left alone: its state isn't read either
-    assert (run.attempt is None) is (run.state is None)
+    listed: tuple[StoredRun | UnreadableFolder, ...] = (*stored.runs, *stored.unreadable)
+    (folder,) = listed
+    assert folder.ref == ref
+    assert type(folder.problem) is error
+    assert message in str(folder.problem)
+    if readable:
+        (run,) = stored.runs
+        assert run.state is not None
+    else:
+        assert stored.runs == ()
 
 
 def test_a_workspace_that_doesn_t_exist_holds_no_runs(provider: PlainProvider) -> None:
     """A new machine, before its first run: no runs, and no error."""
     fresh = _in_workspace(provider, provider.machine.workspace / "new")
 
-    assert fresh.stored_runs() == ()
+    assert fresh.stored_runs() == StoredRuns()
 
 
 # names that the shell and the listing could split: spaces, line breaks, tabs, quotes, a dash
@@ -1301,19 +1321,18 @@ def test_stored_runs_lists_each_folder_whatever_its_name_and_files(
         (workspace / name).mkdir()
         (workspace / name / "request.json").write_text(_request_text(provider, name, content))
 
-    runs = provider.stored_runs()
+    stored = provider.stored_runs()
 
-    assert sorted(run.ref.folder.name for run in runs) == sorted(folders)
-    for run in runs:
-        content = folders[run.ref.folder.name]
-        if content == "run":
-            assert run.problem is None
-            assert run.attempt is not None
-            assert run.attempt.folder == run.ref.folder
-        elif content == "newer":
-            assert type(run.problem) is NewerFormatError
-        else:
-            assert type(run.problem) is UnreadableError
+    listed: tuple[StoredRun | UnreadableFolder, ...] = (*stored.runs, *stored.unreadable)
+    assert sorted(folder.ref.folder.name for folder in listed) == sorted(folders)
+    for run in stored.runs:
+        assert folders[run.ref.folder.name] == "run"
+        assert run.problem is None
+        assert run.attempt.folder == run.ref.folder
+    for folder in stored.unreadable:
+        content = folders[folder.ref.folder.name]
+        assert content != "run"
+        assert type(folder.problem) is (NewerFormatError if content == "newer" else UnreadableError)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1377,7 +1396,7 @@ def test_a_run_taken_over_is_retrieved_by_its_new_holder_alone(
     """Another computer finds a run, takes it over, and retrieves it; the first can't any more."""
     ref = _start_held(provider)
     desktop = _other(provider, "desktop")
-    (found,) = desktop.stored_runs()
+    (found,) = desktop.stored_runs().runs
     assert found.state is not None
     assert (found.ref, found.holder, found.state.execution) == (
         ref,
@@ -1397,7 +1416,7 @@ def test_a_run_taken_over_is_retrieved_by_its_new_holder_alone(
     assert raised.value.holder == "desktop"
     assert list(laptop_study.iterdir()) == []
     assert json.loads((tmp_path / "desktop" / "result.json").read_text())["steps"] == 3
-    (run,) = provider.stored_runs()
+    (run,) = provider.stored_runs().runs
     assert run.holder == "desktop"
     assert run.retrieved == (Retrieval("desktop", OBSERVED_AT, tuple(file.name for file in files)),)
     desktop.remove(ref)
@@ -1658,7 +1677,7 @@ def test_a_partial_retrieval_records_only_the_files_in_place(
     finally:
         (study / "results").chmod(0o700)
 
-    (run,) = provider.stored_runs()
+    (run,) = provider.stored_runs().runs
     assert [retrieval.files for retrieval in run.retrieved] == [(PurePosixPath("a.txt"),)]
 
 
@@ -1691,7 +1710,7 @@ def test_the_holder_removes_a_run_that_has_ended(provider: PlainProvider) -> Non
     provider.remove(ref)
 
     assert not _folder(ref).exists()
-    assert provider.stored_runs() == ()
+    assert provider.stored_runs() == StoredRuns()
 
 
 _KEPT: dict[str, tuple[type[Exception], str]] = {
