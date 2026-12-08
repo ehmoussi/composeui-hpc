@@ -27,9 +27,11 @@ from composeui_hpc.runner.machines import (
     load_machines,
     match_choice,
     save_machines,
+    transport_for,
     update_machines,
 )
 from composeui_hpc.runner.model import SSH, WSL, Environment, Local, Machine, MachineKind
+from composeui_hpc.runner.transport import LocalTransport, SSHTransport
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
@@ -692,3 +694,18 @@ def test_an_import_that_isn_t_a_machine_stays_unreadable(
         import_machine(text)
 
     assert type(raised.value) is error
+
+
+def test_each_kind_of_machine_gets_its_transport() -> None:
+    """The local machine runs here; an ``ssh`` one goes through ``ssh``, with its compression.
+
+    WSL has no transport yet: it is refused with the machine's name, not reached by another.
+    """
+    local = transport_for(LOCAL)
+    ssh = transport_for(attrs.evolve(CALCUL, compress=False))
+
+    assert isinstance(local, LocalTransport)
+    assert isinstance(ssh, SSHTransport)
+    assert (ssh.target, ssh.compress) == ("user@server.example.org", False)
+    with pytest.raises(MachinesError, match="'ubuntu' is a WSL machine"):
+        transport_for(UBUNTU)

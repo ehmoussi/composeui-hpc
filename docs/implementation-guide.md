@@ -246,6 +246,10 @@ Done: `runner/cores.py` and `runner/machines.py`.
   layer. Here, `diff_machine(old, new) -> set[str]` gives the changed fields. The fields of the
   kind are named as fields of the machine (`address`, `cores`); `kind` is named only when the
   machine changes kind.
+- `transport_for(machine) -> Transport` makes the transport from the machine's kind, with
+  `isinstance` and `assert_never`. It is a function of `machines.py`, not a method of `Machine`:
+  `model.py` and `transport/` don't import each other. A WSL machine raises `MachinesError`
+  until the WSL transport lands.
 
 ### Step 3: transports (§8)
 
