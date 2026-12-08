@@ -72,7 +72,7 @@ CAPPED = Resources(threads=4, memory_mb=8192, time_limit_s=3600)
 
 def test_run_sh_matches_its_snapshot() -> None:
     """Every part of the wrapper, with each cap: a change to it shows here first."""
-    script = run_script(_request_file(FOLDER, SOLVER, CAPPED), DEV, TMPDIR, pinned=True)
+    script = run_script(_request_file(FOLDER, SOLVER, CAPPED), DEV, TMPDIR)
 
     assert (
         script
@@ -128,12 +128,15 @@ chpc_finish "$chpc_code"
     )
 
 
-def test_run_sh_without_limits_runs_the_command_without_caps() -> None:
-    """No time limit, memory limit or cores: no ``timeout``, ``systemd-run`` or ``taskset``."""
+def test_run_sh_without_limits_runs_the_command_on_its_cores_alone() -> None:
+    """No time limit or memory limit: no ``timeout`` or ``systemd-run``, only ``taskset``."""
     script = run_script(_request_file(FOLDER, SOLVER), DEV, TMPDIR)
 
-    assert "python3 solver.py 'case one.json' </dev/null &\n" in script.splitlines(keepends=True)
-    for cap in ("timeout", "systemd-run", "taskset"):
+    assert (
+        'taskset -c "$(cat "$chpc_dir/cores")" \\\n'
+        "  python3 solver.py 'case one.json' </dev/null &\n"
+    ) in script
+    for cap in ("timeout", "systemd-run"):
         assert cap not in script
 
 
@@ -350,6 +353,8 @@ class _Runs:
         environment = Environment(name="dev", path=PurePosixPath("/opt/solver"), setup=setup)
         script = run_script(request_file, environment, remote_path(self.root))
         create_run_folder(LocalTransport(), request_file, script, timeout=30)
+        # as a booking leaves it: one core of this computer
+        (folder / "cores").write_text(f"{min(os.sched_getaffinity(0))}\n")
         return folder
 
     def start(self, folder: Path) -> _StartedRun:

@@ -49,8 +49,8 @@ Each kind has only its own fields, so a remote machine without an address can't 
 
 | Kind | Fields |
 | --- | --- |
-| `hpc.Local(cores=None)` | `cores`: the cores that runs may use. Without them, runs use all the cores, and none are booked |
-| `hpc.SSH(address, cores)` | `address`: anything `ssh` accepts, such as `user@host` or a `Host` alias of `~/.ssh/config` with its `ProxyJump`, port and key. `cores`: the cores that runs may use (see [Core lists](#core-lists)) |
+| `hpc.Local(cores=hpc.ALL_CORES)` | `cores`: the cores that runs may use (see [Cores](#cores)). By default, all the cores of your computer |
+| `hpc.SSH(address, cores)` | `address`: anything `ssh` accepts, such as `user@host` or a `Host` alias of `~/.ssh/config` with its `ProxyJump`, port and key. `cores`: the cores that runs may use, required (see [Cores](#cores)) |
 | `hpc.WSL(address, cores)` | `address`: the WSL distribution. `cores`: as for `SSH` |
 
 The other pages use `ssh.address` to make the transport. For a machine that the app reads from
@@ -63,7 +63,8 @@ if isinstance(kind, hpc.SSH):
 ```
 
 In `machines.json`, the fields of the kind sit beside the other fields:
-`"kind": "ssh", "address": "user@server.example.org", "cores": "0-15"`.
+`"kind": "ssh", "address": "user@server.example.org", "cores": "0-15"`. A local machine without
+`"cores"` uses all the cores of your computer.
 
 An `Environment` has:
 
@@ -125,8 +126,8 @@ file.
 - a saved machine of kind `local`, or a remote machine named like the local machine.
 
 **Errors when reading.** `UnreadableError` says what is wrong in the file, and where. A
-remote machine without an address or without cores, or a local machine with an address, is
-such an error.
+remote machine without an address or without `"cores"`, or a local machine with an address,
+is such an error.
 `NewerFormatError` says that a newer version of ComposeUI HPC wrote the file: the file is left
 alone, and the app asks the user to update.
 
@@ -191,10 +192,36 @@ elif match.host_differs:
 `MachineChoice` is an `attrs` class. Save it with the study, for example with
 `composeui_hpc.runner.serialization.to_json`, and read it back with `from_json`.
 
-## Core lists
+## Cores
 
-`machines.json` writes a core list in `taskset` syntax, such as `0-15` or `0-7,32-39`. The
-kind of a `Machine` holds the cores as a tuple of numbers. `composeui_hpc.runner.cores` converts between
+The cores of a machine are the cores that your runs may use there. Each run books its share of
+them, and two of your runs never share a core (see [Wait for cores](runs.md#wait-for-cores)).
+The cores are one of two values:
+
+- **A core list,** such as `tuple(range(16))`, when your runs may use only a part of the
+  machine, for example because colleagues use the rest.
+- **`hpc.ALL_CORES`,** when your runs may use all the cores. The booking reads them on the
+  machine each time: the cores that your account's processes may use there. When the machine
+  gets more cores, your runs use them without a change to the machine.
+
+```python
+import composeui_hpc as hpc
+
+hpc.SSH(address="user@server.example.org", cores=hpc.ALL_CORES)
+```
+
+To read the cores of a machine, check for `hpc.ALL_CORES` first:
+
+```python
+cores = server.kind.cores
+if cores is hpc.ALL_CORES:
+    print("all the cores")
+else:
+    print(f"{len(cores)} cores")
+```
+
+`machines.json` writes `all`, or a core list in `taskset` syntax, such as `0-15` or `0-7,32-39`.
+The kind of a `Machine` holds a core list as a tuple of numbers. `composeui_hpc.runner.cores` converts between
 the two:
 
 ```python

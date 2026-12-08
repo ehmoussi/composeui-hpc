@@ -18,7 +18,7 @@ from typing_extensions import assert_never
 
 from composeui_hpc.runner.cores import CoreListError, format_cores, parse_cores
 from composeui_hpc.runner.hooks import HelpLine
-from composeui_hpc.runner.model import SSH, WSL, Local, Machine
+from composeui_hpc.runner.model import ALL_CORES, SSH, WSL, Local, Machine
 from composeui_hpc.runner.transport import (
     CommandTimeoutError,
     ConnectionFailedError,
@@ -167,7 +167,7 @@ def check_machine(
     except _Stop as stop:
         yield stop.result
         return
-    cores = len(machine.kind.cores if machine.kind.cores is not None else online)
+    cores = len(online if machine.kind.cores is ALL_CORES else machine.kind.cores)
     found = [f"{name} — {version}" if version else name for name, version in versions]
     yield CheckResult(CheckStep.ready, CheckStatus.ok, ", ".join([f"ready: {cores} cores", *found]))
 
@@ -309,7 +309,7 @@ def _online_cores(machine: Machine, facts: dict[str, str]) -> tuple[int, ...]:
 
 def _check_cores(machine: Machine, online: tuple[int, ...]) -> CheckResult:
     cores = machine.kind.cores
-    if cores is None:
+    if cores is ALL_CORES:
         return CheckResult(
             CheckStep.cores, CheckStatus.ok, f"{machine.name} has {len(online)} cores."
         )

@@ -23,14 +23,24 @@ class MachineKind(enum.Enum):
     wsl = "wsl"
 
 
+class AllCores(enum.Enum):
+    """All the cores of a machine, read on the machine at each booking: ``ALL_CORES``."""
+
+    all = "all"
+
+
+ALL_CORES = AllCores.all
+"""All the cores that a machine's runs may use there, in place of a core list."""
+
+
 @attrs.frozen
 class Local:
     """The computer the app runs on: every app has it, and it is never saved.
 
-    Without ``cores``, runs may use all its cores and none are booked.
+    ``cores`` are the cores that runs may use, booked between the user's apps.
     """
 
-    cores: Optional[tuple[int, ...]] = None
+    cores: Union[tuple[int, ...], AllCores] = ALL_CORES
 
 
 @attrs.frozen
@@ -38,11 +48,12 @@ class SSH:
     """A machine reached with the system's ``ssh``.
 
     ``address`` is anything ``ssh`` accepts, such as ``user@host`` or a ``Host`` alias of
-    ``~/.ssh/config``. ``cores`` are the cores that runs may use, booked between the user's apps.
+    ``~/.ssh/config``. ``cores`` are the cores that runs may use, booked between the user's apps:
+    a core list, or ``ALL_CORES``.
     """
 
     address: str
-    cores: tuple[int, ...]
+    cores: Union[tuple[int, ...], AllCores]
 
 
 @attrs.frozen
@@ -50,7 +61,7 @@ class WSL:
     """A WSL distribution of this computer, reached with ``wsl.exe``."""
 
     address: str
-    cores: tuple[int, ...]
+    cores: Union[tuple[int, ...], AllCores]
 
 
 @attrs.frozen

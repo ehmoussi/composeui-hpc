@@ -159,10 +159,14 @@ def _wait_for_log(provider: PlainProvider, ref: RunRef, text: str) -> None:
         time.sleep(0.2)
 
 
-def _cores(provider: PlainProvider) -> str:
+def _core_list(provider: PlainProvider) -> tuple[int, ...]:
     cores = provider.machine.kind.cores
-    assert cores is not None
-    return ",".join(map(str, cores))
+    assert isinstance(cores, tuple)  # the fixture's machine has a core list
+    return cores
+
+
+def _cores(provider: PlainProvider) -> str:
+    return ",".join(map(str, _core_list(provider)))
 
 
 @pytest.mark.parametrize(("code", "execution"), [(0, "completed"), (3, "failed")])
@@ -193,7 +197,7 @@ def test_a_run_ends_with_its_code_and_its_results_come_back(
 
 def test_the_threads_run_on_the_booked_cores(provider: PlainProvider, tmp_path: Path) -> None:
     """``taskset`` pins the run to its booked cores, and ``OMP_NUM_THREADS`` is its threads."""
-    if len(provider.machine.kind.cores or ()) < 2:
+    if len(_core_list(provider)) < 2:
         skip("the machine has fewer than two cores")
     ref = _start(provider, _attempt(provider, _solver(), Resources(threads=2)), tmp_path / "case")
 
@@ -205,7 +209,7 @@ def test_the_threads_run_on_the_booked_cores(provider: PlainProvider, tmp_path: 
 def test_each_mpi_rank_runs_on_the_run_s_cores(provider: PlainProvider, tmp_path: Path) -> None:
     """The ranks inherit the run's cores: the MPI library's own binding is off."""
     assert isinstance(provider.transport, SSHTransport)
-    if len(provider.machine.kind.cores or ()) < 2:
+    if len(_core_list(provider)) < 2:
         skip("the machine has fewer than two cores")
     if not _sh(provider.transport, "command -v mpirun || true").strip():
         skip("the machine has no mpirun")

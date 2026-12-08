@@ -44,7 +44,8 @@ cd tutorial
 
 The six steps below build one script, step by step. [The whole script](#the-whole-script) puts
 them together: copy it into `first_run.py`, and run it from the `tutorial` folder with
-`python first_run.py`. It works on Linux and macOS.
+`python first_run.py`. It works on Linux, with the tools that a run needs on its machine:
+`taskset`, `timeout`, `setsid`, `nohup`, `flock`, `pgrep`, `pkill` and `python3`.
 
 ![first_run.py describes the machine, the provider and the request (steps 1 to 3). Step 4 sends the case folder's files to the run folder on the machine and starts run.sh there. Step 5 brings back the log and the run's state. Step 6 retrieves the results into the case folder.](images/first-run.svg)
 
@@ -52,7 +53,8 @@ them together: copy it into `first_run.py`, and run it from the `tutorial` folde
 
 Every name of the library is in one namespace, imported as `hpc`, as NumPy is as `np`.
 
-A `Machine` says where runs go. Here it is your computer (`hpc.Local()`). Its workspace is
+A `Machine` says where runs go. Here it is your computer (`hpc.Local()`): its runs book their
+cores among all the cores of your computer, so that two runs never share one. Its workspace is
 the folder where each run gets its own run folder: the first run makes it. An `Environment` is
 an installation of the solver: here, the system's Python.
 
@@ -250,8 +252,9 @@ provider = hpc.PlainProvider(machine, transport)
   `~/.ssh/config`, with its port, key and `ProxyJump`. ComposeUI HPC uses your system's `ssh`.
 - **The login must work without a prompt:** use a key, unlocked in an agent if it has a
   passphrase.
-- **`cores`** lists the cores that your runs may use. Each run is pinned to its share of them,
-  and two of your runs never share a core. When none are free, `start` raises
+- **`cores`** lists the cores that your runs may use, or is `hpc.ALL_CORES` for all the cores
+  of the server. Each run is pinned to its share of them, and two of your runs never share a
+  core. When none are free, `start` raises
   `WaitingForCoresError`: see [Wait for cores](user-guide/runs.md#wait-for-cores).
 
 The server needs Linux, `sh`, and these tools: `tar`, `taskset`, `timeout`, `setsid`, `nohup`,

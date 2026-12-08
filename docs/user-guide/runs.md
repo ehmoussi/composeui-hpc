@@ -62,7 +62,8 @@ request = hpc.RunRequest(
 on the machine:
 
 - **`RequestRefusedError`**: the request is for another machine, names an environment that the
-  machine lacks, or takes more cores than the machine's core list holds.
+  machine lacks, or takes more cores than the machine's core list holds. For a machine with
+  `hpc.ALL_CORES`, `start` counts the cores on the machine instead.
 - **`UnsupportedResourcesError`**: the request sets a resource that the provider can't apply.
   The provider refuses it rather than drop it: otherwise the run would run without the limit
   that the user asked for. `PlainProvider` applies every field of `Resources`.
@@ -109,8 +110,8 @@ attempts stay as they are. "Run again on…" makes a new run from an old run's r
 
 ## Wait for cores
 
-On a machine with a core list, each run books `threads × max(ranks, 1)` cores of the list
-(`cores_wanted`). The cores are booked between one user's runs, across all their apps and
+Each run books `threads × max(ranks, 1)` cores of the machine's cores (`cores_wanted`): of its
+core list, or of all its cores with `hpc.ALL_CORES`. The cores are booked between one user's runs, across all their apps and
 computers. Between people, book the cores outside the app, such as on a booking site.
 
 When the cores aren't free, `start` and `launch` raise `WaitingForCoresError`. The run is sent,
@@ -129,9 +130,10 @@ hpc.next_runs(queue, free=8)  # (WaitingRun("run-b", 4),): a small run passes a 
 hpc.move_to_front(queue, "run-b")  # "Start next": run-b first
 ```
 
-- **A run bigger than the machine's whole core list** is refused by `check`, so it never waits.
-- **The local machine usually has no core list.** It books nothing, and the app limits its runs
-  itself.
+- **A run bigger than all the machine's cores** is refused, so it never waits. `check` refuses
+  it for a core list. With `hpc.ALL_CORES`, `start` refuses it before it sends the inputs, as it
+  counts the cores on the machine. The booking refuses it too, with `BookingError`.
+- **The local machine books too,** among all the cores of your computer by default.
 
 [Core bookings](how-runs-work.md#core-bookings) explains where the bookings are kept, and when a
 booking ends.
@@ -240,8 +242,7 @@ The command runs under these caps, when the request sets them:
 - **Memory.** `systemd-run --user --scope` caps the whole run at `memory_mb`. Where
   `systemd-run --user` doesn't work, memory isn't capped: Test connection warns.
 - **Cores.** `taskset -c` pins the whole process tree to the run's booked cores. OpenMP threads
-  and MPI ranks inherit them, and `OMP_NUM_THREADS` is set to `threads`. A machine without a
-  core list runs without `taskset`.
+  and MPI ranks inherit them, and `OMP_NUM_THREADS` is set to `threads`.
 
 The exit code `137` (`KILL`) doesn't tell the time limit's `KILL` from the memory cap. A run
 with this code is `failed`, with the reason "The command was killed (signal KILL).", not

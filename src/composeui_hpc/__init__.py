@@ -31,6 +31,8 @@ _EXPORTS = {
         "update_machines",
     ),
     "composeui_hpc.runner.model": (
+        "ALL_CORES",
+        "AllCores",
         "Attempt",
         "Command",
         "ConnectionState",
@@ -120,8 +122,10 @@ if TYPE_CHECKING:
         update_machines,
     )
     from composeui_hpc.runner.model import (
+        ALL_CORES,
         SSH,
         WSL,
+        AllCores,
         Attempt,
         Command,
         ConnectionState,
@@ -187,8 +191,10 @@ if TYPE_CHECKING:
     )
 
 __all__ = [
+    "ALL_CORES",
     "SSH",
     "WSL",
+    "AllCores",
     "Attempt",
     "BookingError",
     "CheckHooks",

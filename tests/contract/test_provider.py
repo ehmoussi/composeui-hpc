@@ -29,6 +29,7 @@ from hypothesis import strategies as st
 
 from composeui_hpc.runner.bookings import Booked, BookingError, book_cores
 from composeui_hpc.runner.model import (
+    ALL_CORES,
     SSH,
     Attempt,
     Command,
@@ -37,6 +38,7 @@ from composeui_hpc.runner.model import (
     Local,
     LocalPath,
     Machine,
+    Resources,
     RunRef,
     RunRequest,
     RunState,
@@ -115,14 +117,14 @@ def provider(
 ) -> Iterator[PlainProvider]:
     """Return a provider of each kind; kill the session of each run it started, after the test.
 
-    An ``ssh`` machine has a core list, so its runs are booked: on all this computer's cores.
+    Its runs are booked among all the cores of this computer, in the test's own bookings.
     """
+    monkeypatch.setenv("HOME", str(tmp_path))  # the machine's bookings
     kind: Union[Local, SSH]
     if request.param == "ssh":
         root = request.getfixturevalue("fake_ssh")
         assert isinstance(root, Path)
-        monkeypatch.setenv("HOME", str(tmp_path))  # the machine's bookings
-        kind = SSH(address="server", cores=tuple(sorted(os.sched_getaffinity(0))))
+        kind = SSH(address="server", cores=ALL_CORES)
     else:
         root, kind = tmp_path / "machine", Local()
         root.mkdir()
@@ -194,11 +196,17 @@ def _start_held(provider: PlainProvider, *solver_args: str) -> RunRef:
 
 
 def _make_folder(provider: PlainProvider, *solver_args: str, run_id: str = "run-1") -> RunRef:
-    """Make a run folder as ``start`` does, without starting ``run.sh``."""
+    """Make a run folder as ``start`` does, without starting ``run.sh``.
+
+    It holds the ``cores`` file that the run's booking writes, with one core of this computer.
+    """
     attempt = _attempt(provider, *solver_args, run_id=run_id)
     request_file = RequestFile(attempt=attempt, computer="laptop")
     script = run_script(request_file, provider.machine.environments[0], provider.machine.tmpdir)
     create_run_folder(provider.transport, request_file, script, timeout=DEADLINE_S)
+    _folder(RunRef("server", attempt.folder)).joinpath("cores").write_text(
+        f"{min(os.sched_getaffinity(0))}\n"
+    )
     return RunRef("server", attempt.folder)
 
 
@@ -519,10 +527,9 @@ def _pinned(provider: PlainProvider, cores: tuple[int, ...]) -> PlainProvider:
 
 
 def test_a_run_runs_on_its_booked_cores_and_the_next_waits_for_them(
-    provider: PlainProvider, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    provider: PlainProvider,
 ) -> None:
     """The second run is sent, and waits; it starts once the first has ended and freed its core."""
-    monkeypatch.setenv("HOME", str(tmp_path))  # the machine's bookings
     core = max(os.sched_getaffinity(0))
     pinned = _pinned(provider, (core,))
     first = pinned.start(_attempt(pinned, "--wait-for", f"../{GATE}", run_id="first"))
@@ -544,14 +551,13 @@ def test_a_run_runs_on_its_booked_cores_and_the_next_waits_for_them(
 
 
 def test_a_run_booked_and_never_launched_waits_and_starts_on_its_cores(
-    provider: PlainProvider, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    provider: PlainProvider, tmp_path: Path
 ) -> None:
     """A launch that booked, then never started ``run.sh``, leaves the run waiting, not starting.
 
     That is the folder that a connection dropped between the booking and the launch leaves, or
     an app closed at that moment: ``sent``, with a ``cores`` file and no ``launched``.
     """
-    monkeypatch.setenv("HOME", str(tmp_path))  # the machine's bookings
     core = max(os.sched_getaffinity(0))
     pinned = _pinned(provider, (core,))
     other = tmp_path / "other-run"  # another app's run, booked and starting
@@ -575,25 +581,31 @@ def test_a_run_booked_and_never_launched_waits_and_starts_on_its_cores(
     assert (_folder(ref) / "run" / "log").read_text().splitlines()[0].endswith(f"cores {core}")
 
 
-@pytest.mark.parametrize("pinned", [False, True])
-def test_a_run_that_has_started_is_never_launched_again(
+def test_a_run_that_has_started_is_never_launched_again(provider: PlainProvider) -> None:
+    """A second launch would run the command twice: its booking refuses it."""
+    attempt = _attempt(provider, "--wait-for", f"../{GATE}")
+    provider.start(attempt)
+
+    with pytest.raises(BookingError, match="started already"):
+        provider.launch(attempt)
+
+
+def test_a_run_bigger_than_all_the_cores_is_refused_before_its_folder_is_made(
     provider: PlainProvider,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    pinned: bool,  # noqa: FBT001 (pytest parameter)
 ) -> None:
-    """A second launch would run the command twice: booked or not, it is refused.
+    """With ``ALL_CORES``, ``check`` can't count the cores: ``start`` counts them on the machine.
 
-    An ``ssh`` machine is always booked: the booking refuses it.
+    It refuses the run before it makes the run folder and sends the inputs.
     """
-    monkeypatch.setenv("HOME", str(tmp_path))
-    runner = _pinned(provider, tuple(sorted(os.sched_getaffinity(0)))) if pinned else provider
-    error = ProviderError if runner.machine.kind.cores is None else BookingError
-    attempt = _attempt(runner, "--wait-for", f"../{GATE}")
-    runner.start(attempt)
+    count = len(os.sched_getaffinity(0))
+    request = attrs.evolve(_attempt(provider).request, resources=Resources(threads=count + 1))
+    attempt = attrs.evolve(_attempt(provider), request=request)
+    provider.check(request)  # nothing to count the cores with
 
-    with pytest.raises(error, match="started already"):
-        runner.launch(attempt)
+    with pytest.raises(RequestRefusedError, match=rf"takes {count + 1} cores.*has {count}\."):
+        provider.start(attempt)
+
+    assert not _folder(RunRef("server", attempt.folder)).exists()
 
 
 def test_a_run_that_doesn_t_start_is_reported(

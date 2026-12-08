@@ -5,14 +5,16 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Union
 
 import attrs
 import pytest
 
 from composeui_hpc.runner import serialization
 from composeui_hpc.runner.model import (
+    ALL_CORES,
     SSH,
+    AllCores,
     Attempt,
     Command,
     Environment,
@@ -60,8 +62,13 @@ LOCAL_MACHINE = Machine(
 
 @pytest.mark.parametrize(
     "machine",
-    [SSH_MACHINE, LOCAL_MACHINE, attrs.evolve(LOCAL_MACHINE, kind=Local(cores=(0, 1)))],
-    ids=["ssh-full", "local-minimal", "local-with-cores"],
+    [
+        SSH_MACHINE,
+        attrs.evolve(SSH_MACHINE, kind=SSH(address="server", cores=ALL_CORES)),
+        LOCAL_MACHINE,
+        attrs.evolve(LOCAL_MACHINE, kind=Local(cores=(0, 1))),
+    ],
+    ids=["ssh-full", "ssh-all-cores", "local-minimal", "local-with-cores"],
 )
 def test_a_machine_round_trips_through_json_text(machine: Machine) -> None:
     """Every field, set or left at its default, comes back equal, paths as ``PurePosixPath``."""
@@ -71,7 +78,12 @@ def test_a_machine_round_trips_through_json_text(machine: Machine) -> None:
     assert serialization.from_json(text, Machine) == machine
 
 
-def test_a_machine_is_read_from_its_stored_form() -> None:
+@pytest.mark.parametrize(
+    ("stored", "cores"), [("4-5", (4, 5)), ("all", ALL_CORES)], ids=["core-list", "all-cores"]
+)
+def test_a_machine_is_read_from_its_stored_form(
+    stored: str, cores: Union[tuple[int, ...], AllCores]
+) -> None:
     """A file written by hand, or by an older version, reads as the machine it describes.
 
     The keys and the enum strings are a stored format: renaming one breaks the files already
@@ -84,7 +96,7 @@ def test_a_machine_is_read_from_its_stored_form() -> None:
             "workspace": "/scratch/user/my-app",
             "tmpdir": "/local/tmp",
             "address": "server",
-            "cores": "4-5",
+            "cores": stored,
             "environments": [
                 {"name": "dev", "path": "/opt/solver", "setup": ["module load openmpi/4.1"]},
             ],
@@ -93,7 +105,7 @@ def test_a_machine_is_read_from_its_stored_form() -> None:
 
     assert serialization.from_json(text, Machine) == Machine(
         name="server",
-        kind=SSH(address="server", cores=(4, 5)),
+        kind=SSH(address="server", cores=cores),
         workspace=PurePosixPath("/scratch/user/my-app"),
         tmpdir=PurePosixPath("/local/tmp"),
         environments=(
@@ -426,14 +438,14 @@ def test_a_value_of_the_wrong_type_is_refused_not_converted(
     ("change", "message"),
     [
         ({"address": None}, r"required for a machine of kind ssh @ \$\.address"),
-        ({"cores": None}, r"required for a machine of kind ssh: a core list .* @ \$\.cores"),
+        ({"cores": None}, r"expected a core list such as 0-7,32-39, or all, not None @ \$\.cores"),
         ({"kind": "local"}, r"a local machine has no address @ \$\.address"),
         ({"kind": "slurm"}, r"expected one of local, ssh, wsl, not 'slurm' @ \$\.kind"),
         ({"address": 5}, r"expected text, not 5 @ \$\.address"),
     ],
     ids=[
         "ssh-without-address",
-        "ssh-without-cores",
+        "ssh-with-null-cores",
         "local-with-address",
         "unknown-kind",
         "number-for-address",
@@ -451,6 +463,18 @@ def test_a_kind_without_its_fields_or_with_others_is_refused(
 
     with pytest.raises(serialization.UnreadableError, match=message):
         serialization.from_json(json.dumps(data), Machine)
+
+
+def test_cores_left_out_are_all_the_cores_of_a_local_machine_only() -> None:
+    """A remote machine needs its cores in the file, a core list or all; a local one doesn't."""
+    data = json.loads(serialization.to_json(SSH_MACHINE))
+    del data["cores"]
+
+    with pytest.raises(serialization.UnreadableError, match=r"0-15, or all @ \$\.cores"):
+        serialization.from_json(json.dumps(data), Machine)
+    data = {**data, "kind": "local"}
+    del data["address"]
+    assert serialization.from_json(json.dumps(data), Machine).kind == Local(cores=ALL_CORES)
 
 
 @pytest.mark.parametrize("text", ["[1]", '"server"', "null"], ids=["list", "text", "null"])
