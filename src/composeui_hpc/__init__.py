@@ -12,7 +12,13 @@ from typing import TYPE_CHECKING, Any
 # Each name is imported on its first use (PEP 562). So importing a module of the package, such
 # as the worker module that runs inside the solver's own Python, never loads attrs or cattrs.
 _EXPORTS = {
-    "composeui_hpc.runner.bookings": ("BookingError", "WaitingRun", "move_to_front", "next_runs"),
+    "composeui_hpc.runner.bookings": (
+        "BookingError",
+        "CoreCount",
+        "WaitingRun",
+        "move_to_front",
+        "next_runs",
+    ),
     "composeui_hpc.runner.check": ("CheckResult", "CheckStatus", "CheckStep", "check_machine"),
     "composeui_hpc.runner.cores": ("CoreListError", "format_cores", "parse_cores"),
     "composeui_hpc.runner.hooks": ("CheckHooks", "ExtraCheck", "HelpLine"),
@@ -102,7 +108,13 @@ _MODULE_OF = {name: module for module, names in _EXPORTS.items() for name in nam
 
 if TYPE_CHECKING:
     from composeui_hpc import errors
-    from composeui_hpc.runner.bookings import BookingError, WaitingRun, move_to_front, next_runs
+    from composeui_hpc.runner.bookings import (
+        BookingError,
+        CoreCount,
+        WaitingRun,
+        move_to_front,
+        next_runs,
+    )
     from composeui_hpc.runner.check import CheckResult, CheckStatus, CheckStep, check_machine
     from composeui_hpc.runner.cores import CoreListError, format_cores, parse_cores
     from composeui_hpc.runner.hooks import CheckHooks, ExtraCheck, HelpLine
@@ -203,6 +215,7 @@ __all__ = [
     "CommandTimeoutError",
     "ConnectionFailedError",
     "ConnectionState",
+    "CoreCount",
     "CoreListError",
     "DestinationMissingError",
     "Environment",

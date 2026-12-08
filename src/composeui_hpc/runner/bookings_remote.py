@@ -5,6 +5,7 @@ under the lock, on the machine's Python, which can be as old as 3.6 (RHEL 8). It
 standard library only, and no syntax newer than 3.6.
 
     python3 - <bookings folder> <run folder> <cores wanted> <the machine's cores> <computer>
+    python3 - <bookings folder> --count <the machine's cores>
 
 The machine's cores are a core list, or ``all``: the cores that the account's processes may
 use, read here at each booking.
@@ -12,6 +13,9 @@ use, read here at each booking.
 It prints one line of JSON: ``{"cores": [4, 5], "free": 6}``, with ``"cores": null`` when the
 cores wanted aren't free; ``free`` counts the free cores before the booking. It writes the
 run's ``cores`` file, in ``taskset`` syntax, before the booking: ``run.sh`` reads it.
+
+With ``--count``, it books nothing and writes nothing: it prints the machine's cores and those
+that no live booking holds, ``{"total": 16, "free": 6}``.
 """
 
 # Python 3.6 has no "from __future__ import annotations": the annotations come from typing.
@@ -31,6 +35,7 @@ EXIT_STARTED = 4  # the run has been launched already
 EXIT_TOO_MANY = 5  # the run takes more cores than the machine has
 
 ALL_CORES = "all"
+COUNT = "--count"
 
 
 def choose_cores(free: Sequence[int], wanted: int) -> Optional[List[int]]:
@@ -111,26 +116,60 @@ def _write(path: Path, text: str) -> None:
     temporary.replace(path)
 
 
-def main(argv: List[str]) -> int:
-    """Book the cores of a run, and print them; return the script's exit code."""
-    state, folder, wanted, machine_cores, computer = argv
-    path = Path(state, "bookings.json")
+def _load(path: Path) -> Optional[Dict[str, Any]]:
+    """Return the bookings, or ``None`` for those of a newer companion, which are left alone."""
     text = _read(path)
     data = json.loads(text) if text else {"format_version": FORMAT_VERSION, "bookings": []}
     if data.get("format_version", 0) > FORMAT_VERSION:
         sys.stderr.write("The bookings were written by a newer version of the companion.\n")
+        return None
+    return data
+
+
+def _machine(machine_cores: str) -> List[int]:
+    """Return the machine's cores: its list, or those that the account's processes may use."""
+    if machine_cores == ALL_CORES:
+        return sorted(os.sched_getaffinity(0))
+    return parse_cores(machine_cores)
+
+
+def _live(bookings: List[Dict[str, Any]], now: float) -> List[Dict[str, Any]]:
+    boot = _read(Path("/proc/sys/kernel/random/boot_id"))
+    return [booking for booking in bookings if not is_stale(booking, boot, now)]
+
+
+def count(state: str, machine_cores: str) -> int:
+    """Print the machine's cores and the free ones, without a booking; return the exit code."""
+    data = _load(Path(state, "bookings.json"))
+    if data is None:
+        return EXIT_NEWER
+    booked = {
+        core
+        for booking in _live(data["bookings"], time.time())
+        for core in parse_cores(booking["cores"])
+    }
+    machine = _machine(machine_cores)
+    free = [core for core in machine if core not in booked]
+    sys.stdout.write(json.dumps({"total": len(machine), "free": len(free)}) + "\n")
+    return 0
+
+
+def main(argv: List[str]) -> int:
+    """Book the cores of a run, and print them; return the script's exit code."""
+    if argv[1:2] == [COUNT]:
+        return count(argv[0], argv[2])
+    state, folder, wanted, machine_cores, computer = argv
+    path = Path(state, "bookings.json")
+    data = _load(path)
+    if data is None:
         return EXIT_NEWER
     if Path(folder, "launched").exists():
         sys.stderr.write("The run has started already: it is never launched twice.\n")
         return EXIT_STARTED
     now = time.time()
-    boot = _read(Path("/proc/sys/kernel/random/boot_id"))
-    kept = [booking for booking in data["bookings"] if not is_stale(booking, boot, now)]
+    kept = _live(data["bookings"], now)
     booked = {core for booking in kept for core in parse_cores(booking["cores"])}
-    if machine_cores == ALL_CORES:
-        machine = sorted(os.sched_getaffinity(0))
-    else:
-        machine = parse_cores(machine_cores)
+    machine = _machine(machine_cores)
     free = [core for core in machine if core not in booked]
     own = [booking for booking in kept if booking["folder"] == folder]
     if own:

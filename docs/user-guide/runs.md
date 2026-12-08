@@ -119,6 +119,20 @@ and its state is `waiting_for_cores`, also for another computer and after the ap
 app calls `provider.launch(attempt)` again when one of its runs on the machine ends, and every
 30 s.
 
+To show the cores of a machine, or how many are free before a run starts, ask the provider. Each
+call is one command on the machine:
+
+```python
+import composeui_hpc as hpc
+
+provider.cores()  # 64: the cores that runs may use, with hpc.ALL_CORES read on the machine
+count = provider.free_cores()  # CoreCount(total=64, free=12): it books nothing
+print(f"{count.free} cores free of {count.total}")
+```
+
+The free cores can change as soon as the answer comes: another of your apps can book them. Only
+`start` and `launch` book.
+
 The app keeps a queue of its waiting runs per machine. `composeui_hpc.runner.bookings` gives the
 queue's rules, as pure functions:
 

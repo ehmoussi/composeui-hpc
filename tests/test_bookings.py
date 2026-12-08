@@ -11,6 +11,7 @@ import ast
 import contextlib
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -30,9 +31,11 @@ from composeui_hpc.runner.bookings import (
     Booked,
     Booking,
     BookingError,
+    CoreCount,
     NoFreeCores,
     WaitingRun,
     book_cores,
+    count_cores,
     move_to_front,
     next_runs,
 )
@@ -381,6 +384,44 @@ def test_an_answer_that_can_t_be_read_is_a_booking_error(
         _book(transport, _run_folder(tmp_path, "run-1"), 1)
 
     assert "~/.bashrc" in str(raised.value)
+
+
+def test_a_count_gives_the_free_cores_and_books_nothing(
+    transport: Transport, home: Path, tmp_path: Path
+) -> None:
+    """A live booking's cores aren't free, a stale one's are, and the bookings stay as they were."""
+    first = _run_folder(tmp_path, "first")
+    _book(transport, first, 4)  # cores 0-3, live: booked just now, waiting for its run.sh
+    before = (home / BOOKINGS_FOLDER / "bookings.json").read_bytes()
+    allowed = set(os.sched_getaffinity(0))  # the fake machine's processes are this test's
+
+    assert count_cores(transport, SIXTEEN, timeout=DEADLINE_S) == CoreCount(16, 12)
+    assert count_cores(transport, ALL_CORES, timeout=DEADLINE_S) == CoreCount(
+        len(allowed), len(allowed - {0, 1, 2, 3})
+    )
+    shutil.rmtree(first)  # its folder is gone: the booking is stale
+    assert count_cores(transport, SIXTEEN, timeout=DEADLINE_S) == CoreCount(16, 16)
+    assert (home / BOOKINGS_FOLDER / "bookings.json").read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("python3", "message"),
+    [
+        ('echo "Welcome to the server"; exec {python} "$@"', "not valid JSON"),
+        ("""echo '{{"total": 2, "free": 3}}'""", "3 cores free, more than the machine's 2"),
+        ("exit 1", "couldn't be counted"),
+    ],
+    ids=["a line before the answer", "more free than total", "the script fails"],
+)
+@pytest.mark.usefixtures("home")
+def test_a_count_that_can_t_be_read_is_a_booking_error(
+    transport: Transport, on_path: Callable[[str, str], None], python3: str, message: str
+) -> None:
+    """Output before the answer, a count that can't be true, or a failure: no count."""
+    on_path("python3", python3.format(python=sys.executable) + "\n")
+
+    with pytest.raises(BookingError, match=message):
+        count_cores(transport, SIXTEEN, timeout=DEADLINE_S)
 
 
 # ---------------------------------------------------------------------------------------------

@@ -12,13 +12,20 @@ import logging
 import os
 import platform
 import re
+import shlex
 import time
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Callable, Optional, Union
 
 import attrs
 
-from composeui_hpc.runner.bookings import NoFreeCores, book_cores, cores_wanted
+from composeui_hpc.runner.bookings import (
+    CoreCount,
+    NoFreeCores,
+    book_cores,
+    cores_wanted,
+    count_cores,
+)
 from composeui_hpc.runner.model import (
     ALL_CORES,
     Attempt,
@@ -82,11 +89,14 @@ _EXIT_KILLED = 137  # 128 + KILL
 _TENTHS = 10  # the scripts below wait in steps of 0.1 s
 _AFTER_KILL_S = 10  # how long KILL may take to empty the session
 
-# The workspace, made on the first run if missing, for the account only. $1: the workspace.
-# The workspace, made if missing; then the cores that the account's processes may use, as the
-# booking counts them (nproc would give OMP_NUM_THREADS instead).
-_WORKSPACE = """umask 077
-mkdir -p -- "$1" && env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc
+# The cores that the account's processes may use, as the booking counts them: nproc alone would
+# give OMP_NUM_THREADS instead.
+_NPROC = ("env", "-u", "OMP_NUM_THREADS", "-u", "OMP_THREAD_LIMIT", "nproc")
+
+# The workspace, made if missing, for the account only; then the count of the cores.
+# $1: the workspace.
+_WORKSPACE = f"""umask 077
+mkdir -p -- "$1" && {shlex.join(_NPROC)}
 """
 
 # The inputs are in the run folder: it waits for its cores. $1: the run folder.
@@ -392,6 +402,34 @@ class PlainProvider:
             )
             raise RequestRefusedError(msg)
 
+    def cores(self) -> int:
+        """Return the number of the machine's cores that runs may use.
+
+        For a core list, its length, without a command. For ``ALL_CORES``, the cores that the
+        account's processes may use, read on the machine as the booking reads them. Raise
+        ``ProviderError`` when they can't be read.
+        """
+        cores = self.machine.kind.cores
+        if cores is not ALL_CORES:
+            return len(cores)
+        completed = self.transport.run(list(_NPROC), timeout=self.timeout)
+        count = _count(completed.stdout)
+        if completed.returncode != 0 or count is None:
+            msg = (
+                f"The cores of {self.machine.name} couldn't be counted: "
+                f"{decode_output(completed.stderr)}"
+            )
+            raise ProviderError(msg)
+        return count
+
+    def free_cores(self) -> CoreCount:
+        """Return the machine's cores that runs may use, and those that no run of the user holds.
+
+        One command reads the bookings on the machine, and books nothing. Raise
+        ``BookingError`` when they can't be read.
+        """
+        return count_cores(self.transport, self.machine.kind.cores, timeout=self.timeout)
+
     def new_attempt(self, request: RunRequest) -> Attempt:
         """Return the first attempt of a new run of ``request``, with its folder in the workspace.
 
@@ -474,11 +512,11 @@ class PlainProvider:
         completed = self.transport.run(
             ["sh", "-c", _WORKSPACE, "sh", str(workspace)], timeout=self.timeout
         )
-        count = decode_output(completed.stdout).strip()
-        if completed.returncode != 0 or not count.isdigit():
+        count = _count(completed.stdout)
+        if completed.returncode != 0 or count is None:
             msg = f"The workspace {workspace} couldn't be made: {decode_output(completed.stderr)}"
             raise ProviderError(msg)
-        return int(count)
+        return count
 
     def _run_or_fail(self, script: str, folder: PurePosixPath, message: str) -> None:
         completed = self.transport.run(
@@ -843,6 +881,12 @@ class _FolderLine:
     def native(self) -> Optional[str]:
         """The ``state`` file as it is stored, the provider's native state."""
         return None if self.state is None else self.state.value
+
+
+def _count(output: bytes) -> Optional[int]:
+    """Return the count that ``nproc`` printed, or ``None`` for another output."""
+    text = decode_output(output).strip()
+    return int(text) if text.isdigit() else None
 
 
 def _parse_line(

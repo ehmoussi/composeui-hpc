@@ -790,6 +790,13 @@ Done: `runner/bookings.py`, `runner/bookings_remote.py`, and the bookings in `Pl
   `cores_wanted(resources)` is `threads × max(ranks, 1)`. With `ALL_CORES`, `check` can't count
   them: `start` does, in the command that makes the workspace
   (`env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc`), before it sends the inputs.
+- `count_cores(transport, cores, *, timeout) -> CoreCount` runs the booking script with
+  `--count`: under the lock, it counts the machine's cores and those of no live booking, and
+  writes nothing. `CoreCount(total, free)` refuses a `free` above `total`.
+  `PlainProvider.free_cores()` calls it. `PlainProvider.cores()` gives the count alone: the
+  length of a core list, without a command, or `nproc` without `OMP_NUM_THREADS` for
+  `ALL_CORES`, as `start` counts them. The `Provider` protocol doesn't declare them: SLURM
+  counts its cores in another way.
 - The queue is pure logic: `next_runs(queue, free) -> tuple[WaitingRun, ...]` gives the runs
   that fit, in line order, so a small run may pass a big one. `move_to_front(queue, key)` is
   "Start next". The app layer drives them from its jobs (step 12).
@@ -833,12 +840,14 @@ test's folder. Twenty bookings at once on sixteen cores never share one. A booki
 the test holds the lock. Each kind of stale booking is freed, and each kind of live one is
 kept. A run booked again keeps its cores. A Hypothesis property checks the queue, and another
 checks that the script reads and writes core lists as `runner/cores.py` does.
-`ALL_CORES` books among the affinity's cores, and a run bigger than the machine is refused.
+`ALL_CORES` books among the affinity's cores, and a run bigger than the machine is refused. A
+count leaves out the cores of a live booking, counts those of a stale one, and writes nothing;
+a count that can't be read is a `BookingError`.
 `tests/contract/test_provider.py` books every run, with `ALL_CORES`. It runs a run on its core
 while the next one waits as `waiting_for_cores`, shows a run booked and never launched as
 `waiting_for_cores` and starts it on its cores, refuses a second launch, refuses a run bigger
-than all the cores before its folder is made, and removes a folder that can't be marked
-`sent`.
+than all the cores before its folder is made, counts the cores and the free ones while a run
+holds one, and removes a folder that can't be marked `sent`.
 
 ### Step 10: the `sshd` image (§16)
 

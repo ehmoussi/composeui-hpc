@@ -38,6 +38,14 @@ Each method blocks until the machine has answered, and each command it runs has 
 The `Provider` protocol declares these methods. Annotate with `hpc.Provider` the code that
 works with any provider.
 
+`PlainProvider` also counts the cores of its machine, as its bookings do. The `Provider`
+protocol doesn't declare these methods: a scheduler counts its cores in another way.
+
+| Method | What it does |
+| --- | --- |
+| `cores()` | Gives the number of the machine's cores that runs may use. A core list is counted without a command |
+| `free_cores()` | Gives a `CoreCount`: the cores that runs may use (`total`), and those that none of your runs holds now (`free`). It books nothing |
+
 ## The plain provider
 
 `PlainProvider` runs on a *plain machine*: a machine without a scheduler, such as your

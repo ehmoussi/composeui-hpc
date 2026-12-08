@@ -38,6 +38,9 @@ mkdir -p -- "$state" && exec flock -- "$state/bookings.lock" python3 - "$state" 
 """
 
 
+_COUNT = "--count"  # the script's mode that books nothing
+
+
 class BookingError(Exception):
     """The cores couldn't be booked: the bookings script failed on the machine."""
 
@@ -69,6 +72,20 @@ class _Answer:
         validator=attrs.validators.optional(attrs.validators.min_len(1))
     )
     free: int = attrs.field(validator=attrs.validators.ge(0))
+
+
+@attrs.frozen
+class CoreCount:
+    """A machine's cores that runs may use, and those that none of the user's runs holds now."""
+
+    total: int = attrs.field(validator=attrs.validators.ge(0))
+    free: int = attrs.field(validator=attrs.validators.ge(0))
+
+    @free.validator
+    def _check_free(self, _: attrs.Attribute[int], free: int) -> None:
+        if free > self.total:
+            msg = f"{free} cores free, more than the machine's {self.total}"
+            raise ValueError(msg)
 
 
 def cores_wanted(resources: Resources) -> int:
@@ -123,6 +140,40 @@ def book_cores(  # noqa: PLR0913 (each setting is a keyword argument)
     if answer.cores is None:
         return NoFreeCores(answer.free)
     return Booked(answer.cores, answer.free)
+
+
+def count_cores(
+    transport: Transport, cores: Union[Sequence[int], AllCores], *, timeout: float
+) -> CoreCount:
+    """Count the machine's ``cores``, and those that no live booking holds, without a booking.
+
+    The stale bookings count as free, as the next booking frees them. Raise ``BookingError``
+    when the bookings script fails, as for ``book_cores``.
+    """
+    completed = transport.run(
+        [
+            "sh",
+            "-c",
+            _BOOK,
+            "sh",
+            BOOKINGS_FOLDER,
+            _COUNT,
+            ALL_CORES.value if cores is ALL_CORES else format_cores(cores),
+        ],
+        timeout=timeout,
+        stdin=_SCRIPT,
+    )
+    if completed.returncode != 0:
+        msg = f"The free cores couldn't be counted: {decode_output(completed.stderr)}"
+        raise BookingError(msg)
+    try:
+        return from_json(decode_output(completed.stdout), CoreCount)
+    except UnreadableError as exc:
+        msg = (
+            f"The count of the free cores couldn't be read: {exc}. Check that the account's "
+            "shell startup files, such as ~/.bashrc, print nothing."
+        )
+        raise BookingError(msg) from exc
 
 
 @attrs.frozen

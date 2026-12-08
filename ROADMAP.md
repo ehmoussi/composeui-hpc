@@ -530,6 +530,10 @@ overlapping, across all their apps and computers:
 - A launch starts `run.sh` once: it creates the folder's `launched` file with `noclobber`, and
   a booking refuses a run that has it. Two computers that launch the same run start it once.
 - Every run is booked, on every machine, the local one included.
+- The app can count the machine's cores, and the free ones, without a booking: the booking
+  script reads the bookings under the lock and prints `{"total": n, "free": m}`. A view uses it
+  to show "12 cores free of 64". The count can change as soon as it comes: only a booking
+  holds cores.
 - A run takes `threads × max(ranks, 1)` cores of the machine's cores, the lowest free ones. With
   `all`, the booking reads the cores that the account's processes may use, on the machine.
 - A run that takes more cores than the machine has would wait forever: it is refused. `check`
