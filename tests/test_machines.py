@@ -611,6 +611,18 @@ _EXPORTED = export_machine(CALCUL)
     [
         ("not JSON", serialization.UnreadableError, "not valid JSON"),
         ("[]", serialization.UnreadableError, "expected a JSON object"),
+        ("{}", serialization.UnreadableError, "format_version"),
+        ('{"format_version": 1}', serialization.UnreadableError, r"missing @ \$\.name"),
+        (
+            _EXPORTED.replace('"kind": "ssh"', '"kind": "slurm"'),
+            serialization.UnreadableError,
+            "expected one of ssh, wsl, not 'slurm'",
+        ),
+        (
+            _EXPORTED.replace('"kind": "ssh"', '"kind": "local"').replace('"/local/tmp"', "3"),
+            serialization.UnreadableError,
+            "tmpdir",
+        ),
         (_EXPORTED.replace('"/local/tmp"', "3"), serialization.UnreadableError, "tmpdir"),
         (
             _EXPORTED.replace('"format_version": 1', '"format_version": 2'),
@@ -618,7 +630,16 @@ _EXPORTED = export_machine(CALCUL)
             "format 2",
         ),
     ],
-    ids=["not JSON", "a list", "a broken tmpdir", "a newer version"],
+    ids=[
+        "not JSON",
+        "a list",
+        "an empty object",
+        "no fields",
+        "an unknown kind",
+        "a local machine with a broken tmpdir",
+        "a broken tmpdir",
+        "a newer version",
+    ],
 )
 def test_an_import_that_isn_t_a_machine_stays_unreadable(
     text: str, error: type[Exception], message: str

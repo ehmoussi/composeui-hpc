@@ -356,7 +356,9 @@ def import_machine(text: str) -> SharedMachine:
 def _refused_import(text: str) -> Optional[str]:
     """Say why a file that ``SharedMachine`` refuses holds a machine that can't be imported.
 
-    ``SharedMachine`` refuses these files by its type; this only words the message.
+    ``SharedMachine`` refuses these files by its type; this only words the message, and only
+    when the kind or the address is the one fault: the file reads with an ``ssh`` kind and an
+    address in their place.
     """
     try:
         data = json.loads(text)
@@ -364,10 +366,15 @@ def _refused_import(text: str) -> Optional[str]:
         return None
     if not isinstance(data, dict):
         return None
+    repaired = {**data, "kind": MachineKind.ssh.value, "address": "-"}
+    try:
+        serialization.from_versioned_json(json.dumps(repaired), SharedMachine)
+    except serialization.UnreadableError:
+        return None
     if data.get("kind") == MachineKind.local.value:
         return "This file holds a local machine, which can't be imported: every app has one."
     if data.get("address") is None:
-        return f"The machine {data.get('name')!r} has no address, so it can't be reached."
+        return f"The machine {data['name']!r} has no address, so it can't be reached."
     return None
 
 
