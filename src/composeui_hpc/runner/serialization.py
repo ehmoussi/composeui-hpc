@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import enum
 import json
 from datetime import datetime, timezone
 from pathlib import PurePosixPath
-from typing import Callable, TypeVar, get_args, get_origin
+from typing import Callable, Literal, TypeVar, get_args, get_origin
 
 import attrs
 import cattrs
@@ -110,6 +111,22 @@ def _strict_tuple_hook(cls: type) -> Callable[[object, type], tuple[object, ...]
     return hook
 
 
+def _is_enum_literal(cls: object) -> bool:
+    args = get_args(cls)
+    return get_origin(cls) is Literal and all(isinstance(arg, enum.Enum) for arg in args)
+
+
+def _structure_enum_literal(value: object, cls: object) -> enum.Enum:
+    """Read a value of a ``Literal`` of enum members, such as a shared machine's kind."""
+    members: tuple[enum.Enum, ...] = get_args(cls)
+    for member in members:
+        if value == member.value:
+            return member
+    expected = ", ".join(str(member.value) for member in members)
+    msg = f"expected one of {expected}, not {value!r}"
+    raise ValueError(msg)
+
+
 def _format_exception(exc: BaseException, cls: type | None) -> str:
     # cattrs replaces the message of a ValueError or TypeError: it says what to fix.
     if isinstance(exc, (ValueError, TypeError)) and str(exc):
@@ -125,6 +142,8 @@ CONVERTER.register_structure_hook(str, _structure_str)
 CONVERTER.register_structure_hook(bool, _structure_bool)
 CONVERTER.register_structure_hook(int, _structure_int)
 CONVERTER.register_structure_hook_factory(_is_homogeneous_tuple, _strict_tuple_hook)
+# cattrs's own check of a Literal gives no message that a user can read
+CONVERTER.register_structure_hook_func(_is_enum_literal, _structure_enum_literal)
 CONVERTER.register_unstructure_hook(PurePosixPath, str)
 CONVERTER.register_structure_hook(PurePosixPath, _structure_path)
 CONVERTER.register_unstructure_hook(datetime, _unstructure_datetime)
