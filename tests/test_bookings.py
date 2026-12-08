@@ -18,7 +18,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Union
 
 import pytest
 from hypothesis import example, given
@@ -37,6 +37,7 @@ from composeui_hpc.runner.bookings import (
     next_runs,
 )
 from composeui_hpc.runner.cores import format_cores, parse_cores
+from composeui_hpc.runner.model import ALL_CORES, AllCores
 from tests.conftest import remote_path
 
 if sys.platform == "linux":
@@ -77,7 +78,10 @@ def _run_folder(tmp_path: Path, name: str) -> Path:
 
 
 def _book(
-    transport: Transport, folder: Path, wanted: int, cores: tuple[int, ...] = SIXTEEN
+    transport: Transport,
+    folder: Path,
+    wanted: int,
+    cores: Union[tuple[int, ...], AllCores] = SIXTEEN,
 ) -> Booking:
     return book_cores(
         transport, remote_path(folder), wanted, cores, computer="laptop", timeout=DEADLINE_S
@@ -140,6 +144,18 @@ def test_a_booking_takes_the_lowest_free_cores_and_writes_them_for_run_sh(
         (booking["folder"], booking["cores"], booking["computer"]) for booking in data["bookings"]
     ] == [(str(first), "2-5", "laptop"), (str(second), "6,8", "laptop")]
     assert (home / BOOKINGS_FOLDER).stat().st_mode & 0o077 == 0
+
+
+@pytest.mark.usefixtures("home")
+def test_all_cores_are_those_the_account_may_use_on_the_machine(
+    transport: Transport, tmp_path: Path
+) -> None:
+    """``ALL_CORES`` books among the cores that the machine's processes may use, read there."""
+    allowed = sorted(os.sched_getaffinity(0))  # the fake machine's processes are this test's
+    first, second = _run_folder(tmp_path, "first"), _run_folder(tmp_path, "second")
+
+    assert _book(transport, first, 1, ALL_CORES) == Booked((allowed[0],), len(allowed))
+    assert _book(transport, second, len(allowed), ALL_CORES) == NoFreeCores(len(allowed) - 1)
 
 
 def test_a_run_that_doesn_t_fit_waits_and_books_nothing(
@@ -318,21 +334,25 @@ def test_a_run_booked_again_keeps_its_cores(
     [
         ("newer", "newer version of the companion"),
         ("started", "has started already"),
+        ("too many", "takes 17 cores, and the machine has 16"),
     ],
 )
 def test_a_booking_that_can_t_be_made_is_an_error(
     transport: Transport, home: Path, tmp_path: Path, setup: str, message: str
 ) -> None:
-    """A newer companion's bookings are left alone; a run that was launched isn't booked again."""
+    """A newer companion's bookings are left alone; a run that was launched isn't booked again.
+
+    A run bigger than the machine would wait forever: it is refused.
+    """
     folder = _run_folder(tmp_path, "run-1")
     if setup == "newer":
         (home / BOOKINGS_FOLDER).mkdir(parents=True)
         (home / BOOKINGS_FOLDER / "bookings.json").write_text('{"format_version": 2}')
-    else:
+    elif setup == "started":
         (folder / "launched").touch()
 
     with pytest.raises(BookingError, match=message):
-        _book(transport, folder, 1)
+        _book(transport, folder, 17 if setup == "too many" else 1)
 
 
 @pytest.mark.parametrize(

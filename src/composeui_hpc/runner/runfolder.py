@@ -96,14 +96,12 @@ def run_script(
     request_file: RequestFile,
     environment: Environment,
     tmpdir: PurePosixPath,
-    *,
-    pinned: bool = False,
 ) -> str:
     """Return the text of ``run.sh``, the wrapper that runs the attempt's command under its caps.
 
     The command runs in the folder's ``run/``, with its output in ``run/log``, under
-    ``timeout`` for a time limit, ``systemd-run`` for a memory limit and, when ``pinned``,
-    ``taskset`` for the cores of the folder's ``cores`` file. The environment's setup lines are
+    ``timeout`` for a time limit, ``systemd-run`` for a memory limit, and ``taskset`` for the
+    cores of the folder's ``cores`` file. The environment's setup lines are
     trusted (ROADMAP §15) and run as given.
     """
     attempt = request_file.attempt
@@ -127,9 +125,8 @@ def run_script(
             f"systemd-run --user --scope --quiet --unit={unit} \\\n"
             f"    -p MemoryMax={resources.memory_mb}M -p MemorySwapMax=0 --"
         )
-    if pinned:
-        # booked after run.sh was written: the booking writes the cores file
-        caps.append('taskset -c "$(cat "$chpc_dir/cores")"')
+    # booked after run.sh was written: the booking writes the cores file
+    caps.append('taskset -c "$(cat "$chpc_dir/cores")"')
     caps.append(shlex.join([command.program, *command.arguments]))
     bin_folder = shlex.quote(str(environment.path / "bin"))
     lines = [

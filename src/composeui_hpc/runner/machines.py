@@ -15,7 +15,16 @@ from typing_extensions import assert_never
 
 from composeui_hpc.runner import serialization
 from composeui_hpc.runner.cores import CoreListError, format_cores, parse_cores
-from composeui_hpc.runner.model import SSH, WSL, Environment, Local, Machine, MachineKind
+from composeui_hpc.runner.model import (
+    ALL_CORES,
+    SSH,
+    WSL,
+    AllCores,
+    Environment,
+    Local,
+    Machine,
+    MachineKind,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
@@ -129,7 +138,7 @@ def _shared_kind(kind: Union[SSH, WSL]) -> _SharedKind:
 
 def _check_cores(machine: Machine) -> None:
     cores = machine.kind.cores
-    if cores is None:
+    if cores is ALL_CORES:
         return
     try:
         parse_cores(format_cores(cores))
@@ -277,7 +286,7 @@ class SharedMachine:
         self,
         *,
         workspace: PurePosixPath,
-        cores: tuple[int, ...],
+        cores: Union[tuple[int, ...], AllCores],
         user: Optional[str] = None,
     ) -> Machine:
         """Return the machine, with the personal settings the user fills in after an import.
@@ -288,7 +297,9 @@ class SharedMachine:
         del shared["address"]
         return Machine(**{**shared, "kind": self._kind(cores, user), "workspace": workspace})
 
-    def _kind(self, cores: tuple[int, ...], user: Optional[str]) -> Union[SSH, WSL]:
+    def _kind(
+        self, cores: Union[tuple[int, ...], AllCores], user: Optional[str]
+    ) -> Union[SSH, WSL]:
         if self.kind is MachineKind.ssh:
             address = self.address
             if user:

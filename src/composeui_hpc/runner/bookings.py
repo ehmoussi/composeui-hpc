@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Optional, Union
 import attrs
 
 from composeui_hpc.runner.cores import format_cores
+from composeui_hpc.runner.model import ALL_CORES, AllCores
 from composeui_hpc.runner.serialization import UnreadableError, from_json
 from composeui_hpc.runner.transport.errors import decode_output
 
@@ -79,16 +80,18 @@ def book_cores(  # noqa: PLR0913 (each setting is a keyword argument)
     transport: Transport,
     folder: PurePosixPath,
     wanted: int,
-    cores: Sequence[int],
+    cores: Union[Sequence[int], AllCores],
     *,
     computer: str,
     timeout: float,
 ) -> Booking:
     """Book ``wanted`` of the machine's ``cores`` for the run in ``folder``, the lowest free ones.
 
-    The run's ``cores`` file holds them. Raise ``BookingError`` when the bookings script fails,
-    such as without ``python3`` or ``flock``, with bookings of a newer companion, or for a run
-    that has started already.
+    With ``ALL_CORES``, the machine's cores are those that the account's processes may use,
+    read on the machine. The run's ``cores`` file holds them. Raise ``BookingError`` when the
+    bookings script fails, such as without ``python3`` or ``flock``, with bookings of a newer
+    companion, for a run that has started already, or for a run that takes more cores than the
+    machine has.
     """
     completed = transport.run(
         [
@@ -99,7 +102,7 @@ def book_cores(  # noqa: PLR0913 (each setting is a keyword argument)
             BOOKINGS_FOLDER,
             str(folder),
             str(wanted),
-            format_cores(cores),
+            ALL_CORES.value if cores is ALL_CORES else format_cores(cores),
             computer,
         ],
         timeout=timeout,

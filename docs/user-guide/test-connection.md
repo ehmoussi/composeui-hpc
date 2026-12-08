@@ -57,7 +57,7 @@ The steps run in this order:
 | `ssh_client` | The `ssh` command exists on your computer. `ssh` machines only |
 | `login` | The login works, with no prompt. `ssh` machines only |
 | `system` | The machine runs Linux, and has the tools of `TOOLS`: `tar`, `taskset`, `timeout`, `setsid`, `nohup`, `flock`, GNU `tail`, `pgrep`, `pkill`, `python3` |
-| `cores` | The machine's cores exist (`/sys/devices/system/cpu/online`). Without a core list, their count |
+| `cores` | The machine's cores exist (`/sys/devices/system/cpu/online`). With `hpc.ALL_CORES`, their count |
 | `workspace` | The workspace exists or can be made, can be written to, and its free space. A workspace that other accounts can open is a warning |
 | `tmpdir` | The same for `tmpdir` |
 | `environment` | Each environment, after its setup lines: its folder, then the app's version probe |

@@ -20,6 +20,7 @@ import attrs
 
 from composeui_hpc.runner.bookings import NoFreeCores, book_cores, cores_wanted
 from composeui_hpc.runner.model import (
+    ALL_CORES,
     Attempt,
     ExecutionState,
     Resources,
@@ -82,8 +83,10 @@ _TENTHS = 10  # the scripts below wait in steps of 0.1 s
 _AFTER_KILL_S = 10  # how long KILL may take to empty the session
 
 # The workspace, made on the first run if missing, for the account only. $1: the workspace.
+# The workspace, made if missing; then the cores that the account's processes may use, as the
+# booking counts them (nproc would give OMP_NUM_THREADS instead).
 _WORKSPACE = """umask 077
-mkdir -p -- "$1"
+mkdir -p -- "$1" && env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc
 """
 
 # The inputs are in the run folder: it waits for its cores. $1: the run folder.
@@ -367,19 +370,25 @@ class PlainProvider:
         """Refuse a request that this machine can't run.
 
         It may be for another machine, need an environment the machine lacks, or take more cores
-        than the machine's list holds.
+        than the machine's list holds. For a machine with ``ALL_CORES``, ``start`` counts the
+        cores on the machine, before it sends the inputs.
         """
         if request.machine != self.machine.name:
             msg = f"The request is for the machine {request.machine}, not for {self.machine.name}."
             raise RequestRefusedError(msg)
         self._environment(request.environment)
         request.resources.check(_SUPPORTED)
-        wanted = cores_wanted(request.resources)
         cores = self.machine.kind.cores
-        if cores is not None and wanted > len(cores):
+        if cores is not ALL_CORES:
+            self._check_cores(request, len(cores))
+
+    def _check_cores(self, request: RunRequest, count: int) -> None:
+        """Refuse a request that takes more than the ``count`` cores of the machine."""
+        wanted = cores_wanted(request.resources)
+        if wanted > count:
             msg = (
                 f"The run takes {wanted} cores, and the machine {self.machine.name} has "
-                f"{len(cores)}. Ask for fewer threads or ranks."
+                f"{count}. Ask for fewer threads or ranks."
             )
             raise RequestRefusedError(msg)
 
@@ -404,19 +413,21 @@ class PlainProvider:
         The workspace is made if it is missing, for the account only. ``progress`` gets the
         bytes of the inputs sent so far. Raise ``NotEnoughSpaceError`` when the workspace lacks
         the space for the inputs, before the run folder is made. Raise ``RunFolderExistsError``
-        when the folder exists: draw a new run ID and try again. A send that fails removes the
+        when the folder exists: draw a new run ID and try again. Raise ``RequestRefusedError``
+        when the run takes more cores than the machine has. A send that fails removes the
         folder, so that a retry starts again from the start. The errors of ``launch`` come after
         the inputs are sent: the run is then ``sent``.
         """
         self.check(attempt.request)
         environment = self._environment(attempt.request.environment)
         workspace = self.machine.workspace
-        self._run_or_fail(_WORKSPACE, workspace, f"The workspace {workspace} couldn't be made")
+        count = self._make_workspace()
+        if self.machine.kind.cores is ALL_CORES:
+            self._check_cores(attempt.request, count)
         if inputs is not None:
             check_free_space(self.transport, workspace, inputs.total, timeout=self.timeout)
         request_file = RequestFile(attempt=attempt, computer=self.computer)
-        pinned = self.machine.kind.cores is not None
-        script = run_script(request_file, environment, self.machine.tmpdir, pinned=pinned)
+        script = run_script(request_file, environment, self.machine.tmpdir)
         create_run_folder(self.transport, request_file, script, timeout=self.timeout)
         folder = attempt.folder
         try:
@@ -438,18 +449,16 @@ class PlainProvider:
         """
         folder = attempt.folder
         ref = RunRef(machine=self.machine.name, folder=folder)
-        cores = self.machine.kind.cores
-        if cores is not None:
-            booking = book_cores(
-                self.transport,
-                folder,
-                cores_wanted(attempt.request.resources),
-                cores,
-                computer=self.computer,
-                timeout=self.timeout,
-            )
-            if isinstance(booking, NoFreeCores):
-                raise WaitingForCoresError(ref, booking.free)
+        booking = book_cores(
+            self.transport,
+            folder,
+            cores_wanted(attempt.request.resources),
+            self.machine.kind.cores,
+            computer=self.computer,
+            timeout=self.timeout,
+        )
+        if isinstance(booking, NoFreeCores):
+            raise WaitingForCoresError(ref, booking.free)
         completed = self.transport.run(
             ["sh", "-c", _LAUNCH, "sh", str(folder), str(_tenths(self.timeout))],
             timeout=2 * self.timeout,
@@ -458,6 +467,18 @@ class PlainProvider:
             msg = f"The run in {folder} didn't start: {decode_output(completed.stderr)}"
             raise ProviderError(msg)
         return ref
+
+    def _make_workspace(self) -> int:
+        """Make the workspace if it is missing, and return the number of the machine's cores."""
+        workspace = self.machine.workspace
+        completed = self.transport.run(
+            ["sh", "-c", _WORKSPACE, "sh", str(workspace)], timeout=self.timeout
+        )
+        count = decode_output(completed.stdout).strip()
+        if completed.returncode != 0 or not count.isdigit():
+            msg = f"The workspace {workspace} couldn't be made: {decode_output(completed.stderr)}"
+            raise ProviderError(msg)
+        return int(count)
 
     def _run_or_fail(self, script: str, folder: PurePosixPath, message: str) -> None:
         completed = self.transport.run(
@@ -485,9 +506,7 @@ class PlainProvider:
             raise ProviderError(msg)
         states: dict[RunRef, RunState] = {}
         for line in completed.stdout.decode(errors="replace").splitlines():
-            parsed = _parse_line(
-                line, refs, observed_at, pinned=self.machine.kind.cores is not None
-            )
+            parsed = _parse_line(line, refs, observed_at)
             if parsed is None:
                 _LOGGER.warning("Skipped a line of the run states: %r", line)
             else:
@@ -827,7 +846,7 @@ class _FolderLine:
 
 
 def _parse_line(
-    line: str, refs: Sequence[RunRef], observed_at: datetime, *, pinned: bool
+    line: str, refs: Sequence[RunRef], observed_at: datetime
 ) -> Optional[tuple[RunRef, RunState]]:
     """Read one line of the states command, or return ``None`` when it doesn't parse."""
     match = _LINE.fullmatch(line)
@@ -849,10 +868,10 @@ def _parse_line(
         alive=match["alive"] == "1",
         launched=match["launched"] == "1",
     )
-    return ref, _folder_state(folder, observed_at, pinned=pinned)
+    return ref, _folder_state(folder, observed_at)
 
 
-def _folder_state(folder: _FolderLine, observed_at: datetime, *, pinned: bool) -> RunState:
+def _folder_state(folder: _FolderLine, observed_at: datetime) -> RunState:
     """Return the execution state that a run folder's files say."""
     if folder.exit_code is not None:
         execution, reason = _ended(folder.exit_code, canceled=folder.canceled)
@@ -860,7 +879,7 @@ def _folder_state(folder: _FolderLine, observed_at: datetime, *, pinned: bool) -
     if folder.alive:
         return RunState(ExecutionState.running, observed_at, folder.native)
     if not folder.started:
-        return RunState(_before_start(folder, pinned=pinned), observed_at, folder.native)
+        return RunState(_before_start(folder), observed_at, folder.native)
     if folder.cancel_requested:
         # killed by the cancel, before the cancel wrote exit_code
         return RunState(ExecutionState.canceled, observed_at, folder.native)
@@ -872,17 +891,17 @@ def _folder_state(folder: _FolderLine, observed_at: datetime, *, pinned: bool) -
     )
 
 
-def _before_start(folder: _FolderLine, *, pinned: bool) -> ExecutionState:
+def _before_start(folder: _FolderLine) -> ExecutionState:
     """Return the state of a run whose ``run.sh`` hasn't written its ``pid``.
 
-    On a machine with a core list (``pinned``), a run that is sent and not launched waits for
-    its cores. It may hold a ``cores`` file: its launch booked them, then didn't start
-    ``run.sh``, such as on a dropped connection. ``launch`` books them again.
+    A run that is sent and not launched waits for its cores. It may hold a ``cores`` file: its
+    launch booked them, then didn't start ``run.sh``, such as on a dropped connection.
+    ``launch`` books them again.
     """
     if folder.cancel_requested:
         # run.sh, if it ever starts, reads the mark and never starts the command
         return ExecutionState.canceled
-    if pinned and folder.state is FolderState.sent and not folder.launched:
+    if folder.state is FolderState.sent and not folder.launched:
         return ExecutionState.waiting_for_cores
     # sending, run.sh is starting, or was never started
     return ExecutionState.submitting

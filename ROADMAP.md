@@ -276,7 +276,9 @@ A machine, in JSON:
   fields of its kind can't be written. In the file, these fields sit beside the others.
 - `address` is, for an `ssh` machine, anything `ssh` accepts, so a `Host` alias of
   `~/.ssh/config` works, with its `ProxyJump`, port and key.
-- `cores` is a list in `taskset` syntax (`0-15`, `0-7,32-39`). Required for a remote machine.
+- `cores` is a list in `taskset` syntax (`0-15`, `0-7,32-39`), or `all` (`hpc.ALL_CORES`): the
+  cores that the account's processes may use on the machine, read at each booking. Required for
+  a remote machine. A local machine has `all` by default.
 - An environment's `setup` lines run before anything else in it: `module load …`, `source …`.
 - The app's version probe reads each environment's version when the machine is tested. Versions,
   `nproc` and the tools found are cached with the machine; a change at the next test is shown.
@@ -398,7 +400,7 @@ Checks in order, stopping at the first failure:
 2. The login works.
 3. The machine is Linux, and has `tar`, `taskset`, `timeout`, `setsid`, `nohup`, `flock`, GNU
    `tail`, `pgrep`, `pkill` and `python3` (for the core bookings).
-4. The cores in the list exist (`/sys/devices/system/cpu/online`). Without a list, their count.
+4. The cores in the list exist (`/sys/devices/system/cpu/online`). With `all`, their count.
 5. The workspace exists or can be made, can be written to, and its free space. Same for `tmpdir`.
    A workspace that other accounts can open is a warning.
 6. Each environment, after its setup: its folder, and the app's version probe.
@@ -527,18 +529,25 @@ overlapping, across all their apps and computers:
   `run.sh` may already read them.
 - A launch starts `run.sh` once: it creates the folder's `launched` file with `noclobber`, and
   a booking refuses a run that has it. Two computers that launch the same run start it once.
-- A run takes `threads × max(ranks, 1)` cores of the machine's list, the lowest free ones.
+- Every run is booked, on every machine, the local one included.
+- A run takes `threads × max(ranks, 1)` cores of the machine's cores, the lowest free ones. With
+  `all`, the booking reads the cores that the account's processes may use, on the machine.
+- A run that takes more cores than the machine has would wait forever: it is refused. `check`
+  refuses it for a core list. With `all`, `start` refuses it before it sends the inputs: the
+  command that makes the workspace also counts the cores, so no command is added. The booking
+  refuses it too, for a machine that lost cores since.
 - A run that doesn't fit is `waiting_for_cores`, in its app's queue for that machine. The app
   tries again when one of its runs ends, and every 30 s.
   - Each time cores free up, the waiting runs that fit start, in line order: a small run may pass
     a big one, so that cores aren't left idle. The queue shows how long each run has waited.
   - "Start next" moves a waiting run to the front.
   - Between two apps, the first to find free cores gets them.
-  - A run bigger than the whole list is refused at Run.
+  - A run bigger than all the machine's cores is refused at Run.
   - The run folder says it waits: it is `sent`, without a `launched` file. So the queue comes
     back after Open, and another computer sees it. A launch that booked, then didn't start
     `run.sh`, leaves a `cores` file: the run still waits, and books again.
-- On `local`, no core list: a slot count, as ComposeUI's `JobSlots`.
+- On `local`, the runs are booked as on a remote machine, among all the cores of the computer
+  by default (`all`). Two apps of one user never run on the same cores there either.
 
 ### SLURM (second stage)
 
@@ -600,7 +609,7 @@ app follow an older app's runs.
   run.sh          the wrapper
   holder          the computer that holds the run: the one that started it, or took it over
   request.json    the request, the computer that started it, a format version
-  cores           the run's booked cores, in taskset syntax, on a machine with a core list
+  cores           the run's booked cores, in taskset syntax
   launched        written once, when run.sh is started: a run is never launched twice
   boot_id         the machine's boot when run.sh started, written before pid
   pid             run.sh's process, the leader of the run's session

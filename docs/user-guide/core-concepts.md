@@ -26,7 +26,7 @@ change one with `attrs.evolve`.
 
 | Class | Holds |
 | --- | --- |
-| `Machine` | A name, a kind, a workspace and its settings. The kind is `Local`, `SSH` or `WSL`, with the fields of that kind: an address and a core list |
+| `Machine` | A name, a kind, a workspace and its settings. The kind is `Local`, `SSH` or `WSL`, with the fields of that kind: an address, and the cores that runs may use |
 | `Environment` | A solver installation on a machine: its name, its folder, its setup lines, its version |
 | `Resources` | Threads, MPI ranks, memory in MB, time limit in seconds |
 | `Command` | A program and its arguments, as a list, never one shell string |

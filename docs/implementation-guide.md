@@ -309,10 +309,9 @@ Done: `runner/runfolder.py`.
   version". The run's cores are in its `cores` file, written by the booking (step 9).
 - `FolderState`: the values of the `state` file, `sent`, `running` and `ended`. `state` holds
   one word: its format is the format of `request.json` (§10).
-- `run_script(request_file, environment, tmpdir, *, pinned=False) -> str`: the text of
-  `run.sh`, filled with `shlex.quote`d values. Each cap comes only with its resource: `timeout`
-  with `time_limit_s`, `systemd-run` with `memory_mb`, `taskset` with `pinned`, for a machine
-  with a core list. A provider that
+- `run_script(request_file, environment, tmpdir) -> str`: the text of `run.sh`, filled with
+  `shlex.quote`d values. Each cap comes only with its resource: `timeout` with `time_limit_s`,
+  `systemd-run` with `memory_mb`. `taskset` is always there: every run is booked. A provider that
   can't apply a cap refuses the request first, with `Resources.check`.
 - `create_run_folder(transport, request_file, script, *, timeout)`: one command makes the
   folder, its `run/`, `request.json` and `run.sh`, readable by the account only. The files
@@ -661,7 +660,9 @@ Pitfalls:
   or 126 for a program that can't run, as a shell does. Otherwise a local machine without
   `systemd-run` would end the checks with an exception.
 - **`nproc` is not the number of cores.** It follows `OMP_NUM_THREADS` and the process's
-  affinity. Without a core list, the `cores` step counts the cores that are online.
+  affinity. With `ALL_CORES`, the `cores` step counts the cores that are online. The booking
+  counts those of the affinity: a machine that restricts the account's cores shows more cores
+  in Test connection than its runs may use.
 
 Tests: `tests/test_check.py` runs each step on the local machine and over the fake `ssh`. A
 fake tool first on `PATH` plays a machine that isn't fit: another system, a tail that isn't
@@ -767,22 +768,28 @@ Done: `runner/bookings.py`, `runner/bookings_remote.py`, and the bookings in `Pl
 
   Under the lock, it reads `bookings.json`, frees the stale bookings (§9), chooses the lowest
   free cores, writes the run's `cores` file, then the bookings. It prints
-  `{"cores": [...], "free": n}`, with `null` cores when the run doesn't fit.
+  `{"cores": [...], "free": n}`, with `null` cores when the run doesn't fit. The machine's cores
+  are a core list, or `all`: then the script reads `os.sched_getaffinity(0)`, the cores that
+  the account's processes may use. A run that takes more cores than the machine has is
+  refused, with its own exit code.
 - `book_cores(transport, folder, wanted, cores, *, computer, timeout) -> Booking` runs it. A
   `Booking` is `Booked(cores, free)` or `NoFreeCores(free)`: a booking without cores can't be
   written.
   `BookingError` says why it failed: no `python3` or `flock`, bookings of a newer companion, a
-  run that was launched already, or an answer that `CONVERTER` can't read. A shell startup file
+  run that was launched already, a run bigger than the machine, or an answer that `CONVERTER`
+  can't read. A shell startup file
   that prints a line, such as `~/.bashrc`, puts it before the answer.
 - `PlainProvider.start(attempt, inputs, progress)` makes the folder, sends the inputs, writes
   `state` `sent`, then calls `launch(attempt)`. A failure up to `sent` removes the folder.
-- `PlainProvider.launch(attempt)` books the cores on a machine with a core list. When they
+- `PlainProvider.launch(attempt)` books the cores, on every machine. When they
   aren't free, it raises `WaitingForCoresError(ref, free)`: the run stays `sent`, and the app
   calls `launch` again later. Then it starts `run.sh`, as in step 5.
 - `PlainProvider.states` reports `waiting_for_cores` for a run that is `sent`, without a
-  `launched` file, on a machine with a core list.
+  `launched` file.
 - `PlainProvider.check` refuses a run that takes more cores than the machine's list holds:
-  `cores_wanted(resources)` is `threads × max(ranks, 1)`.
+  `cores_wanted(resources)` is `threads × max(ranks, 1)`. With `ALL_CORES`, `check` can't count
+  them: `start` does, in the command that makes the workspace
+  (`env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc`), before it sends the inputs.
 - The queue is pure logic: `next_runs(queue, free) -> tuple[WaitingRun, ...]` gives the runs
   that fit, in line order, so a small run may pass a big one. `move_to_front(queue, key)` is
   "Start next". The app layer drives them from its jobs (step 12).
@@ -813,6 +820,11 @@ Pitfalls:
 - **A `pid` is not proof of life.** A booking is freed only when its run is proven gone, with
   the same rules as `states()`: `boot_id`, the `cmdline` of `run.sh`, or a process left in its
   session.
+- **A run bigger than the machine would wait forever.** With `ALL_CORES`, only the machine knows
+  its cores. Refuse the run in `start`, before the inputs go, not only in the booking: a refusal
+  there comes after gigabytes of inputs are sent.
+- **`nproc` alone follows `OMP_NUM_THREADS`.** Unset it, and `OMP_THREAD_LIMIT`, so that the
+  count is the affinity's, as the booking's.
 - **`coverage` can't follow the script,** which runs as `python3 -` in another process. It is
   left out of the measure (`omit`), and the tests run it through each transport instead.
 
@@ -821,10 +833,12 @@ test's folder. Twenty bookings at once on sixteen cores never share one. A booki
 the test holds the lock. Each kind of stale booking is freed, and each kind of live one is
 kept. A run booked again keeps its cores. A Hypothesis property checks the queue, and another
 checks that the script reads and writes core lists as `runner/cores.py` does.
-`tests/contract/test_provider.py` runs a pinned run on its core while the next one waits as
-`waiting_for_cores`, shows a run booked and never launched as `waiting_for_cores` and starts it
-on its cores, refuses a second launch with and without a core list, and removes a folder that
-can't be marked `sent`.
+`ALL_CORES` books among the affinity's cores, and a run bigger than the machine is refused.
+`tests/contract/test_provider.py` books every run, with `ALL_CORES`. It runs a run on its core
+while the next one waits as `waiting_for_cores`, shows a run booked and never launched as
+`waiting_for_cores` and starts it on its cores, refuses a second launch, refuses a run bigger
+than all the cores before its folder is made, and removes a folder that can't be marked
+`sent`.
 
 ### Step 10: the `sshd` image (§16)
 

@@ -6,6 +6,9 @@ standard library only, and no syntax newer than 3.6.
 
     python3 - <bookings folder> <run folder> <cores wanted> <the machine's cores> <computer>
 
+The machine's cores are a core list, or ``all``: the cores that the account's processes may
+use, read here at each booking.
+
 It prints one line of JSON: ``{"cores": [4, 5], "free": 6}``, with ``"cores": null`` when the
 cores wanted aren't free; ``free`` counts the free cores before the booking. It writes the
 run's ``cores`` file, in ``taskset`` syntax, before the booking: ``run.sh`` reads it.
@@ -25,6 +28,9 @@ LAUNCH_GRACE_S = 300
 
 EXIT_NEWER = 3  # the bookings were written by a newer companion
 EXIT_STARTED = 4  # the run has been launched already
+EXIT_TOO_MANY = 5  # the run takes more cores than the machine has
+
+ALL_CORES = "all"
 
 
 def choose_cores(free: Sequence[int], wanted: int) -> Optional[List[int]]:
@@ -121,7 +127,11 @@ def main(argv: List[str]) -> int:
     boot = _read(Path("/proc/sys/kernel/random/boot_id"))
     kept = [booking for booking in data["bookings"] if not is_stale(booking, boot, now)]
     booked = {core for booking in kept for core in parse_cores(booking["cores"])}
-    free = [core for core in parse_cores(machine_cores) if core not in booked]
+    if machine_cores == ALL_CORES:
+        machine = sorted(os.sched_getaffinity(0))
+    else:
+        machine = parse_cores(machine_cores)
+    free = [core for core in machine if core not in booked]
     own = [booking for booking in kept if booking["folder"] == folder]
     if own:
         # booked by a launch that didn't get to start run.sh, or that goes on elsewhere: the
@@ -129,6 +139,12 @@ def main(argv: List[str]) -> int:
         cores = parse_cores(own[0]["cores"])
         free.extend(cores)
         chosen = cores  # type: Optional[List[int]]
+    elif int(wanted) > len(machine):
+        sys.stderr.write(
+            "The run takes {} cores, and the machine has {}. Ask for fewer threads or "
+            "ranks.\n".format(wanted, len(machine))
+        )
+        return EXIT_TOO_MANY
     else:
         chosen = choose_cores(free, int(wanted))
         if chosen is not None:

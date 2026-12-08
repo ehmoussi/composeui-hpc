@@ -18,7 +18,7 @@ and a newer app can follow an older app's runs.
   run.sh            the wrapper that runs the command under its caps
   holder            the computer that holds the run
   request.json      the attempt, the computer that started it, a format version
-  cores             the run's booked cores, on a machine with a core list
+  cores             the run's booked cores
   launched          written once, when run.sh starts: a run never starts twice
   boot_id           the machine's boot when run.sh started, written before pid
   pid               run.sh's process, the leader of the run's session
@@ -93,6 +93,8 @@ does to a run.
   in its session, or when it has no `pid` 5 minutes after the booking.
 - **A run booked again keeps its cores**, as its `run.sh` may already read them.
 - **A run that waits for its cores** is `sent`, without a `launched` file.
+- **With `hpc.ALL_CORES`,** the booking script reads the cores that the account's processes may
+  use, on the machine, at each booking. It refuses a run that takes more cores than that.
 
 [Wait for cores](runs.md#wait-for-cores) shows how an app handles a run that waits.
 
@@ -110,7 +112,7 @@ does to a run.
 | another `exit_code` | `failed`, "The command ended with exit code N." |
 | `pid`, and `run.sh`'s session goes on | `running` |
 | no `pid`, with `cancel_requested` | `canceled` |
-| no `pid`, `sent` without `launched`, on a machine with a core list | `waiting_for_cores` |
+| no `pid`, `sent` without `launched` | `waiting_for_cores` |
 | no `pid`, otherwise | `submitting` |
 | `pid`, the session gone, with `cancel_requested` | `canceled` |
 | `pid`, the session gone, no `exit_code` | `machine_stopped` |

@@ -17,7 +17,15 @@ from cattrs.v import format_exception
 from typing_extensions import assert_never
 
 from composeui_hpc.runner.cores import CoreListError, format_cores, parse_cores
-from composeui_hpc.runner.model import SSH, WSL, Local, Machine, MachineKind
+from composeui_hpc.runner.model import (
+    ALL_CORES,
+    SSH,
+    WSL,
+    AllCores,
+    Local,
+    Machine,
+    MachineKind,
+)
 
 T = TypeVar("T")
 
@@ -61,17 +69,17 @@ def _structure_datetime(value: str, _: type) -> datetime:
     return result
 
 
-def _structure_cores(value: object, _: type) -> tuple[int, ...] | None:
-    if value is None:
-        return None
+def _structure_cores(value: object) -> Union[tuple[int, ...], AllCores]:
+    if value == ALL_CORES.value:
+        return ALL_CORES
     if not isinstance(value, str):
-        msg = f"expected a core list such as 0-7,32-39, not {value!r}"
+        msg = f"expected a core list such as 0-7,32-39, or {ALL_CORES.value}, not {value!r}"
         raise CoreListError(msg)
     return parse_cores(value)
 
 
-def _unstructure_cores(value: tuple[int, ...] | None) -> str | None:
-    return None if value is None else format_cores(value)
+def _unstructure_cores(value: Union[tuple[int, ...], AllCores]) -> str:
+    return ALL_CORES.value if value is ALL_CORES else format_cores(value)
 
 
 def _structure_str(value: object, _: type) -> str:
@@ -204,27 +212,34 @@ def _structure_kind(value: dict[str, object]) -> Union[Local, SSH, WSL]:
     except (ValueError, TypeError):
         expected = ", ".join(member.value for member in MachineKind)
         _fail("kind", ValueError(f"expected one of {expected}, not {value['kind']!r}"))
-    try:
-        cores = _structure_cores(value.get("cores"), tuple)
-    except (ValueError, TypeError) as exc:
-        _fail("cores", exc)
     address = value.get("address")
     if kind is MachineKind.local:
         if address is not None:
             _fail("address", ValueError("a local machine has no address"))
-        return Local(cores=cores)
+        return Local(cores=_kind_cores(value)) if "cores" in value else Local()
     if kind is MachineKind.ssh or kind is MachineKind.wsl:
         if address is None:
             _fail("address", ValueError(f"required for a machine of kind {kind.value}"))
         if not isinstance(address, str):
             _fail("address", TypeError(f"expected text, not {address!r}"))
-        if cores is None:
-            msg = f"required for a machine of kind {kind.value}: a core list such as 0-15"
+        if "cores" not in value:
+            msg = (
+                f"required for a machine of kind {kind.value}: a core list such as 0-15, "
+                f"or {ALL_CORES.value}"
+            )
             _fail("cores", ValueError(msg))
+        cores = _kind_cores(value)
         if kind is MachineKind.ssh:
             return SSH(address=address, cores=cores)
         return WSL(address=address, cores=cores)
     assert_never(kind)
+
+
+def _kind_cores(value: dict[str, object]) -> Union[tuple[int, ...], AllCores]:
+    try:
+        return _structure_cores(value["cores"])
+    except (ValueError, TypeError) as exc:
+        _fail("cores", exc)
 
 
 def _unstructure_kind(kind: Union[Local, SSH, WSL]) -> dict[str, object]:
