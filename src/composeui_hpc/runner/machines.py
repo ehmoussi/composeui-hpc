@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import json
 import os
 import sys
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Literal, Optional
 
 import attrs
 from typing_extensions import assert_never
@@ -125,6 +126,19 @@ def _needs_core_list(kind: MachineKind) -> bool:
     # the WSL stage gives WSL a slot count instead (ROADMAP §19); until then, a core list
     if kind is MachineKind.ssh or kind is MachineKind.wsl:
         return True
+    assert_never(kind)
+
+
+_SharedKind = Literal[MachineKind.ssh, MachineKind.wsl]
+"""The kinds of the machines that colleagues share: all but the local one."""
+
+
+def _shared_kind(kind: MachineKind) -> Optional[_SharedKind]:
+    """Return ``kind`` as the kind of a shared machine, or ``None`` for the local one."""
+    if kind is MachineKind.local:
+        return None
+    if kind is MachineKind.ssh or kind is MachineKind.wsl:
+        return kind
     assert_never(kind)
 
 
@@ -269,13 +283,13 @@ class SharedMachine:
     """A machine's settings that colleagues can share: no user name, workspace or cores.
 
     The export copies these fields only, so a field added to ``Machine`` stays out of exports
-    until it is added here.
+    until it is added here. Its kind is never ``local``, and its address is always set.
     """
 
     name: str
-    kind: MachineKind
+    kind: _SharedKind
     tmpdir: PurePosixPath
-    address: Optional[str] = None
+    address: str
     compress: bool = True
     send_confirm_mb: int = 2048
     retrieve_choose_mb: int = 2048
@@ -295,7 +309,7 @@ class SharedMachine:
         ``user`` goes into an ``ssh`` address only, in place of any user name already there.
         """
         address = self.address
-        if address is not None and user and _user_in_address(self.kind):
+        if user and _user_in_address(self.kind):
             host = address_without_user(address)
             prefix = _SSH_URI if host.startswith(_SSH_URI) else ""
             address = f"{prefix}{user}@{host[len(prefix) :]}"
@@ -309,12 +323,15 @@ def export_machine(machine: Machine) -> str:
     The user name, the workspace and the cores are left out: they are personal. Raise
     ``MachinesError`` for the local machine, which every app already has.
     """
-    if _built_in(machine.kind):
+    kind = _shared_kind(machine.kind)
+    if kind is None:
         msg = "The local machine can't be exported: every app already has one."
         raise MachinesError(msg)
+    if machine.address is None:
+        msg = f"The machine {machine.name!r} has no address, so it can't be exported."
+        raise MachinesError(msg)
     shared = {field.name: getattr(machine, field.name) for field in attrs.fields(SharedMachine)}
-    if machine.address is not None:
-        shared["address"] = address_without_user(machine.address)
+    shared.update(kind=kind, address=address_without_user(machine.address))
     return serialization.to_versioned_json(SharedMachine(**shared))
 
 
@@ -325,14 +342,33 @@ def import_machine(text: str) -> SharedMachine:
     written by a newer version, and ``MachinesError`` for a local machine or one without an
     address.
     """
-    shared = serialization.from_versioned_json(text, SharedMachine)
-    if _built_in(shared.kind):
-        msg = "This file holds a local machine, which can't be imported: every app has one."
-        raise MachinesError(msg)
-    if shared.address is None:
-        msg = f"The machine {shared.name!r} has no address, so it can't be reached."
-        raise MachinesError(msg)
-    return shared
+    try:
+        return serialization.from_versioned_json(text, SharedMachine)
+    except serialization.NewerFormatError:
+        raise
+    except serialization.UnreadableError as exc:
+        refused = _refused_import(text)
+        if refused is None:
+            raise
+        raise MachinesError(refused) from exc
+
+
+def _refused_import(text: str) -> Optional[str]:
+    """Say why a file that ``SharedMachine`` refuses holds a machine that can't be imported.
+
+    ``SharedMachine`` refuses these files by its type; this only words the message.
+    """
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    if data.get("kind") == MachineKind.local.value:
+        return "This file holds a local machine, which can't be imported: every app has one."
+    if data.get("address") is None:
+        return f"The machine {data.get('name')!r} has no address, so it can't be reached."
+    return None
 
 
 @attrs.frozen
