@@ -10,6 +10,7 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Optional
 
 import attrs
+from typing_extensions import assert_never
 
 from composeui_hpc.runner import serialization
 from composeui_hpc.runner.cores import CoreListError, format_cores, parse_cores
@@ -70,10 +71,10 @@ def check_machines(machines: Iterable[Machine]) -> None:
             msg = f"Two machines are named {machine.name!r}. Give each machine its own name."
             raise MachinesError(msg)
         names.add(machine.name)
-        if machine.kind is not MachineKind.local and machine.address is None:
+        if not _built_in(machine.kind) and machine.address is None:
             msg = f"The machine {machine.name!r} has no address. Give it the address to reach it."
             raise MachinesError(msg)
-        if machine.kind is not MachineKind.local and machine.cores is None:
+        if _needs_core_list(machine.kind) and machine.cores is None:
             msg = f"The machine {machine.name!r} has no cores. Give it a core list, such as 0-15."
             raise MachinesError(msg)
         _check_cores(machine)
@@ -103,6 +104,38 @@ def _locked(path: Path) -> Iterator[None]:
             _unlock(fd)
     finally:
         os.close(fd)
+
+
+def _built_in(kind: MachineKind) -> bool:
+    """Return whether every app has the machine already: it is never saved, exported or imported.
+
+    A machine of any other kind is reached by its address.
+    """
+    if kind is MachineKind.local:
+        return True
+    if kind is MachineKind.ssh or kind is MachineKind.wsl:
+        return False
+    assert_never(kind)
+
+
+def _needs_core_list(kind: MachineKind) -> bool:
+    """Return whether a machine of ``kind`` needs a core list to book its cores."""
+    if kind is MachineKind.local:
+        return False
+    # the WSL stage gives WSL a slot count instead (ROADMAP §19); until then, a core list
+    if kind is MachineKind.ssh or kind is MachineKind.wsl:
+        return True
+    assert_never(kind)
+
+
+def _user_in_address(kind: MachineKind) -> bool:
+    """Return whether the address of a machine of ``kind`` may hold a user name, as for ssh."""
+    if kind is MachineKind.ssh:
+        return True
+    # a WSL address is a distribution's name
+    if kind is MachineKind.local or kind is MachineKind.wsl:
+        return False
+    assert_never(kind)
 
 
 def _check_cores(machine: Machine) -> None:
@@ -177,7 +210,7 @@ def update_machines(
 
 def _remote(machines: Iterable[Machine]) -> tuple[Machine, ...]:
     """Return the machines to save: all but the local machine, which the app always adds."""
-    return tuple(machine for machine in machines if machine.kind is not MachineKind.local)
+    return tuple(machine for machine in machines if not _built_in(machine.kind))
 
 
 def _read(path: Path, local: Machine) -> tuple[Machine, ...]:
@@ -195,7 +228,7 @@ def _read(path: Path, local: Machine) -> tuple[Machine, ...]:
     except serialization.UnreadableError as exc:
         msg = f"{path}: {exc}"
         raise serialization.UnreadableError(msg) from exc
-    if any(machine.kind is MachineKind.local for machine in saved):
+    if any(_built_in(machine.kind) for machine in saved):
         msg = f"{path}: a local machine is saved. Remove it: the local machine is always added."
         raise MachinesError(msg)
     machines = (local, *saved)
@@ -262,7 +295,7 @@ class SharedMachine:
         ``user`` goes into an ``ssh`` address only, in place of any user name already there.
         """
         address = self.address
-        if address is not None and user and self.kind is MachineKind.ssh:
+        if address is not None and user and _user_in_address(self.kind):
             host = address_without_user(address)
             prefix = _SSH_URI if host.startswith(_SSH_URI) else ""
             address = f"{prefix}{user}@{host[len(prefix) :]}"
@@ -276,7 +309,7 @@ def export_machine(machine: Machine) -> str:
     The user name, the workspace and the cores are left out: they are personal. Raise
     ``MachinesError`` for the local machine, which every app already has.
     """
-    if machine.kind is MachineKind.local:
+    if _built_in(machine.kind):
         msg = "The local machine can't be exported: every app already has one."
         raise MachinesError(msg)
     shared = {field.name: getattr(machine, field.name) for field in attrs.fields(SharedMachine)}
@@ -293,7 +326,7 @@ def import_machine(text: str) -> SharedMachine:
     address.
     """
     shared = serialization.from_versioned_json(text, SharedMachine)
-    if shared.kind is MachineKind.local:
+    if _built_in(shared.kind):
         msg = "This file holds a local machine, which can't be imported: every app has one."
         raise MachinesError(msg)
     if shared.address is None:
