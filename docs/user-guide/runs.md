@@ -15,10 +15,13 @@ starts, follows and cancels runs through a transport.
 | `hpc.SSH` | `SSHTransport(address)`: the system's `ssh`, as a process | `PlainProvider` |
 | `hpc.Local` | `LocalTransport()`: a process on your computer, from its argv, without a shell | `PlainProvider` |
 
+`hpc.transport_for(machine)` makes the transport that the machine's kind needs. A WSL machine
+raises `MachinesError`: this version can't reach it yet.
+
 ```python
 import composeui_hpc as hpc
 
-transport = hpc.SSHTransport(ssh.address, compress=server.compress)
+transport = hpc.transport_for(server)
 provider = hpc.PlainProvider(server, transport)
 ```
 
@@ -306,7 +309,7 @@ from pathlib import Path
 
 import composeui_hpc as hpc
 
-transport = hpc.LoggingTransport(hpc.SSHTransport("server"), Path("runs") / run_id / "remote.log")
+transport = hpc.LoggingTransport(hpc.transport_for(server), Path("runs") / run_id / "remote.log")
 provider = hpc.PlainProvider(server, transport)
 ```
 

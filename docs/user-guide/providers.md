@@ -7,7 +7,7 @@ run doesn't change from one to the other.
 ```python
 import composeui_hpc as hpc
 
-provider = hpc.PlainProvider(server, hpc.SSHTransport(ssh.address))
+provider = hpc.PlainProvider(server, hpc.transport_for(server))
 ```
 
 | Provider | Machines | Status |

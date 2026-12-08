@@ -242,8 +242,7 @@ machine = hpc.Machine(
     tmpdir=PurePosixPath("/tmp"),
     environments=(hpc.Environment(name="system", path=PurePosixPath("/usr")),),
 )
-transport = hpc.SSHTransport(ssh.address, compress=machine.compress)
-provider = hpc.PlainProvider(machine, transport)
+provider = hpc.PlainProvider(machine, hpc.transport_for(machine))
 ```
 
 - **`hpc.SSH`** is the kind of a machine reached with `ssh`. It holds the fields that only this
@@ -256,6 +255,8 @@ provider = hpc.PlainProvider(machine, transport)
   of the server. Each run is pinned to its share of them, and two of your runs never share a
   core. When none are free, `start` raises
   `WaitingForCoresError`: see [Wait for cores](user-guide/runs.md#wait-for-cores).
+- **`hpc.transport_for(machine)`** makes the transport from the machine's kind: here an
+  `SSHTransport`, with the machine's `compress`.
 
 The server needs Linux, `sh`, and these tools: `tar`, `taskset`, `timeout`, `setsid`, `nohup`,
 `flock`, GNU `tail`, `pgrep`, `pkill` and `python3`. To cap a run's memory, it also needs

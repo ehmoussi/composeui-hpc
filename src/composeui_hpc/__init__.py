@@ -34,6 +34,7 @@ _EXPORTS = {
         "load_machines",
         "match_choice",
         "save_machines",
+        "transport_for",
         "update_machines",
     ),
     "composeui_hpc.runner.model": (
@@ -130,6 +131,7 @@ if TYPE_CHECKING:
         load_machines,
         match_choice,
         save_machines,
+        transport_for,
         update_machines,
     )
     from composeui_hpc.runner.model import (
@@ -287,6 +289,7 @@ __all__ = [
     "parse_cores",
     "save_machines",
     "to_json",
+    "transport_for",
     "update_machines",
 ]
 

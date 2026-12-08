@@ -53,13 +53,15 @@ Each kind has only its own fields, so a remote machine without an address can't 
 | `hpc.SSH(address, cores)` | `address`: anything `ssh` accepts, such as `user@host` or a `Host` alias of `~/.ssh/config` with its `ProxyJump`, port and key. `cores`: the cores that runs may use, required (see [Cores](#cores)) |
 | `hpc.WSL(address, cores)` | `address`: the WSL distribution. `cores`: as for `SSH` |
 
-The other pages use `ssh.address` to make the transport. For a machine that the app reads from
-`machines.json`, check its kind first:
+`hpc.transport_for(server)` makes the transport from the kind: `LocalTransport()` for a local
+machine, and `SSHTransport(address, compress=server.compress)` for an `ssh` one. A WSL machine
+raises `MachinesError`: this version can't reach it yet. To read a field of the kind, such as the
+address, check the kind first:
 
 ```python
 kind = server.kind
 if isinstance(kind, hpc.SSH):
-    transport = hpc.SSHTransport(kind.address, compress=server.compress)
+    print(kind.address)
 ```
 
 In `machines.json`, the fields of the kind sit beside the other fields:

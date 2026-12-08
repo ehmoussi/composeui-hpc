@@ -25,10 +25,13 @@ from composeui_hpc.runner.model import (
     Machine,
     MachineKind,
 )
+from composeui_hpc.runner.transport import LocalTransport, SSHTransport
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
     from pathlib import Path
+
+    from composeui_hpc.runner.transport import Transport
 
 if sys.platform == "win32":  # pragma: no cover (the Windows run of the tests covers it)
     import msvcrt
@@ -61,7 +64,10 @@ else:
 
 
 class MachinesError(ValueError):
-    """Machines that break a rule of ``machines.json``, such as two with the same name."""
+    """Machines that break a rule of ``machines.json``, such as two with the same name.
+
+    Also a machine that this version can't reach, such as a WSL machine.
+    """
 
 
 @attrs.frozen
@@ -108,6 +114,24 @@ def _locked(path: Path) -> Iterator[None]:
             _unlock(fd)
     finally:
         os.close(fd)
+
+
+def transport_for(machine: Machine) -> Transport:
+    """Return the transport that reaches ``machine`` from this computer, as its kind says.
+
+    A local machine runs its commands here, and an ``ssh`` one through the system's ``ssh``, with
+    the machine's ``compress``. Raise ``MachinesError`` for a WSL machine: this version can't
+    reach it yet.
+    """
+    kind = machine.kind
+    if isinstance(kind, Local):
+        return LocalTransport()
+    if isinstance(kind, SSH):
+        return SSHTransport(kind.address, compress=machine.compress)
+    if isinstance(kind, WSL):
+        msg = f"The machine {machine.name!r} is a WSL machine, which this version can't reach yet."
+        raise MachinesError(msg)
+    assert_never(kind)
 
 
 def _built_in(machine: Machine) -> bool:
