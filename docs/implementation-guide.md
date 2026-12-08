@@ -129,7 +129,9 @@ Done: `runner/model.py` and `runner/serialization.py`.
   UTC). `cattrs` reads and writes the enums by their values without a hook. `to_json` and
   `from_json` turn an object into JSON text and back; `from_json` raises `UnreadableError`.
 - The classes:
-  - `Machine` and `Environment` (§7), with `MachineKind`.
+  - `Machine` and `Environment` (§7). A machine's `kind` is one class per kind, `Local`, `SSH`
+    or `WSL`, with only the fields of that kind: an `SSH` machine can't be written without its
+    address and cores. `MachineKind` names the kinds as `machines.json` stores them.
   - `Resources`: `threads` (from 1), `ranks` (0 for a program without MPI), `memory_mb` and
     `time_limit_s` (`None` sets no limit). The scheduler fields (nodes, GPUs) come with SLURM.
   - `Command`: `program` and `arguments`, never one shell string.
@@ -199,7 +201,10 @@ Done: `runner/cores.py` and `runner/machines.py`.
   `runner/cores.py`: `serialization.py` needs them, and `machines.py` imports
   `serialization.py`. Reject duplicates, reversed ranges, empty lists and items, and cores above
   `MAX_CORE` (a typo such as `0-150000000`), with `CoreListError`. `machines.json` stores
-  `Machine.cores` as this text, which is easy to edit by hand (§7).
+  the cores of a machine's kind as this text, which is easy to edit by hand (§7). The fields
+  of the kind sit beside the machine's own in the file, as a user writes them: a hook of
+  `serialization.py` reads them into the kind's class, and its errors name the field's path,
+  such as `$.machines[0].address`.
 - `load_machines(path, local)`, `save_machines(path, local, machines)`, and
   `update_machines(path, local, change)`, which applies `change` to the file as it is now. All
   three hold `machines.json.lock` (`fcntl.flock`, or `msvcrt.locking` on Windows), so two apps
@@ -209,8 +214,9 @@ Done: `runner/cores.py` and `runner/machines.py`.
   names its folders: it is always added first and never saved. `machines.json` is a versioned
   file, `{"format_version": 1, "machines": [...]}`: a save refuses to replace a newer version's
   file, and replaces one that can't be read. `check_machines` refuses, with `MachinesError`,
-  two machines or two environments of one machine with the same name, a remote machine without
-  an address or cores, and cores that can't be written and read back. The save and the update
+  two machines or two environments of one machine with the same name, and cores that can't be
+  written and read back. A remote machine without an address or cores can't be written: its
+  kind's class needs them, and a file that lacks them is unreadable. The save and the update
   check with `local`, so that no app writes a file that won't load; the load also refuses a
   saved local machine. The load's errors start with the file's path.
 
@@ -237,7 +243,9 @@ Done: `runner/cores.py` and `runner/machines.py`.
   found by name on another host, so the app asks before it runs there. `to_machine` puts the user
   name into an `ssh` address only, in place of any user name already there.
 - The editing rules (refuse while runs are active) need the records, so they belong to the app
-  layer. Here, `diff_machine(old, new) -> set[str]` gives the changed fields.
+  layer. Here, `diff_machine(old, new) -> set[str]` gives the changed fields. The fields of the
+  kind are named as fields of the machine (`address`, `cores`); `kind` is named only when the
+  machine changes kind.
 
 ### Step 3: transports (§8)
 

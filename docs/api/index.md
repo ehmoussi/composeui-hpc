@@ -11,13 +11,13 @@ Import the package as `hpc`. Every name that the guides use is there:
 ```python
 import composeui_hpc as hpc
 
-machine = hpc.Machine(name="local", kind=hpc.MachineKind.local, ...)
+machine = hpc.Machine(name="local", kind=hpc.Local(), ...)
 provider = hpc.PlainProvider(machine, hpc.LocalTransport())
 ```
 
 | Topic | Names | Documented in |
 | --- | --- | --- |
-| Machines | `Machine`, `MachineKind`, `Environment`, `load_machines`, `update_machines`, `save_machines`, `export_machine`, `import_machine`, `SharedMachine`, `diff_machine` | [machines](machines.md), [model](model.md) |
+| Machines | `Machine`, `Local`, `SSH`, `WSL`, `MachineKind`, `Environment`, `load_machines`, `update_machines`, `save_machines`, `export_machine`, `import_machine`, `SharedMachine`, `diff_machine` | [machines](machines.md), [model](model.md) |
 | A study's choice | `choose_machine`, `match_choice`, `MachineChoice`, `ChoiceMatch` | [machines](machines.md) |
 | Core lists | `parse_cores`, `format_cores` | [cores](cores.md) |
 | Runs and states | `RunRequest`, `Command`, `Resources`, `LocalPath`, `Run`, `Attempt`, `RunRef`, `new_run_id`, `RunState`, `ExecutionState`, `TransferState`, `ConnectionState`, `PlainProvider`, `Provider` | [model](model.md), [providers](providers.md) |

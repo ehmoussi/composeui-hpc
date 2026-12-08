@@ -12,13 +12,12 @@ from pathlib import PurePosixPath
 
 import composeui_hpc as hpc
 
+ssh = hpc.SSH(address="user@server.example.org", cores=tuple(range(16)))
 server = hpc.Machine(
     name="server",
-    kind=hpc.MachineKind.ssh,
-    address="user@server.example.org",
+    kind=ssh,
     workspace=PurePosixPath("/scratch/user/my-app"),
     tmpdir=PurePosixPath("/tmp"),
-    cores=tuple(range(16)),
     environments=(
         hpc.Environment(name="stable", path=PurePosixPath("/opt/solver/1.0")),
         hpc.Environment(
@@ -33,11 +32,9 @@ server = hpc.Machine(
 | Field | Meaning | Default |
 | --- | --- | --- |
 | `name` | The machine's name, unique among the machines. A request finds its machine by it | required |
-| `kind` | `local`, `ssh` or `wsl` | required |
+| `kind` | How the app reaches the machine: `hpc.Local`, `hpc.SSH` or `hpc.WSL`, with the fields of that kind (see below) | required |
 | `workspace` | The folder of the run folders on the machine | required |
 | `tmpdir` | The run's `TMPDIR` | required |
-| `address` | For `ssh`, anything `ssh` accepts: `user@host`, or a `Host` alias of `~/.ssh/config` with its `ProxyJump`, port and key | `None` |
-| `cores` | The cores that runs may use, required for a remote machine (see [Core lists](#core-lists)) | `None` |
 | `compress` | Turn on `ssh -C` | `True` |
 | `send_confirm_mb` | Above this size, the app asks before it sends the inputs | `2048` |
 | `retrieve_choose_mb` | Above this size, the user chooses the results to retrieve | `2048` |
@@ -47,6 +44,26 @@ server = hpc.Machine(
 
 The size settings are for the app's dialogs: the runner layer stores them, and the app applies
 them.
+
+Each kind has only its own fields, so a remote machine without an address can't be written:
+
+| Kind | Fields |
+| --- | --- |
+| `hpc.Local(cores=None)` | `cores`: the cores that runs may use. Without them, runs use all the cores, and none are booked |
+| `hpc.SSH(address, cores)` | `address`: anything `ssh` accepts, such as `user@host` or a `Host` alias of `~/.ssh/config` with its `ProxyJump`, port and key. `cores`: the cores that runs may use (see [Core lists](#core-lists)) |
+| `hpc.WSL(address, cores)` | `address`: the WSL distribution. `cores`: as for `SSH` |
+
+The other pages use `ssh.address` to make the transport. For a machine that the app reads from
+`machines.json`, check its kind first:
+
+```python
+kind = server.kind
+if isinstance(kind, hpc.SSH):
+    transport = hpc.SSHTransport(kind.address, compress=server.compress)
+```
+
+In `machines.json`, the fields of the kind sit beside the other fields:
+`"kind": "ssh", "address": "user@server.example.org", "cores": "0-15"`.
 
 An `Environment` has:
 
@@ -73,7 +90,7 @@ import composeui_hpc as hpc
 path = Path.home() / ".config" / "my-app" / "machines.json"
 local = hpc.Machine(
     name="local",
-    kind=hpc.MachineKind.local,
+    kind=hpc.Local(),
     workspace=PurePosixPath("/home/user/my-app/runs"),
     tmpdir=PurePosixPath("/tmp"),
 )
@@ -104,16 +121,18 @@ file.
 **The rules of the file.** `check_machines` refuses, with `MachinesError`:
 
 - two machines with the same name, or two environments of one machine with the same name;
-- a remote machine without an address or without cores;
 - cores that can't be written as a core list, such as none;
 - a saved machine of kind `local`, or a remote machine named like the local machine.
 
-**Errors when reading.** `UnreadableError` says what is wrong in the file, and where.
+**Errors when reading.** `UnreadableError` says what is wrong in the file, and where. A
+remote machine without an address or without cores, or a local machine with an address, is
+such an error.
 `NewerFormatError` says that a newer version of ComposeUI HPC wrote the file: the file is left
 alone, and the app asks the user to update.
 
 **Edits while runs go on.** `diff_machine(old, new)` returns the names of the fields that
-differ. The app uses it to refuse a change of the name, address, workspace or kind while the
+differ. The fields of the kind are named as fields of the machine, such as `address` and
+`cores`. `kind` is in the result only when the machine changes kind. The app uses it to refuse a change of the name, address, workspace or kind while the
 machine has runs that go on, wait, or aren't completely retrieved.
 
 ## Share a machine with colleagues
@@ -136,8 +155,7 @@ mine = shared.to_machine(
 )
 ```
 
-- `export_machine` refuses the local machine, which every app has, and a machine without an
-  address.
+- `export_machine` refuses the local machine, which every app has.
 - `import_machine` refuses a local machine and a machine without an address.
 - `to_machine` puts `user` into an `ssh` address only, in place of any user name there.
 
@@ -175,8 +193,8 @@ elif match.host_differs:
 
 ## Core lists
 
-`machines.json` writes a core list in `taskset` syntax, such as `0-15` or `0-7,32-39`. A
-`Machine` holds the cores as a tuple of numbers. `composeui_hpc.runner.cores` converts between
+`machines.json` writes a core list in `taskset` syntax, such as `0-15` or `0-7,32-39`. The
+kind of a `Machine` holds the cores as a tuple of numbers. `composeui_hpc.runner.cores` converts between
 the two:
 
 ```python

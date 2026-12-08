@@ -6,16 +6,18 @@ import enum
 import json
 from datetime import datetime, timezone
 from pathlib import PurePosixPath
-from typing import Callable, Literal, TypeVar, get_args, get_origin
+from typing import Callable, Literal, NoReturn, TypeVar, Union, get_args, get_origin
 
 import attrs
 import cattrs
 from cattrs.cols import homogenous_tuple_structure_factory
+from cattrs.errors import AttributeValidationNote, ClassValidationError
 from cattrs.gen import make_dict_structure_fn, make_dict_unstructure_fn, override
 from cattrs.v import format_exception
+from typing_extensions import assert_never
 
 from composeui_hpc.runner.cores import CoreListError, format_cores, parse_cores
-from composeui_hpc.runner.model import Machine
+from composeui_hpc.runner.model import SSH, WSL, Local, Machine, MachineKind
 
 T = TypeVar("T")
 
@@ -148,20 +150,106 @@ CONVERTER.register_unstructure_hook(PurePosixPath, str)
 CONVERTER.register_structure_hook(PurePosixPath, _structure_path)
 CONVERTER.register_unstructure_hook(datetime, _unstructure_datetime)
 CONVERTER.register_structure_hook(datetime, _structure_datetime)
+
+
+def _identity(value: object, _: type) -> object:
+    return value
+
+
+# The kind's fields are read apart, by _structure_machine.
+_structure_machine_fields = make_dict_structure_fn(
+    Machine, CONVERTER, _cattrs_forbid_extra_keys=True, kind=override(struct_hook=_identity)
+)
+_KIND_KEYS = ("kind", "address", "cores")
+
+
+def _structure_machine(value: object, cls: type) -> Machine:
+    """Read a machine from ``machines.json``, where its kind's fields sit beside the others.
+
+    The file stays as a user writes it by hand: ``"kind": "ssh", "address": ...``.
+    """
+    if not isinstance(value, dict):
+        msg = f"expected a JSON object, not {value!r}"
+        raise TypeError(msg)
+    fields = {key: item for key, item in value.items() if key not in _KIND_KEYS}
+    errors: list[Exception] = []
+    if "kind" in value:  # else the fields' structure says that it is missing
+        fields["kind"] = None  # in place of a kind that can't be read
+        try:
+            fields["kind"] = _structure_kind(value)
+        except ClassValidationError as exc:
+            errors.extend(exc.exceptions)
+    try:
+        machine = _structure_machine_fields(fields, cls)
+    except ClassValidationError as exc:
+        errors.extend(exc.exceptions)
+    else:
+        if not errors:
+            return machine
+    msg = f"While structuring {cls.__name__}"
+    raise ClassValidationError(msg, errors, cls)
+
+
+def _fail(key: str, exc: Exception) -> NoReturn:
+    """Raise ``exc`` as cattrs does for a field, so that its message names ``key``'s path."""
+    note = AttributeValidationNote(f"Structuring class Machine @ attribute {key}", key, Machine)
+    exc.__notes__ = [note]  # type: ignore[attr-defined] # Python 3.11 adds __notes__
+    msg = "While structuring Machine"
+    raise ClassValidationError(msg, [exc], Machine)
+
+
+def _structure_kind(value: dict[str, object]) -> Union[Local, SSH, WSL]:
+    try:
+        kind = MachineKind(value["kind"])
+    except (ValueError, TypeError):
+        expected = ", ".join(member.value for member in MachineKind)
+        _fail("kind", ValueError(f"expected one of {expected}, not {value['kind']!r}"))
+    try:
+        cores = _structure_cores(value.get("cores"), tuple)
+    except (ValueError, TypeError) as exc:
+        _fail("cores", exc)
+    address = value.get("address")
+    if kind is MachineKind.local:
+        if address is not None:
+            _fail("address", ValueError("a local machine has no address"))
+        return Local(cores=cores)
+    if kind is MachineKind.ssh or kind is MachineKind.wsl:
+        if address is None:
+            _fail("address", ValueError(f"required for a machine of kind {kind.value}"))
+        if not isinstance(address, str):
+            _fail("address", TypeError(f"expected text, not {address!r}"))
+        if cores is None:
+            msg = f"required for a machine of kind {kind.value}: a core list such as 0-15"
+            _fail("cores", ValueError(msg))
+        if kind is MachineKind.ssh:
+            return SSH(address=address, cores=cores)
+        return WSL(address=address, cores=cores)
+    assert_never(kind)
+
+
+def _unstructure_kind(kind: Union[Local, SSH, WSL]) -> dict[str, object]:
+    cores = _unstructure_cores(kind.cores)
+    if isinstance(kind, Local):
+        return {"kind": MachineKind.local.value, "cores": cores}
+    if isinstance(kind, SSH):
+        return {"kind": MachineKind.ssh.value, "address": kind.address, "cores": cores}
+    if isinstance(kind, WSL):
+        return {"kind": MachineKind.wsl.value, "address": kind.address, "cores": cores}
+    assert_never(kind)
+
+
+_unstructure_machine_fields = make_dict_unstructure_fn(Machine, CONVERTER, kind=override(omit=True))
+
+
+def _unstructure_machine(machine: Machine) -> dict[str, object]:
+    """Write the fields of the machine's kind after its name, as a user reads the file."""
+    fields: dict[str, object] = _unstructure_machine_fields(machine)
+    return {"name": fields.pop("name"), **_unstructure_kind(machine.kind), **fields}
+
+
 # machines.json keeps cores in taskset syntax, which is easier to edit by hand than a list.
-CONVERTER.register_structure_hook(
-    Machine,
-    make_dict_structure_fn(
-        Machine,
-        CONVERTER,
-        _cattrs_forbid_extra_keys=True,
-        cores=override(struct_hook=_structure_cores),
-    ),
-)
-CONVERTER.register_unstructure_hook(
-    Machine,
-    make_dict_unstructure_fn(Machine, CONVERTER, cores=override(unstruct_hook=_unstructure_cores)),
-)
+CONVERTER.register_structure_hook(Machine, _structure_machine)
+CONVERTER.register_unstructure_hook(Machine, _unstructure_machine)
 
 
 def to_json(obj: object) -> str:

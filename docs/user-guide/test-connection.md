@@ -13,7 +13,7 @@ a time:
 ```python
 import composeui_hpc as hpc
 
-transport = hpc.SSHTransport(server.address, compress=server.compress)
+transport = hpc.SSHTransport(ssh.address, compress=server.compress)
 for result in hpc.check_machine(server, transport, hooks=SolverHooks()):
     print(result.status.value, result.message)
     for line in result.help:

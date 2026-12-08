@@ -6,7 +6,7 @@ import enum
 import secrets
 from datetime import datetime, timezone
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, NewType, Optional
+from typing import TYPE_CHECKING, NewType, Optional, Union
 
 import attrs
 from typing_extensions import assert_never
@@ -16,11 +16,41 @@ if TYPE_CHECKING:
 
 
 class MachineKind(enum.Enum):
-    """How the companion reaches a machine. The values are stored in ``machines.json``."""
+    """The kinds of machines, as ``machines.json`` stores them in a machine's ``kind``."""
 
     local = "local"
     ssh = "ssh"
     wsl = "wsl"
+
+
+@attrs.frozen
+class Local:
+    """The computer the app runs on: every app has it, and it is never saved.
+
+    Without ``cores``, runs may use all its cores and none are booked.
+    """
+
+    cores: Optional[tuple[int, ...]] = None
+
+
+@attrs.frozen
+class SSH:
+    """A machine reached with the system's ``ssh``.
+
+    ``address`` is anything ``ssh`` accepts, such as ``user@host`` or a ``Host`` alias of
+    ``~/.ssh/config``. ``cores`` are the cores that runs may use, booked between the user's apps.
+    """
+
+    address: str
+    cores: tuple[int, ...]
+
+
+@attrs.frozen
+class WSL:
+    """A WSL distribution of this computer, reached with ``wsl.exe``."""
+
+    address: str
+    cores: tuple[int, ...]
 
 
 @attrs.frozen
@@ -35,14 +65,15 @@ class Environment:
 
 @attrs.frozen
 class Machine:
-    """A machine that runs computations: how to reach it, where its runs go, its limits."""
+    """A machine that runs computations: how to reach it, where its runs go, its limits.
+
+    ``kind`` holds what only its kind of machine has, such as the address of an ``SSH`` one.
+    """
 
     name: str
-    kind: MachineKind
+    kind: Union[Local, SSH, WSL]
     workspace: PurePosixPath
     tmpdir: PurePosixPath
-    address: Optional[str] = None
-    cores: Optional[tuple[int, ...]] = None
     compress: bool = True
     send_confirm_mb: int = 2048
     retrieve_choose_mb: int = 2048

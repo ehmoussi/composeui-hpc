@@ -375,10 +375,11 @@ class PlainProvider:
         self._environment(request.environment)
         request.resources.check(_SUPPORTED)
         wanted = cores_wanted(request.resources)
-        if self.machine.cores is not None and wanted > len(self.machine.cores):
+        cores = self.machine.kind.cores
+        if cores is not None and wanted > len(cores):
             msg = (
                 f"The run takes {wanted} cores, and the machine {self.machine.name} has "
-                f"{len(self.machine.cores)}. Ask for fewer threads or ranks."
+                f"{len(cores)}. Ask for fewer threads or ranks."
             )
             raise RequestRefusedError(msg)
 
@@ -414,7 +415,7 @@ class PlainProvider:
         if inputs is not None:
             check_free_space(self.transport, workspace, inputs.total, timeout=self.timeout)
         request_file = RequestFile(attempt=attempt, computer=self.computer)
-        pinned = self.machine.cores is not None
+        pinned = self.machine.kind.cores is not None
         script = run_script(request_file, environment, self.machine.tmpdir, pinned=pinned)
         create_run_folder(self.transport, request_file, script, timeout=self.timeout)
         folder = attempt.folder
@@ -437,12 +438,13 @@ class PlainProvider:
         """
         folder = attempt.folder
         ref = RunRef(machine=self.machine.name, folder=folder)
-        if self.machine.cores is not None:
+        cores = self.machine.kind.cores
+        if cores is not None:
             booking = book_cores(
                 self.transport,
                 folder,
                 cores_wanted(attempt.request.resources),
-                self.machine.cores,
+                cores,
                 computer=self.computer,
                 timeout=self.timeout,
             )
@@ -483,7 +485,9 @@ class PlainProvider:
             raise ProviderError(msg)
         states: dict[RunRef, RunState] = {}
         for line in completed.stdout.decode(errors="replace").splitlines():
-            parsed = _parse_line(line, refs, observed_at, pinned=self.machine.cores is not None)
+            parsed = _parse_line(
+                line, refs, observed_at, pinned=self.machine.kind.cores is not None
+            )
             if parsed is None:
                 _LOGGER.warning("Skipped a line of the run states: %r", line)
             else:

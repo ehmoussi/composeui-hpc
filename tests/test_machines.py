@@ -29,33 +29,30 @@ from composeui_hpc.runner.machines import (
     save_machines,
     update_machines,
 )
-from composeui_hpc.runner.model import Environment, Machine, MachineKind
+from composeui_hpc.runner.model import SSH, WSL, Environment, Local, Machine, MachineKind
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
 
 LOCAL = Machine(
     name="local",
-    kind=MachineKind.local,
+    kind=Local(),
     workspace=PurePosixPath("/home/user/.cache/my-app"),
     tmpdir=PurePosixPath("/local/tmp"),
 )
+SERVER = SSH(address="user@server.example.org", cores=(0, 1, 2, 3))
 CALCUL = Machine(
     name="server",
-    kind=MachineKind.ssh,
+    kind=SERVER,
     workspace=PurePosixPath("/scratch/user/my-app"),
     tmpdir=PurePosixPath("/local/tmp"),
-    address="user@server.example.org",
-    cores=(0, 1, 2, 3),
     environments=(Environment(name="stable", path=PurePosixPath("/opt/solver/18.1.0")),),
 )
 UBUNTU = Machine(
     name="ubuntu",
-    kind=MachineKind.wsl,
+    kind=WSL(address="Ubuntu-24.04", cores=(0, 1)),
     workspace=PurePosixPath("/home/user/my-app"),
     tmpdir=PurePosixPath("/local/tmp"),
-    address="Ubuntu-24.04",
-    cores=(0, 1),
 )
 
 
@@ -112,10 +109,14 @@ def test_a_refused_save_leaves_the_file_as_it_was(tmp_path: Path) -> None:
     [
         ([CALCUL, CALCUL], "Two machines are named 'server'"),
         ([attrs.evolve(CALCUL, name="local")], "Two machines are named 'local'"),
-        ([attrs.evolve(CALCUL, address=None)], "'server' has no address"),
-        ([attrs.evolve(CALCUL, cores=())], "'server' has cores that can't be saved"),
-        ([attrs.evolve(CALCUL, cores=(70000,))], "can't be saved: .*above 65535"),
-        ([attrs.evolve(CALCUL, cores=None)], "'server' has no cores"),
+        (
+            [attrs.evolve(CALCUL, kind=attrs.evolve(SERVER, cores=()))],
+            "'server' has cores that can't be saved",
+        ),
+        (
+            [attrs.evolve(CALCUL, kind=attrs.evolve(SERVER, cores=(70000,)))],
+            "can't be saved: .*above 65535",
+        ),
         (
             [attrs.evolve(CALCUL, environments=CALCUL.environments * 2)],
             "two environments named 'stable'",
@@ -124,10 +125,8 @@ def test_a_refused_save_leaves_the_file_as_it_was(tmp_path: Path) -> None:
     ids=[
         "machine-twice",
         "remote-named-like-local",
-        "remote-without-address",
         "no-cores",
         "core-too-high",
-        "remote-without-cores",
         "environment-twice",
     ],
 )
@@ -151,11 +150,17 @@ def _rename_to_local(data: dict[str, Any]) -> None:
 
 
 def _add_a_local_machine(data: dict[str, Any]) -> None:
-    data["machines"].append({**data["machines"][0], "name": "laptop", "kind": "local"})
+    local = {**data["machines"][0], "name": "laptop", "kind": "local"}
+    del local["address"]
+    data["machines"].append(local)
 
 
 def _remove_the_cores(data: dict[str, Any]) -> None:
     del data["machines"][0]["cores"]
+
+
+def _replace_by_its_name(data: dict[str, Any]) -> None:
+    data["machines"][0] = data["machines"][0]["name"]
 
 
 @pytest.mark.parametrize(
@@ -163,10 +168,19 @@ def _remove_the_cores(data: dict[str, Any]) -> None:
     [
         (_rename_to_local, MachinesError, "Two machines are named 'local'"),
         (_add_a_local_machine, MachinesError, "a local machine is saved"),
-        (_remove_the_cores, MachinesError, "'server' has no cores"),
+        (
+            _remove_the_cores,
+            serialization.UnreadableError,
+            r"required for a machine of kind ssh: .* @ \$\.machines\[0\]\.cores",
+        ),
+        (
+            _replace_by_its_name,
+            serialization.UnreadableError,
+            r"expected a JSON object, not 'server' @ \$\.machines\[0\]",
+        ),
         (None, serialization.UnreadableError, "not valid JSON"),
     ],
-    ids=["named-like-local", "local-saved", "remote-without-cores", "broken-json"],
+    ids=["named-like-local", "local-saved", "remote-without-cores", "not-an-object", "broken-json"],
 )
 def test_a_file_edited_by_hand_that_breaks_a_rule_names_the_file(
     tmp_path: Path,
@@ -202,11 +216,11 @@ def test_a_file_from_a_newer_version_is_reported_as_such(tmp_path: Path) -> None
         load_machines(path, LOCAL)
 
 
+SHARED_SERVER = SSH(address="jdupont@server.example.org", cores=(4, 5, 6, 7))
 SHARED = attrs.evolve(
     CALCUL,
-    address="jdupont@server.example.org",
+    kind=SHARED_SERVER,
     workspace=PurePosixPath("/scratch/jdupont/my-app"),
-    cores=(4, 5, 6, 7),
     compress=False,
     send_confirm_mb=512,
     environments=(
@@ -237,8 +251,13 @@ def test_an_export_leaves_out_the_user_name_workspace_and_cores() -> None:
     ("machine", "user"),
     [
         (SHARED, "jdupont"),
-        (attrs.evolve(SHARED, address="ssh://jdupont@server:2222"), "jdupont"),
-        (attrs.evolve(SHARED, address="server"), None),
+        (
+            attrs.evolve(
+                SHARED, kind=attrs.evolve(SHARED_SERVER, address="ssh://jdupont@server:2222")
+            ),
+            "jdupont",
+        ),
+        (attrs.evolve(SHARED, kind=attrs.evolve(SHARED_SERVER, address="server")), None),
         (UBUNTU, None),
     ],
     ids=["user-at-host", "ssh-uri", "host-alias", "wsl"],
@@ -250,8 +269,9 @@ def test_an_imported_machine_completed_by_the_user_is_the_exported_one(
     """Importing, then filling in the user name, workspace and cores, gives the machine back."""
     shared = import_machine(export_machine(machine))
 
-    assert machine.cores is not None
-    completed = shared.to_machine(workspace=machine.workspace, cores=machine.cores, user=user)
+    cores = machine.kind.cores
+    assert cores is not None
+    completed = shared.to_machine(workspace=machine.workspace, cores=cores, user=user)
 
     assert completed == machine
 
@@ -260,9 +280,13 @@ def test_an_imported_machine_completed_by_the_user_is_the_exported_one(
     ("machine", "user", "address"),
     [
         (UBUNTU, "bob", "Ubuntu-24.04"),
-        (attrs.evolve(CALCUL, address="alice@server"), "bob", "bob@server"),
         (
-            attrs.evolve(CALCUL, address="ssh://alice@server:2222"),
+            attrs.evolve(CALCUL, kind=attrs.evolve(SERVER, address="alice@server")),
+            "bob",
+            "bob@server",
+        ),
+        (
+            attrs.evolve(CALCUL, kind=attrs.evolve(SERVER, address="ssh://alice@server:2222")),
             "bob",
             "ssh://bob@server:2222",
         ),
@@ -280,16 +304,22 @@ def test_the_user_name_goes_into_an_ssh_address_only(
     """
     shared = import_machine(serialization.to_versioned_json(_shared_with_address(machine)))
 
-    assert machine.cores is not None
-    completed = shared.to_machine(workspace=machine.workspace, cores=machine.cores, user=user)
+    kind = machine.kind
+    assert not isinstance(kind, Local)
+    completed = shared.to_machine(workspace=machine.workspace, cores=kind.cores, user=user)
 
-    assert completed.address == address
+    assert completed.kind == attrs.evolve(kind, address=address)
 
 
 def _shared_with_address(machine: Machine) -> SharedMachine:
     """Return the shared settings with the address kept as it is, user name included."""
-    fields = {field.name: getattr(machine, field.name) for field in attrs.fields(SharedMachine)}
-    return SharedMachine(**fields)
+    kind = machine.kind
+    assert not isinstance(kind, Local)
+    names = {field.name for field in attrs.fields(SharedMachine)} - {"kind", "address"}
+    fields = {name: getattr(machine, name) for name in names}
+    if isinstance(kind, SSH):
+        return SharedMachine(**fields, kind=MachineKind.ssh, address=kind.address)
+    return SharedMachine(**fields, kind=MachineKind.wsl, address=kind.address)
 
 
 @pytest.mark.parametrize(
@@ -323,7 +353,8 @@ MINE = attrs.evolve(CALCUL, environments=(STABLE, DEV))
 
 
 def _colleague(name: str, address: str, *environments: Environment) -> Machine:
-    return attrs.evolve(CALCUL, name=name, address=address, environments=environments)
+    kind = attrs.evolve(SERVER, address=address)
+    return attrs.evolve(CALCUL, name=name, kind=kind, environments=environments)
 
 
 def test_a_study_finds_its_machine_by_host_on_a_colleagues_computer() -> None:
@@ -405,13 +436,21 @@ def test_a_choice_is_read_from_its_stored_form() -> None:
 
 def test_a_diff_names_each_changed_field_and_only_those() -> None:
     """A changed address and environment are named; an unchanged machine has no difference."""
-    edited = attrs.evolve(MINE, address="server-b.example.org", environments=(STABLE,))
+    kind = attrs.evolve(SERVER, address="server-b.example.org")
+    edited = attrs.evolve(MINE, kind=kind, environments=(STABLE,))
 
     assert diff_machine(MINE, edited) == {"address", "environments"}
     assert diff_machine(MINE, attrs.evolve(MINE)) == set()
 
 
-OTHER = attrs.evolve(UBUNTU, name="debian", address="Debian")
+def test_a_diff_names_the_kind_when_the_machine_changes_kind() -> None:
+    """A machine that changes kind, even with the same address and cores, has a new ``kind``."""
+    edited = attrs.evolve(MINE, kind=WSL(address=SERVER.address, cores=SERVER.cores))
+
+    assert diff_machine(MINE, edited) == {"kind"}
+
+
+OTHER = attrs.evolve(UBUNTU, name="debian", kind=WSL(address="Debian", cores=(0, 1)))
 
 
 def test_an_update_changes_the_file_as_it_is_now(tmp_path: Path) -> None:
@@ -509,13 +548,12 @@ _ADD_A_MACHINE = """
 import sys
 from pathlib import Path, PurePosixPath
 from composeui_hpc.runner.machines import update_machines
-from composeui_hpc.runner.model import Machine, MachineKind
+from composeui_hpc.runner.model import WSL, Local, Machine
 
 folder = PurePosixPath("/w")
-local = Machine(name="local", kind=MachineKind.local, workspace=folder, tmpdir=folder)
+local = Machine(name="local", kind=Local(), workspace=folder, tmpdir=folder)
 added = Machine(
-    name="added", kind=MachineKind.wsl, workspace=folder, tmpdir=folder, address="Alpine",
-    cores=(0,),
+    name="added", kind=WSL(address="Alpine", cores=(0,)), workspace=folder, tmpdir=folder
 )
 print("ready", flush=True)
 update_machines(Path(sys.argv[1]), local, lambda machines: (*machines, added))
@@ -592,11 +630,8 @@ def test_a_file_that_isnt_text_is_unreadable(tmp_path: Path) -> None:
         load_machines(path, LOCAL)
 
 
-def test_a_machine_without_an_address_is_neither_exported_nor_imported() -> None:
-    """An ``ssh`` machine that can't be reached is refused both ways."""
-    with pytest.raises(MachinesError, match="no address"):
-        export_machine(attrs.evolve(CALCUL, address=None))
-
+def test_a_shared_machine_without_an_address_is_not_imported() -> None:
+    """An ``ssh`` machine that can't be reached is refused."""
     stored = json.loads(export_machine(CALCUL))
     del stored["address"]
     with pytest.raises(MachinesError, match="no address"):

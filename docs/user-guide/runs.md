@@ -12,13 +12,13 @@ starts, follows and cancels runs through a transport.
 
 | Machine kind | Transport | Provider |
 | --- | --- | --- |
-| `ssh` | `SSHTransport(address)`: the system's `ssh`, as a process | `PlainProvider` |
-| `local` | `LocalTransport()`: a process on your computer, from its argv, without a shell | `PlainProvider` |
+| `hpc.SSH` | `SSHTransport(address)`: the system's `ssh`, as a process | `PlainProvider` |
+| `hpc.Local` | `LocalTransport()`: a process on your computer, from its argv, without a shell | `PlainProvider` |
 
 ```python
 import composeui_hpc as hpc
 
-transport = hpc.SSHTransport(server.address, compress=server.compress)
+transport = hpc.SSHTransport(ssh.address, compress=server.compress)
 provider = hpc.PlainProvider(server, transport)
 ```
 

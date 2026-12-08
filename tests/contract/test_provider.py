@@ -20,7 +20,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Callable, Union
 
 import attrs
 import pytest
@@ -29,13 +29,14 @@ from hypothesis import strategies as st
 
 from composeui_hpc.runner.bookings import Booked, BookingError, book_cores
 from composeui_hpc.runner.model import (
+    SSH,
     Attempt,
     Command,
     Environment,
     ExecutionState,
+    Local,
     LocalPath,
     Machine,
-    MachineKind,
     RunRef,
     RunRequest,
     RunState,
@@ -104,25 +105,32 @@ _HOLDING_KILL = (
 
 
 def _transport(machine: Machine) -> Transport:
-    return SSHTransport(machine.address) if machine.address is not None else LocalTransport()
+    kind = machine.kind
+    return SSHTransport(kind.address) if isinstance(kind, SSH) else LocalTransport()
 
 
 @pytest.fixture(params=["local", "ssh"])
-def provider(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[PlainProvider]:
-    """Return a provider of each kind; kill the session of each run it started, after the test."""
+def provider(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[PlainProvider]:
+    """Return a provider of each kind; kill the session of each run it started, after the test.
+
+    An ``ssh`` machine has a core list, so its runs are booked: on all this computer's cores.
+    """
+    kind: Union[Local, SSH]
     if request.param == "ssh":
         root = request.getfixturevalue("fake_ssh")
         assert isinstance(root, Path)
-        kind, address = MachineKind.ssh, "server"
+        monkeypatch.setenv("HOME", str(tmp_path))  # the machine's bookings
+        kind = SSH(address="server", cores=tuple(sorted(os.sched_getaffinity(0))))
     else:
-        root, kind, address = tmp_path / "machine", MachineKind.local, None
+        root, kind = tmp_path / "machine", Local()
         root.mkdir()
     workspace = root / "workspace"
     workspace.mkdir()
     machine = Machine(
         name="server",
         kind=kind,
-        address=address,
         workspace=remote_path(workspace),
         tmpdir=remote_path(root),
         environments=(
@@ -506,7 +514,7 @@ def test_a_run_folder_that_can_t_be_marked_sent_is_removed(
 
 def _pinned(provider: PlainProvider, cores: tuple[int, ...]) -> PlainProvider:
     """Return the provider of the same machine with a core list: its runs are booked."""
-    machine = attrs.evolve(provider.machine, cores=cores)
+    machine = attrs.evolve(provider.machine, kind=attrs.evolve(provider.machine.kind, cores=cores))
     return PlainProvider(machine, provider.transport, computer="laptop", cancel_grace=1)
 
 
@@ -567,17 +575,20 @@ def test_a_run_booked_and_never_launched_waits_and_starts_on_its_cores(
     assert (_folder(ref) / "run" / "log").read_text().splitlines()[0].endswith(f"cores {core}")
 
 
-@pytest.mark.parametrize(("pinned", "error"), [(False, ProviderError), (True, BookingError)])
+@pytest.mark.parametrize("pinned", [False, True])
 def test_a_run_that_has_started_is_never_launched_again(
     provider: PlainProvider,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     pinned: bool,  # noqa: FBT001 (pytest parameter)
-    error: type[Exception],
 ) -> None:
-    """A second launch would run the command twice: booked or not, it is refused."""
+    """A second launch would run the command twice: booked or not, it is refused.
+
+    An ``ssh`` machine is always booked: the booking refuses it.
+    """
     monkeypatch.setenv("HOME", str(tmp_path))
     runner = _pinned(provider, tuple(sorted(os.sched_getaffinity(0)))) if pinned else provider
+    error = ProviderError if runner.machine.kind.cores is None else BookingError
     attempt = _attempt(runner, "--wait-for", f"../{GATE}")
     runner.start(attempt)
 
@@ -620,14 +631,15 @@ def test_a_run_survives_the_process_that_started_it(provider: PlainProvider) -> 
 
 _START_IN_AN_APP = """
 import sys
-from composeui_hpc.runner.model import Attempt, Machine
+from composeui_hpc.runner.model import SSH, Attempt, Machine
 from composeui_hpc.runner.providers import PlainProvider
 from composeui_hpc.runner.serialization import from_json
 from composeui_hpc.runner.transport import LocalTransport, SSHTransport
 
 machine = from_json(sys.argv[1], Machine)
 attempt = from_json(sys.argv[2], Attempt)
-transport = SSHTransport(machine.address) if machine.address else LocalTransport()
+kind = machine.kind
+transport = SSHTransport(kind.address) if isinstance(kind, SSH) else LocalTransport()
 PlainProvider(machine, transport).start(attempt)
 print("started", flush=True)
 sys.stdin.read()  # the app stays open until the test kills it
