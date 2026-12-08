@@ -619,6 +619,13 @@ _EXPORTED = export_machine(CALCUL)
             "expected one of ssh, wsl, not 'slurm'",
         ),
         (
+            _EXPORTED.replace('"kind": "ssh"', '"kind": "slurm"').replace(
+                '"address": "server.example.org"', '"address": null'
+            ),
+            serialization.UnreadableError,
+            "expected one of ssh, wsl, not 'slurm'",
+        ),
+        (
             _EXPORTED.replace('"kind": "ssh"', '"kind": "local"').replace('"/local/tmp"', "3"),
             serialization.UnreadableError,
             "tmpdir",
@@ -636,6 +643,7 @@ _EXPORTED = export_machine(CALCUL)
         "an empty object",
         "no fields",
         "an unknown kind",
+        "an unknown kind without an address",
         "a local machine with a broken tmpdir",
         "a broken tmpdir",
         "a newer version",
