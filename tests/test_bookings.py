@@ -335,6 +335,32 @@ def test_a_booking_that_can_t_be_made_is_an_error(
         _book(transport, folder, 1)
 
 
+@pytest.mark.parametrize(
+    ("python3", "message"),
+    [
+        ('echo "Welcome to the server"; exec {python} "$@"', "not valid JSON"),
+        ("""echo '{{"cores": "0-3", "free": 2}}'""", r"\$\.cores"),
+        ("""echo '{{"cores": [0], "free": "2"}}'""", r"\$\.free"),
+    ],
+    ids=["a line before the answer", "cores as text", "free as text"],
+)
+@pytest.mark.usefixtures("home")
+def test_an_answer_that_can_t_be_read_is_a_booking_error(
+    transport: Transport,
+    tmp_path: Path,
+    on_path: Callable[[str, str], None],
+    python3: str,
+    message: str,
+) -> None:
+    """Output before the answer, such as from ``~/.bashrc``, or a malformed answer: no cores."""
+    on_path("python3", python3.format(python=sys.executable) + "\n")
+
+    with pytest.raises(BookingError, match=message) as raised:
+        _book(transport, _run_folder(tmp_path, "run-1"), 1)
+
+    assert "~/.bashrc" in str(raised.value)
+
+
 # ---------------------------------------------------------------------------------------------
 # The queue of waiting runs
 

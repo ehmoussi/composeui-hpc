@@ -8,13 +8,13 @@ can't book the same cores. A booking ends with its run: nothing frees it explici
 
 from __future__ import annotations
 
-import json
 from importlib import resources
-from typing import TYPE_CHECKING, Any, Optional, Union
+from typing import TYPE_CHECKING, Optional, Union
 
 import attrs
 
 from composeui_hpc.runner.cores import format_cores
+from composeui_hpc.runner.serialization import UnreadableError, from_json
 from composeui_hpc.runner.transport.errors import decode_output
 
 if TYPE_CHECKING:
@@ -60,6 +60,14 @@ Booking = Union[Booked, NoFreeCores]
 """The answer of a booking: its cores, or too few free cores."""
 
 
+@attrs.frozen
+class _Answer:
+    """What the bookings script prints: the run's cores or ``None``, and the cores free."""
+
+    cores: Optional[tuple[int, ...]]
+    free: int
+
+
 def cores_wanted(resources: Resources) -> int:
     """Return the cores a run takes: its threads, for each of its MPI ranks."""
     return resources.threads * max(resources.ranks, 1)
@@ -98,10 +106,18 @@ def book_cores(  # noqa: PLR0913 (each setting is a keyword argument)
     if completed.returncode != 0:
         msg = f"The cores of {folder} couldn't be booked: {decode_output(completed.stderr)}"
         raise BookingError(msg)
-    answer: dict[str, Any] = json.loads(completed.stdout)
-    booked: Optional[list[int]] = answer["cores"]
-    free: int = answer["free"]
-    return NoFreeCores(free) if booked is None else Booked(tuple(booked), free)
+    try:
+        answer = from_json(decode_output(completed.stdout), _Answer)
+    except UnreadableError as exc:
+        # such as a line that the account's shell startup files print before the answer
+        msg = (
+            f"The answer of the booking of {folder} couldn't be read: {exc}. Check that the "
+            "account's shell startup files, such as ~/.bashrc, print nothing."
+        )
+        raise BookingError(msg) from exc
+    if answer.cores is None:
+        return NoFreeCores(answer.free)
+    return Booked(answer.cores, answer.free)
 
 
 @attrs.frozen

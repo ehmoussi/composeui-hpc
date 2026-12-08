@@ -763,8 +763,9 @@ Done: `runner/bookings.py`, `runner/bookings_remote.py`, and the bookings in `Pl
 - `book_cores(transport, folder, wanted, cores, *, computer, timeout) -> Booking` runs it. A
   `Booking` is `Booked(cores, free)` or `NoFreeCores(free)`: a booking without cores can't be
   written.
-  `BookingError` says why it failed: no `python3` or `flock`, bookings of a newer companion, or
-  a run that was launched already.
+  `BookingError` says why it failed: no `python3` or `flock`, bookings of a newer companion, a
+  run that was launched already, or an answer that `CONVERTER` can't read. A shell startup file
+  that prints a line, such as `~/.bashrc`, puts it before the answer.
 - `PlainProvider.start(attempt, inputs, progress)` makes the folder, sends the inputs, writes
   `state` `sent`, then calls `launch(attempt)`. A failure up to `sent` removes the folder.
 - `PlainProvider.launch(attempt)` books the cores on a machine with a core list. When they
