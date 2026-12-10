@@ -261,7 +261,7 @@ The command runs under these caps, when the request sets them:
 
 - **Time.** At `time_limit_s`, `timeout` sends `TERM`, then `KILL` 30 s later
   (`KILL_AFTER_S`). A command that ends on the `TERM` gives the exit code `124`, and the state
-  `timeout`.
+  `timeout`. A cancel after the time limit changes nothing: the run is still `timeout`.
 - **Memory.** `systemd-run --user --scope` caps the whole run at `memory_mb`. Where
   `systemd-run --user` doesn't work, memory isn't capped: Test connection warns.
 - **Cores.** `taskset -c` pins the whole process tree to the run's booked cores. OpenMP threads

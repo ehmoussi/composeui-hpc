@@ -112,8 +112,12 @@ def run_script(
     resources = attempt.request.resources
     command = attempt.request.command
     caps: list[str] = []
+    limit_at: list[str] = []
     if resources.time_limit_s is not None:
         caps.append(f"timeout --kill-after={KILL_AFTER_S} {resources.time_limit_s}")
+        limit_at.append(
+            f"chpc_limit_at=$(($(cut -d. -f1 /proc/uptime) + {resources.time_limit_s}))"
+        )
     if resources.memory_mb is not None:
         unit = f"chpc-{attempt.run_id}-{attempt.number}"
         if not _UNIT_NAME.fullmatch(unit):
@@ -151,13 +155,22 @@ def run_script(
         # reaped, the signal came after its end: the handler leaves the verdict alone, and never
         # signals the child's pid, which another process may have taken. kill fails on a reaped
         # child: a signal between the reap and chpc_ended=1 comes after the end too.
+        # From chpc_limit_at on, timeout has sent its TERM: it ends the command, and a cancel
+        # is ignored. timeout's codes can't tell: uutils' gives 124 for a TERM it forwards
+        # too, and KILLs at once on a second signal. chpc_limit_at is in seconds since the
+        # boot, read after the fork: timeout starts its clock later, never earlier.
         "chpc_cancel=",
         "chpc_child=",
         "chpc_ended=",
+        "chpc_limit_at=",
         "chpc_on_signal() {",
         '  touch "$chpc_dir/cancel_requested"',
         '  [ -z "$chpc_ended" ] || return 0',
         '  if [ -z "$chpc_child" ]; then chpc_cancel=1',
+        (
+            '  elif [ -n "$chpc_limit_at" ] && '
+            '[ "$(cut -d. -f1 /proc/uptime)" -ge "$chpc_limit_at" ]; then :'
+        ),
         '  elif kill -TERM "$chpc_child" 2>/dev/null; then chpc_cancel=1',
         "  fi",
         "}",
@@ -199,10 +212,11 @@ def run_script(
             f"exit {EXIT_CANCELED_BEFORE_START}"
         ),
         "fi",
-        # GNU timeout puts itself in a process group of its own: the command runs in the
-        # background, and the trap forwards TERM to it.
+        # timeout, GNU's or uutils', puts itself in a process group of its own: the command runs
+        # in the background, and the trap forwards TERM to it.
         " \\\n  ".join(caps) + " </dev/null &",
         "chpc_child=$!",
+        *limit_at,
         '[ -z "$chpc_cancel" ] || kill -TERM "$chpc_child" 2>/dev/null',
         # A trapped signal interrupts wait: wait again until the command has ended.
         'wait "$chpc_child"; chpc_code=$?',

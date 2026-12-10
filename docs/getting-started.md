@@ -259,7 +259,7 @@ provider = hpc.PlainProvider(machine, hpc.transport_for(machine))
   `SSHTransport`, with the machine's `compress`.
 
 The server needs Linux, `sh`, and these tools: `tar`, `taskset`, `timeout`, `setsid`, `nohup`,
-`flock`, GNU `tail`, `pgrep`, `pkill` and `python3`. To cap a run's memory, it also needs
+`flock`, `tail`, `pgrep`, `pkill` and `python3`. To cap a run's memory, it also needs
 `systemd-run --user`. ComposeUI HPC installs nothing there.
 
 If the run doesn't start, run [Test connection](user-guide/test-connection.md). It checks the

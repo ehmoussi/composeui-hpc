@@ -26,7 +26,7 @@ pip install ".[ui]"      # with ComposeUI, for the app layer
 ```
 
 On the machine that runs the computations, ComposeUI HPC installs nothing. The machine needs
-Linux, `sh` and these tools: `tar`, `taskset`, `timeout`, `setsid`, `nohup`, `flock`, GNU `tail`,
+Linux, `sh` and these tools: `tar`, `taskset`, `timeout`, `setsid`, `nohup`, `flock`, `tail`,
 `pgrep`, `pkill` and `python3`. To cap a run's memory, the machine also needs
 `systemd-run --user`. When a run can't start, [Test connection](docs/user-guide/test-connection.md)
 checks them.

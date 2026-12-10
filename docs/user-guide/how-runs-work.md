@@ -105,8 +105,8 @@ does to a run.
 | The folder holds | Execution state |
 | --- | --- |
 | `exit_code` `0` | `completed` |
-| `exit_code` `124` | `timeout`, "The run reached its time limit." |
 | `exit_code`, with `canceled` | `canceled` |
+| `exit_code` `124` | `timeout`, "The run reached its time limit." |
 | `exit_code` `90` | `failed`, "The run's working folder run/ was missing at the start." |
 | `exit_code` `137` | `failed`, "The command was killed (signal KILL)." |
 | another `exit_code` | `failed`, "The command ended with exit code N." |

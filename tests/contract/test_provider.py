@@ -785,7 +785,9 @@ _NO_PROCESS = "99999999"  # past the largest pid Linux gives, 2**22
     ("files", "execution", "exit_code"),
     [
         ({"exit_code": "0", "canceled": ""}, ExecutionState.completed, 0),
-        ({"exit_code": "124", "canceled": ""}, ExecutionState.timeout, 124),
+        # uutils' timeout gives 124 for a cancel too; run.sh ignores a cancel after the limit
+        ({"exit_code": "124", "canceled": ""}, ExecutionState.canceled, 124),
+        ({"exit_code": "124", "cancel_requested": ""}, ExecutionState.timeout, 124),
         (
             {"exit_code": "143", "cancel_requested": "", "canceled": ""},
             ExecutionState.canceled,
@@ -798,7 +800,8 @@ _NO_PROCESS = "99999999"  # past the largest pid Linux gives, 2**22
     ],
     ids=[
         "the exit code 0 wins over a cancel",
-        "the time limit wins over a cancel",
+        "a cancel before the time limit wins over its code",
+        "a cancel after the time limit",
         "canceled",
         "a cancel after the command's end",
         "killed",
