@@ -18,7 +18,7 @@ provider = hpc.PlainProvider(machine, hpc.LocalTransport())
 | Topic | Names | Documented in |
 | --- | --- | --- |
 | Machines | `Machine`, `Local`, `SSH`, `WSL`, `ALL_CORES`, `MachineKind`, `Environment`, `load_machines`, `update_machines`, `save_machines`, `export_machine`, `import_machine`, `SharedMachine`, `diff_machine`, `transport_for` | [machines](machines.md), [model](model.md) |
-| A study's choice | `choose_machine`, `match_choice`, `MachineChoice`, `ChoiceMatch` | [machines](machines.md) |
+| A study's choice | `choose_machine`, `match_choice`, `MachineChoice`, `EnvironmentChoice`, `ChoiceMatch` | [machines](machines.md) |
 | Core lists | `parse_cores`, `format_cores` | [cores](cores.md) |
 | Core counts | `CoreCount`, `PlainProvider.cores`, `PlainProvider.free_cores` | [bookings](bookings.md), [providers](providers.md) |
 | Runs and states | `RunRequest`, `Command`, `Resources`, `LocalPath`, `Run`, `Attempt`, `RunRef`, `new_run_id`, `RunState`, `ExecutionState`, `TransferState`, `ConnectionState`, `PlainProvider`, `Provider` | [model](model.md), [providers](providers.md) |

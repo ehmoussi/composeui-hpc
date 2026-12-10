@@ -174,7 +174,7 @@ import composeui_hpc as hpc
 
 choice = hpc.choose_machine(server, server.environments[0])
 # MachineChoice(machine="server", host="server.example.org",
-#               environment="stable", version=None)
+#               environment=EnvironmentChoice(name="stable", version=None))
 
 match = hpc.match_choice(choice, machines)
 if match is None:
@@ -188,6 +188,8 @@ elif match.host_differs:
   one with the same name comes first.
 - It finds the environment by name, then by version. When none matches, `match.environment` is
   `None`.
+- The environment's version is in `choice.environment`, with its name: a choice has no version
+  without an environment.
 - `host_differs` is true when the machine was found by name only, on another host. That may be
   another cluster: the app asks before it runs there.
 

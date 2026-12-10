@@ -236,7 +236,8 @@ Done: `runner/cores.py` and `runner/machines.py`.
   strips `user@`, also from `ssh://user@host:port`. The local machine is neither exported nor
   imported.
 - `choose_machine(machine, environment) -> MachineChoice` is what a study saves: names, the host
-  without the user name, the environment's version. `match_choice(choice, machines)` finds the
+  without the user name, and an `EnvironmentChoice` with the environment's name and version, so
+  that no version is written without its environment. `match_choice(choice, machines)` finds the
   machine by host, then by name (among machines of one host, the same name wins), and the
   environment by name, then by version. It returns a `ChoiceMatch`, or `None` when no machine
   matches, and no environment when none matches: the app says so. `host_differs` marks a machine
@@ -1021,9 +1022,6 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
 - The Machines screen shows `StoredRuns.runs` and `StoredRuns.unreadable`. A run started by a
   newer version has a run ID for its name: decide there whether it shows in its place by time,
   in one table sorted by `ref.folder`, or apart.
-- `RunRecords` stores a study's `MachineChoice`. Group its `environment` and `version` into one
-  `Optional` class, such as `EnvironmentChoice`: today a `version` can be written without its
-  `environment`. Do it before the first study is saved, since the study keeps this format.
 - `TestConnection` shows the `CheckResult`s. Split `CheckResult` by status, such as
   `CheckSucceeded`, `CheckWarning` and `CheckFailed`, each with its own fields: `help` belongs
   to a warning or a failure, `found` to a success. Then `_Stop` takes a `CheckFailed` only. The

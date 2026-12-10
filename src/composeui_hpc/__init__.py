@@ -24,6 +24,7 @@ _EXPORTS = {
     "composeui_hpc.runner.hooks": ("CheckHooks", "ExtraCheck", "HelpLine"),
     "composeui_hpc.runner.machines": (
         "ChoiceMatch",
+        "EnvironmentChoice",
         "MachineChoice",
         "MachinesError",
         "SharedMachine",
@@ -121,6 +122,7 @@ if TYPE_CHECKING:
     from composeui_hpc.runner.hooks import CheckHooks, ExtraCheck, HelpLine
     from composeui_hpc.runner.machines import (
         ChoiceMatch,
+        EnvironmentChoice,
         MachineChoice,
         MachinesError,
         SharedMachine,
@@ -221,6 +223,7 @@ __all__ = [
     "CoreListError",
     "DestinationMissingError",
     "Environment",
+    "EnvironmentChoice",
     "ExecutionState",
     "ExtraCheck",
     "FileList",
