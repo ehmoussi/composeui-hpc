@@ -1,0 +1,93 @@
+"""The app of the tests: a main view that no toolkit shows, its ``RunJobs``, and the fake solver.
+
+Each test runs the fake solver of ``examples/`` for real, detached: on this computer, or over
+the fake ``ssh``.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from typing import TYPE_CHECKING, Callable, Optional, Union
+
+from composeui.core.view import MainView
+
+from composeui_hpc.app import RunJobs
+from composeui_hpc.runner.model import (
+    Command,
+    ExecutionState,
+    LocalPath,
+    Machine,
+    Resources,
+    RunRequest,
+    RunState,
+)
+
+if TYPE_CHECKING:
+    from composeui_hpc.app import RunRecordTable
+    from composeui_hpc.runner.transfers import FileList
+
+SOLVER = Path(__file__).resolve().parents[2] / "examples" / "solver.py"
+DEADLINE_S = 30
+GATE = "release"  # the file in the run folder that lets a held solver end
+
+
+class App:
+    """A main view that no toolkit shows, its ``RunJobs``, and the run IDs of its study."""
+
+    def __init__(
+        self, records: RunRecordTable, machine: Machine, main_view: Optional[MainView] = None
+    ) -> None:
+        """Start and follow the runs of ``machine`` in ``records``, checked every 50 ms."""
+        self.records = records
+        self.machine = machine
+        self.main_view = MainView() if main_view is None else main_view
+        self.study: list[str] = []
+        self.jobs = RunJobs(
+            self.main_view,
+            records,
+            lambda: [self.machine],
+            self.study.append,
+            computer="laptop",
+            every=0.05,
+        )
+
+    def wait(self, until: Callable[[], bool]) -> None:
+        """Hand the jobs' results to the main thread until ``until()`` is true."""
+        self.main_view.jobs.wait(DEADLINE_S, until=until)
+
+    def run(self, *solver_args: str, inputs: Union[FileList, None] = None, threads: int = 1) -> str:
+        """Start the solver, wait for the start's outcome, and return the run's ID."""
+        assert self.jobs.run(request(*solver_args, threads=threads), inputs)
+        starting = self.jobs.starting
+        self.wait(lambda: not starting.is_running)
+        assert starting.error is None, starting.error
+        assert starting.result is not None
+        return starting.result
+
+    def wait_for(self, run_id: str, *wanted: ExecutionState) -> RunState:
+        """Wait until the run's recorded execution state is one of ``wanted``, and return it."""
+
+        def reached() -> bool:
+            execution = self.records.get(run_id).execution
+            return execution is not None and execution.execution in wanted
+
+        self.wait(reached)
+        execution = self.records.get(run_id).execution
+        assert execution is not None
+        return execution
+
+    def folder(self, run_id: str) -> Path:
+        """Return the run's folder: the fake machine shares this file system."""
+        return Path(self.records.get(run_id).attempt.folder.as_posix())
+
+
+def request(*solver_args: str, machine: str = "server", threads: int = 1) -> RunRequest:
+    """Return a request of the fake solver with ``solver_args``."""
+    return RunRequest(
+        machine=machine,
+        environment="dev",
+        command=Command(sys.executable, (str(SOLVER), *solver_args)),
+        input_folder=LocalPath("/home/user/case"),
+        resources=Resources(threads=threads),
+    )

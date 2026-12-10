@@ -1,0 +1,286 @@
+"""The views of the runs show each state apart, offer Cancel when it can work, and show the log.
+
+They run in a main view that no toolkit shows: the run table on records written by the test, the
+log on the fake solver, run for real.
+"""
+
+from __future__ import annotations
+
+import sys
+from datetime import datetime, timezone
+from pathlib import PurePosixPath
+from typing import TYPE_CHECKING, Callable
+
+import pytest
+from attrs import Factory
+from composeui.core.view import MainView, TextRole, define_view
+
+from composeui_hpc.app.views import RunLog, RunTable
+from composeui_hpc.app.views.runs import connection_label, execution_label, transfer_label
+from composeui_hpc.runner.model import (
+    Attempt,
+    Command,
+    ConnectionState,
+    ExecutionState,
+    LocalPath,
+    Resources,
+    Run,
+    RunRequest,
+    RunState,
+    TransferState,
+)
+from tests.app.runs import GATE, App
+
+if TYPE_CHECKING:
+    from composeui_hpc.app import RunRecord, RunRecordTable
+    from composeui_hpc.runner.model import Machine
+
+T0 = datetime(2026, 12, 10, 9, 0, tzinfo=timezone.utc)
+
+
+@define_view
+class RunsMainView(MainView):
+    """The views of the runs, in a main view."""
+
+    runs: RunTable = Factory(RunTable)
+    log: RunLog = Factory(RunLog)
+
+
+def _record(
+    records: RunRecordTable,
+    run_id: str,
+    transfer: TransferState = TransferState.sent,
+    execution: ExecutionState | None = None,
+) -> RunRecord:
+    """Record a run of 2 threads and 3 ranks in ``transfer``, read once in ``execution``."""
+    request = RunRequest(
+        machine="server",
+        environment="stable",
+        command=Command("python3", ("solver.py",)),
+        input_folder=LocalPath("/home/me/study/case"),
+        resources=Resources(threads=2, ranks=3),
+    )
+    attempt = Attempt(run_id=run_id, number=1, request=request, folder=PurePosixPath("/w") / run_id)
+    records.add(Run(id=run_id, request=request, computer="laptop"), attempt, T0)
+    records.set_transfer(run_id, transfer, T0)
+    if execution is not None:
+        records.observe(run_id, RunState(execution, T0))
+    return records.get(run_id)
+
+
+def test_each_state_of_a_run_shows_in_a_column_of_its_own(records: RunRecordTable) -> None:
+    """A run that goes on while its connection is lost shows both, never one merged state."""
+    _record(records, "run-1", execution=ExecutionState.running)
+    records.set_connection("run-1", ConnectionState.lost, T0)
+    table = RunsMainView().runs
+
+    table.show([records.get("run-1")])
+
+    assert table.table.headers == [
+        "Run",
+        "Machine",
+        "Environment",
+        "Cores",
+        "Execution",
+        "Transfer",
+        "Connection",
+        "Last seen",
+    ]
+    assert table.table.rows(0, 1) == [
+        (
+            "run-1",
+            [
+                "run-1",
+                "server",
+                "stable",
+                "6",
+                "Running",
+                "Sent",
+                "Connection lost",
+                "2026-12-10 09:00:00",
+            ],
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "texts",
+    [
+        pytest.param(
+            [execution_label(RunState(state, T0)) for state in ExecutionState], id="execution"
+        ),
+        pytest.param([transfer_label(state) for state in TransferState], id="transfer"),
+        pytest.param([connection_label(state) for state in ConnectionState], id="connection"),
+    ],
+)
+def test_each_value_of_a_state_has_its_own_text(texts: list[str]) -> None:
+    """Two values with one text would look alike in the table."""
+    assert all(texts)
+    assert len(set(texts)) == len(texts)
+
+
+def test_cancel_is_enabled_only_for_a_selected_run_that_can_be_canceled(
+    records: RunRecordTable,
+) -> None:
+    """A run being sent can't be canceled yet, nor an ended one; Cancel names the run.
+
+    A click on a button that a backend still shows enabled does nothing for such a run.
+    """
+    sending = _record(records, "sending", TransferState.sending)
+    running = _record(records, "running", execution=ExecutionState.waiting_for_cores)
+    ended = _record(records, "ended", execution=ExecutionState.completed)
+    table = RunsMainView().runs
+    clicked: list[str] = []
+    table.cancel_clicked.connect(clicked.append)
+    table.show([sending, running, ended])
+    enabled: list[bool] = [table.buttons.cancel.is_enabled]
+
+    for position in range(3):
+        table.table.select_at(position)
+        enabled.append(table.buttons.cancel.is_enabled)
+        table.buttons.cancel.clicked.emit()
+
+    assert enabled == [False, False, True, False]
+    assert clicked == ["running"]
+
+
+def test_the_selection_stays_on_its_run_when_the_records_change(
+    records: RunRecordTable,
+) -> None:
+    """A run that ends while selected keeps its row selected, and Cancel turns off."""
+    first = _record(records, "first", execution=ExecutionState.running)
+    second = _record(records, "second", execution=ExecutionState.running)
+    table = RunsMainView().runs
+    table.show([first, second])
+    table.table.select_at(1)
+    assert table.buttons.cancel.is_enabled
+    records.observe("second", RunState(ExecutionState.completed, T0))
+
+    table.show([records.get("second"), first])
+
+    assert table.selected_run == "second"
+    assert not table.buttons.cancel.is_enabled
+
+
+linux_only = pytest.mark.skipif(
+    sys.platform != "linux", reason="run.sh needs setsid, GNU tail and timeout, and /proc"
+)
+
+
+@pytest.fixture
+def log_app(records: RunRecordTable, machine: Machine) -> App:
+    """Return an app whose main view holds the views of the runs."""
+    return App(records, machine, RunsMainView())
+
+
+def _log(app: App) -> RunLog:
+    assert isinstance(app.main_view, RunsMainView)
+    return app.main_view.log
+
+
+def _log_file(app: App, run_id: str) -> str:
+    return (app.folder(run_id) / "run" / "log").read_bytes().decode()
+
+
+@linux_only
+def test_the_log_shows_another_run_in_place_of_the_first(log_app: App) -> None:
+    """The first run's stream stops; the second's log is shown from its start, alone."""
+    held = log_app.run("--wait-for", f"../{GATE}")
+    log_app.wait_for(held, ExecutionState.running)
+    done = log_app.run("--steps", "5")
+    log_app.wait_for(done, ExecutionState.completed)
+    log = _log(log_app)
+    log.follow(log_app.jobs.log(held))
+    log_app.wait(lambda: "waiting for" in log.console.text)
+
+    log.follow(log_app.jobs.log(done))
+    log_app.wait(lambda: not log.task.is_running)
+
+    assert log.console.text == _log_file(log_app, done)
+    assert not log.notice.is_visible
+    (log_app.folder(held) / GATE).touch()
+
+
+@linux_only
+def test_a_stopped_log_keeps_its_text_and_shows_no_error(log_app: App) -> None:
+    """Stop ends the stream; the run goes on, and the text read stays."""
+    run_id = log_app.run("--wait-for", f"../{GATE}")
+    log_app.wait_for(run_id, ExecutionState.running)
+    log = _log(log_app)
+    log.follow(log_app.jobs.log(run_id))
+    log_app.wait(lambda: "waiting for" in log.console.text)
+
+    log.stop()
+    log_app.wait(lambda: not log.task.is_running)
+
+    assert "waiting for" in log.console.text
+    assert not log.notice.is_visible
+    assert log_app.records.get(run_id).execution == log_app.wait_for(run_id, ExecutionState.running)
+    (log_app.folder(run_id) / GATE).touch()
+
+
+@linux_only
+@pytest.mark.parametrize("machine", ["ssh"], indirect=True)
+def test_the_log_says_the_connection_is_lost_until_it_comes_back(
+    log_app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The notice shows while the stream reconnects, and goes once the log comes again."""
+    run_id = log_app.run("--wait-for", f"../{GATE}")
+    log_app.wait_for(run_id, ExecutionState.running)
+    monkeypatch.setenv("FAKE_SSH_FAIL", "refused")
+    log = _log(log_app)
+    log.follow(log_app.jobs.log(run_id))
+    log_app.wait(lambda: log.notice.is_visible)
+    assert (log.notice.role, log.notice.text) == (
+        TextRole.WARNING,
+        "Connection lost, reconnecting…",
+    )
+
+    monkeypatch.delenv("FAKE_SSH_FAIL")
+    log_app.wait(lambda: "waiting for" in log.console.text)
+
+    assert not log.notice.is_visible
+    (log_app.folder(run_id) / GATE).touch()
+    log_app.wait(lambda: not log.task.is_running)
+    assert log.console.text == _log_file(log_app, run_id)
+
+
+@linux_only
+@pytest.mark.parametrize("machine", ["ssh"], indirect=True)
+def test_a_log_stopped_while_it_reconnects_ends_at_once(
+    log_app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stream waits between its tries: Stop ends the wait, with no error."""
+    run_id = log_app.run("--wait-for", f"../{GATE}")
+    log_app.wait_for(run_id, ExecutionState.running)
+    monkeypatch.setenv("FAKE_SSH_FAIL", "refused")
+    log = _log(log_app)
+    log.follow(log_app.jobs.log(run_id))
+    log_app.wait(lambda: log.notice.is_visible)
+
+    log.stop()
+    log_app.wait(lambda: not log.task.is_running)
+
+    assert log.task.error is None
+    monkeypatch.delenv("FAKE_SSH_FAIL")
+    (log_app.folder(run_id) / GATE).touch()
+
+
+@linux_only
+def test_a_log_that_stopped_for_good_says_why(
+    log_app: App, on_path: Callable[[str, str], None]
+) -> None:
+    """The stream's error shows above the log."""
+    run_id = log_app.run("--wait-for", f"../{GATE}")
+    log_app.wait_for(run_id, ExecutionState.running)
+    on_path("tail", "echo 'tail: broken' >&2; exit 1\n")
+    log = _log(log_app)
+
+    log.follow(log_app.jobs.log(run_id))
+    log_app.wait(lambda: not log.task.is_running)
+
+    assert log.notice.is_visible
+    assert log.notice.role is TextRole.ERROR
+    assert log.notice.text.startswith("The log stopped: ")
+    assert "tail: broken" in log.notice.text
+    (log_app.folder(run_id) / GATE).touch()

@@ -8,8 +8,9 @@ it and finds it again after Open, in ComposeUI jobs. Install it with the `ui` ex
 pip install ".[ui]"
 ```
 
-The views (the run table, the log, the Machines screen) are not built yet. Until then, show the
-records with ComposeUI's own views.
+Two views are built: the run table, with Cancel, and the log of a run (see
+[Show the runs and their log](#show-the-runs-and-their-log)). The Machines screen, Test
+connection and the dialogs are not built yet.
 
 ## Record the runs
 
@@ -102,5 +103,94 @@ main_view.loaded.connect(lambda: jobs.follow(model.study.runs.ids()))
 
 Closing the app cancels its jobs, not its runs: they go on, and the next Open finds them.
 
-Not built yet: the log streams, Cancel and retrieving the results from the app layer. Call the
-provider for them, as [Run and follow](runs.md) and [Send and retrieve](transfers.md) show.
+## Cancel a run
+
+```python
+job = jobs.cancel(run_id)  # None while a cancel of this run goes on
+if job is not None:
+    job.failed.connect(show_error)
+```
+
+- **The cancel runs in a job.** It returns once the run has ended, then records the state that
+  the run ended in: `canceled`, or `completed` when the run ended on its own first.
+- **Only a run that is sent and hasn't ended can be canceled.** `can_cancel(record)` says so.
+  `jobs.cancel` refuses the others with `RequestRefusedError`: a run being sent, and an ended
+  run.
+- **A cancel that the connection cuts fails.** The run's state stays as it was: cancel it again.
+
+## Follow a run's log
+
+`jobs.log(run_id)` returns the run's `LogStream`. `stream_log` streams it in a job, until the run
+ends. The `RunLog` view runs it for you (see below). In a job of your own:
+
+```python
+from composeui_hpc.app import LogConnection, LogText, stream_log
+
+job = main_view.jobs.start(stream_log, jobs.log(run_id))
+job.progress.connect(show)  # a LogText, or a LogConnection
+```
+
+- **The text comes as it is written,** decoded from UTF-8, in `LogText` values.
+- **A stream that stops goes on from the byte it reached.** While the machine doesn't answer,
+  the job reports `LogConnection(ConnectionState.reconnecting)` and tries again, every 30 s at
+  most. It reports `connected` once the log comes again.
+- **A run that waits for its cores has no log yet.** The stream waits for it.
+- **A stream that fails 3 times in a row with nothing new,** while the machine answers and the
+  run goes on, fails with its errors. The run goes on.
+
+## Show the runs and their log
+
+The views are in `composeui_hpc.app.views`. Put them in your main view:
+
+```python
+from attrs import Factory
+from composeui.core.view import MainView, define_view
+
+from composeui_hpc.app.views import RunLog, RunTable
+
+
+@define_view
+class AppView(MainView):
+    runs: RunTable = Factory(RunTable)
+    log: RunLog = Factory(RunLog)
+```
+
+Then connect them to the records and to `RunJobs`, once the main view and the model are built:
+
+```python
+def show_runs() -> None:
+    records = []
+    for run_id in model.study.runs.ids():
+        try:
+            records.append(model.runs.records.get(run_id))
+        except KeyError:
+            continue  # recorded on another computer
+    main_view.runs.show(records)
+
+
+def show_log() -> None:
+    run_id = main_view.runs.selected_run
+    if run_id is not None:
+        main_view.log.follow(jobs.log(run_id))
+
+
+model.runs.records.changed.connect(show_runs)
+main_view.runs.table.selection_changed.connect(show_log)
+main_view.runs.cancel_clicked.connect(cancel)  # a function that calls jobs.cancel
+```
+
+- **`RunTable` shows the records that you give it,** a row each, in their order. Give it the
+  study's records again after each change. A run of the study that isn't recorded on this
+  computer, such as from a study made on another computer, has no record: leave it out. Each
+  state is in a column of its own: execution, transfer and connection. "Last seen" is the time
+  the execution state was read.
+- **The selection stays on its run** when the records change.
+- **Cancel is enabled only for a run that `can_cancel` accepts.** `cancel_clicked` gives the
+  run's ID.
+- **`RunLog.follow(stream)` shows a run's log from its start,** in place of the log shown.
+  While the stream reconnects, "Connection lost, reconnecting…" shows above the log. A stream
+  that fails shows "The log stopped:" and the reason. `RunLog.stop()` stops the stream and keeps
+  the text.
+
+Not built yet: retrieving the results from the app layer. Call the provider for it, as
+[Send and retrieve](transfers.md) shows.

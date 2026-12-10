@@ -1,17 +1,21 @@
-"""The run records of a test, in a file of its own."""
+"""The run records of a test, in a file of its own, and the app and machine that run them."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Callable
+import subprocess
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, Callable, Union
 
 import pytest
 from composeui.core.sqlitemodel import DatabaseModel, shared
 
 from composeui_hpc.app import RunRecords
+from composeui_hpc.runner.model import ALL_CORES, SSH, Environment, Local, Machine
+from tests.app.runs import DEADLINE_S, App
+from tests.conftest import remote_path
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from pathlib import Path
 
     from composeui_hpc.app import RunRecordTable
 
@@ -39,3 +43,44 @@ def new_records(tmp_path: Path) -> Iterator[Callable[[], RunRecordTable]]:
 def records(new_records: Callable[[], RunRecordTable]) -> RunRecordTable:
     """Open the records once."""
     return new_records()
+
+
+@pytest.fixture(params=["local"])
+def machine(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Machine]:
+    """Return the machine, on this computer or over the fake ``ssh``; kill its runs after.
+
+    Its runs are booked among all the cores of this computer, in the test's own bookings.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path))  # the machine's bookings
+    kind: Union[Local, SSH]
+    if request.param == "ssh":
+        root = request.getfixturevalue("fake_ssh")
+        assert isinstance(root, Path)
+        kind = SSH(address="server", cores=ALL_CORES)
+    else:
+        root, kind = tmp_path / "machine", Local()
+        root.mkdir()
+    workspace = root / "workspace"
+    workspace.mkdir()
+    yield Machine(
+        name="server",
+        kind=kind,
+        workspace=remote_path(workspace),
+        tmpdir=remote_path(root),
+        environments=(Environment(name="dev", path=PurePosixPath("/opt/solver")),),
+    )
+    # the session outlives run.sh: the solver is in it too
+    for pid in workspace.glob("*/pid"):
+        subprocess.run(["pkill", "-KILL", "-s", pid.read_text().strip()], check=False)  # noqa: S603, S607
+
+
+@pytest.fixture
+def app(records: RunRecordTable, machine: Machine) -> Iterator[App]:
+    """Return the app; stop its checking tasks after the test."""
+    app = App(records, machine)
+    yield app
+    for task in app.jobs.checks.values():
+        task.cancel()
+    app.main_view.jobs.wait(DEADLINE_S)

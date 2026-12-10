@@ -68,4 +68,5 @@ The app layer needs ComposeUI, in the `ui` extra. Import its names from `compose
 
 records
 jobs
+views
 ```

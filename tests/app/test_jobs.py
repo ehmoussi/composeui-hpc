@@ -9,37 +9,32 @@ from __future__ import annotations
 import itertools
 import os
 import shutil
-import subprocess
 import sys
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Callable, Union
+from typing import Callable, Union
 
+import attrs
 import pytest
-from composeui.core.view import MainView
 
 from composeui_hpc.app import RunJobs
 from composeui_hpc.app import jobs as jobs_module
+from composeui_hpc.app.jobs import LogConnection, LogEvent, LogStream, LogText, stream_log
 from composeui_hpc.runner.bookings import BOOKINGS_FOLDER, BookingError
 from composeui_hpc.runner.model import (
-    ALL_CORES,
     SSH,
     Attempt,
-    Command,
     ConnectionState,
-    Environment,
     ExecutionState,
     Local,
-    LocalPath,
     Machine,
-    Resources,
     Run,
-    RunRequest,
+    RunRef,
     RunState,
     TransferState,
 )
-from composeui_hpc.runner.providers import PlainProvider, RequestRefusedError
+from composeui_hpc.runner.providers import PlainProvider, ProviderError, RequestRefusedError
 from composeui_hpc.runner.runfolder import RequestFile, create_run_folder, run_script
 from composeui_hpc.runner.transfers import (
     FileList,
@@ -48,120 +43,13 @@ from composeui_hpc.runner.transfers import (
     build_file_list,
 )
 from composeui_hpc.runner.transport import ConnectionFailedError, LocalTransport, SSHTransport
-from tests.conftest import remote_path
+from tests.app.runs import DEADLINE_S, GATE, App, request
 
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-
-    from composeui_hpc.app import RunRecordTable
+ENDED = tuple(state for state in ExecutionState if state.ended)
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "linux", reason="run.sh needs setsid, GNU tail and timeout, and /proc"
 )
-
-SOLVER = Path(__file__).resolve().parents[2] / "examples" / "solver.py"
-DEADLINE_S = 30
-GATE = "release"  # the file in the run folder that lets a held solver end
-
-
-class App:
-    """A main view that no toolkit shows, its ``RunJobs``, and the run IDs of its study."""
-
-    def __init__(self, records: RunRecordTable, machine: Machine) -> None:
-        """Start and follow the runs of ``machine`` in ``records``, checked every 50 ms."""
-        self.records = records
-        self.machine = machine
-        self.main_view = MainView()
-        self.study: list[str] = []
-        self.jobs = RunJobs(
-            self.main_view,
-            records,
-            lambda: [self.machine],
-            self.study.append,
-            computer="laptop",
-            every=0.05,
-        )
-
-    def wait(self, until: Callable[[], bool]) -> None:
-        """Hand the jobs' results to the main thread until ``until()`` is true."""
-        self.main_view.jobs.wait(DEADLINE_S, until=until)
-
-    def run(self, *solver_args: str, inputs: Union[FileList, None] = None, threads: int = 1) -> str:
-        """Start the solver, wait for the start's outcome, and return the run's ID."""
-        assert self.jobs.run(request(*solver_args, threads=threads), inputs)
-        starting = self.jobs.starting
-        self.wait(lambda: not starting.is_running)
-        assert starting.error is None, starting.error
-        assert starting.result is not None
-        return starting.result
-
-    def wait_for(self, run_id: str, *wanted: ExecutionState) -> RunState:
-        """Wait until the run's recorded execution state is one of ``wanted``, and return it."""
-
-        def reached() -> bool:
-            execution = self.records.get(run_id).execution
-            return execution is not None and execution.execution in wanted
-
-        self.wait(reached)
-        execution = self.records.get(run_id).execution
-        assert execution is not None
-        return execution
-
-    def folder(self, run_id: str) -> Path:
-        """Return the run's folder: the fake machine shares this file system."""
-        return Path(self.records.get(run_id).attempt.folder.as_posix())
-
-
-def request(*solver_args: str, machine: str = "server", threads: int = 1) -> RunRequest:
-    """Return a request of the fake solver with ``solver_args``."""
-    return RunRequest(
-        machine=machine,
-        environment="dev",
-        command=Command(sys.executable, (str(SOLVER), *solver_args)),
-        input_folder=LocalPath("/home/user/case"),
-        resources=Resources(threads=threads),
-    )
-
-
-@pytest.fixture(params=["local"])
-def machine(
-    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> Iterator[Machine]:
-    """Return the machine, on this computer or over the fake ``ssh``; kill its runs after.
-
-    Its runs are booked among all the cores of this computer, in the test's own bookings.
-    """
-    monkeypatch.setenv("HOME", str(tmp_path))  # the machine's bookings
-    kind: Union[Local, SSH]
-    if request.param == "ssh":
-        root = request.getfixturevalue("fake_ssh")
-        assert isinstance(root, Path)
-        kind = SSH(address="server", cores=ALL_CORES)
-    else:
-        root, kind = tmp_path / "machine", Local()
-        root.mkdir()
-    workspace = root / "workspace"
-    workspace.mkdir()
-    yield Machine(
-        name="server",
-        kind=kind,
-        workspace=remote_path(workspace),
-        tmpdir=remote_path(root),
-        environments=(Environment(name="dev", path=PurePosixPath("/opt/solver")),),
-    )
-    # the session outlives run.sh: the solver is in it too
-    for pid in workspace.glob("*/pid"):
-        subprocess.run(["pkill", "-KILL", "-s", pid.read_text().strip()], check=False)  # noqa: S603, S607
-
-
-@pytest.fixture
-def app(records: RunRecordTable, machine: Machine) -> Iterator[App]:
-    """Return the app; stop its checking tasks after the test."""
-    app = App(records, machine)
-    yield app
-    for task in app.jobs.checks.values():
-        task.cancel()
-    app.main_view.jobs.wait(DEADLINE_S)
 
 
 def _provider(machine: Machine) -> PlainProvider:
@@ -583,3 +471,216 @@ def test_open_follows_the_study_s_runs_and_launches_a_sent_one(app: App) -> None
     assert app.records.get(ended.id).execution == completed
     assert not (app.folder(ended.id) / "pid").exists()  # never launched
     assert app.records.get(failed.id).execution is None
+
+
+def test_cancel_stops_a_running_run_and_records_its_end(app: App) -> None:
+    """The cancel returns once the run has ended: its end is recorded, and no cancel is left."""
+    run_id = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(run_id, ExecutionState.running)
+
+    job = app.jobs.cancel(run_id)
+
+    assert job is not None
+    assert app.wait_for(run_id, *ENDED).execution is ExecutionState.canceled
+    with pytest.raises(RequestRefusedError, match="can't be canceled"):
+        app.jobs.cancel(run_id)
+
+
+def test_a_second_cancel_does_nothing_while_the_first_goes_on(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second click on Cancel starts no second cancel of the run; once it's over, one can."""
+    run_id = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(run_id, ExecutionState.running)
+    arrived, release = threading.Event(), threading.Event()
+    cancel = PlainProvider.cancel
+
+    def held_cancel(provider: PlainProvider, ref: RunRef) -> None:
+        arrived.set()
+        assert release.wait(DEADLINE_S)
+        cancel(provider, ref)
+
+    monkeypatch.setattr(PlainProvider, "cancel", held_cancel)
+    try:
+        assert app.jobs.cancel(run_id) is not None
+        app.wait(arrived.is_set)
+
+        assert app.jobs.cancel(run_id) is None
+    finally:
+        release.set()
+    assert app.wait_for(run_id, *ENDED).execution is ExecutionState.canceled
+
+
+class Log:
+    """A job that streams a run's log, and what it reported."""
+
+    def __init__(self, app: App, stream: LogStream) -> None:
+        """Start streaming ``stream`` in a job of ``app``."""
+        self.events: list[LogEvent] = []
+        self.outcome: list[Union[Exception, None]] = []
+        job = app.main_view.jobs.start(stream_log, stream)
+        job.progress.connect(self._report)
+        job.finished.connect(self._finished)
+        job.failed.connect(self._failed)
+
+    @property
+    def text(self) -> str:
+        """Return the log's text that came."""
+        return "".join(event.text for event in self.events if isinstance(event, LogText))
+
+    @property
+    def connections(self) -> list[ConnectionState]:
+        """Return the connection states that came, in order."""
+        return [event.state for event in self.events if isinstance(event, LogConnection)]
+
+    def _report(self, event: LogEvent) -> None:
+        self.events.append(event)
+
+    def _finished(self, _result: None) -> None:
+        self.outcome.append(None)
+
+    def _failed(self, error: Exception) -> None:
+        self.outcome.append(error)
+
+
+def _log_file(app: App, run_id: str) -> str:
+    return (app.folder(run_id) / "run" / "log").read_bytes().decode()
+
+
+def _quick(stream: LogStream) -> LogStream:
+    return attrs.evolve(stream, retry_delay=0.01)
+
+
+def _count_tries(monkeypatch: pytest.MonkeyPatch) -> list[RunRef]:
+    """Return a list that grows by the run of each try of a log stream, as it starts."""
+    tries: list[RunRef] = []
+    follow_log = PlainProvider.follow_log
+
+    def counted(provider: PlainProvider, ref: RunRef, offset: int = 0) -> tuple[str, ...]:
+        tries.append(ref)
+        return follow_log(provider, ref, offset)
+
+    monkeypatch.setattr(PlainProvider, "follow_log", counted)
+    return tries
+
+
+@pytest.mark.parametrize("machine", ["local", "ssh"], indirect=True)
+def test_the_log_comes_whole_as_it_is_written_until_the_run_ends(app: App) -> None:
+    """The stream reads the log while the run writes it, and ends with the run."""
+    run_id = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(run_id, ExecutionState.running)
+    log = Log(app, app.jobs.log(run_id))
+    app.wait(lambda: "waiting for" in log.text)
+
+    (app.folder(run_id) / GATE).touch()
+    app.wait(lambda: bool(log.outcome))
+
+    assert log.outcome == [None]
+    assert log.text == _log_file(app, run_id)
+    assert "done, exit code 0" in log.text
+    assert log.connections == []
+
+
+@pytest.mark.parametrize("machine", ["ssh"], indirect=True)
+def test_a_dropped_log_stream_goes_on_from_the_byte_it_reached(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each try reads 40 bytes, then drops: the text comes whole, once, its characters whole.
+
+    The run has ended: the rest of its log is read at once, without waiting.
+    """
+    run_id = app.run()
+    app.wait_for(run_id, ExecutionState.completed)
+    monkeypatch.setenv("FAKE_SSH_FAIL", "drop_after=40")
+
+    log = Log(app, app.jobs.log(run_id))
+    app.wait(lambda: bool(log.outcome))
+
+    assert log.outcome == [None]
+    expected = _log_file(app, run_id)
+    assert len(expected.encode()) > 3 * 40
+    assert "·" in expected  # two bytes in UTF-8: a drop may cut it
+    assert log.text == expected
+    assert log.connections == []
+
+
+@pytest.mark.parametrize("machine", ["ssh"], indirect=True)
+def test_the_log_stream_says_it_reconnects_and_goes_on(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While the machine doesn't answer, the stream says so once; then the log comes, whole."""
+    run_id = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(run_id, ExecutionState.running)
+    tries = _count_tries(monkeypatch)
+    monkeypatch.setenv("FAKE_SSH_FAIL", "refused")
+    log = Log(app, _quick(app.jobs.log(run_id)))
+    # the third try starts once two have failed, each with its state read
+    app.wait(lambda: len(tries) >= 3)
+    assert log.connections == [ConnectionState.reconnecting]
+    assert log.text == ""
+
+    monkeypatch.delenv("FAKE_SSH_FAIL")
+    app.wait(lambda: "waiting for" in log.text)
+    (app.folder(run_id) / GATE).touch()
+    app.wait(lambda: bool(log.outcome))
+
+    assert log.outcome == [None]
+    assert log.connections == [ConnectionState.reconnecting, ConnectionState.connected]
+    assert log.text == _log_file(app, run_id)
+
+
+def test_a_log_that_can_t_be_followed_fails_with_its_errors(
+    app: App, on_path: Callable[[str, str], None]
+) -> None:
+    """The run goes on, and the machine answers: the stream gives up after its tries."""
+    run_id = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(run_id, ExecutionState.running)
+    on_path("tail", "echo 'tail: broken' >&2; exit 1\n")
+
+    log = Log(app, _quick(app.jobs.log(run_id)))
+    app.wait(lambda: bool(log.outcome))
+
+    (error,) = log.outcome
+    assert isinstance(error, ProviderError)
+    assert "tail: broken" in str(error)
+    assert app.records.get(run_id).execution == app.wait_for(run_id, ExecutionState.running)
+
+
+def test_the_log_of_a_waiting_run_comes_once_it_starts(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run waiting for its cores has no log yet: the stream waits, never gives up."""
+    app.machine = _with_cores(app.machine, (max(os.sched_getaffinity(0)),))
+    first = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(first, ExecutionState.running)
+    second = app.run()
+    app.wait_for(second, ExecutionState.waiting_for_cores)
+    tries = _count_tries(monkeypatch)
+    log = Log(app, _quick(app.jobs.log(second)))
+    # more tries than a stream that fails may make
+    app.wait(lambda: len(tries) > jobs_module.LOG_FAILURES)
+    assert log.outcome == []
+
+    (app.folder(first) / GATE).touch()
+    app.wait(lambda: bool(log.outcome))
+
+    assert log.outcome == [None]
+    assert log.text == _log_file(app, second)
+
+
+def test_the_log_of_a_run_canceled_before_it_started_is_empty(app: App) -> None:
+    """Such a run has no log, and never will: the stream ends at once."""
+    app.machine = _with_cores(app.machine, (max(os.sched_getaffinity(0)),))
+    first = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(first, ExecutionState.running)
+    second = app.run()
+    app.wait_for(second, ExecutionState.waiting_for_cores)
+    assert app.jobs.cancel(second) is not None
+    app.wait_for(second, ExecutionState.canceled)
+
+    log = Log(app, _quick(app.jobs.log(second)))
+    app.wait(lambda: bool(log.outcome))
+
+    assert log.outcome == [None]
+    assert log.events == []
+    (app.folder(first) / GATE).touch()

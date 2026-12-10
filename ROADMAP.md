@@ -828,7 +828,8 @@ app" may then be unnecessary: an app that needs it uses the companion.
 | The app stopped while sending | On Open, `failed` ("the app stopped while it sent the run"), and the remote folder removed. A machine that doesn't answer: tried again at the next Open. A send that this app still runs is left alone, and its machine is checked |
 | The app stopped between the send and the launch | On Open, execution `unknown`; the checking job reads the folder, and launches the run when its cores are free |
 | The launch fails after the send, such as a booking that can't be read | The run stays `sent`, not `failed`; the checking job reads it, and its error says why |
-| The connection drops while following | Connection `reconnecting`, then `lost`; the stream restarts from byte N; the execution state stays |
+| The connection drops while following | The log says "Connection lost, reconnecting…"; the stream restarts from byte N, every 30 s at most, until the run ends; the execution state stays. The run's connection state is the checking job's |
+| The log stream fails while the machine answers and the run goes on | 3 tries in a row with nothing new, then the stream stops, with its errors; the run goes on |
 | The process is gone without `exit_code` | `machine_stopped`: "the machine stopped during the run" |
 | `sbatch` gave no answer | `unknown`. Look for the job by its name and the run's folder before any retry. Not found: the user decides |
 | A job ID used again by the cluster | A `RunRef` matches only with its submission time too |
@@ -857,7 +858,8 @@ Compositions of ComposeUI's views, in `composeui_hpc.app.views`, behind the `ui`
   checking), checked when the list opens; then the environments, `stable — 18.1.0`, with a
   warning for a version the app wasn't tested with.
 - **`RunTable`**: a `SourceTableView` over the run records, filtered to the study's runs, with
-  the machine, the phase, the cores and the connection.
+  the machine, the environment, the cores, the execution, transfer and connection states each in
+  a column, and the time the state was last read. Cancel acts on the run selected.
 - **`RunDetails`**: the request, the attempts, the four states and the native state, with Cancel,
   Retry and "Run again on…".
 - **`RunLog`**: a `ConsoleView` of the run's log, with "Connection lost, reconnecting…".
