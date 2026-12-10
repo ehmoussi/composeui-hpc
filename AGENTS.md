@@ -11,8 +11,9 @@ serialization (step 1), the machines (step 2), the transports (step 3), the run 
 (step 4), the plain-machine provider and the fake solver (step 5), the fake `ssh` and its
 failures (step 6), Test connection (step 7), sending and retrieving (step 8), the core
 bookings (step 9), the `sshd` image (step 10), the stored runs and takeover (step 11), the run
-records and jobs of the app layer (step 12), and their tests. Most of the layout below is
-planned, not built.
+records and jobs of the app layer (step 12), the run table and the log with Cancel and the
+log streams (step 13, in progress), and their tests. Most of the layout below is planned, not
+built.
 
 ## Setup
 
@@ -74,7 +75,7 @@ src/composeui_hpc/
   app/             # the app layer on ComposeUI, `ui` extra (built: __init__.py)
     records.py     # RunRecords (built)
     jobs.py        # the ComposeUI jobs that drive the runner (built)
-    views/
+    views/         # the views (built: runs.py, RunTable and RunLog)
   cli.py           # the `composeui-hpc` command
 examples/          # the reference app: a fake solver (built: solver.py), run locally and over SSH
 tests/             # unit, transport, provider contract (built: contract/), records and jobs

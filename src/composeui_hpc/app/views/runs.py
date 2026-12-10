@@ -1,0 +1,286 @@
+"""The views of the runs: their table, with Cancel, and the log of one run.
+
+They show what the app gives them and tell the app with their signals: the app holds the
+records and the ``RunJobs``, and wires them (see "Structure an app" in ComposeUI's guide).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import TYPE_CHECKING, Optional
+
+import attrs
+from attrs import Factory
+from composeui.core.jobs import JobCanceledError, Task
+from composeui.core.signal import Signal
+from composeui.core.view import (
+    OMIT,
+    Align,
+    ButtonVariant,
+    ButtonView,
+    ConsoleView,
+    HorizontalView,
+    LabelView,
+    ListSource,
+    SourceTableView,
+    T,
+    TextRole,
+    VerticalView,
+    child,
+    define_view,
+)
+from typing_extensions import assert_never, override
+
+from composeui_hpc.app.jobs import (
+    LogConnection,
+    LogEvent,
+    LogStream,
+    LogText,
+    can_cancel,
+    stream_log,
+)
+from composeui_hpc.app.records import RunRecord
+from composeui_hpc.runner.bookings import cores_wanted
+from composeui_hpc.runner.model import ConnectionState, ExecutionState, RunState, TransferState
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+
+__all__ = ["RunLog", "RunRow", "RunTable"]
+
+
+@attrs.frozen
+class RunRow:
+    """A run as its table shows it: each of its states in a column of its own (§6)."""
+
+    id: str
+    machine: str
+    environment: str
+    cores: int
+    execution: str
+    transfer: str
+    connection: str
+    #: when the execution state was last read on the machine
+    last_seen: Optional[datetime]
+
+    @classmethod
+    def of(cls, record: RunRecord) -> RunRow:
+        """Return the row of ``record``."""
+        request = record.attempt.request
+        execution = record.execution
+        return cls(
+            id=record.run.id,
+            machine=request.machine,
+            environment=request.environment,
+            cores=cores_wanted(request.resources),
+            execution=execution_label(execution),
+            transfer=transfer_label(record.transfer),
+            connection=connection_label(record.connection),
+            last_seen=None if execution is None else execution.observed_at,
+        )
+
+
+_HEADERS = {
+    "id": T("Run"),
+    "machine": T("Machine"),
+    "environment": T("Environment"),
+    "cores": T("Cores"),
+    "execution": T("Execution"),
+    "transfer": T("Transfer"),
+    "connection": T("Connection"),
+    "last_seen": T("Last seen"),
+}
+
+
+# one branch per state, so that mypy refuses a new state without its text
+def execution_label(state: Optional[RunState]) -> str:  # noqa: C901, PLR0911
+    """Return the text of an execution state; empty before a provider has read one."""
+    if state is None:
+        return ""
+    execution = state.execution
+    if execution is ExecutionState.waiting_for_cores:
+        return T("Waiting for cores")
+    if execution is ExecutionState.submitting:
+        return T("Starting")
+    if execution is ExecutionState.unknown:
+        return T("Unknown")
+    if execution is ExecutionState.pending:
+        return T("Pending")
+    if execution is ExecutionState.running:
+        return T("Running")
+    if execution is ExecutionState.completed:
+        return T("Completed")
+    if execution is ExecutionState.failed:
+        return T("Failed")
+    if execution is ExecutionState.canceled:
+        return T("Canceled")
+    if execution is ExecutionState.timeout:
+        return T("Time limit reached")
+    if execution is ExecutionState.out_of_memory:
+        return T("Out of memory")
+    if execution is ExecutionState.machine_stopped:
+        return T("Machine stopped")
+    assert_never(execution)
+
+
+# one branch per state, so that mypy refuses a new state without its text
+def transfer_label(transfer: TransferState) -> str:  # noqa: C901, PLR0911
+    """Return the text of a transfer state."""
+    if transfer is TransferState.waiting_to_send:
+        return T("Waiting to send")
+    if transfer is TransferState.sending:
+        return T("Sending")
+    if transfer is TransferState.sent:
+        return T("Sent")
+    if transfer is TransferState.waiting_to_retrieve:
+        return T("Waiting to retrieve")
+    if transfer is TransferState.retrieving:
+        return T("Retrieving")
+    if transfer is TransferState.retrieved:
+        return T("Retrieved")
+    if transfer is TransferState.partly_retrieved:
+        return T("Partly retrieved")
+    if transfer is TransferState.failed:
+        return T("Transfer failed")
+    if transfer is TransferState.destination_missing:
+        return T("Destination missing")
+    if transfer is TransferState.taken_over:
+        return T("Taken over")
+    assert_never(transfer)
+
+
+def connection_label(connection: ConnectionState) -> str:
+    """Return the text of a connection state."""
+    if connection is ConnectionState.connected:
+        return T("Connected")
+    if connection is ConnectionState.reconnecting:
+        return T("Reconnecting…")
+    if connection is ConnectionState.lost:
+        return T("Connection lost")
+    assert_never(connection)
+
+
+@define_view
+class RunButtons(HorizontalView):
+    """The actions on the run selected in the table."""
+
+    align = Align.END
+
+    cancel: ButtonView = child(
+        ButtonView, text=T("Cancel run"), variant=ButtonVariant.DANGER, is_enabled=False
+    )
+
+
+@define_view
+class RunTable(VerticalView):
+    """The runs that the app gives, a row each, and Cancel for the run selected.
+
+    Give it the study's records with ``show``, again after each change of the records.
+    ``cancel_clicked`` gives the ID of the run to cancel: the app cancels it with ``RunJobs``.
+    """
+
+    table: SourceTableView = child(
+        SourceTableView, column_formats={"last_seen": "%Y-%m-%d %H:%M:%S"}
+    )
+    buttons: RunButtons = Factory(RunButtons)
+    cancel_clicked: Signal[str] = Factory(Signal[str])
+    #: the rows' source, kept typed: the table's field holds any source
+    _source: ListSource[RunRow] = attrs.field(
+        factory=lambda: ListSource(RunRow, _HEADERS, id_field="id"),
+        init=False,
+        repr=False,
+        eq=False,
+        metadata={OMIT: True},
+    )
+    #: the records shown, by run ID
+    _records: dict[str, RunRecord] = attrs.field(
+        factory=dict, init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
+
+    @override
+    def __attrs_post_init__(self) -> None:
+        """Give the table its source, and enable Cancel for a run that can be canceled."""
+        super().__attrs_post_init__()
+        self.table.source = self._source
+        self.table.selection_changed.connect(self._update_buttons)
+        self.buttons.cancel.clicked.connect(self._cancel)
+
+    @property
+    def selected_run(self) -> Optional[str]:
+        """Return the ID of the run selected, or ``None``."""
+        selected = [run_id for run_id in self.table.selected_ids if run_id in self._records]
+        return str(selected[0]) if selected else None
+
+    def show(self, records: Iterable[RunRecord]) -> None:
+        """Show ``records``, a row each, in their order; the selection stays on its run."""
+        self._records = {record.run.id: record for record in records}
+        self._source.records = [RunRow.of(record) for record in self._records.values()]
+        self._update_buttons()
+
+    def _update_buttons(self) -> None:
+        run_id = self.selected_run
+        self.buttons.cancel.is_enabled = run_id is not None and can_cancel(self._records[run_id])
+
+    def _cancel(self) -> None:
+        # a click can come from a button shown before the run's last change, as on the web
+        run_id = self.selected_run
+        if run_id is not None and can_cancel(self._records[run_id]):
+            self.cancel_clicked.emit(run_id)
+
+
+@define_view
+class RunLog(VerticalView):
+    """The log of one run, as it comes, with the state of its connection.
+
+    ``follow`` shows another run's log, from its start. A dropped connection shows
+    "Connection lost, reconnecting…" above the log, and the log goes on where it stopped.
+    """
+
+    notice: LabelView = child(LabelView, is_visible=False)
+    console: ConsoleView = child(ConsoleView, max_lines=10_000)
+
+    @override
+    def __attrs_post_init__(self) -> None:
+        """Build the task that streams the log."""
+        super().__attrs_post_init__()
+        task: Task[None, [LogStream], LogEvent] = self.build_task(stream_log, debounce=0)
+        task.progress_reported.connect(self._show)
+        task.failed.connect(self._failed)
+        #: the task that streams the log: it runs while the log comes. Not a field: the
+        #: state never saves it, and its type can't be read at run time on Python 3.9
+        self.task = task
+
+    def follow(self, stream: LogStream) -> None:
+        """Show the log of ``stream``'s run from its start, in place of the log shown."""
+        self.console.clear()
+        self.notice.is_visible = False
+        self.task.start_latest(stream)
+
+    def stop(self) -> None:
+        """Stop following the log; the text shown stays."""
+        self.task.cancel()
+
+    def _show(self, event: LogEvent) -> None:
+        if isinstance(event, LogText):
+            self.console.append(event.text)
+        else:
+            self._show_connection(event)
+
+    def _show_connection(self, event: LogConnection) -> None:
+        state = event.state
+        if state is ConnectionState.reconnecting or state is ConnectionState.lost:
+            self.notice.role = TextRole.WARNING
+            self.notice.text = T("Connection lost, reconnecting…")
+            self.notice.is_visible = True
+        elif state is ConnectionState.connected:
+            self.notice.is_visible = False
+        else:
+            assert_never(state)
+
+    def _failed(self, error: Exception) -> None:
+        if isinstance(error, JobCanceledError):
+            return  # stopped, or replaced by another run's log
+        self.notice.role = TextRole.ERROR
+        self.notice.text = T("The log stopped: {error}").format(error=error)
+        self.notice.is_visible = True

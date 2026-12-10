@@ -111,7 +111,7 @@ over the fake `ssh`.
 | 10 | `tests/sshd/` | End to end on a real `sshd`: caps, timeout, out of memory (done) |
 | 11 | `runner/providers/plain.py` | The stored runs are listed; a second app takes a run over and retrieves it (done) |
 | 12 | `app/records.py`, `app/jobs.py` | `RunRecords`, `RunJobs`: start, check, recovery on `loaded` (done) |
-| 13 | `app/views/` | The views of §14 in a small example app, with Cancel, the log streams and the retrieval |
+| 13 | `app/views/` | The views of §14 in a small example app, with Cancel, the log streams and the retrieval (in progress: `RunTable`, `RunLog`, Cancel and the log streams done) |
 | 14 | `examples/app.py` | The reference app: the fake solver, locally and over SSH, with the three hooks |
 
 Steps 1 to 11 need no ComposeUI. After step 8 the runner is usable from a script, by any app.
@@ -1060,16 +1060,43 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
 - `RunJobs.follow(run_ids)`, from `MainView.loaded`: it restarts the checks, so the waiting
   queue comes back. A run cut in `waiting_to_send` or `sending` is `failed` and its folder
   removed; a run cut between the send and the launch gets `unknown`, which the check reads.
-- The log streams, Cancel and the retrieval need their views: they come with step 13.
+- `RunJobs.cancel(run_id)` (done): a job that calls `provider.cancel`, then reads the run's state
+  and records it. One cancel per run at a time: a second returns `None`. `can_cancel(record)`
+  refuses a run being sent (no execution state yet) and an ended run.
+- `RunJobs.log(run_id)` and `stream_log` (done): the run's `LogStream`, and the function of the
+  job that streams it with `Job.run_process`. It reports `LogText` and `LogConnection` values.
+  After each stop, it reads the run's state: an ended run ends the stream; a state read that
+  fails reports `reconnecting`, and the stream tries again from its byte, every 30 s at most.
+- The retrieval needs its dialogs: it comes with the rest of step 13.
+- Pitfall: the stream's offset counts bytes (§13), but `run_process` decodes text. Decode as
+  Latin-1, a character per byte, to count the bytes, then decode UTF-8 with an incremental
+  decoder of your own. It keeps a character whose bytes come in two tries.
+- Pitfall: `follow_log` ends with 0 for a run not started yet, such as one waiting for its
+  cores: without `boot_id`, `_FOLLOW` reads the whole log, which doesn't exist yet. Only the
+  state read after it tells the end.
+- Pitfall: a drop can cut the stream of a run that has just ended. The state then says ended,
+  and the rest of the log is still to read: follow again at once while each try brings more.
+- Pitfall: on Python 3.9, a `break` or `continue` alone in an `if` of a loop never reports its
+  line to coverage: CPython 3.9 jumps past it. Write the loop with a condition instead.
 - Pitfall: `BookingError` is not a `ProviderError`. A launch that can't book leaves the run
   `sent`: catch it with the provider's errors, or the run looks failed.
 - Pitfall: Open can come while this app still sends a run of the study. `RunJobs` keeps the runs
   it sends in a set, and `follow` leaves them alone: without it, Open would remove a folder
   mid-send.
 - Tests: `tests/app/test_jobs.py` runs the fake solver through `RunJobs` and a `MainView` that
-  no toolkit shows (`Jobs.wait(until=...)`), locally and over the fake `ssh`.
-- Views: start with `RunTable` and `RunLog`, then `MachinesScreen` and `TestConnection`, then the
-  dialogs.
+  no toolkit shows (`Jobs.wait(until=...)`), locally and over the fake `ssh`. The app of the
+  tests is in `tests/app/runs.py`, and its fixtures in `tests/app/conftest.py`.
+- Views: start with `RunTable` and `RunLog` (done, in `app/views/runs.py`), then
+  `MachinesScreen` and `TestConnection`, then the dialogs. A view shows what the app gives it
+  and tells the app with a signal: `RunTable.show(records)` and `cancel_clicked`,
+  `RunLog.follow(stream)`. It holds no `RunJobs` and no records table.
+- Pitfall: a view's field type must be read at run time: cattrs reads it when the study is
+  saved. On Python 3.9, `Task[None, [LogStream], LogEvent]` can't be: keep such a task in a
+  plain attribute set in `__attrs_post_init__`, not in a field.
+- Pitfall: a click can come from a button shown before the run's last change, as on the web.
+  `RunTable` checks `can_cancel` again before it emits `cancel_clicked`.
+- Tests: `tests/app/test_views.py` shows records written by the test in `RunTable`, and the
+  fake solver's log in `RunLog`, in a main view that no toolkit shows.
 - The Machines screen shows `StoredRuns.runs` and `StoredRuns.unreadable`. A run started by a
   newer version has a run ID for its name: decide there whether it shows in its place by time,
   in one table sorted by `ref.folder`, or apart.

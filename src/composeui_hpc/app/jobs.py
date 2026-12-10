@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import codecs
 import contextlib
 import threading
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Callable, Optional
+from typing import TYPE_CHECKING, Callable, Optional, Union
 
+import attrs
 from typing_extensions import assert_never
 
 from composeui_hpc.app.records import RunIdTakenError
@@ -39,7 +41,15 @@ if TYPE_CHECKING:
     from composeui_hpc.runner.model import Attempt, Machine, RunRequest
     from composeui_hpc.runner.transfers import FileList
 
-__all__ = ["RunJobs"]
+__all__ = [
+    "LogConnection",
+    "LogEvent",
+    "LogStream",
+    "LogText",
+    "RunJobs",
+    "can_cancel",
+    "stream_log",
+]
 
 #: a send that the connection drops is tried again from the start, this many times (§11)
 SEND_RETRIES = 3
@@ -47,6 +57,15 @@ SEND_RETRIES = 3
 SEND_RETRY_DELAY_S = 2.0
 #: how many new run IDs a start draws when the one it drew is recorded already
 _NEW_IDS = 3
+#: seconds before a log stream that stopped starts again; each try in a row waits twice as
+#: long as the one before, up to ``LOG_RETRY_MAX_S``
+LOG_RETRY_DELAY_S = 1.0
+LOG_RETRY_MAX_S = 30.0
+#: a log stream that stops this many times in a row, with nothing new, while its machine
+#: answers and its run goes on, gives up with the stream's errors
+LOG_FAILURES = 3
+#: the characters of a log stream's errors kept for the message of its failure
+_LOG_ERRORS_KEPT = 2000
 
 
 def _now() -> datetime:
@@ -90,6 +109,143 @@ def _waits(execution: ExecutionState) -> bool:
     ):
         return False
     assert_never(execution)
+
+
+def can_cancel(record: RunRecord) -> bool:
+    """Return whether the run of ``record`` can be canceled: it is sent and hasn't ended.
+
+    A run being sent can't: its send ends first.
+    """
+    return record.execution is not None and not record.execution.execution.ended
+
+
+@attrs.frozen
+class LogText:
+    """A piece of a run's log, as it came, decoded from UTF-8."""
+
+    text: str
+
+
+@attrs.frozen
+class LogConnection:
+    """The log stream's connection: ``reconnecting`` while it can't reach the machine.
+
+    ``connected`` comes once it reaches the machine again.
+    """
+
+    state: ConnectionState
+
+
+#: what a log stream reports, in order: its text, and the changes of its connection
+LogEvent = Union[LogText, LogConnection]
+
+
+@attrs.frozen
+class LogStream:
+    """The stream of one run's log: its provider and where the run is. ``stream_log`` runs it."""
+
+    provider: PlainProvider
+    ref: RunRef
+    #: seconds before the first new try of a stream that stopped
+    retry_delay: float = LOG_RETRY_DELAY_S
+
+
+def stream_log(job: Job[None, LogEvent], stream: LogStream) -> None:
+    """Report the run's log as it comes, until the run ends: the function of a job.
+
+    A stream that stops goes on from the byte it reached. While the machine doesn't answer,
+    it reports ``reconnecting`` and tries again, every 30 s at most: the run's state stays
+    as it is. Raise ``ProviderError`` when the stream stops ``LOG_FAILURES`` times in a row
+    with nothing new while the run goes on, with the stream's errors.
+    """
+    _LogFollower(job, stream).run()
+
+
+class _LogFollower:
+    """The state of one log stream across its tries: the bytes received, the connection."""
+
+    def __init__(self, job: Job[None, LogEvent], stream: LogStream) -> None:
+        self._job = job
+        self._stream = stream
+        # the stream's bytes come as Latin-1, a character per byte, so that the offset counts
+        # bytes; this decoder keeps a character whose bytes come in two pieces, across tries
+        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        self._offset = 0
+        self._errors: list[str] = []
+        self._delay = stream.retry_delay
+        self._failures = 0
+        self._reconnecting = False
+
+    def run(self) -> None:
+        while self._follow():
+            if not self._job.sleep(self._delay):
+                return
+            self._delay = min(self._delay * 2, LOG_RETRY_MAX_S)
+        self._connected()
+        self._report(b"", final=True)
+
+    def _follow(self) -> bool:
+        """Stream the log until it stops; return whether to wait and try again.
+
+        A stream ends with 0 for a run not started yet too: only the state tells the end. The
+        rest of an ended run's log, cut by a drop, is read at once.
+        """
+        again, ended = True, False
+        while again:
+            self._errors.clear()
+            start = self._offset
+            code = self._job.run_process(
+                self._stream.provider.follow_log(self._stream.ref, self._offset),
+                on_output=self._output,
+                on_errors=self._errors.append,
+                encoding="latin-1",
+            )
+            got_more = self._offset > start
+            if got_more:
+                self._delay, self._failures = self._stream.retry_delay, 0
+            ended = self._ended(stream_failed=code != 0)
+            # a run canceled before it started has no log: its stream fails with nothing new
+            again = ended and code != 0 and got_more
+        return not ended
+
+    def _ended(self, *, stream_failed: bool) -> bool:
+        """Read the run's state after the stream stopped; return whether the run has ended.
+
+        A failed stream counts as a failure while the run hasn't ended.
+        """
+        ref = self._stream.ref
+        try:
+            state = self._stream.provider.states([ref]).get(ref)
+        except (TransportError, ProviderError):
+            if not self._reconnecting:
+                self._reconnecting = True
+                self._job.report_progress(LogConnection(ConnectionState.reconnecting))
+            return False
+        self._connected()
+        if state is not None and state.execution.ended:
+            return True
+        if stream_failed:
+            self._failures += 1
+            if self._failures == LOG_FAILURES:
+                reason = "".join(self._errors).strip()[-_LOG_ERRORS_KEPT:]
+                msg = f"The log of the run in {ref.folder} can't be followed: {reason}"
+                raise ProviderError(msg)
+        return False
+
+    def _connected(self) -> None:
+        if self._reconnecting:
+            self._reconnecting = False
+            self._job.report_progress(LogConnection(ConnectionState.connected))
+
+    def _output(self, text: str) -> None:
+        self._connected()  # the log comes again: the machine answers
+        self._offset += len(text)
+        self._report(text.encode("latin-1"))
+
+    def _report(self, data: bytes, *, final: bool = False) -> None:
+        text = self._decoder.decode(data, final=final)
+        if text:
+            self._job.report_progress(LogText(text))
 
 
 def _try_launch(provider: PlainProvider, attempt: Attempt) -> Optional[Exception]:
@@ -161,10 +317,39 @@ class RunJobs:
         # Open leaves them alone, and their machine's check goes on for them
         self._sending: dict[str, str] = {}
         self._sending_lock = threading.Lock()
+        # the runs that a job of this process cancels now: a second cancel waits for the first
+        self._canceling: set[str] = set()
+        self._canceling_lock = threading.Lock()
 
     def run(self, request: RunRequest, inputs: Optional[FileList] = None) -> bool:
         """Start a run of ``request`` with its ``inputs``; return False if a start goes on."""
         return self.starting.start(request, inputs)
+
+    def cancel(self, run_id: str) -> Optional[Job[None, None]]:
+        """Cancel the run ``run_id`` in a job, and record the state it ended in; on the main thread.
+
+        Return the job, or ``None`` while a cancel of the run goes on. Raise
+        ``RequestRefusedError`` for a run that ``can_cancel`` refuses. A cancel that the
+        connection cuts fails, and leaves the run's state as it was.
+        """
+        record = self._records.get(run_id)
+        if not can_cancel(record):
+            msg = f"The run {run_id} can't be canceled: it is being sent, or it has ended."
+            raise RequestRefusedError(msg)
+        with self._canceling_lock:
+            if run_id in self._canceling:
+                return None
+            self._canceling.add(run_id)
+        return self._main_view.jobs.start(self._cancel, record)
+
+    def log(self, run_id: str) -> LogStream:
+        """Return the stream of the run's log, for ``stream_log``.
+
+        Raise ``KeyError`` for a run that isn't recorded, and ``RequestRefusedError`` when its
+        machine is no longer in the list of machines.
+        """
+        record = self._records.get(run_id)
+        return LogStream(self._provider(record.run.request.machine), record.ref)
 
     def follow(self, run_ids: Iterable[str]) -> None:
         """Follow the study's runs again, such as after Open: call it on the main thread.
@@ -350,6 +535,20 @@ class RunJobs:
         if error is not None:
             raise error
         return len(going_on)
+
+    def _cancel(self, _job: Job[None, None], record: RunRecord) -> None:
+        """Cancel a run, then record the state it ended in; in a job's thread."""
+        run_id = record.run.id
+        try:
+            provider = self._provider(record.run.request.machine)
+            provider.cancel(record.ref)
+            # the cancel returns once the run has ended: its end, or a crossing exit code
+            state = provider.states([record.ref]).get(record.ref)
+            if state is not None:
+                self._records.observe(run_id, state)
+        finally:
+            with self._canceling_lock:
+                self._canceling.discard(run_id)
 
     def _abandon(self, _job: Job[None, None], interrupted: Sequence[RunRecord]) -> None:
         """Mark failed the runs whose send the app's stop cut, and remove their folders."""
