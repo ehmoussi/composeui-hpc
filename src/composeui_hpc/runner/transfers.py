@@ -291,8 +291,13 @@ def list_results(
     if completed.returncode != 0:
         msg = f"The results in {folder} couldn't be listed: {decode_output(completed.stderr)}"
         raise OSError(msg)
+    return parse_listing(completed.stdout)
+
+
+def parse_listing(listing: bytes) -> tuple[RemoteFile, ...]:
+    """Return the files of a listing, each ``<size> <name>`` and a NUL, sorted by name."""
     files = []
-    for entry in completed.stdout.split(b"\0"):
+    for entry in listing.split(b"\0"):
         size, _, name = entry.partition(b" ")
         if size.isdigit() and name:
             files.append(RemoteFile(PurePosixPath(os.fsdecode(name)), int(size)))

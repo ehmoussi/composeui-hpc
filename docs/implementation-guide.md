@@ -1070,7 +1070,20 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   job that streams it with `Job.run_process`. It reports `LogText` and `LogConnection` values.
   After each stop, it reads the run's state: an ended run ends the stream; a state read that
   fails reports `reconnecting`, and the stream tries again from its byte, every 30 s at most.
-- The retrieval needs its dialogs: it comes with the rest of step 13.
+- The retrieval (done, with its views): `RunJobs` retrieves each ended run in a job, once the
+  check, a cancel or `follow` sees the end. `provider.results(ref)` lists `run/` with the
+  holder and `retrieved` in one command; the files that this computer has are left out. Above
+  `retrieve_choose_mb`, the run is `waiting_for_choice` and the main view notifies the user.
+  `RunJobs.retrieve(run_id, files, into)`, `copy`, `copies` and `remove_copies` are the user's
+  calls. One big transfer per machine at a time: ComposeUI's `JobSlots`, with the place in the
+  reason.
+- Pitfall: a retrieval can end after the user removed the run folder. Its `failed` would then
+  write over `removed`. `set_transfer(..., unless=(removed,))` reads the stored state and
+  writes in one transaction.
+- Pitfall: a run folder removed after its retrieval holds no log, and its state reads
+  `unknown`: the stream would try forever. `_FOLLOW` exits with `LOG_GONE`, and the stream ends.
+- Pitfall: a test that waits for many tries of a stream lets its delay grow to 30 s. Hold
+  `LOG_RETRY_MAX_S` short in such a test, or the log comes after the test's deadline.
 - Pitfall: the stream's offset counts bytes (§13), but `run_process` decodes text. Decode as
   Latin-1, a character per byte, to count the bytes, then decode UTF-8 with an incremental
   decoder of your own. It keeps a character whose bytes come in two tries.
@@ -1089,6 +1102,8 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
 - Tests: `tests/app/test_jobs.py` runs the fake solver through `RunJobs` and a `MainView` that
   no toolkit shows (`Jobs.wait(until=...)`), locally and over the fake `ssh`. The app of the
   tests is in `tests/app/runs.py`, and its fixtures in `tests/app/conftest.py`.
+  `tests/app/test_retrieval.py` owns the retrieval: the folders, the choice, each end state,
+  the retries, a cancel during a retry, Open, the queue, the copies.
 - Views: start with `RunTable` and `RunLog` (done, in `app/views/runs.py`), then
   `MachinesScreen` and `TestConnection`, then the dialogs. A view shows what the app gives it
   and tells the app with a signal: `RunTable.show(records)` and `cancel_clicked`,
@@ -1123,6 +1138,13 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   screen and Test connection over the fake `ssh`: the steps and their roles, a warning's
   command, a stop, the dialog's checks, a refusal while runs hold the machine, export and
   import, and the stored runs' actions. `tests/app/test_jobs.py` owns remove and take over.
+- `SendDialog`, `RetrieveDialog` and `RemoteFiles` (done, in `app/views/transfers.py`), and
+  Retrieve… in `RunTable`. The dialogs are ComposeUI `ContentDialogView`s: a check refuses a
+  stale run, and `accepting` emits the signal. The files of a choice are a `RecordTableView`
+  with a check box column; the always-retrieved rows are disabled by `cell_styles`. "Remove all
+  retrieved" on the Machines screen takes `RunRecordTable.retrieved`.
+- Tests: `tests/app/test_transfer_views.py` runs the dialogs and the files on the fake solver's
+  runs; `tests/app/test_machine_views.py` owns "Remove all retrieved".
 - Each label, icon or action that depends on a state names every value of its enum, then calls
   `assert_never` (see step 1's pitfalls). A new state then fails mypy in each view, instead of
   showing a blank cell.

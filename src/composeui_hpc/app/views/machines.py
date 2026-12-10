@@ -540,6 +540,12 @@ class StoredButtons(HorizontalView):
 
     refresh: ButtonView = child(ButtonView, text=T("Refresh"), is_enabled=False)
     take_over: ButtonView = child(ButtonView, text=T("Take over"), is_enabled=False)
+    remove_retrieved: ButtonView = child(
+        ButtonView,
+        text=T("Remove all retrieved"),
+        variant=ButtonVariant.DANGER,
+        is_enabled=False,
+    )
     remove: ButtonView = child(
         ButtonView, text=T("Remove runs"), variant=ButtonVariant.DANGER, is_enabled=False
     )
@@ -560,7 +566,8 @@ class MachinesScreen(VerticalView):
     - ``stored_runs_wanted`` gives the machine whose runs to read: the app calls
       ``read_stored`` with its provider.
     - ``remove_runs_clicked`` and ``take_over_clicked`` give the runs to remove, once the
-      user confirms, and the run to take over.
+      user confirms, and the run to take over. "Remove all retrieved" emits
+      ``remove_runs_clicked`` too, with the runs retrieved that this computer holds.
 
     A folder that can't be read shows with its reason, at its place: nothing acts on it.
     """
@@ -602,6 +609,10 @@ class MachinesScreen(VerticalView):
     _holding: dict[str, tuple[str, ...]] = attrs.field(
         factory=dict, init=False, repr=False, eq=False, metadata={OMIT: True}
     )
+    #: the IDs of the runs whose results this computer retrieved, by machine
+    _retrieved: dict[str, frozenset[str]] = attrs.field(
+        factory=dict, init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
     #: the runs read on the machine shown, by folder name: the folders that can't be read
     #: aren't there, so nothing acts on them
     _runs: dict[str, StoredRun] = attrs.field(
@@ -634,6 +645,7 @@ class MachinesScreen(VerticalView):
         self.stored_buttons.refresh.clicked.connect(self.refresh)
         self.stored_buttons.take_over.clicked.connect(self._take_over)
         self.stored_buttons.remove.clicked.connect(self._remove_runs)
+        self.stored_buttons.remove_retrieved.clicked.connect(self._remove_retrieved)
         task: Task[StoredRuns, [PlainProvider], None] = self.build_task(
             read_stored_runs, debounce=0
         )
@@ -656,17 +668,23 @@ class MachinesScreen(VerticalView):
         return tuple(self._runs[str(f)] for f in self.stored.selected_ids if f in self._runs)
 
     def show(
-        self, machines: Iterable[Machine], holding: Optional[Mapping[str, Sequence[str]]] = None
+        self,
+        machines: Iterable[Machine],
+        holding: Optional[Mapping[str, Sequence[str]]] = None,
+        retrieved: Optional[Mapping[str, Sequence[str]]] = None,
     ) -> None:
-        """Show ``machines``, and the IDs of the runs that ``holding`` gives for each one.
+        """Show ``machines``, with the IDs of the runs that hold each one, and of those retrieved.
 
-        A machine with runs that go on or aren't retrieved can't be removed, and its name,
-        address and workspace can't change.
+        A machine with runs that go on or aren't retrieved (``holding``) can't be removed, and
+        its name, address and workspace can't change. "Remove all retrieved" removes the runs
+        that ``retrieved`` gives (``RunRecordTable.retrieved``).
         """
         self._machines = {machine.name: machine for machine in machines}
         self._holding = {name: tuple(runs) for name, runs in (holding or {}).items() if runs}
+        self._retrieved = {name: frozenset(runs) for name, runs in (retrieved or {}).items()}
         self._machine_source.records = [MachineRow.of(m) for m in self._machines.values()]
         self._machine_selected()
+        self._update_stored_buttons()
 
     def show_error(self, text: str) -> None:
         """Show ``text`` above the machines' actions, such as why a change was refused."""
@@ -794,6 +812,16 @@ class MachinesScreen(VerticalView):
         self.stored_buttons.take_over.is_enabled = (
             readable and len(runs) == 1 and runs[0].holder != self._computer
         )
+        self.stored_buttons.remove_retrieved.is_enabled = bool(self._retrieved_runs())
+
+    def _retrieved_runs(self) -> tuple[StoredRun, ...]:
+        """Return the runs shown that this computer can remove and whose results it retrieved."""
+        retrieved = self._retrieved.get(self._stored_machine or "", frozenset())
+        return tuple(
+            run
+            for run in self._runs.values()
+            if run.attempt.run_id in retrieved and self._removable(run)
+        )
 
     def _remove_runs(self) -> None:
         runs = self.selected_runs
@@ -806,6 +834,19 @@ class MachinesScreen(VerticalView):
         )
         self.confirm.text = T(
             "Their folders are deleted from the machine, with the results not retrieved."
+        )
+        self.confirm.accept_text = T("Remove runs")
+        self.confirm.ask(lambda: self.remove_runs_clicked.emit(runs))
+
+    def _remove_retrieved(self) -> None:
+        runs = tuple(sorted(self._retrieved_runs(), key=lambda run: run.ref.folder))
+        if not runs:
+            return  # a click from a button shown before the last change, as on the web
+        self.confirm.title = T("Remove the {count} retrieved runs from {name}?").format(
+            count=len(runs), name=self._stored_machine
+        )
+        self.confirm.text = T(
+            "Their folders are deleted from the machine, with the files that weren't retrieved."
         )
         self.confirm.accept_text = T("Remove runs")
         self.confirm.ask(lambda: self.remove_runs_clicked.emit(runs))

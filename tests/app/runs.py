@@ -21,10 +21,11 @@ from composeui_hpc.runner.model import (
     Resources,
     RunRequest,
     RunState,
+    TransferState,
 )
 
 if TYPE_CHECKING:
-    from composeui_hpc.app import RunRecordTable
+    from composeui_hpc.app import RunRecord, RunRecordTable
     from composeui_hpc.runner.transfers import FileList
 
 SOLVER = Path(__file__).resolve().parents[2] / "examples" / "solver.py"
@@ -42,13 +43,16 @@ class App:
         main_view: Optional[MainView] = None,
         *,
         computer: str = "laptop",
+        case: Optional[Path] = None,
     ) -> None:
         """Start and follow the runs of ``machine`` in ``records``, checked every 50 ms.
 
-        ``computer`` names the computer that the app runs on.
+        ``computer`` names the computer that the app runs on. ``case`` is the input folder of
+        the runs that ``run`` starts: their results go to its ``results/``.
         """
         self.records = records
         self.machine = machine
+        self.case = case
         self.main_view = MainView() if main_view is None else main_view
         self.study: list[str] = []
         self.jobs = RunJobs(
@@ -58,6 +62,7 @@ class App:
             self.study.append,
             computer=computer,
             every=0.05,
+            retry_delay=0.01,
         )
 
     def wait(self, until: Callable[[], bool]) -> None:
@@ -66,7 +71,8 @@ class App:
 
     def run(self, *solver_args: str, inputs: Union[FileList, None] = None, threads: int = 1) -> str:
         """Start the solver, wait for the start's outcome, and return the run's ID."""
-        assert self.jobs.run(request(*solver_args, threads=threads), inputs)
+        folder = None if self.case is None else LocalPath(str(self.case))
+        assert self.jobs.run(request(*solver_args, threads=threads, input_folder=folder), inputs)
         starting = self.jobs.starting
         self.wait(lambda: not starting.is_running)
         assert starting.error is None, starting.error
@@ -85,17 +91,31 @@ class App:
         assert execution is not None
         return execution
 
+    def wait_for_transfer(self, run_id: str, *wanted: TransferState) -> RunRecord:
+        """Wait until the run's recorded transfer state is one of ``wanted``; return the record."""
+        self.wait(lambda: self.records.get(run_id).transfer in wanted)
+        return self.records.get(run_id)
+
     def folder(self, run_id: str) -> Path:
         """Return the run's folder: the fake machine shares this file system."""
         return Path(self.records.get(run_id).attempt.folder.as_posix())
 
 
-def request(*solver_args: str, machine: str = "server", threads: int = 1) -> RunRequest:
-    """Return a request of the fake solver with ``solver_args``."""
+def request(
+    *solver_args: str,
+    machine: str = "server",
+    threads: int = 1,
+    input_folder: Optional[LocalPath] = None,
+) -> RunRequest:
+    """Return a request of the fake solver with ``solver_args``.
+
+    Without ``input_folder``, the run's input folder doesn't exist: its results aren't
+    retrieved (``destination_missing``).
+    """
     return RunRequest(
         machine=machine,
         environment="dev",
         command=Command(sys.executable, (str(SOLVER), *solver_args)),
-        input_folder=LocalPath("/home/user/case"),
+        input_folder=input_folder or LocalPath("/home/user/case"),
         resources=Resources(threads=threads),
     )

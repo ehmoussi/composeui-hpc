@@ -84,7 +84,11 @@ class MachinesApp:
     def show(self) -> None:
         """Show the machines, with the runs that hold each one."""
         machines = self.machines()
-        self.screen.show(machines, {m.name: self.records.holding(m.name) for m in machines})
+        self.screen.show(
+            machines,
+            {m.name: self.records.holding(m.name) for m in machines},
+            {m.name: self.records.retrieved(m.name) for m in machines},
+        )
 
     def wait(self, until: Callable[[], bool]) -> None:
         """Hand the jobs' results to the main thread until ``until()`` is true."""

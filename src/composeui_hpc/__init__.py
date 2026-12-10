@@ -71,12 +71,14 @@ _EXPORTS = {
         "new_run_id",
     ),
     "composeui_hpc.runner.providers": (
+        "LOG_GONE",
         "PlainProvider",
         "Provider",
         "ProviderError",
         "RemoteCopyGoneError",
         "RequestRefusedError",
         "RunBusyError",
+        "RunResults",
         "RunTakenOverError",
         "StoredRun",
         "StoredRuns",
@@ -179,12 +181,14 @@ if TYPE_CHECKING:
         new_run_id,
     )
     from composeui_hpc.runner.providers import (
+        LOG_GONE,
         PlainProvider,
         Provider,
         ProviderError,
         RemoteCopyGoneError,
         RequestRefusedError,
         RunBusyError,
+        RunResults,
         RunTakenOverError,
         StoredRun,
         StoredRuns,
@@ -226,6 +230,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "ALL_CORES",
+    "LOG_GONE",
     "SSH",
     "WSL",
     "Attempt",
@@ -278,6 +283,7 @@ __all__ = [
     "RunFolderExistsError",
     "RunRef",
     "RunRequest",
+    "RunResults",
     "RunState",
     "RunTakenOverError",
     "SSHErrorKind",

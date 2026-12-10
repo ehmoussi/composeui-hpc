@@ -219,7 +219,7 @@ lost its connection. So a run has four states, each with its own values:
 | State | Values |
 | --- | --- |
 | Execution | `waiting_for_cores`, `submitting`, `unknown`, `pending`, `running`, `completed`, `failed`, `canceled`, `timeout`, `out_of_memory`, `machine_stopped` |
-| Transfer | `waiting_to_send`, `sending`, `sent`, `waiting_to_retrieve`, `retrieving`, `retrieved`, `partly_retrieved`, `failed`, `destination_missing`, `taken_over`, `removed` |
+| Transfer | `waiting_to_send`, `sending`, `sent`, `waiting_for_choice`, `waiting_to_retrieve`, `retrieving`, `retrieved`, `partly_retrieved`, `failed`, `destination_missing`, `taken_over`, `removed` |
 | Connection | `connected`, `reconnecting`, `lost` |
 | Request | none, `cancel_requested` |
 
@@ -709,10 +709,17 @@ nothing proves that the companion made it, so the companion never removes it.
 
 ### Retrieving
 
-- When the run has ended, the app lists the remote files with their sizes.
-- At or below the machine's `retrieve_choose_mb`, everything is retrieved. Above it, the user
-  ticks the files to retrieve; the app's always-retrieved files are ticked and locked. The others
-  stay on the machine, listed as "on server" with "Retrieve".
+- When the run has ended, the app lists the remote files of `run/` with their sizes, in the
+  same command as the holder and the `retrieved` file. The files that this computer retrieved
+  before are left out: the inputs, in `inputs/`, never come back.
+- At or below the machine's `retrieve_choose_mb`, everything is retrieved. Above it, the run is
+  `waiting_for_choice`, with a notification, and the user ticks the files to retrieve; the app's
+  always-retrieved files are ticked and locked. The others stay on the machine, listed with
+  "Retrieve".
+- The results go to `<input folder>/results/<run ID>/`, one folder per run.
+- **A copy of a run that goes on:** "Fetch a copy" gets the files as they are now into
+  `results/<run ID>/copies/<local time>/`. It isn't a retrieval: `retrieved` doesn't change. The
+  copies stay until the user removes them, with "Remove copies".
 - **Destination gone:** if the app's folder was moved or deleted since the run started, nothing
   is retrieved automatically: "Retrieve into…" picks where. The remote copy is kept until then.
 - **Local space:** not enough refuses the retrieval, with "N GB needed, M GB free".
@@ -727,6 +734,9 @@ nothing proves that the companion made it, so the companion never removes it.
 - The remote `retrieved` file records what was retrieved, and by which computer.
 - A failure: 3 retries, then "Ended, results not retrieved", with the reason and "Retrieve
   again". The remote copy is kept.
+- **The remote copy is removed once every file came to this computer,** when the machine's
+  `remove_after_retrieval` says so. A partial choice keeps it; "Remove all retrieved" on the
+  Machines screen removes the retrieved runs' folders later.
 
 ### The queue per machine
 
@@ -764,9 +774,10 @@ class Model(DatabaseModel):
 
 `RunRecords` is a `SqliteDatabase` with the tables `runs`, `attempts`, `states` (a run's
 transfer, connection and execution states, kept apart, section 6) and `events` (state changes),
-and its `migrations`. Cancel adds the request state, and the transfer views add `files` (paths,
-sizes, where they are). Later stages add `metrics`, `campaigns` and `workflow_runs`. Large files
-stay in folders: the database holds their paths.
+and its `migrations`. Cancel adds the request state. The transfer views need no `files` table:
+they read the files of a run from its machine, with what each computer retrieved. Later stages
+add `metrics`, `campaigns` and `workflow_runs`. Large files stay in folders: the database holds
+their paths.
 
 - **Before the first observation, a run has no execution state.** Its transfer state says where
   it is: `waiting_to_send`, `sending`. The checking job reads a run once a provider has read it,
@@ -842,6 +853,9 @@ app" may then be unnecessary: an app that needs it uses the companion.
 | Cancel after the time limit, while `timeout` ends the command | Ignored by `run.sh`: the run is `timeout` |
 | A state older than the one stored | Dropped |
 | Retrieving failed | Transfer `failed`, retried alone; the execution state stays `completed` |
+| The app stopped while retrieving | On Open, the run is listed again, and the files not retrieved yet come |
+| The user removes the run folder while it is retrieved | The transfer stays `removed`: the retrieval's end never writes over it |
+| The run folder is gone before its retrieval | Transfer `failed`, with the reason; its log stream ends without an error |
 | The destination folder is gone | Transfer `destination_missing`; "Retrieve into…" |
 | The app crashed | The local record and the run folders are on disk; Open finds the runs again |
 | A run from a newer app | "Started by a newer version", left alone; it can't be taken over |

@@ -8,10 +8,12 @@ it and finds it again after Open, in ComposeUI jobs. Install it with the `ui` ex
 pip install ".[ui]"
 ```
 
-Four views are built: the run table, with Cancel, the log of a run (see
-[Show the runs and their log](#show-the-runs-and-their-log)), the Machines screen and Test
-connection (see [Manage the machines](#manage-the-machines)). The machine selector and the
-dialogs of a run are not built yet.
+These views are built: the run table, with Cancel and Retrieve…, the log of a run (see
+[Show the runs and their log](#show-the-runs-and-their-log)), the confirmation before a big send,
+the choice of the results and the files of a run (see
+[Choose and see the results](#choose-and-see-the-results)), the Machines screen and Test
+connection (see [Manage the machines](#manage-the-machines)). The machine selector, the details of
+a run and the preview of a request are not built yet.
 
 ## Record the runs
 
@@ -22,7 +24,6 @@ a file of its own, and choose the file, as you do for `machines.json`:
 from composeui.core.sqlitemodel import DatabaseModel, per_session, shared
 
 from composeui_hpc.app import RunRecords
-
 
 class Model(DatabaseModel):
     runs = shared(RunRecords, location=lambda: app_folder() / "runs.sqlite")
@@ -119,6 +120,43 @@ if job is not None:
   run.
 - **A cancel that the connection cuts fails.** The run's state stays as it was: cancel it again.
 
+## Retrieve the results
+
+`RunJobs` retrieves the results of each run that ends, in a job, with no call of yours: when the
+checking task reads the end, after a cancel, and after Open.
+
+- **The results go to `<input folder>/results/<run ID>/`.** `results_folder(record)` returns
+  it. Only the files of the run's working folder come: the inputs stay behind.
+- **The files that this computer retrieved before are left out.** The machine's `retrieved` file
+  says which they are.
+- **Big results wait for the user.** Above the machine's `retrieve_choose_mb`, nothing comes.
+  The transfer state is `waiting_for_choice`, and the main view shows "The run … ended: choose
+  the files to retrieve." Then call `jobs.retrieve(run_id, files)` with the files chosen.
+- **One big transfer per machine at a time.** The others are `waiting_to_retrieve`, and their
+  reason says how many transfers come before them. A transfer under 5 MB doesn't wait.
+- **A dropped connection tries again,** up to 3 times, with a growing wait. Then the transfer is
+  `failed`, with the reason; the run's execution state stays as it was.
+- **The run folder is removed once every file came here,** when the machine's
+  `remove_after_retrieval` says so (the default). A folder whose `request.json` is gone is
+  kept, and a warning is logged.
+- **The other end states say why nothing, or not everything, came:** `destination_missing` when
+  the input folder is gone, `partly_retrieved` when a move into place failed, `taken_over` when
+  another computer holds the run. Retrieve again, with `into=` for another folder:
+
+```python
+job = jobs.retrieve(run_id, files, into=other_folder)  # None while its retrieval goes on
+```
+
+`can_retrieve(record)` says whether a run can be retrieved now: it has ended, and nothing of it
+is being sent or retrieved. `jobs.retrieve` refuses the others with `RequestRefusedError`.
+`jobs.transfer_progress` gives the run's ID, the bytes received so far and the total. Pass
+`always_retrieve=("*.log",)` to `RunJobs` to keep such files ticked in the choice.
+
+A run that goes on can be copied: `jobs.copy(run_id, files)` copies its files as they are now
+into `results/<run ID>/copies/<local time>/`. The copy isn't a retrieval: the run and its folder
+are not changed. `jobs.copies(run_id)` lists the copies, and `jobs.remove_copies(run_id)` removes
+them, and nothing else of `copies/`.
+
 ## Follow a run's log
 
 `jobs.log(run_id)` returns the run's `LogStream`. `stream_log` streams it in a job, until the run
@@ -136,6 +174,8 @@ job.progress.connect(show)  # a LogText, or a LogConnection
   the job reports `LogConnection(ConnectionState.reconnecting)` and tries again, every 30 s at
   most. It reports `connected` once the log comes again.
 - **A run that waits for its cores has no log yet.** The stream waits for it.
+- **A run folder that is gone,** such as one removed after its retrieval, holds no more log. The
+  stream ends, without an error.
 - **A stream that fails 3 times in a row with nothing new,** while the machine answers and the
   run goes on, fails with its errors. The run goes on.
 
@@ -148,7 +188,6 @@ from attrs import Factory
 from composeui.core.view import MainView, define_view
 
 from composeui_hpc.app.views import RunLog, RunTable
-
 
 @define_view
 class AppView(MainView):
@@ -168,12 +207,10 @@ def show_runs() -> None:
             continue  # recorded on another computer
     main_view.runs.show(records)
 
-
 def show_log() -> None:
     run_id = main_view.runs.selected_run
     if run_id is not None:
         main_view.log.follow(jobs.log(run_id))
-
 
 model.runs.records.changed.connect(show_runs)
 main_view.runs.table.selection_changed.connect(show_log)
@@ -188,10 +225,59 @@ main_view.runs.cancel_clicked.connect(cancel)  # a function that calls jobs.canc
 - **The selection stays on its run** when the records change.
 - **Cancel is enabled only for a run that `can_cancel` accepts.** `cancel_clicked` gives the
   run's ID.
+- **Retrieve… is enabled only for a run that `can_retrieve` accepts.** `retrieve_clicked` gives
+  the run's ID: open the choice of its files (see below).
+- **`RunTable.show_progress(run_id, done, total)` shows the bytes of a transfer** in the run's
+  row, such as "Retrieving: 40.0 MB / 120.0 MB". Connect it to `jobs.transfer_progress`.
 - **`RunLog.follow(stream)` shows a run's log from its start,** in place of the log shown.
   While the stream reconnects, "Connection lost, reconnecting…" shows above the log. A stream
   that fails shows "The log stopped:" and the reason. `RunLog.stop()` stops the stream and keeps
   the text.
+
+## Choose and see the results
+
+Three views ask the user before a transfer, or show a run's files. Put them in your main view,
+as `send: SendDialog`, `choice: RetrieveDialog` and `files: RemoteFiles`, then connect them:
+
+```python
+from composeui_hpc.app.views import confirms_send
+
+def run(request, inputs):
+    machine = next(m for m in load_machines(machines_path, local) if m.name == request.machine)
+    if confirms_send(machine, inputs):
+        main_view.send.confirm(request, inputs)  # its send_clicked calls jobs.run
+    else:
+        jobs.run(request, inputs)
+
+main_view.send.send_clicked.connect(jobs.run)
+
+def choose(run_id):
+    record = model.runs.records.get(run_id)
+    provider = jobs.provider(record.run.request.machine)
+    main_view.choice.choose(record, provider, jobs.always_retrieve)
+
+main_view.runs.retrieve_clicked.connect(choose)
+main_view.choice.retrieve_clicked.connect(jobs.retrieve)
+main_view.files.retrieve_clicked.connect(jobs.retrieve)
+main_view.files.copy_clicked.connect(jobs.copy)
+main_view.files.remove_copies_clicked.connect(jobs.remove_copies)
+```
+
+- **`SendDialog` comes before a send above the machine's `send_confirm_mb`.** It shows the total
+  and the 10 biggest files, each ticked. The user unticks the files to leave out: the total
+  follows. "Send" emits `send_clicked` with the request and the files kept.
+
+- **`RetrieveDialog.choose(record, provider, always)` reads the files** that this computer
+  hasn't retrieved, each ticked. The files that `always` matches stay ticked. "Retrieve into"
+  holds `results_folder(record)`. "Retrieve" refuses nothing ticked, an empty folder, and a run
+  that `can_retrieve` no longer accepts. It emits `retrieve_clicked` with the run's ID, the files,
+  and the folder, `None` for the default one.
+
+- **`RemoteFiles.read(record, provider, copies)` shows the run's files on its machine,** with
+  "Yes" for those that this computer retrieved. Give it `jobs.copies(run_id)`. "Fetch a copy"
+  acts on a run that goes on, "Retrieve" on an ended run, both on the files selected.
+  "Remove copies" asks first. "Refresh" emits `files_wanted`: read the run again. A run folder
+  that is gone shows "The run's folder is no longer on the machine." `clear()` shows no run.
 
 ## Manage the machines
 
@@ -200,7 +286,6 @@ shows each step of Test connection as it ends. Put them in your main view:
 
 ```python
 from composeui_hpc.app.views import MachinesScreen, TestConnection
-
 
 @define_view
 class AppView(MainView):
@@ -216,11 +301,14 @@ with the runs that hold each one:
 def show_machines() -> None:
     machines = load_machines(machines_path, local)
     holding = {m.name: model.runs.records.holding(m.name) for m in machines}
-    main_view.machines.show(machines, holding)
+    retrieved = {m.name: model.runs.records.retrieved(m.name) for m in machines}
+    main_view.machines.show(machines, holding, retrieved)
 ```
 
 `RunRecordTable.holding(name)` returns the IDs of the machine's runs that go on, wait, or
 aren't completely retrieved. `holds_machine(record)` tells it for one record.
+`RunRecordTable.retrieved(name)` returns the IDs of the machine's runs whose results are
+retrieved.
 
 Then connect the signals:
 
@@ -228,7 +316,6 @@ Then connect the signals:
 from composeui.core.model import RefusedError
 
 from composeui_hpc import MachinesError, check_change, update_machines, with_versions
-
 
 def save(old_name, machine):  # old_name is None for a new machine
     def change(machines):
@@ -245,7 +332,6 @@ def save(old_name, machine):  # old_name is None for a new machine
     show_machines()
     if old_name is None:
         main_view.connection.start(machine, hooks)
-
 
 screen = main_view.machines
 screen.machine_saved.connect(save)
@@ -291,7 +377,6 @@ machine's provider; it reads the runs in a job. Another machine selected cancels
 - **Take over** acts on one run that another computer holds. `jobs.take_over(run)` takes it
   over, records it, reads its state and adds it to the study. A run that this computer recorded
   before, such as one that it started, keeps its record; its transfer state is `sent` again.
+- **Remove all retrieved** acts on the runs shown that this computer can remove and whose
+  results it retrieved. It asks first, then emits `remove_runs_clicked` with them.
 - Read the runs again with `screen.refresh()` once a job ends.
-
-Not built yet: retrieving the results from the app layer. Call the provider for it, as
-[Send and retrieve](transfers.md) shows.

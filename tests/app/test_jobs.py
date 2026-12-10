@@ -94,8 +94,8 @@ def test_a_run_is_recorded_and_in_the_study_before_anything_is_sent(app: App) ->
     assert app.study == [run_id]
     assert app.wait_for(run_id, ExecutionState.completed).exit_code == 0
     app.wait(lambda: "server" not in app.jobs.checks)  # nothing goes on: the checks stop
-    record = app.records.get(run_id)
-    assert (record.transfer, record.connection) == (TransferState.sent, ConnectionState.connected)
+    record = app.wait_for_transfer(run_id, TransferState.retrieved)
+    assert record.connection is ConnectionState.connected
 
 
 @pytest.mark.parametrize("machine", ["ssh"], indirect=True)
@@ -247,6 +247,7 @@ def _with_cores(machine: Machine, cores: tuple[int, ...]) -> Machine:
         workspace=machine.workspace,
         tmpdir=machine.tmpdir,
         environments=machine.environments,
+        remove_after_retrieval=machine.remove_after_retrieval,
     )
 
 
@@ -437,7 +438,7 @@ def test_open_during_a_send_leaves_the_send_alone_and_follows_the_run(app: App) 
             "SELECT value FROM events WHERE run_id = ? AND kind = 'transfer' ORDER BY id",
             (app.study[0],),
         ).fetchall()
-    assert [row[0] for row in rows] == ["waiting_to_send", "sending", "sent"]
+    assert [row[0] for row in rows][:3] == ["waiting_to_send", "sending", "sent"]
 
 
 def test_open_keeps_a_cut_folder_that_nothing_proves_ours(app: App) -> None:
@@ -673,6 +674,8 @@ def test_the_log_of_a_waiting_run_comes_once_it_starts(
     second = app.run()
     app.wait_for(second, ExecutionState.waiting_for_cores)
     tries = _count_tries(monkeypatch)
+    # the delay doubles at each try: held short, the log comes soon after the run starts
+    monkeypatch.setattr(jobs_module, "LOG_RETRY_MAX_S", 0.05)
     log = Log(app, _quick(app.jobs.log(second)))
     # more tries than a stream that fails may make
     app.wait(lambda: len(tries) > jobs_module.LOG_FAILURES)
@@ -683,6 +686,24 @@ def test_the_log_of_a_waiting_run_comes_once_it_starts(
 
     assert log.outcome == [None]
     assert log.text == _log_file(app, second)
+
+
+@pytest.mark.parametrize("machine", ["local", "ssh"], indirect=True)
+def test_the_log_of_a_run_whose_folder_is_gone_ends_at_once(app: App) -> None:
+    """Removed after its retrieval, the folder holds no more log: the stream ends, no error.
+
+    Its state, read after, is ``unknown``: only the stream's end says that nothing comes.
+    """
+    run_id = app.run("--steps", "1")
+    app.wait_for(run_id, ExecutionState.completed)
+    app.wait_for_transfer(run_id, TransferState.retrieved)
+    shutil.rmtree(app.folder(run_id))
+
+    log = Log(app, _quick(app.jobs.log(run_id)))
+    app.wait(lambda: bool(log.outcome))
+
+    assert log.outcome == [None]
+    assert log.events == []
 
 
 def test_the_log_of_a_run_canceled_before_it_started_is_empty(app: App) -> None:
@@ -805,14 +826,15 @@ def test_a_run_taken_back_keeps_its_record(app: App, other_records: RunRecordTab
     """The computer that started the run takes it back: its record stays, held here again."""
     run_id = app.run("--steps", "1")
     app.wait_for(run_id, ExecutionState.completed)
+    first = app.wait_for_transfer(run_id, TransferState.retrieved)
     elsewhere = App(other_records, app.machine, computer="desktop")
     _outcome(elsewhere, elsewhere.jobs.take_over(_stored(elsewhere)[run_id]))
-    first = app.records.get(run_id)
 
     outcome = _outcome(app, app.jobs.take_over(_stored(app)[run_id]))
 
     assert outcome == run_id
-    assert app.records.get(run_id) == first
+    # sent again, then nothing more to retrieve: retrieved again
+    assert app.wait_for_transfer(run_id, TransferState.retrieved) == first
     assert _stored(app)[run_id].holder == "laptop"
 
 

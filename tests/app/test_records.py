@@ -155,11 +155,20 @@ def test_a_machine_s_checking_job_reads_its_runs_that_go_on(records: RunRecordTa
     records.add(other, other_attempt, T0)
     records.observe(other.id, RunState(ExecutionState.running, T0))
 
+    records.set_transfer("e-completed", TransferState.retrieved, T0)
+    other_ended, other_ended_attempt = _run("g-cluster", machine="cluster")
+    records.add(other_ended, other_ended_attempt, T0)
+    records.observe(other_ended.id, RunState(ExecutionState.completed, T0))
+    records.set_transfer(other_ended.id, TransferState.retrieved, T0)
+
     found = records.unfinished("server")
 
     assert [record.run.id for record in found] == ["b-waiting", "c-unknown", "d-running"]
     assert found[0].ref.folder == PurePosixPath("/work/b-waiting")
     assert {record.ref.machine for record in found} == {"server"}
+    # the ended runs, for their retrieval, and those retrieved, for "Remove all retrieved"
+    assert [record.run.id for record in records.ended("server")] == ["e-completed"]
+    assert records.retrieved("server") == ("e-completed",)
 
 
 _HOLD = [
@@ -168,6 +177,7 @@ _HOLD = [
     (TransferState.sending, None, True),
     (TransferState.sent, ExecutionState.running, True),
     (TransferState.sent, ExecutionState.completed, True),
+    (TransferState.waiting_for_choice, ExecutionState.completed, True),
     (TransferState.waiting_to_retrieve, ExecutionState.completed, True),
     (TransferState.retrieving, ExecutionState.completed, True),
     (TransferState.partly_retrieved, ExecutionState.completed, True),
@@ -207,6 +217,26 @@ def test_a_machine_is_held_by_its_own_runs_only(records: RunRecordTable) -> None
         records.add(run, attempt, T0)
 
     assert records.holding("server") == ("a", "b")
+
+
+def test_a_retrieval_that_ends_never_writes_over_a_removal(records: RunRecordTable) -> None:
+    """The user removed the run folder during its retrieval: the run stays ``removed``.
+
+    The stored state is read in the write's own transaction.
+    """
+    run, attempt = _run("run-1")
+    records.add(run, attempt, T0)
+    records.set_transfer(run.id, TransferState.retrieving, T0)
+    records.set_transfer(run.id, TransferState.removed, T0)
+    changes = _count_changes(records)
+
+    records.set_transfer(run.id, TransferState.failed, T0, "gone", unless=[TransferState.removed])
+
+    record = records.get(run.id)
+    assert (record.transfer, record.transfer_reason) == (TransferState.removed, None)
+    assert changes == []
+    records.set_transfer(run.id, TransferState.retrieved, T0, unless=[TransferState.failed])
+    assert records.get(run.id).transfer is TransferState.retrieved
 
 
 def _get(records: RunRecordTable) -> None:

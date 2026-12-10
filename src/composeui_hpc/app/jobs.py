@@ -4,11 +4,18 @@ from __future__ import annotations
 
 import codecs
 import contextlib
+import logging
+import re
+import shutil
 import threading
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Callable, Optional, Union
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Callable, Optional, TypeVar, Union
 
 import attrs
+from composeui.core.jobs import JobSlots
+from composeui.core.signal import Signal
+from composeui.core.view import LogType, T
 from typing_extensions import assert_never
 
 from composeui_hpc.app.records import RunIdTakenError
@@ -24,16 +31,27 @@ from composeui_hpc.runner.model import (
     TransferState,
 )
 from composeui_hpc.runner.providers.base import (
+    LOG_GONE,
     ProviderError,
     RequestRefusedError,
+    RunBusyError,
+    RunTakenOverError,
     WaitingForCoresError,
 )
 from composeui_hpc.runner.providers.plain import PlainProvider
 from composeui_hpc.runner.serialization import UnreadableError
+from composeui_hpc.runner.transfers import (
+    SMALL_TRANSFER_BYTES,
+    DestinationMissingError,
+    NotEnoughSpaceError,
+    PartlyRetrievedError,
+    RetrievalError,
+)
 from composeui_hpc.runner.transport.errors import TransportError
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Iterator, Sequence
+    from pathlib import PurePosixPath
 
     from composeui.core.jobs import Job, Task
     from composeui.core.view import MainView
@@ -42,8 +60,8 @@ if TYPE_CHECKING:
     from composeui_hpc.runner.check import CheckResult
     from composeui_hpc.runner.hooks import CheckHooks
     from composeui_hpc.runner.model import Attempt, Machine, RunRequest
-    from composeui_hpc.runner.providers.base import StoredRun, StoredRuns
-    from composeui_hpc.runner.transfers import FileList
+    from composeui_hpc.runner.providers.base import RunResults, StoredRun, StoredRuns
+    from composeui_hpc.runner.transfers import FileList, RemoteFile
 
 __all__ = [
     "LogConnection",
@@ -51,11 +69,19 @@ __all__ = [
     "LogStream",
     "LogText",
     "RunJobs",
+    "always_retrieved",
     "can_cancel",
+    "can_copy",
+    "can_retrieve",
     "check_connection",
+    "read_results",
     "read_stored_runs",
+    "results_folder",
     "stream_log",
 ]
+
+_LOGGER = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 #: a send that the connection drops is tried again from the start, this many times (§11)
 SEND_RETRIES = 3
@@ -72,6 +98,17 @@ LOG_RETRY_MAX_S = 30.0
 LOG_FAILURES = 3
 #: the characters of a log stream's errors kept for the message of its failure
 _LOG_ERRORS_KEPT = 2000
+#: a retrieval that the connection drops, or that another app holds, is tried again this many
+#: times (§11), the first after ``RETRIEVE_RETRY_DELAY_S``, each one after twice the one before
+RETRIEVE_RETRIES = 3
+RETRIEVE_RETRY_DELAY_S = 2.0
+_MB = 1024 * 1024
+#: the folder of a run's results in its input folder, and of the copies in its results
+RESULTS_FOLDER = "results"
+COPIES_FOLDER = "copies"
+#: the name of a copy's folder: the local time of the copy. Only such folders are removed
+_COPY_NAME = "%Y-%m-%dT%H-%M-%S"
+_COPY_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}")
 
 
 def _now() -> datetime:
@@ -85,6 +122,7 @@ def _launch_cut(transfer: TransferState) -> bool:
     if (
         transfer is TransferState.waiting_to_send
         or transfer is TransferState.sending
+        or transfer is TransferState.waiting_for_choice
         or transfer is TransferState.waiting_to_retrieve
         or transfer is TransferState.retrieving
         or transfer is TransferState.retrieved
@@ -160,6 +198,7 @@ class LogStream:
 def stream_log(job: Job[None, LogEvent], stream: LogStream) -> None:
     """Report the run's log as it comes, until the run ends: the function of a job.
 
+    The stream ends too once the run folder is gone, such as removed after its retrieval.
     A stream that stops goes on from the byte it reached. While the machine doesn't answer,
     it reports ``reconnecting`` and tries again, every 30 s at most: the run's state stays
     as it is. Raise ``ProviderError`` when the stream stops ``LOG_FAILURES`` times in a row
@@ -210,7 +249,8 @@ class _LogFollower:
             got_more = self._offset > start
             if got_more:
                 self._delay, self._failures = self._stream.retry_delay, 0
-            ended = self._ended(stream_failed=code != 0)
+            # a folder removed, such as after its retrieval, holds no more log
+            ended = code == LOG_GONE or self._ended(stream_failed=code != 0)
             # a run canceled before it started has no log: its stream fails with nothing new
             again = ended and code != 0 and got_more
         return not ended
@@ -303,6 +343,7 @@ def _interrupted(transfer: TransferState) -> bool:
         return True
     if (
         transfer is TransferState.sent
+        or transfer is TransferState.waiting_for_choice
         or transfer is TransferState.waiting_to_retrieve
         or transfer is TransferState.retrieving
         or transfer is TransferState.retrieved
@@ -316,13 +357,106 @@ def _interrupted(transfer: TransferState) -> bool:
     assert_never(transfer)
 
 
+def _retrieves(transfer: TransferState) -> bool:
+    """Return whether an ended run in ``transfer`` is retrieved without the user.
+
+    Its retrieval hasn't started, or the app's stop cut it. A retrieval that ended, failed, or
+    waits for the user's choice waits for the user.
+    """
+    if (
+        transfer is TransferState.sent
+        or transfer is TransferState.waiting_to_retrieve
+        or transfer is TransferState.retrieving
+    ):
+        return True
+    if (
+        transfer is TransferState.waiting_to_send
+        or transfer is TransferState.sending
+        or transfer is TransferState.waiting_for_choice
+        or transfer is TransferState.retrieved
+        or transfer is TransferState.partly_retrieved
+        or transfer is TransferState.failed
+        or transfer is TransferState.destination_missing
+        or transfer is TransferState.taken_over
+        or transfer is TransferState.removed
+    ):
+        return False
+    assert_never(transfer)
+
+
+def can_retrieve(record: RunRecord) -> bool:
+    """Return whether the user can retrieve files of the run: it has ended, and isn't retrieved now.
+
+    A run that another computer took over, or whose folder the user removed, can't.
+    """
+    if record.execution is None or not record.execution.execution.ended:
+        return False
+    transfer = record.transfer
+    if (
+        transfer is TransferState.sent
+        or transfer is TransferState.waiting_for_choice
+        or transfer is TransferState.retrieved
+        or transfer is TransferState.partly_retrieved
+        or transfer is TransferState.failed
+        or transfer is TransferState.destination_missing
+    ):
+        return True
+    if (
+        transfer is TransferState.waiting_to_send
+        or transfer is TransferState.sending
+        or transfer is TransferState.waiting_to_retrieve
+        or transfer is TransferState.retrieving
+        or transfer is TransferState.taken_over
+        or transfer is TransferState.removed
+    ):
+        return False
+    assert_never(transfer)
+
+
+def can_copy(record: RunRecord) -> bool:
+    """Return whether the user can fetch a copy of the run's files: it is sent, and goes on."""
+    return can_cancel(record)
+
+
+def results_folder(record: RunRecord) -> Path:
+    """Return where the run's results go: ``results/<run ID>/`` in the run's input folder."""
+    return Path(record.run.request.input_folder) / RESULTS_FOLDER / record.run.id
+
+
+def always_retrieved(name: PurePosixPath, patterns: Sequence[str]) -> bool:
+    """Return whether one of ``patterns``, such as ``*.log``, matches the end of ``name``."""
+    return any(name.match(pattern) for pattern in patterns)
+
+
+def read_results(job: Job[RunResults, None], provider: PlainProvider, ref: RunRef) -> RunResults:
+    """Return the results of the run in ``ref`` on the provider's machine: the function of a job.
+
+    A read canceled meanwhile raises ``JobCanceledError``, whatever its outcome: its run may
+    no longer be the one shown.
+    """
+    try:
+        return provider.results(ref)
+    finally:
+        job.raise_if_canceled()
+
+
+def _size(files: Iterable[RemoteFile]) -> int:
+    return sum(file.size for file in files)
+
+
 class RunJobs:
     """The jobs of a main view that start its runs, check them, and find them again after Open.
 
     ``machines`` gives the machines as they are now, such as from ``machines.json``.
     ``add_to_study`` adds a run's ID to the study, once the run is recorded and before
     anything is sent. It is called in a job's thread: write to a ComposeUI database there,
-    never to a view. Build it on the main thread, once the main view is built.
+    never to a view. ``always_retrieve`` holds patterns, such as ``*.log``, of the files that
+    the choice before a retrieval always keeps. Build it on the main thread, once the main
+    view is built.
+
+    A run that ends is retrieved into ``results_folder``, one transfer at a time per machine.
+    Above the machine's ``retrieve_choose_mb``, it waits for the user's choice instead
+    (``waiting_for_choice``), with a notification.
     """
 
     def __init__(  # noqa: PLR0913 (each setting is a keyword argument with a default)
@@ -334,9 +468,15 @@ class RunJobs:
         *,
         computer: Optional[str] = None,
         every: float = 30.0,
+        always_retrieve: Sequence[str] = (),
         clock: Callable[[], datetime] = _now,
+        retry_delay: float = RETRIEVE_RETRY_DELAY_S,
     ) -> None:
         """Start and follow runs with the jobs of ``main_view``, recorded in ``records``."""
+        #: the patterns of the files that the choice before a retrieval always keeps
+        self.always_retrieve = tuple(always_retrieve)
+        #: a run's ID, the bytes received and the bytes to receive, as a transfer goes on
+        self.transfer_progress = Signal[str, int, int]()
         self._main_view = main_view
         self._records = records
         self._machines = machines
@@ -359,6 +499,15 @@ class RunJobs:
         # the runs that a job of this process cancels now: a second cancel waits for the first
         self._canceling: set[str] = set()
         self._canceling_lock = threading.Lock()
+        # the runs that a job of this process retrieves, or copies, now: one job each at a time
+        self._retrieving: set[str] = set()
+        self._copying: set[str] = set()
+        self._transfers_lock = threading.Lock()
+        # one transfer at a time per machine, in the order they came (§11)
+        self._slots: dict[str, JobSlots] = {}
+        # the bytes that each retrieval receives, for its progress
+        self._expected: dict[str, int] = {}
+        self._retry_delay = retry_delay
 
     def run(self, request: RunRequest, inputs: Optional[FileList] = None) -> bool:
         """Start a run of ``request`` with its ``inputs``; return False if a start goes on."""
@@ -379,7 +528,71 @@ class RunJobs:
             if run_id in self._canceling:
                 return None
             self._canceling.add(run_id)
-        return self._main_view.jobs.start(self._cancel, record)
+        job = self._main_view.jobs.start(self._cancel, record)
+        machine = record.run.request.machine
+        job.finished.connect(lambda _: self._retrieve_ended(machine))
+        return job
+
+    def retrieve(
+        self, run_id: str, files: Sequence[RemoteFile], into: Optional[Path] = None
+    ) -> Optional[Job[None, int]]:
+        """Retrieve ``files`` of the run in a job, into ``into`` or ``results_folder``.
+
+        Call it on the main thread. Return the job, or ``None`` while a retrieval of the run
+        goes on. Raise ``RequestRefusedError`` for a run that ``can_retrieve`` refuses. The
+        retrieval waits for the other transfers of its machine.
+        """
+        with self._transfers_lock:
+            if run_id in self._retrieving:
+                return None
+        record = self._records.get(run_id)
+        if not can_retrieve(record):
+            msg = (
+                f"The run {run_id} can't be retrieved: it goes on, it is retrieved now, "
+                "another computer took it over, or its folder was removed."
+            )
+            raise RequestRefusedError(msg)
+        return self._start_retrieval(record, tuple(files), into)
+
+    def copy(self, run_id: str, files: Sequence[RemoteFile]) -> Optional[Job[Path, int]]:
+        """Copy ``files`` of a run that goes on, in a job, into a new folder of its copies.
+
+        Call it on the main thread. The job's result is the copy's folder, in
+        ``results_folder``'s ``copies/``, named after the local time. Return ``None`` while
+        a copy of the run goes on. Raise ``RequestRefusedError`` for a run that ``can_copy``
+        refuses. A file that the run writes meanwhile can come incomplete.
+        """
+        record = self._records.get(run_id)
+        if not can_copy(record):
+            msg = f"The run {run_id} can't be copied: it is being sent, or it has ended."
+            raise RequestRefusedError(msg)
+        with self._transfers_lock:
+            if run_id in self._copying:
+                return None
+            self._copying.add(run_id)
+        job = self._main_view.jobs.start(self._copy, record, tuple(files))
+        total = _size(files)
+        # the stream counts tar's headers too: the files' bytes are fewer
+        job.progress.connect(
+            lambda done: self.transfer_progress.emit(run_id, min(done, total), total)
+        )
+        return job
+
+    def copies(self, run_id: str) -> tuple[Path, ...]:
+        """Return the folders of the run's copies, the oldest first."""
+        folder = results_folder(self._records.get(run_id)) / COPIES_FOLDER
+        if not folder.is_dir():
+            return ()
+        return tuple(sorted(path for path in folder.iterdir() if _is_copy(path)))
+
+    def remove_copies(self, run_id: str) -> Job[None, None]:
+        """Remove the folders of the run's copies in a job; on the main thread.
+
+        Only the folders that ``copy`` names are removed, with what they hold. The
+        ``copies/`` folder goes too once it is empty.
+        """
+        folder = results_folder(self._records.get(run_id)) / COPIES_FOLDER
+        return self._main_view.jobs.start(_remove_copies, folder)
 
     def remove(self, runs: Sequence[StoredRun]) -> Job[None, None]:
         """Remove the folders of ``runs`` from their machines in a job; on the main thread.
@@ -419,12 +632,9 @@ class RunJobs:
         """
         interrupted: list[RunRecord] = []
         machines: set[str] = set()
-        for run_id in run_ids:
-            try:
-                record = self._records.get(run_id)
-            except KeyError:
-                continue  # a study from another computer: its runs aren't recorded here
-            machine = record.run.request.machine
+        ended: set[str] = set()
+        for record in self._recorded(run_ids):
+            run_id, machine = record.run.id, record.run.request.machine
             with self._sending_lock:
                 if run_id in self._sending:
                     # Open dropped its start's outcome: check its machine from here
@@ -434,6 +644,7 @@ class RunJobs:
                 interrupted.append(record)
                 continue
             if record.execution is not None and record.execution.execution.ended:
+                ended.add(machine)
                 continue
             if record.execution is None:
                 if not _launch_cut(record.transfer):
@@ -443,8 +654,16 @@ class RunJobs:
             machines.add(machine)
         for machine in sorted(machines):
             self._check(machine)
+        for machine in sorted(ended):
+            self._retrieve_ended(machine)
         if interrupted:
             self._main_view.jobs.start(self._abandon, tuple(interrupted))
+
+    def _recorded(self, run_ids: Iterable[str]) -> Iterator[RunRecord]:
+        """Return the records of ``run_ids``; a run that isn't recorded here is left out."""
+        for run_id in run_ids:
+            with contextlib.suppress(KeyError):  # a study from another computer
+                yield self._records.get(run_id)
 
     def provider(self, name: str) -> PlainProvider:
         """Return the provider of the machine ``name``, which acts as this app's computer.
@@ -561,7 +780,9 @@ class RunJobs:
         """Stop checking ``machine`` once none of its runs goes on, nor starts in this app.
 
         The round that read none may have read before a run started: read the records again.
+        The runs that ended are retrieved.
         """
+        self._retrieve_ended(machine)
         if going_on > 0 or self._records.unfinished(machine):
             return
         with self._sending_lock:
@@ -675,3 +896,256 @@ class RunJobs:
             self._records.set_transfer(
                 record.run.id, TransferState.failed, self._clock(), reason=reason
             )
+
+    def _retrieve_ended(self, machine: str) -> None:
+        """Retrieve the ended runs of ``machine`` that wait for it; on the main thread."""
+        for record in self._records.ended(machine):
+            if _retrieves(record.transfer):
+                self._start_retrieval(record, None, None)
+
+    def _start_retrieval(
+        self, record: RunRecord, files: Optional[tuple[RemoteFile, ...]], into: Optional[Path]
+    ) -> Optional[Job[None, int]]:
+        """Start the job that retrieves the run, unless one does already."""
+        run_id = record.run.id
+        with self._transfers_lock:
+            if run_id in self._retrieving:
+                return None
+            self._retrieving.add(run_id)
+        job = self._main_view.jobs.start(self._retrieve, record, files, into)
+        job.progress.connect(lambda done: self._report(run_id, done))
+        return job
+
+    def _report(self, run_id: str, done: int) -> None:
+        # the stream counts tar's headers too: the files' bytes are fewer
+        total = self._expected.get(run_id, 0)
+        self.transfer_progress.emit(run_id, min(done, total), total)
+
+    def _retrieve(
+        self,
+        job: Job[None, int],
+        record: RunRecord,
+        files: Optional[tuple[RemoteFile, ...]],
+        into: Optional[Path],
+    ) -> None:
+        """List the run's results unless ``files`` are given, then retrieve them; in a job."""
+        run_id = record.run.id
+        try:
+            provider = self.provider(record.run.request.machine)
+            if files is None:
+                files = self._wanted(job, provider, record)
+            if files is not None:
+                self._transfer(job, provider, record, files, into)
+        except (RequestRefusedError, MachinesError, ProviderError, UnreadableError) as error:
+            # the record says why: such as a folder gone, or a machine no longer listed
+            self._set_transfer(run_id, TransferState.failed, error)
+        finally:
+            self._expected.pop(run_id, None)
+            with self._transfers_lock:
+                self._retrieving.discard(run_id)
+
+    def _wanted(
+        self, job: Job[None, int], provider: PlainProvider, record: RunRecord
+    ) -> Optional[tuple[RemoteFile, ...]]:
+        """Return the files of the run to retrieve now, or ``None`` when none is, with why.
+
+        The files that this computer retrieved before are left out. Above the machine's
+        ``retrieve_choose_mb``, the run waits for the user's choice.
+        """
+        run_id = record.run.id
+        results = self._tried(job, run_id, lambda: provider.results(record.ref))
+        if results is None:
+            return None
+        if results.holder != provider.computer:
+            error = RunTakenOverError(record.ref, results.holder or "")
+            self._set_transfer(run_id, TransferState.taken_over, error)
+            return None
+        before = results.retrieved_by(provider.computer)
+        wanted = tuple(file for file in results.files if file.name not in before)
+        if not wanted:
+            self._set_transfer(run_id, TransferState.retrieved)
+            self._remove_after(provider, record, results)
+            return None
+        if _size(wanted) > provider.machine.retrieve_choose_mb * _MB:
+            self._set_transfer(run_id, TransferState.waiting_for_choice)
+            text = T("The run {run} ended: choose the files to retrieve.").format(run=run_id)
+            job.call_on_main_thread(lambda: self._main_view.notify(text, LogType.INFO))
+            return None
+        return wanted
+
+    def _transfer(
+        self,
+        job: Job[None, int],
+        provider: PlainProvider,
+        record: RunRecord,
+        files: tuple[RemoteFile, ...],
+        into: Optional[Path],
+    ) -> None:
+        """Retrieve ``files`` once the machine's other transfers have ended; record the outcome."""
+        run_id = record.run.id
+        size = _size(files)
+        self._expected[run_id] = size
+        self._set_transfer(run_id, TransferState.waiting_to_retrieve)
+
+        def waiting(place: int) -> None:
+            reason = T("{count} transfers to this machine before it").format(count=place)
+            self._set_transfer(run_id, TransferState.waiting_to_retrieve, reason)
+
+        with self._slot(job, provider.machine.name, size, waiting):
+            self._set_transfer(run_id, TransferState.retrieving)
+            try:
+                destination = into or _made(results_folder(record))
+            except DestinationMissingError as error:
+                self._set_transfer(run_id, TransferState.destination_missing, error)
+                return
+            try:
+
+                def receive() -> bool:
+                    provider.retrieve(record.ref, files, destination, progress=job.report_progress)
+                    return True
+
+                done = self._tried(job, run_id, receive)
+            except DestinationMissingError as error:
+                self._set_transfer(run_id, TransferState.destination_missing, error)
+                return
+            except PartlyRetrievedError as error:
+                self._set_transfer(run_id, TransferState.partly_retrieved, error)
+                return
+            except RunTakenOverError as error:
+                self._set_transfer(run_id, TransferState.taken_over, error)
+                _remove_if_empty(destination, into)
+                return
+            except (RetrievalError, NotEnoughSpaceError, OSError) as error:
+                self._set_transfer(run_id, TransferState.failed, error)
+                _remove_if_empty(destination, into)
+                return
+        if done is None:
+            _remove_if_empty(destination, into)
+        else:
+            self._set_transfer(run_id, TransferState.retrieved)
+            self._remove_after(provider, record, None)
+
+    def _tried(self, job: Job[None, int], run_id: str, call: Callable[[], _T]) -> Optional[_T]:
+        """Return ``call()``, tried again after a dropped connection or a busy run folder.
+
+        After ``RETRIEVE_RETRIES`` tries again, the transfer fails with the reason, and the
+        result is ``None``. A cancel, such as when the app closes, leaves the state as it is.
+        """
+        result: Optional[_T] = None
+        for retry in range(RETRIEVE_RETRIES + 1):  # pragma: no branch (it breaks or returns)
+            if retry > 0 and not job.sleep(self._retry_delay * 2 ** (retry - 1)):
+                job.raise_if_canceled()
+            try:
+                result = call()
+            except (TransportError, RunBusyError) as error:
+                if retry == RETRIEVE_RETRIES:
+                    self._set_transfer(run_id, TransferState.failed, error)
+                    return None
+            else:
+                break
+        return result
+
+    def _remove_after(
+        self, provider: PlainProvider, record: RunRecord, results: Optional[RunResults]
+    ) -> None:
+        """Remove the run folder once this computer has all its results, if the machine says so.
+
+        The machine's ``remove_after_retrieval`` says so. A removal that fails leaves the
+        folder: the run stays retrieved.
+        """
+        if not provider.machine.remove_after_retrieval:
+            return
+        try:
+            if results is None:
+                results = provider.results(record.ref)
+            retrieved = results.retrieved_by(provider.computer)
+            if all(file.name in retrieved for file in results.files):
+                provider.remove(record.ref)
+        except (TransportError, ProviderError, UnreadableError) as error:
+            _LOGGER.warning("The run folder %s is kept: %s", record.ref.folder, error)
+
+    def _copy(self, job: Job[Path, int], record: RunRecord, files: tuple[RemoteFile, ...]) -> Path:
+        """Copy ``files`` into a new folder of the run's copies, and return it; in a job."""
+        try:
+            provider = self.provider(record.run.request.machine)
+            name = self._clock().astimezone().strftime(_COPY_NAME)
+            destination = _made(results_folder(record)) / COPIES_FOLDER / name
+            destination.mkdir(parents=True, exist_ok=True)
+            with self._slot(job, provider.machine.name, _size(files)):
+                provider.copy(record.ref, files, destination, progress=job.report_progress)
+            return destination
+        finally:
+            with self._transfers_lock:
+                self._copying.discard(record.run.id)
+
+    @contextlib.contextmanager
+    def _slot(
+        self,
+        job: Job[Any, int],
+        machine: str,
+        size: int,
+        on_wait: Optional[Callable[[int], None]] = None,
+    ) -> Iterator[None]:
+        """Wait for the machine's other transfers, unless this one is small (§11).
+
+        ``on_wait`` gets the transfer's place in the line, from 1, each time it changes.
+        """
+        if size < SMALL_TRANSFER_BYTES:
+            yield
+            return
+        with self._transfers_lock:
+            slots = self._slots.setdefault(machine, JobSlots(1))
+        with slots.slot(job, on_wait=on_wait):
+            yield
+
+    def _set_transfer(
+        self, run_id: str, state: TransferState, reason: Union[Exception, str, None] = None
+    ) -> None:
+        """Write a retrieval's state, unless the user removed the run folder meanwhile."""
+        self._records.set_transfer(
+            run_id,
+            state,
+            self._clock(),
+            reason=None if reason is None else str(reason),
+            unless=(TransferState.removed,),
+        )
+
+
+def _made(folder: Path) -> Path:
+    """Make ``folder`` in the run's input folder, and return it.
+
+    Raise ``DestinationMissingError`` when the input folder is gone, such as moved.
+    """
+    input_folder = folder.parent.parent
+    if not input_folder.is_dir():
+        msg = f"The input folder of the run no longer exists: {input_folder}"
+        raise DestinationMissingError(msg)
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def _remove_if_empty(destination: Path, into: Optional[Path]) -> None:
+    """Remove the run's results folder, and ``results/``, while nothing came into them.
+
+    A folder that the user chose, ``into``, stays.
+    """
+    if into is None:
+        with contextlib.suppress(OSError):  # it holds files: it stays
+            destination.rmdir()
+            destination.parent.rmdir()
+
+
+def _is_copy(path: Path) -> bool:
+    """Return whether ``path`` is the folder of a copy: ``copy`` named it."""
+    return path.is_dir() and _COPY_PATTERN.fullmatch(path.name) is not None
+
+
+def _remove_copies(_job: Job[None, None], folder: Path) -> None:
+    """Remove the folders of the copies in ``folder``, then ``folder`` once it is empty."""
+    if not folder.is_dir():
+        return
+    for path in folder.iterdir():
+        if _is_copy(path):
+            shutil.rmtree(path)
+    with contextlib.suppress(OSError):  # it holds something else: it stays
+        folder.rmdir()

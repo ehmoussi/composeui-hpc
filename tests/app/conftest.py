@@ -76,12 +76,14 @@ def machine(
         root.mkdir()
     workspace = root / "workspace"
     workspace.mkdir()
+    # the run folders stay after a retrieval, for the tests that read them
     yield Machine(
         name="server",
         kind=kind,
         workspace=remote_path(workspace),
         tmpdir=remote_path(root),
         environments=(Environment(name="dev", path=PurePosixPath("/opt/solver")),),
+        remove_after_retrieval=False,
     )
     # the session outlives run.sh: the solver is in it too
     for pid in workspace.glob("*/pid"):
@@ -89,9 +91,11 @@ def machine(
 
 
 @pytest.fixture
-def app(records: RunRecordTable, machine: Machine) -> Iterator[App]:
-    """Return the app; stop its checking tasks after the test."""
-    app = App(records, machine)
+def app(records: RunRecordTable, machine: Machine, tmp_path: Path) -> Iterator[App]:
+    """Return the app, its runs' input folder in ``study/``; stop its checking tasks after."""
+    study = tmp_path / "study"
+    study.mkdir()
+    app = App(records, machine, case=study)
     yield app
     for task in app.jobs.checks.values():
         task.cancel()

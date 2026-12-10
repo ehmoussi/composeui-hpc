@@ -278,13 +278,15 @@ class ExecutionState(enum.Enum):
 class TransferState(enum.Enum):
     """Where the sending of a run's inputs or the retrieval of its results is.
 
-    ``removed``: the user removed the run folder from the machine, so nothing more is sent or
-    retrieved.
+    ``waiting_for_choice``: the results are bigger than the machine's ``retrieve_choose_mb``,
+    and wait for the user to choose the files to retrieve. ``removed``: the user removed the
+    run folder from the machine, so nothing more is sent or retrieved.
     """
 
     waiting_to_send = "waiting_to_send"
     sending = "sending"
     sent = "sent"
+    waiting_for_choice = "waiting_for_choice"
     waiting_to_retrieve = "waiting_to_retrieve"
     retrieving = "retrieving"
     retrieved = "retrieved"

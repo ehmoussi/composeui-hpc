@@ -9,13 +9,21 @@ import attrs
 from composeui_hpc.runner.model import Attempt, RunRef, RunState
 from composeui_hpc.runner.runfolder import Retrieval
 from composeui_hpc.runner.serialization import UnreadableError
+from composeui_hpc.runner.transfers import RemoteFile
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
-    from pathlib import Path
+    from pathlib import Path, PurePosixPath
 
     from composeui_hpc.runner.model import RunRequest
-    from composeui_hpc.runner.transfers import FileList, RemoteFile
+    from composeui_hpc.runner.transfers import FileList
+
+
+LOG_GONE = 77
+"""The exit code of ``follow_log``'s command when the run folder no longer exists.
+
+No more log comes: the folder was removed, such as after its retrieval.
+"""
 
 
 @attrs.frozen
@@ -57,6 +65,29 @@ class StoredRuns:
 
     runs: tuple[StoredRun, ...] = ()
     unreadable: tuple[UnreadableFolder, ...] = ()
+
+
+@attrs.frozen
+class RunResults:
+    """The results of a run on its machine: the files of its working folder, read now.
+
+    ``holder`` is the computer that holds the run, and ``retrieved`` each retrieval of its
+    results, by any computer. ``problem`` says why the ``retrieved`` file couldn't be read.
+    """
+
+    files: tuple[RemoteFile, ...]
+    holder: Optional[str] = None
+    retrieved: tuple[Retrieval, ...] = ()
+    problem: Optional[UnreadableError] = None
+
+    def retrieved_by(self, computer: str) -> frozenset[PurePosixPath]:
+        """Return the names of the files that ``computer`` retrieved."""
+        return frozenset(
+            name
+            for retrieval in self.retrieved
+            if retrieval.computer == computer
+            for name in retrieval.files
+        )
 
 
 class RequestRefusedError(ValueError):
@@ -191,7 +222,8 @@ class Provider(Protocol):
         """Return the argv that streams the run's log from byte ``offset`` until the run ends.
 
         ``offset`` counts bytes already received, not lines or characters: a stream that
-        stopped starts again where it stopped.
+        stopped starts again where it stopped. The command ends with ``LOG_GONE`` once the run
+        folder no longer exists.
         """
         ...
 
@@ -218,6 +250,29 @@ class Provider(Protocol):
         Raise ``RunTakenOverError`` when another computer holds it, ``RunBusyError`` while
         another app retrieves it, and ``RemoteCopyGoneError`` when its folder is gone: nothing
         is then written into ``destination``.
+        """
+        ...
+
+    def results(self, ref: RunRef) -> RunResults:
+        """Return the files that the run wrote in its working folder, with their sizes.
+
+        It reads, in the same command, the computer that holds the run and what was retrieved.
+        Raise ``RemoteCopyGoneError`` when the run folder is gone.
+        """
+        ...
+
+    def copy(
+        self,
+        ref: RunRef,
+        files: Sequence[RemoteFile],
+        destination: Path,
+        *,
+        progress: Optional[Callable[[int], None]] = None,
+    ) -> None:
+        """Copy ``files`` of a run that goes on into ``destination``, if this computer holds it.
+
+        The copy shows the files as they are now: a file that the run writes meanwhile can
+        come incomplete. ``retrieved`` doesn't record it. It raises as ``retrieve`` does.
         """
         ...
 

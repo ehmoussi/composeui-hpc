@@ -36,10 +36,12 @@ from composeui_hpc.runner.model import (
     new_run_id,
 )
 from composeui_hpc.runner.providers.base import (
+    LOG_GONE,
     ProviderError,
     RemoteCopyGoneError,
     RequestRefusedError,
     RunBusyError,
+    RunResults,
     RunTakenOverError,
     StoredRun,
     StoredRuns,
@@ -63,9 +65,11 @@ from composeui_hpc.runner.serialization import (
     to_json,
 )
 from composeui_hpc.runner.transfers import (
+    RESULTS,
     FileList,
     PartlyRetrievedError,
     check_free_space,
+    parse_listing,
 )
 from composeui_hpc.runner.transfers import retrieve as retrieve_files
 from composeui_hpc.runner.transport.errors import TransferError, TransportError, decode_output
@@ -212,8 +216,10 @@ echo 1 > "$d/canceled.cancel" && mv -f "$d/canceled.cancel" "$d/canceled" &&
 # $1: the run folder; $2: the first byte to send, from 1.
 _FOLLOW = (
     _ALIVE
-    + """d=$1; from=$2
-whole() {
+    + f"""d=$1; from=$2
+[ -d "$d" ] || exit {LOG_GONE}
+"""
+    + """whole() {
   [ -e "$d/run/log" ] || exit 0
   exec tail -c "+$from" -- "$d/run/log"
 }
@@ -247,7 +253,7 @@ _STORED_FIELDS = 4  # the name, then request.json, holder and retrieved
 # The exit codes of the commands under the run folder's lock
 _BUSY = 75  # flock -E: the lock wasn't taken in time
 _HELD_ELSEWHERE = 76  # another computer holds the run
-_GONE = 77  # the run folder no longer exists
+_GONE = LOG_GONE  # the run folder no longer exists
 _NOT_THIS_FORMAT = 78  # request.json is missing, or not in this version's format
 _GOES_ON = 79  # the run goes on, or run.sh may still start
 
@@ -262,6 +268,26 @@ d=$1; w=$2; shift 2
 flock -w "$w" -E {_BUSY} "$d/lock" "$@"
 code=$?
 [ "$code" -eq 0 ] || [ -d "$d" ] || exit {_GONE}
+exit "$code"
+"""
+
+# The run's holder and retrieved, each "-" when missing or "+" and its text, a NUL after each,
+# then each file of its working folder as "<size> <name>" and a NUL. $1: the run folder.
+_RESULTS = rf"""d=$1
+[ -d "$d" ] || exit {_GONE}
+for f in holder retrieved; do
+  if [ -f "$d/$f" ]; then printf +; tr -d '\000' < "$d/$f"; else printf -; fi
+  printf '\0'
+done
+cd "$d/{RESULTS}" || exit 1
+find . -type f -printf '%s %P\0'
+"""
+
+# Run the command that follows, a tar of a run that goes on: its exit code 1 says that a file
+# changed while tar read it, which a copy accepts.
+_CHANGING = """"$@"
+code=$?
+[ "$code" -ne 1 ] || code=0
 exit "$code"
 """
 
@@ -671,10 +697,68 @@ class PlainProvider:
         gone: nothing is then written into ``destination``. The other errors are those of
         ``transfers.retrieve``.
         """
+        try:
+            self._receive(ref, files, destination, progress)
+        except PartlyRetrievedError as partly:
+            self._record(ref, partly.retrieved)
+            raise
+        self._record(ref, [file.name for file in files])
+
+    def results(self, ref: RunRef) -> RunResults:
+        """Return the files that the run wrote in its working folder, read in one command.
+
+        Raise ``RemoteCopyGoneError`` when the run folder is gone, and ``ProviderError`` when
+        its files can't be listed. A ``retrieved`` that can't be read is in ``problem``.
+        """
+        completed = self.transport.run(
+            ["sh", "-c", _RESULTS, "sh", str(ref.folder)], timeout=self.timeout
+        )
+        if completed.returncode == _GONE:
+            raise RemoteCopyGoneError(ref)
+        if completed.returncode != 0:
+            msg = f"The results in {ref.folder} couldn't be listed: "
+            raise ProviderError(msg + decode_output(completed.stderr))
+        holder, retrieved, listing = completed.stdout.split(b"\0", 2)
+        retrievals, problem = _retrievals(retrieved)
+        return RunResults(
+            files=parse_listing(listing),
+            holder=_holder(holder),
+            retrieved=retrievals,
+            problem=problem,
+        )
+
+    def copy(
+        self,
+        ref: RunRef,
+        files: Sequence[RemoteFile],
+        destination: Path,
+        *,
+        progress: Optional[Callable[[int], None]] = None,
+    ) -> None:
+        """Copy ``files`` of a run that goes on into ``destination``, if this computer holds it.
+
+        The copy shows the files as they are now: a file that the run writes meanwhile can
+        come incomplete. ``retrieved`` doesn't record it. It raises as ``retrieve`` does.
+        """
+        self._receive(ref, files, destination, progress, changing=("sh", "-c", _CHANGING, "sh"))
+
+    def _receive(
+        self,
+        ref: RunRef,
+        files: Sequence[RemoteFile],
+        destination: Path,
+        progress: Optional[Callable[[int], None]],
+        changing: Sequence[str] = (),
+    ) -> None:
+        """Receive ``files`` into ``destination``, under the lock, if this computer holds the run.
+
+        ``changing`` runs the remote ``tar``, such as to accept files that change meanwhile.
+        """
         folder = ref.folder
         wrapper = (
             *self._locked(ref),
             *("sh", "-c", _IF_HOLDER, "sh", str(folder), self.computer),
+            *changing,
         )
         try:
             retrieve_files(
@@ -686,9 +770,6 @@ class PlainProvider:
                 progress=progress,
                 wrapper=wrapper,
             )
-        except PartlyRetrievedError as partly:
-            self._record(ref, partly.retrieved)
-            raise
         except TransferError as error:
             if error.returncode == _HELD_ELSEWHERE:
                 holder = error.stderr.strip().splitlines()
@@ -697,7 +778,6 @@ class PlainProvider:
             if lock_error is None:
                 raise
             raise lock_error from error
-        self._record(ref, [file.name for file in files])
 
     def remove(self, ref: RunRef) -> None:
         """Remove the run folder from the machine, if this computer holds the run.
@@ -829,30 +909,41 @@ def _stored_run(
     """Read one run folder of the listing: its name, then its files, each ``-`` or ``+text``."""
     name, request, holder, retrieved = fields
     ref = RunRef(machine=machine, folder=workspace / os.fsdecode(name))
-    retrievals: tuple[Retrieval, ...] = ()
-    retrieved_problem: Optional[UnreadableError] = None
-    if retrieved.startswith(b"+"):
-        try:
-            text = retrieved[1:].decode(errors="replace")
-            retrievals = from_versioned_json(text, RetrievedFile).retrievals
-        except NewerFormatError as error:
-            retrieved_problem = error
-        except UnreadableError as error:
-            retrieved_problem = UnreadableError(f"retrieved: {error}")
-    holder_name = holder[1:].decode(errors="replace").strip() if holder.startswith(b"+") else ""
+    retrievals, retrieved_problem = _retrievals(retrieved)
     request_file = _request_file(request)
     if isinstance(request_file, UnreadableError):
         return UnreadableFolder(
-            ref=ref, problem=request_file, holder=holder_name or None, retrieved=retrievals
+            ref=ref, problem=request_file, holder=_holder(holder), retrieved=retrievals
         )
     return StoredRun(
         ref=ref,
         attempt=request_file.attempt,
         computer=request_file.computer,
-        holder=holder_name or None,
+        holder=_holder(holder),
         retrieved=retrievals,
         problem=retrieved_problem,
     )
+
+
+def _holder(field: bytes) -> Optional[str]:
+    """Read a ``holder`` field of a listing, ``-`` or ``+text``: ``None`` without a holder."""
+    name = field[1:].decode(errors="replace").strip() if field.startswith(b"+") else ""
+    return name or None
+
+
+def _retrievals(
+    field: bytes,
+) -> tuple[tuple[Retrieval, ...], Optional[UnreadableError]]:
+    """Read a ``retrieved`` field of a listing, ``-`` or ``+text``, or say why it can't be."""
+    if not field.startswith(b"+"):
+        return (), None
+    try:
+        text = field[1:].decode(errors="replace")
+        return from_versioned_json(text, RetrievedFile).retrievals, None
+    except NewerFormatError as error:
+        return (), error
+    except UnreadableError as error:
+        return (), UnreadableError(f"retrieved: {error}")
 
 
 def _request_file(request: bytes) -> Union[RequestFile, UnreadableError]:

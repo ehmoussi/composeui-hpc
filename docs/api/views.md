@@ -6,4 +6,6 @@
 .. automodule:: composeui_hpc.app.views.machines
 
 .. automodule:: composeui_hpc.app.views.connection
+
+.. automodule:: composeui_hpc.app.views.transfers
 ```
