@@ -116,3 +116,27 @@ jobs:
           cache-dependency-glob: uv.lock
       - run: uv sync --locked --group docs --all-extras
       - run: make docs
+      # a pull request builds the site but does not publish it
+      - if: github.event_name == 'push'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: docs/_build/html
+
+  # the site the docs job built, on GitHub Pages
+  pages:
+    if: github.event_name == 'push'
+    needs: docs
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    # one deployment at a time, and a running one is never cut short
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
