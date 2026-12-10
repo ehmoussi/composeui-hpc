@@ -46,6 +46,7 @@ class RunRecord:
     """What the app knows of a run: the run, its last attempt and its states, kept apart.
 
     ``execution`` is ``None`` until a provider has read the run's state once.
+    ``transfer_reason`` says why the transfer is in its state, such as why it failed.
     """
 
     run: Run
@@ -53,6 +54,7 @@ class RunRecord:
     transfer: TransferState
     connection: ConnectionState
     execution: Optional[RunState] = None
+    transfer_reason: Optional[str] = None
 
     @property
     def ref(self) -> RunRef:
@@ -71,6 +73,7 @@ class _Row:
     attempt_request: str
     folder: str
     transfer: str
+    transfer_reason: Optional[str]
     connection: str
     execution: Optional[str]
     observed_at: Optional[str]
@@ -82,8 +85,8 @@ class _Row:
 _SELECT = """
 SELECT runs.id, runs.computer, runs.request,
        attempts.number, attempts.request AS attempt_request, attempts.folder,
-       states.transfer, states.connection, states.execution, states.observed_at,
-       states.native, states.reason, states.exit_code
+       states.transfer, states.transfer_reason, states.connection,
+       states.execution, states.observed_at, states.native, states.reason, states.exit_code
 FROM runs
 JOIN states ON states.run_id = runs.id
 JOIN attempts ON attempts.run_id = runs.id
@@ -112,6 +115,7 @@ class RunRecordTable(SqliteTable):
     CREATE TABLE states (
         run_id TEXT PRIMARY KEY REFERENCES runs (id) ON DELETE CASCADE,
         transfer TEXT NOT NULL,
+        transfer_reason TEXT,
         connection TEXT NOT NULL,
         execution TEXT,
         observed_at TEXT,
@@ -214,34 +218,39 @@ class RunRecordTable(SqliteTable):
             )
             _event(db, run_id, state.observed_at, "execution", state.execution.value)
 
-    def set_transfer(self, run_id: str, state: TransferState, at: datetime) -> None:
-        """Write the run's transfer ``state``, if it changed."""
-        self._set(run_id, "transfer", state.value, at)
+    def set_transfer(
+        self, run_id: str, state: TransferState, at: datetime, reason: Optional[str] = None
+    ) -> None:
+        """Write the run's transfer ``state`` and its ``reason``, if they changed."""
+        self._set(run_id, "transfer", at, transfer=state.value, transfer_reason=reason)
 
     def set_connection(self, run_id: str, state: ConnectionState, at: datetime) -> None:
         """Write whether the app reaches the run's machine, if it changed.
 
         It never changes the run's execution state: a dropped connection fails no run.
         """
-        self._set(run_id, "connection", state.value, at)
+        self._set(run_id, "connection", at, connection=state.value)
 
-    def _set(self, run_id: str, kind: str, value: str, at: datetime) -> None:
-        """Write the column ``kind`` of the run's states, and its event, if ``value`` is new."""
+    def _set(self, run_id: str, kind: str, at: datetime, **columns: Optional[str]) -> None:
+        """Write ``columns`` of the run's states, and the event of ``kind``, if they are new."""
+        # the columns' names are written in this module, never a caller's text
+        names = ", ".join(columns)
+        assignments = ", ".join(f"{name} = ?" for name in columns)
+        values = tuple(columns.values())
         with self.connection() as db:
-            # `kind` is one of two names written in this module, never a caller's text
             row = db.execute(
-                f"SELECT {kind} FROM states WHERE run_id = ?",  # noqa: S608 (see above)
+                f"SELECT {names} FROM states WHERE run_id = ?",  # noqa: S608 (see above)
                 (run_id,),
             ).fetchone()
             if row is None:
                 raise KeyError(run_id)
-            if row[0] == value:
+            if tuple(row) == values:
                 return
             db.execute(
-                f"UPDATE states SET {kind} = ? WHERE run_id = ?",  # noqa: S608 (see above)
-                (value, run_id),
+                f"UPDATE states SET {assignments} WHERE run_id = ?",  # noqa: S608 (see above)
+                (*values, run_id),
             )
-            _event(db, run_id, at, kind, value)
+            _event(db, run_id, at, kind, str(columns[kind]))
 
 
 class RunRecords(SqliteDatabase):
@@ -311,6 +320,7 @@ def _record(row: _Row) -> RunRecord:
             folder=PurePosixPath(row.folder),
         ),
         transfer=TransferState(row.transfer),
+        transfer_reason=row.transfer_reason,
         connection=ConnectionState(row.connection),
         execution=_run_state(row.execution, row.observed_at, row.native, row.reason, row.exit_code),
     )

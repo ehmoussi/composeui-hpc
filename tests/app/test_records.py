@@ -8,11 +8,7 @@ from typing import TYPE_CHECKING, Callable
 
 import pytest
 
-pytest.importorskip("composeui")
-
-from composeui.core.sqlitemodel import DatabaseModel, shared
-
-from composeui_hpc.app import RunIdTakenError, RunRecords
+from composeui_hpc.app import RunIdTakenError
 from composeui_hpc.runner.model import (
     Attempt,
     Command,
@@ -26,9 +22,6 @@ from composeui_hpc.runner.model import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
-    from pathlib import Path
-
     from composeui_hpc.app import RunRecordTable
 
 T0 = datetime(2026, 12, 10, 9, 0, tzinfo=timezone.utc)
@@ -47,31 +40,6 @@ def _run(run_id: str, machine: str = "server") -> tuple[Run, Attempt]:
         run_id=run_id, number=1, request=request, folder=PurePosixPath("/work") / run_id
     )
     return Run(id=run_id, request=request, computer="my-laptop"), attempt
-
-
-@pytest.fixture
-def new_records(tmp_path: Path) -> Iterator[Callable[[], RunRecordTable]]:
-    """Open the records of one file, once per call, as each start of the app does."""
-
-    class Model(DatabaseModel):
-        runs = shared(RunRecords, location=tmp_path / "runs.sqlite")
-
-    models: list[Model] = []
-
-    def open_records() -> RunRecordTable:
-        model = Model()
-        models.append(model)
-        return model.runs.records
-
-    yield open_records
-    for model in models:
-        model.close()
-
-
-@pytest.fixture
-def records(new_records: Callable[[], RunRecordTable]) -> RunRecordTable:
-    """Open the records once."""
-    return new_records()
 
 
 def _count_changes(records: RunRecordTable) -> list[None]:

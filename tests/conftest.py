@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import shutil
 import sys
@@ -17,6 +18,9 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
     from composeui_hpc.runner.transport import Transport
+
+# the app layer's tests need ComposeUI, in the `ui` extra: without it, they are left out
+collect_ignore: list[str] = [] if importlib.util.find_spec("composeui") else ["app"]
 
 FAKE_FOLDER = Path(__file__).resolve().parent / "fake"
 

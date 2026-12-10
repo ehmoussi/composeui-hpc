@@ -1,9 +1,10 @@
 # User guide
 
 This guide is for developers who add remote runs to their app or script with ComposeUI HPC. It
-covers the runner layer, `composeui_hpc.runner`, which is built today. The runner layer doesn't
-need [ComposeUI](https://github.com/ehmoussi/composeui): any Python program can call it, from a
-worker thread in an app with a UI. The app layer on ComposeUI is not built yet.
+covers the runner layer, `composeui_hpc.runner`. The runner layer doesn't need
+[ComposeUI](https://github.com/ehmoussi/composeui): any Python program can call it, from a
+worker thread in an app with a UI. In a ComposeUI app, the app layer, `composeui_hpc.app`,
+records the runs and makes these calls in ComposeUI jobs for you. Its views are not built yet.
 
 New here? Start with [Getting started](getting-started.md): a first run in one script.
 
@@ -17,6 +18,8 @@ New here? Start with [Getting started](getting-started.md): a first run in one s
 - [Send and retrieve](user-guide/transfers.md): choose the inputs, get the results back safely.
 - [Stored runs](user-guide/stored-runs.md): list the runs kept on a machine, take one over,
   remove one.
+- [In a ComposeUI app](user-guide/app.md): record the runs, start them and follow them with
+  ComposeUI jobs, and find them again after Open.
 - [Test connection](user-guide/test-connection.md): when a run can't start, check the machine
   step by step.
 
@@ -38,6 +41,7 @@ user-guide/providers
 user-guide/runs
 user-guide/transfers
 user-guide/stored-runs
+user-guide/app
 user-guide/test-connection
 user-guide/core-concepts
 user-guide/how-runs-work

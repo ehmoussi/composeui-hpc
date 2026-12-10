@@ -1,0 +1,297 @@
+"""The ComposeUI jobs that start an app's runs, follow them, and find them again after Open."""
+
+from __future__ import annotations
+
+import contextlib
+import threading
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING, Callable, Optional
+
+from typing_extensions import assert_never
+
+from composeui_hpc.app.records import RunIdTakenError
+from composeui_hpc.runner.bookings import BookingError
+from composeui_hpc.runner.machines import MachinesError, transport_for
+from composeui_hpc.runner.model import (
+    ConnectionState,
+    ExecutionState,
+    Run,
+    RunState,
+    TransferState,
+)
+from composeui_hpc.runner.providers.base import (
+    ProviderError,
+    RequestRefusedError,
+    WaitingForCoresError,
+)
+from composeui_hpc.runner.providers.plain import PlainProvider
+from composeui_hpc.runner.serialization import UnreadableError
+from composeui_hpc.runner.transport.errors import TransportError
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Sequence
+
+    from composeui.core.jobs import Job, Task
+    from composeui.core.view import MainView
+
+    from composeui_hpc.app.records import RunRecord, RunRecordTable
+    from composeui_hpc.runner.model import Attempt, Machine, RunRequest
+    from composeui_hpc.runner.transfers import FileList
+
+__all__ = ["RunJobs"]
+
+#: a send that the connection drops is tried again from the start, this many times (§11)
+SEND_RETRIES = 3
+#: seconds before the first retry of a send; each retry waits twice as long as the one before
+SEND_RETRY_DELAY_S = 2.0
+#: how many new run IDs a start draws when the one it drew is recorded already
+_NEW_IDS = 3
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _interrupted(transfer: TransferState) -> bool:
+    """Return whether a run in ``transfer`` was being sent when its app stopped."""
+    if transfer is TransferState.waiting_to_send or transfer is TransferState.sending:
+        return True
+    if (
+        transfer is TransferState.sent
+        or transfer is TransferState.waiting_to_retrieve
+        or transfer is TransferState.retrieving
+        or transfer is TransferState.retrieved
+        or transfer is TransferState.partly_retrieved
+        or transfer is TransferState.failed
+        or transfer is TransferState.destination_missing
+        or transfer is TransferState.taken_over
+    ):
+        return False
+    assert_never(transfer)
+
+
+class RunJobs:
+    """The jobs of a main view that start its runs, check them, and find them again after Open.
+
+    ``machines`` gives the machines as they are now, such as from ``machines.json``.
+    ``add_to_study`` adds a run's ID to the study, once the run is recorded and before
+    anything is sent. It is called in a job's thread: write to a ComposeUI database there,
+    never to a view. Build it on the main thread, once the main view is built.
+    """
+
+    def __init__(  # noqa: PLR0913 (each setting is a keyword argument with a default)
+        self,
+        main_view: MainView,
+        records: RunRecordTable,
+        machines: Callable[[], Sequence[Machine]],
+        add_to_study: Callable[[str], None],
+        *,
+        computer: Optional[str] = None,
+        every: float = 30.0,
+        clock: Callable[[], datetime] = _now,
+    ) -> None:
+        """Start and follow runs with the jobs of ``main_view``, recorded in ``records``."""
+        self._main_view = main_view
+        self._records = records
+        self._machines = machines
+        self._add_to_study = add_to_study
+        self._computer = computer
+        self._every = every
+        self._clock = clock
+        #: the run that a click on Run starts: one at a time, a second click does nothing.
+        #: Its result is the run's ID; its progress, the bytes of the inputs sent so far
+        self.starting: Task[str, [RunRequest, Optional[FileList]], int] = main_view.jobs.task(
+            self._start
+        )
+        self.starting.finished.connect(self._started)
+        #: the checking task of each machine, by its name, while it has runs that go on
+        self.checks: dict[str, Task[int, [str], None]] = {}
+        # the runs that a job of this process sends now: Open leaves them alone
+        self._sending: set[str] = set()
+        self._sending_lock = threading.Lock()
+
+    def run(self, request: RunRequest, inputs: Optional[FileList] = None) -> bool:
+        """Start a run of ``request`` with its ``inputs``; return False if a start goes on."""
+        return self.starting.start(request, inputs)
+
+    def follow(self, run_ids: Iterable[str]) -> None:
+        """Follow the study's runs again, such as after Open: call it on the main thread.
+
+        The runs that go on are checked again, each machine's in one task. A run whose send
+        the app's stop cut is marked failed, and its folder is removed from the machine.
+        """
+        interrupted: list[RunRecord] = []
+        machines: set[str] = set()
+        for run_id in run_ids:
+            try:
+                record = self._records.get(run_id)
+            except KeyError:
+                continue  # a study from another computer: its runs aren't recorded here
+            with self._sending_lock:
+                if run_id in self._sending:
+                    continue
+            if _interrupted(record.transfer):
+                interrupted.append(record)
+                continue
+            if record.execution is not None and record.execution.execution.ended:
+                continue
+            if record.execution is None:
+                if record.transfer is not TransferState.sent:
+                    continue  # a send that failed: nothing of it is on the machine
+                # sent, and its launch cut: whether run.sh started, only the folder knows
+                self._records.observe(run_id, RunState(ExecutionState.unknown, self._clock()))
+            machines.add(record.run.request.machine)
+        for machine in sorted(machines):
+            self._check(machine)
+        if interrupted:
+            self._main_view.jobs.start(self._abandon, tuple(interrupted))
+
+    def _provider(self, name: str) -> PlainProvider:
+        machine = next((machine for machine in self._machines() if machine.name == name), None)
+        if machine is None:
+            msg = f"The machine {name} is no longer in the list of machines."
+            raise RequestRefusedError(msg)
+        return PlainProvider(
+            machine, transport_for(machine), computer=self._computer, clock=self._clock
+        )
+
+    def _start(self, job: Job[str, int], request: RunRequest, inputs: Optional[FileList]) -> str:
+        """Check, record, send and launch a run, in a job's thread; return its ID."""
+        provider = self._provider(request.machine)
+        provider.check(request)
+        # a machine that doesn't answer refuses the run before it is recorded (§13)
+        provider.transport.run(["true"], timeout=provider.timeout)
+        attempt = self._record(provider, request)
+        run_id = attempt.run_id
+        with self._sending_lock:
+            self._sending.add(run_id)
+        try:
+            try:
+                self._add_to_study(run_id)
+            except Exception as error:
+                self._fail_send(run_id, error)
+                raise
+            self._send(job, provider, attempt, inputs)
+            self._launch(provider, attempt)
+        finally:
+            with self._sending_lock:
+                self._sending.discard(run_id)
+        return run_id
+
+    def _record(self, provider: PlainProvider, request: RunRequest) -> Attempt:
+        """Record a new run of ``request``, with a new ID while the one drawn is taken."""
+        for retry in range(_NEW_IDS):  # pragma: no branch (it returns or raises)
+            attempt = provider.new_attempt(request)
+            run = Run(id=attempt.run_id, request=request, computer=provider.computer)
+            try:
+                self._records.add(run, attempt, self._clock())
+            except RunIdTakenError:
+                if retry == _NEW_IDS - 1:  # pragma: no cover (32 random bits, taken 3 times)
+                    raise
+            else:
+                return attempt
+        raise AssertionError  # pragma: no cover (the loop returns or raises)
+
+    def _launch(self, provider: PlainProvider, attempt: Attempt) -> None:
+        """Launch a sent run; a run that can't start yet is left for the checking job."""
+        run_id = attempt.run_id
+        try:
+            provider.launch(attempt)
+        except WaitingForCoresError:
+            self._records.observe(run_id, RunState(ExecutionState.waiting_for_cores, self._clock()))
+        except (ProviderError, BookingError, TransportError) as error:
+            # the run is sent, and run.sh may still start: the checking job reads it
+            state = RunState(ExecutionState.unknown, self._clock(), reason=str(error))
+            self._records.observe(run_id, state)
+        else:
+            self._records.observe(run_id, RunState(ExecutionState.unknown, self._clock()))
+
+    def _send(
+        self,
+        job: Job[str, int],
+        provider: PlainProvider,
+        attempt: Attempt,
+        inputs: Optional[FileList],
+    ) -> None:
+        """Send the run, again from the start after a dropped connection; mark it sent."""
+        run_id = attempt.run_id
+        delay = SEND_RETRY_DELAY_S
+        for retry in range(SEND_RETRIES + 1):
+            self._records.set_transfer(run_id, TransferState.sending, self._clock())
+            try:
+                provider.send(attempt, inputs, job.report_progress)
+            except TransportError as error:
+                if retry == SEND_RETRIES or not job.sleep(delay):
+                    self._fail_send(run_id, error)
+                    raise
+                delay *= 2
+            except Exception as error:
+                self._fail_send(run_id, error)
+                raise
+            else:
+                break
+        self._records.set_transfer(run_id, TransferState.sent, self._clock())
+
+    def _fail_send(self, run_id: str, error: Exception) -> None:
+        self._records.set_transfer(run_id, TransferState.failed, self._clock(), reason=str(error))
+
+    def _started(self, run_id: str) -> None:
+        """Check the machine of a run that has just started, on the main thread."""
+        self._check(self._records.get(run_id).run.request.machine)
+
+    def _check(self, machine: str) -> None:
+        """Start the checking task of ``machine``, unless it repeats already."""
+        task = self.checks.get(machine)
+        if task is None:
+            task = self._main_view.jobs.task(self._read_states, every=self._every)
+            task.finished.connect(lambda going_on: self._stop_check(machine, going_on))
+            self.checks[machine] = task
+        task.start(machine)
+
+    def _stop_check(self, machine: str, going_on: int) -> None:
+        """Stop checking ``machine`` once none of its runs goes on."""
+        if going_on == 0:
+            self.checks.pop(machine).cancel()
+
+    def _read_states(self, _job: Job[int, None], machine: str) -> int:
+        """Read the states of the machine's runs that go on, and launch the waiting ones.
+
+        Return how many runs go on. A failed read changes the connection state only.
+        """
+        provider = self._provider(machine)
+        going_on = self._records.unfinished(machine)
+        if not going_on:
+            return 0
+        try:
+            states = provider.states([record.ref for record in going_on])
+        except (ProviderError, TransportError):
+            for record in going_on:
+                self._records.set_connection(record.run.id, ConnectionState.lost, self._clock())
+            raise
+        waiting: list[RunRecord] = []
+        for record in going_on:
+            run_id = record.run.id
+            self._records.set_connection(run_id, ConnectionState.connected, self._clock())
+            state = states.get(record.ref)
+            if state is not None:
+                self._records.observe(run_id, state)
+                if state.execution is ExecutionState.waiting_for_cores:
+                    waiting.append(record)
+        for record in waiting:  # in the order the runs were made: a small one may pass
+            with contextlib.suppress(WaitingForCoresError):
+                provider.launch(record.attempt)
+        return len(going_on)
+
+    def _abandon(self, _job: Job[None, None], interrupted: Sequence[RunRecord]) -> None:
+        """Mark failed the runs whose send the app's stop cut, and remove their folders."""
+        for record in interrupted:
+            reason = "The app stopped while it sent the run."
+            try:
+                self._provider(record.run.request.machine).remove(record.ref)
+            except TransportError:
+                continue  # the machine doesn't answer: the run stays as it is, for the next Open
+            except (ProviderError, UnreadableError, RequestRefusedError, MachinesError) as error:
+                reason = f"{reason} Its folder on the machine is kept: {error}"
+            self._records.set_transfer(
+                record.run.id, TransferState.failed, self._clock(), reason=reason
+            )
