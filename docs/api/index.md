@@ -57,3 +57,14 @@ bookings
 check
 hooks
 ```
+
+## The app layer: `composeui_hpc.app`
+
+The app layer needs ComposeUI, in the `ui` extra. Import its names from `composeui_hpc.app`:
+`hpc` holds the runner's names only.
+
+```{toctree}
+:caption: The app layer
+
+records
+```

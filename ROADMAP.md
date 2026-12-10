@@ -738,21 +738,28 @@ The app keeps a local record of each run, in a `shared` database in a file of it
 - The study holds only the IDs of its runs, as study data.
 
 ```python
-# illustrative: the names of composeui.core are real, the companion's are proposed
 from composeui.core.sqlitemodel import DatabaseModel, per_session, shared
 
-from composeui_hpc.app import RunRecords, runs_location
+from composeui_hpc.app import RunRecords
 
 
 class Model(DatabaseModel):
-    runs = shared(RunRecords, location=runs_location)  # every study, every session
+    # every study, every session; the app chooses the file, as it does for machines.json
+    runs = shared(RunRecords, location=lambda: app_folder() / "runs.sqlite")
     study = per_session(Study)  # the app's own data, with the IDs of its runs
 ```
 
-`RunRecords` is a `SqliteDatabase` with the tables `runs`, `attempts`, `states` (the last four
-states), `events` (state changes) and `files` (paths, sizes, where they are), and its
-`migrations`. Later stages add `metrics`, `campaigns` and `workflow_runs`. Large files stay in
-folders: the database holds their paths.
+`RunRecords` is a `SqliteDatabase` with the tables `runs`, `attempts`, `states` (a run's
+transfer, connection and execution states, kept apart, section 6) and `events` (state changes),
+and its `migrations`. Cancel adds the request state, and the transfer views add `files` (paths,
+sizes, where they are). Later stages add `metrics`, `campaigns` and `workflow_runs`. Large files
+stay in folders: the database holds their paths.
+
+- **Before the first observation, a run has no execution state.** Its transfer state says where
+  it is: `waiting_to_send`, `sending`. The checking job reads a run once a provider has read it,
+  until its execution state has ended.
+- **An ended execution state is final.** An observation older than the stored one, or equal to
+  it, is not written.
 
 An app with its own database, such as Code_Aster Studio, can keep its own record instead, and use
 the runner layer alone. Its `is_running` then asks the machine about a remote run, instead of
