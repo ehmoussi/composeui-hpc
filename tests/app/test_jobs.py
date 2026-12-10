@@ -346,14 +346,31 @@ def _with_cores(machine: Machine, cores: tuple[int, ...]) -> Machine:
 
 
 def test_a_run_waits_for_its_cores_and_starts_once_they_are_free(app: App) -> None:
-    """The checking job launches a waiting run as soon as a run on its cores has ended."""
+    """The checking job launches a waiting run as soon as a run on its cores has ended.
+
+    Until then, each round tries it, and it keeps waiting.
+    """
     app.machine = _with_cores(app.machine, (max(os.sched_getaffinity(0)),))
+    readings: list[None] = []  # a round reads the machines first, and one runs at a time
+
+    def machines() -> list[Machine]:
+        readings.append(None)
+        return [app.machine]
+
+    app.jobs = RunJobs(app.main_view, app.records, machines, app.study.append, every=0.05)
     first = app.run("--wait-for", f"../{GATE}")
     app.wait_for(first, ExecutionState.running)
 
     second = app.run()
 
     app.wait_for(second, ExecutionState.waiting_for_cores)
+    # a round that began after the wait was recorded has ended: it tried the run, cores taken
+    begun = len(readings)
+    app.wait(lambda: len(readings) >= begun + 2)
+    assert app.jobs.checks["server"].error is None
+    waiting = app.records.get(second).execution
+    assert waiting is not None
+    assert waiting.execution is ExecutionState.waiting_for_cores
     (app.folder(first) / GATE).touch()
     app.wait_for(first, ExecutionState.completed)
     app.wait_for(second, ExecutionState.completed)
