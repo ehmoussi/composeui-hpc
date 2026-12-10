@@ -202,8 +202,10 @@ def run_script(
             f"export OMP_NUM_THREADS={resources.threads} TMPDIR={shlex.quote(str(tmpdir))} "
             f'PATH={bin_folder}:"$PATH"'
         ),
-        # The MPI libraries' own binding would move the ranks off the run's cores.
+        # The MPI libraries' own binding would move the ranks off the run's cores. Open MPI 5
+        # binds in its launcher, PRRTE, which reads only its own variable.
         "export OMPI_MCA_hwloc_base_binding_policy=none HYDRA_BIND=none",
+        "export PRTE_MCA_hwloc_default_binding_policy=none",
         "",
         # A cancel that found no pid could only leave cancel_requested: it is read here.
         'if [ -n "$chpc_cancel" ] || [ -e "$chpc_dir/cancel_requested" ]; then',
