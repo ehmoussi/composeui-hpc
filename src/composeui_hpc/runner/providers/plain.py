@@ -316,6 +316,9 @@ printf '%s\\n' "$2" > "$d/holder.tmp" && mv -f "$d/holder.tmp" "$d/holder"
 # that the companion made it. Without exit_code, the run goes on while its session does, or
 # while run.sh may still start: launched without pid, and no cancel that it would read. run.sh
 # writes pid under this lock: once the folder is removed, it finds it gone and starts nothing.
+# The folder is moved to a hidden name first, then removed. A file written by its path meanwhile,
+# such as run.sh's last state, or the lock that another command opens, can't land in it then:
+# rm would find the folder not empty. A hidden folder left by a removal that failed goes first.
 # $1: the run folder; $2: this computer.
 _REMOVE = (
     _ALIVE
@@ -337,7 +340,8 @@ if [ ! -e "$d/exit_code" ]; then
     exit {_GOES_ON}
   fi
 fi
-rm -rf -- "$d"
+t=$(dirname -- "$d")/.removing-$(basename -- "$d")
+{{ [ ! -e "$t" ] || rm -rf -- "$t"; }} && mv -- "$d" "$t" && rm -rf -- "$t"
 """
 )
 
