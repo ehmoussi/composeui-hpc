@@ -61,7 +61,7 @@ and your program. Every later call reads these files again: the run folder is th
 the run, not your program. [How runs work](how-runs-work.md) shows the folder and the script.
 
 **What the machine needs.** Linux, `sh`, and these tools: `tar`, `taskset`, `timeout`,
-`setsid`, `nohup`, `flock`, GNU `tail`, `pgrep`, `pkill` and `python3`. To cap a run's memory,
+`setsid`, `nohup`, `flock`, `tail`, `pgrep`, `pkill` and `python3`. To cap a run's memory,
 also `systemd-run --user`. Nothing is installed there: no service, no daemon, no open port.
 [Test connection](test-connection.md) checks each tool.
 

@@ -88,10 +88,12 @@ chpc_finish() {{
 chpc_cancel=
 chpc_child=
 chpc_ended=
+chpc_limit_at=
 chpc_on_signal() {{
   touch "$chpc_dir/cancel_requested"
   [ -z "$chpc_ended" ] || return 0
   if [ -z "$chpc_child" ]; then chpc_cancel=1
+  elif [ -n "$chpc_limit_at" ] && [ "$(cut -d. -f1 /proc/uptime)" -ge "$chpc_limit_at" ]; then :
   elif kill -TERM "$chpc_child" 2>/dev/null; then chpc_cancel=1
   fi
 }}
@@ -119,6 +121,7 @@ timeout --kill-after=30 3600 \\
   taskset -c "$(cat "$chpc_dir/cores")" \\
   python3 solver.py 'case one.json' </dev/null &
 chpc_child=$!
+chpc_limit_at=$(($(cut -d. -f1 /proc/uptime) + 3600))
 [ -z "$chpc_cancel" ] || kill -TERM "$chpc_child" 2>/dev/null
 wait "$chpc_child"; chpc_code=$?
 while kill -0 "$chpc_child" 2>/dev/null; do wait "$chpc_child"; chpc_code=$?; done
@@ -307,9 +310,7 @@ def test_a_run_folder_half_made_is_removed(
 # ---------------------------------------------------------------------------------------------
 # run.sh as it runs: the files it writes, its exit code, a cancel
 
-linux_only = pytest.mark.skipif(
-    sys.platform != "linux", reason="run.sh needs GNU timeout and /proc"
-)
+linux_only = pytest.mark.skipif(sys.platform != "linux", reason="run.sh needs timeout and /proc")
 
 _DEADLINE_S = 30
 
@@ -436,10 +437,29 @@ def test_a_cancel_reaches_the_command_under_timeout(runs: _Runs) -> None:
     os.kill(run.process.pid, signal.SIGTERM)
     run.wait_for_end()
 
-    assert run.read("exit_code") == "143\n"
+    # GNU timeout gives the command's code; uutils' gives 124, as for its time limit
+    assert run.read("exit_code") in {"143\n", "124\n"}
     assert run.read("state") == "ended\n"
     assert (run.folder / "cancel_requested").exists()
     assert (run.folder / "canceled").exists()
+
+
+@linux_only
+def test_a_cancel_after_the_time_limit_leaves_the_run_to_timeout(runs: _Runs) -> None:
+    """Past the limit, ``timeout`` has sent ``TERM``: ``run.sh`` forwards no second one."""
+    # the command notes each TERM, and ends only when the test lets it
+    script = 'trap "echo TERM >> ../terms" TERM; while [ ! -e ../go ]; do sleep 0.01; done'
+    run = runs.make_and_start(Command("sh", ("-c", script)), Resources(time_limit_s=1))
+    _wait_for(run.folder / "terms", run.folder)
+
+    os.kill(run.process.pid, signal.SIGTERM)
+    _wait_for(run.folder / "cancel_requested", run.folder)
+    (run.folder / "go").touch()
+    run.wait_for_end()
+
+    assert run.read("terms") == "TERM\n"
+    assert run.read("exit_code") == "124\n"
+    assert not (run.folder / "canceled").exists()
 
 
 @linux_only

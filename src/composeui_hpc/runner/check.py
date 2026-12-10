@@ -103,13 +103,17 @@ class _Stop(Exception):  # noqa: N818 (a signal between the steps, not an error)
         self.result = result
 
 
-# One line per fact, key=value. $1: the workspace; $2: the tmpdir; then the tools.
+# One line per fact, key=value. $1: the workspace; $2: the tmpdir; then the tools. tail and
+# timeout are tried with the options that the run needs, not by vendor: GNU's and uutils' have
+# them, BusyBox's don't. tail follows a process that has ended: it ends at once.
 _PROBE = r"""ws=$1; tmp=$2; shift 2
 echo "os=$(uname -s 2>/dev/null)"
 missing=
 for t do command -v "$t" >/dev/null 2>&1 || missing="$missing $t"; done
 echo "missing=${missing# }"
-case $(tail --version 2>/dev/null | head -n 1) in *GNU*) echo gnu_tail=1;; *) echo gnu_tail=0;; esac
+sleep 0 & gone=$!; wait "$gone"
+tail -c +1 -F --pid="$gone" -- /dev/null >/dev/null 2>&1 && echo follow_tail=1
+timeout --kill-after=1 5 true >/dev/null 2>&1 && echo kill_after=1
 echo "online=$(cat /sys/devices/system/cpu/online 2>/dev/null)"
 umask 077
 folder() {
@@ -277,8 +281,10 @@ def _check_system(machine: Machine, facts: dict[str, str]) -> CheckResult:
             )
         )
     missing = facts.get("missing", "").split()
-    if facts.get("gnu_tail") != "1" and "tail" not in missing:
-        missing.append("tail (GNU)")
+    if facts.get("follow_tail") != "1" and "tail" not in missing:
+        missing.append("tail (with -F and --pid)")
+    if facts.get("kill_after") != "1" and "timeout" not in missing:
+        missing.append("timeout (with --kill-after)")
     if missing:
         raise _Stop(
             CheckResult(

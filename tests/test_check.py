@@ -335,7 +335,12 @@ def test_a_missing_tool_is_named(
         (
             ("tail", "echo 'usage: tail [-F | -f | -r] [file ...]' >&2; exit 1\n"),
             CheckStep.system,
-            "server lacks these tools: tail (GNU).",
+            "server lacks these tools: tail (with -F and --pid).",
+        ),
+        (
+            ("timeout", "echo 'timeout: unrecognized option: kill-after=1' >&2; exit 1\n"),
+            CheckStep.system,
+            "server lacks these tools: timeout (with --kill-after).",
         ),
         (("cat", "exit 1\n"), CheckStep.cores, "The cores of server couldn't be read."),
     ],
@@ -347,7 +352,7 @@ def test_a_machine_that_isn_t_fit_fails_its_step(
     step: CheckStep,
     message: str,
 ) -> None:
-    """Another system, a tail that isn't GNU's, cores that can't be read: the checks stop."""
+    """Another system, a tool without an option of the runs, unreadable cores: the checks stop."""
     machine, transport = reach
     on_path(*fake)
 

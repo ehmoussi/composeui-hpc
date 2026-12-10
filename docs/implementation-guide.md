@@ -340,10 +340,12 @@ chpc_finish() {
 chpc_cancel=
 chpc_child=
 chpc_ended=
+chpc_limit_at=
 chpc_on_signal() {
   touch "$chpc_dir/cancel_requested"
   [ -z "$chpc_ended" ] || return 0
   if [ -z "$chpc_child" ]; then chpc_cancel=1
+  elif [ -n "$chpc_limit_at" ] && [ "$(cut -d. -f1 /proc/uptime)" -ge "$chpc_limit_at" ]; then :
   elif kill -TERM "$chpc_child" 2>/dev/null; then chpc_cancel=1
   fi
 }
@@ -369,6 +371,7 @@ timeout --kill-after=30 3600 \
   taskset -c "$(cat "$chpc_dir/cores")" \
   python3 solver.py case.json </dev/null &
 chpc_child=$!
+chpc_limit_at=$(($(cut -d. -f1 /proc/uptime) + 3600))
 [ -z "$chpc_cancel" ] || kill -TERM "$chpc_child" 2>/dev/null
 wait "$chpc_child"; chpc_code=$?
 while kill -0 "$chpc_child" 2>/dev/null; do wait "$chpc_child"; chpc_code=$?; done
@@ -378,7 +381,8 @@ chpc_finish "$chpc_code"
 
 Why it looks like this:
 
-- **GNU `timeout` puts itself in its own process group** (unless `--foreground`). So
+- **`timeout` puts itself in its own process group** (unless `--foreground`): GNU's and
+  uutils' both do. So
   `kill -- -<pgid>` of `run.sh` doesn't reach the solver. That is why the command runs in the
   background and `run.sh` forwards `TERM` to `timeout`, which passes it on to its child. Cancel
   then sends `kill -TERM <pid of run.sh>`, and `pkill -KILL -s <sid>` after the grace period
@@ -420,10 +424,19 @@ Why it looks like this:
 - **`boot_id`**: after a reboot, the old `pid` may belong to another process. "Alive" needs
   the same `boot_id` first (step 5). Otherwise, without `exit_code`, the state is
   `machine_stopped`.
-- **Telling the exit codes apart** (step 5 reads them): `0` means completed, and `124` means
-  timeout, even with `canceled`. Any other code with `canceled` means canceled: `143` after
-  `TERM`, `137` after the cancel's `KILL`. `137` without it means `systemd-run` killed the run
-  for memory, or timeout's `KILL`. Check this on the `sshd` image (step 10). For a reliable
+- **`timeout`'s exit code doesn't tell a cancel from the time limit.** GNU `timeout` gives the
+  command's code for a `TERM` that it forwards, often `143`. uutils' `timeout`, the default of
+  Ubuntu from 25.10, gives `124` with `--kill-after`, the code of the time limit. It also sends
+  `KILL` at once on a second signal after the limit. So `run.sh` times the limit itself:
+  `chpc_limit_at` is the limit in seconds since the boot (`/proc/uptime`), read after the fork.
+  `timeout` starts its clock later, never earlier. From `chpc_limit_at` on, `timeout` has sent
+  its `TERM`: `run.sh` ignores a cancel, forwards nothing, and doesn't write `canceled`. Before,
+  the cancel is forwarded, and `canceled` is written. The cancel's own `KILL` after its grace
+  still ends a command that ignores `TERM`.
+- **Telling the exit codes apart** (step 5 reads them): `0` means completed, even with
+  `canceled`. Any other code with `canceled` means canceled: `124` or `143` after `TERM`, `137`
+  after the cancel's `KILL`. Without `canceled`, `124` means timeout. `137` without it means
+  `systemd-run` killed the run for memory, or timeout's `KILL`. Check this on the `sshd` image (step 10). For a reliable
   `out_of_memory`, read `systemctl --user show -p Result chpc-<id>.scope` in `chpc_finish`
   before the scope goes away (step 10).
 - Leave out the `systemd-run` line when Test connection found it doesn't work, and record that
@@ -485,8 +498,8 @@ The states that the run folder's files give:
 | Files | Execution state |
 | --- | --- |
 | `exit_code` 0 | `completed`, also with `canceled`: the command ended on its own |
-| `exit_code` 124 | `timeout`, also with `canceled` |
-| `exit_code` other, with `canceled` | `canceled` |
+| `exit_code` other, with `canceled` | `canceled`: uutils' `timeout` gives 124 for a cancel too |
+| `exit_code` 124 | `timeout` |
 | `exit_code` 90, 137 or other | `failed`, with a reason |
 | No `exit_code`, process alive | `running` |
 | No `pid`, `cancel_requested` | `canceled`: `run.sh`, if it starts, never starts the command |
@@ -631,7 +644,9 @@ Done: `runner/check.py` and `runner/hooks.py`.
   2. `login`: `true` through the transport. A refused login runs again with `ssh -v`
      (`SSHTransport(verbose=True)`), which tells a locked key.
   3. `system`, `cores`, `workspace` and `tmpdir` read the output of one remote command, which
-     prints `key=value` lines: the system, the missing tools from `TOOLS`, GNU `tail`,
+     prints `key=value` lines: the system, the missing tools from `TOOLS`, whether `tail` and
+     `timeout` take the run's options (`tail -c +1 -F --pid` of a process that has ended,
+     `timeout --kill-after`),
      `/sys/devices/system/cpu/online`, and for each folder whether it can be made and written to,
      its free space and its mode. It makes the workspace, mode 700.
   4. `environment`, for each environment: its setup lines, a check that its folder exists, then
@@ -651,6 +666,11 @@ Pitfalls:
 - **A locked key looks like a refused login.** With `BatchMode=yes`, `ssh` prints
   "Permission denied (publickey)" for both. Only `ssh -v` shows "Server accepts key" before the
   refusal. The second login runs only after a refusal, so a working machine costs one login.
+- **Check a tool by its options, not by its vendor.** Ubuntu installs uutils' coreutils from
+  25.10, not GNU's: a check of "GNU" in `tail --version` refused these machines. The probe runs
+  `tail -c +1 -F --pid=<pid> -- /dev/null` for a process that has ended, so that `tail` ends at
+  once, and `timeout --kill-after=1 5 true`. GNU's and uutils' pass; BusyBox's lack `--pid`
+  and `--kill-after`.
 - **The help takes its values from `ssh`'s own words** where they are exact: the key's path
   from "Permissions … for '<key>' are too open", and the host from "Host key for <host> has
   changed", such as `[127.0.0.1]:2222` for a port other than 22.
@@ -670,8 +690,8 @@ Pitfalls:
   in Test connection than its runs may use.
 
 Tests: `tests/test_check.py` runs each step on the local machine and over the fake `ssh`. A
-fake tool first on `PATH` plays a machine that isn't fit: another system, a tail that isn't
-GNU's, cores that can't be read, no `sh`, no `systemd-run`, no free space or mode. A copy of
+fake tool first on `PATH` plays a machine that isn't fit: another system, a `tail` without
+`--pid` or a `timeout` without `--kill-after` (as BusyBox's), cores that can't be read, no `sh`, no `systemd-run`, no free space or mode. A copy of
 `PATH` without one program plays a missing tool. `FAKE_SSH_FAIL` plays each failed login, with
 the Linux and the Windows samples (`FAKE_SSH_SYSTEM=windows`), and `hang` a login that doesn't
 answer. Other tests cover the cores, the workspace, the environments, the app's checks, and a

@@ -399,8 +399,10 @@ Checks in order, stopping at the first failure:
 1. `ssh` exists on this computer (Windows: "Install the OpenSSH client from Optional features").
    For WSL: WSL is installed, the distribution exists and starts.
 2. The login works.
-3. The machine is Linux, and has `tar`, `taskset`, `timeout`, `setsid`, `nohup`, `flock`, GNU
-   `tail`, `pgrep`, `pkill` and `python3` (for the core bookings).
+3. The machine is Linux, and has `tar`, `taskset`, `timeout`, `setsid`, `nohup`, `flock`,
+   `tail`, `pgrep`, `pkill` and `python3` (for the core bookings). `tail` and `timeout` are
+   checked by the options that a run needs, `tail -F --pid` and `timeout --kill-after`, not by
+   their vendor: GNU's and uutils' coreutils (Ubuntu from 25.10) both have them.
 4. The cores in the list exist (`/sys/devices/system/cpu/online`). With `all`, their count.
 5. The workspace exists or can be made, can be written to, and its free space. Same for `tmpdir`.
    A workspace that other accounts can open is a warning.
@@ -506,6 +508,9 @@ ssh <target> "setsid nohup sh <dir>/run.sh </dev/null >/dev/null 2>&1 &
 - **Time.** `timeout`, with the app's limit, then `KILL` 30 s later. The state is `timeout`
   when the command ends on the `TERM` (`124`). After the `KILL`, `137` doesn't tell the time
   limit from the memory cap: the state is `failed`, until the scope's result tells them apart.
+  `124` alone doesn't tell a cancel from the limit: uutils' `timeout` gives it for a `TERM` that
+  it forwards. So `run.sh` times the limit too. A cancel before the limit writes `canceled`,
+  which wins over `124`. A cancel after it is ignored: `timeout` already ends the command.
 - **Memory.** Only with `systemd-run --user --scope -p MemoryMax=`, a cap on the whole run, and
   `-p MemorySwapMax=0`: with swap, a run past `MemoryMax` would go on in the swap, never killed.
   Killed for memory, the run is `out_of_memory`. Where `systemd-run --user` doesn't work, memory
@@ -829,6 +834,7 @@ app" may then be unnecessary: an app that needs it uses the companion.
 | `sacct` not set up on the cluster | The end state is `unknown`, said so in the view, never `failed` |
 | Out of memory, timeout | Their own states, with the native reason |
 | Cancel at the end of the run | The exit code, or the state `sacct` gives, wins |
+| Cancel after the time limit, while `timeout` ends the command | Ignored by `run.sh`: the run is `timeout` |
 | A state older than the one stored | Dropped |
 | Retrieving failed | Transfer `failed`, retried alone; the execution state stays `completed` |
 | The destination folder is gone | Transfer `destination_missing`; "Retrieve into…" |

@@ -84,7 +84,7 @@ CANCEL_GRACE_S = 30
 """The grace between ``TERM`` to a canceled run and ``KILL`` to what is left of it."""
 
 _SUPPORTED = frozenset(field.name for field in attrs.fields(Resources))
-_EXIT_TIMEOUT = 124  # GNU timeout's code when the time limit is reached
+_EXIT_TIMEOUT = 124  # timeout's code when the time limit is reached
 _EXIT_KILLED = 137  # 128 + KILL
 _TENTHS = 10  # the scripts below wait in steps of 0.1 s
 _AFTER_KILL_S = 10  # how long KILL may take to empty the session
@@ -968,15 +968,16 @@ def _before_start(folder: _FolderLine) -> ExecutionState:
 def _ended(code: int, *, canceled: bool) -> tuple[ExecutionState, Optional[str]]:
     """Return the state of a run that ended with ``code``.
 
-    ``canceled`` says that the cancel reached the run before its command ended. Even then,
-    the exit code 0 and the time limit's code win: the command ended on its own.
+    ``canceled`` says that the cancel reached the run before its command ended, and before its
+    time limit. Even then, the exit code 0 wins: the command ended on its own. The time limit's
+    code ``124`` doesn't: uutils' ``timeout`` gives it for a cancel too.
     """
     if code == 0:
         return ExecutionState.completed, None
-    if code == _EXIT_TIMEOUT:
-        return ExecutionState.timeout, "The run reached its time limit."
     if canceled:
         return ExecutionState.canceled, None
+    if code == _EXIT_TIMEOUT:
+        return ExecutionState.timeout, "The run reached its time limit."
     if code == EXIT_NO_RUN_FOLDER:
         return ExecutionState.failed, "The run's working folder run/ was missing at the start."
     if code == _EXIT_KILLED:
