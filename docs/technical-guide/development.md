@@ -103,3 +103,5 @@ make screenshots SCENES="runs copies"  # some of them
   for a new view, then show its images in the guide.
 - **Qt renders offscreen.** Textual's screen is exported as an SVG, then drawn as a PNG by
   Chromium. Chromium shows the web page too.
+- **A dialog's image shows the dialog alone, whole.** The script makes the window or the
+  terminal taller until nothing in the dialog scrolls, then cuts the image to the dialog's frame.
