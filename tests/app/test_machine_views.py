@@ -1,0 +1,731 @@
+"""The Machines screen edits machines by the rules of their runs; Test connection shows each step.
+
+They run in a main view that no toolkit shows, wired as an app wires them: ``machines.json`` in
+a temporary folder, the records of the test, and a machine on this computer or over the fake
+``ssh``, which runs the fake solver for real.
+"""
+
+from __future__ import annotations
+
+import sys
+from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, Callable, Optional
+
+import attrs
+import pytest
+from composeui.core.view import InputView, LabelView, TextRole, UploadedFile
+
+from composeui_hpc.app.views.connection import CheckView
+from composeui_hpc.app.views.machines import EnvironmentView
+from composeui_hpc.runner.check import CheckStep
+from composeui_hpc.runner.machines import export_machine, load_machines, save_machines
+from composeui_hpc.runner.model import (
+    ALL_CORES,
+    SSH,
+    WSL,
+    Command,
+    Environment,
+    ExecutionState,
+    Local,
+    Machine,
+    TransferState,
+)
+from composeui_hpc.runner.providers import PlainProvider
+from composeui_hpc.runner.transport import SSHTransport
+from tests.app.machines import MachinesApp
+from tests.app.runs import GATE, SOLVER, App
+from tests.conftest import remote_path
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator, Sequence
+
+    from composeui_hpc.app import RunRecordTable
+    from composeui_hpc.app.views import MachinesScreen, TestConnection
+    from composeui_hpc.runner.hooks import ExtraCheck
+
+pytestmark = [
+    pytest.mark.skipif(
+        sys.platform != "linux", reason="run.sh and Test connection need Linux, its tools and /proc"
+    ),
+    pytest.mark.parametrize("machine", ["ssh"], indirect=True),
+]
+
+T0 = datetime(2026, 12, 10, 9, 0, tzinfo=timezone.utc)
+VERSION_PROBE = Command(sys.executable, (str(SOLVER), "--version"))
+
+
+class Hooks:
+    """The example's hooks: the fake solver's version, and no check of the app's own."""
+
+    def __init__(self, probe: Command = VERSION_PROBE) -> None:
+        """Give ``probe`` as the version probe of each environment."""
+        self.probe = probe
+
+    def version_probe(self, environment: Environment) -> Optional[Command]:
+        """Return the probe given."""
+        del environment
+        return self.probe
+
+    def extra_checks(self, machine: Machine) -> Sequence[ExtraCheck]:
+        """Return no check."""
+        del machine
+        return ()
+
+
+@pytest.fixture
+def server(machine: Machine, on_path: Callable[[str, str], None]) -> Machine:
+    """Return the machine over the fake ``ssh``, ready: its environment in a folder that exists.
+
+    ``systemd-run`` works on it: the real one would depend on this computer's session.
+    """
+    on_path("systemd-run", 'shift 4; exec "$@"\n')
+    Path(machine.workspace.as_posix()).chmod(0o700)  # no warning: others can't open it
+    environment = attrs.evolve(machine.environments[0], path=machine.tmpdir)
+    return attrs.evolve(machine, environments=(environment,))
+
+
+@pytest.fixture
+def local(tmp_path: Path) -> Machine:
+    """Return the app's local machine, which ``machines.json`` never holds."""
+    return Machine(
+        name="local",
+        kind=Local(),
+        workspace=remote_path(tmp_path / "local"),
+        tmpdir=remote_path(tmp_path),
+    )
+
+
+@pytest.fixture
+def machines_app(
+    records: RunRecordTable, server: Machine, local: Machine, tmp_path: Path
+) -> Iterator[MachinesApp]:
+    """Return the app, with ``server`` in its ``machines.json``; stop its tasks after the test."""
+    path = tmp_path / "config" / "machines.json"
+    path.parent.mkdir()
+    save_machines(path, local, [server])
+    app = MachinesApp(records, path, local, Hooks())
+    yield app
+    for task in app.jobs.checks.values():
+        task.cancel()
+    app.screen.reading.cancel()
+    app.main_view.connection.stop()
+    app.main_view.jobs.wait()
+
+
+def _select(screen: MachinesScreen, name: str) -> None:
+    screen.machines.selected_ids = [name]
+    screen.machines.selection_changed.emit([name])
+
+
+def _test(app: MachinesApp) -> TestConnection:
+    """Wait until the test that runs has ended, and return the view."""
+    connection = app.main_view.connection
+    app.wait(lambda: not connection.task.is_running)
+    return connection
+
+
+def _views(connection: TestConnection) -> dict[CheckStep, CheckView]:
+    return {
+        item.step: view
+        for item, view in zip(connection.steps.items, connection.steps.item_views)
+        if isinstance(view, CheckView)
+    }
+
+
+# ---------------------------------------------------------------------------------------------
+# Test connection
+
+
+def test_each_step_shows_as_it_passed_and_the_versions_found_are_saved(
+    machines_app: MachinesApp,
+) -> None:
+    """The steps come in order; the version found goes to ``machines.json``, and to the table."""
+    _select(machines_app.screen, "server")
+    machines_app.screen.machine_buttons.test.clicked.emit()
+
+    connection = _test(machines_app)
+
+    # no check of the app's own
+    steps = [step for step in CheckStep if step is not CheckStep.extra]
+    assert [result.step for result in connection.steps.items] == steps
+    roles = {view.message.role for view in _views(connection).values()}
+    assert roles == {TextRole.SUCCESS}
+    assert connection.outcome.text.startswith("ready: ")
+    assert connection.outcome.text.endswith("dev — fake solver 1.0")
+    assert not connection.versions.is_visible  # no version before: none changed
+    assert machines_app.machines()[-1].environments[0].version == "fake solver 1.0"
+    assert machines_app.screen.machines.rows(1, 2)[0][1][4] == "dev — fake solver 1.0"
+
+
+def test_a_version_that_changed_since_the_last_test_is_shown(
+    machines_app: MachinesApp, server: Machine
+) -> None:
+    """The old version and the new one show, and the new one is saved."""
+    environment = attrs.evolve(server.environments[0], version="0.9")
+    machine = attrs.evolve(server, environments=(environment,))
+
+    machines_app.main_view.connection.start(machine, Hooks())
+    connection = _test(machines_app)
+
+    assert connection.versions.is_visible
+    assert connection.versions.text.splitlines()[1:] == ["dev: 0.9 → fake solver 1.0"]
+
+
+def test_a_warning_shows_its_help_with_each_command_in_a_field_to_copy(
+    machines_app: MachinesApp, server: Machine
+) -> None:
+    """The workspace that others can open: its message, then its text and its command."""
+    workspace = Path(server.workspace.as_posix())
+    workspace.chmod(0o755)
+
+    machines_app.main_view.connection.start(server, Hooks())
+    view = _views(_test(machines_app))[CheckStep.workspace]
+
+    assert view.message.role is TextRole.WARNING
+    lines = view.help.item_views
+    assert [type(line) for line in lines] == [LabelView, InputView]
+    assert isinstance(lines[1], InputView)
+    assert lines[1].text == f"chmod 700 {workspace}"
+
+
+def test_a_failure_ends_the_test_with_its_help_and_output(
+    machines_app: MachinesApp, server: Machine
+) -> None:
+    """The steps stop at the failure; its output shows for the details."""
+    environment = attrs.evolve(server.environments[0], path=PurePosixPath("/nonexistent/solver"))
+
+    machines_app.main_view.connection.start(attrs.evolve(server, environments=(environment,)))
+    connection = _test(machines_app)
+
+    assert connection.steps.items[-1].step is CheckStep.environment
+    assert connection.outcome.role is TextRole.ERROR
+    view = _views(connection)[CheckStep.environment]
+    assert view.message.text.startswith("Environment dev: The folder of the environment dev")
+    assert [line.text for line in view.help.item_views if isinstance(line, LabelView)]
+    assert not view.output.is_visible  # the script says nothing: the folder is missing
+    assert not connection.versions.is_visible
+
+
+def test_stop_ends_the_test_once_the_step_that_runs_has_ended(
+    machines_app: MachinesApp, server: Machine, tmp_path: Path
+) -> None:
+    """The steps shown stay; no later step runs, and the test says it stopped."""
+    gate = tmp_path / GATE
+    probe = Command("sh", ("-c", f"while [ ! -e {gate} ]; do sleep 0.05; done; echo 1.0"))
+    connection = machines_app.main_view.connection
+    connection.start(server, Hooks(probe))
+    machines_app.wait(lambda: any(r.step is CheckStep.tmpdir for r in connection.steps.items))
+
+    connection.stop()
+    gate.touch()
+    _test(machines_app)
+
+    assert connection.outcome.text == "Test stopped."
+    assert connection.steps.items[-1].step is not CheckStep.ready
+
+
+def test_a_machine_this_version_can_t_reach_says_so(machines_app: MachinesApp) -> None:
+    """A WSL machine can't be tested yet: the test says why, and shows no step."""
+    machine = Machine(
+        name="ubuntu",
+        kind=WSL(address="Ubuntu-24.04", cores=ALL_CORES),
+        workspace=PurePosixPath("/home/user/my-app"),
+        tmpdir=PurePosixPath("/tmp"),  # noqa: S108 (a folder of the machine)
+    )
+
+    machines_app.main_view.connection.start(machine)
+    connection = _test(machines_app)
+
+    assert connection.outcome.role is TextRole.ERROR
+    assert "WSL machine" in connection.outcome.text
+    assert connection.steps.items == []
+
+
+# ---------------------------------------------------------------------------------------------
+# The machines
+
+
+def test_the_actions_on_a_machine_follow_its_kind_and_its_runs(
+    machines_app: MachinesApp, server: Machine, local: Machine
+) -> None:
+    """The local machine is only tested; a machine with runs can't be removed."""
+    ubuntu = attrs.evolve(server, name="ubuntu", kind=WSL(address="Ubuntu", cores=ALL_CORES))
+    screen = machines_app.screen
+    screen.show([local, server, ubuntu], {"server": ["run-1"]})
+    buttons = screen.machine_buttons
+    enabled: dict[str, tuple[bool, ...]] = {}
+
+    for name in ("local", "server", "ubuntu"):
+        _select(screen, name)
+        enabled[name] = tuple(
+            button.is_enabled
+            for button in (buttons.edit, buttons.test, buttons.export, buttons.remove)
+        )
+    screen.show([local, server, ubuntu])
+
+    assert enabled == {
+        "local": (False, True, False, False),
+        "server": (True, True, True, False),
+        "ubuntu": (False, True, True, True),
+    }
+    assert buttons.remove.is_enabled  # its runs ended
+
+
+def _fill(screen: MachinesScreen, **texts: str) -> None:
+    form = screen.editor.form
+    for name, text in texts.items():
+        row = getattr(form, name)
+        row.text = text
+        row.text_edited.emit(text)
+
+
+def test_a_machine_added_is_saved_then_tested(
+    machines_app: MachinesApp, server: Machine, local: Machine
+) -> None:
+    """The form makes an SSH machine; the app saves it, then Test connection starts on it."""
+    screen = machines_app.screen
+    screen.machine_buttons.add.clicked.emit()
+    _fill(
+        screen,
+        name="cluster",
+        address="server",
+        workspace=server.workspace.as_posix(),
+        cores="0",
+    )
+    screen.editor.form.add_environment.clicked.emit()
+    (environment,) = screen.editor.form.environments.item_views
+    assert isinstance(environment, EnvironmentView)
+    environment.name.text = "dev"
+    environment.path.text = server.tmpdir.as_posix()
+    environment.setup.text = "export A=1\n\nexport B=2"
+
+    screen.editor.accept()
+
+    assert not screen.editor.is_visible
+    cluster = load_machines(machines_app.path, local)[-1]
+    assert cluster == Machine(
+        name="cluster",
+        kind=SSH(address="server", cores=(0,)),
+        workspace=server.workspace,
+        tmpdir=PurePosixPath("/tmp"),  # noqa: S108 (a folder of the machine)
+        environments=(
+            Environment(name="dev", path=server.tmpdir, setup=("export A=1", "export B=2")),
+        ),
+    )
+    assert machines_app.main_view.connection.machine == cluster
+    _test(machines_app)
+
+
+_BROKEN = [
+    pytest.param({"name": ""}, "Required.", id="no-name"),
+    pytest.param({"workspace": "scratch"}, "starts with /", id="relative-workspace"),
+    pytest.param({"cores": "3-1"}, "3-1", id="cores"),
+    pytest.param({"name": "local"}, "Another machine is named local.", id="name-taken"),
+]
+
+
+@pytest.mark.parametrize(("texts", "message"), _BROKEN)
+def test_the_dialog_keeps_a_machine_that_breaks_a_rule(
+    machines_app: MachinesApp, texts: dict[str, str], message: str
+) -> None:
+    """OK leaves the dialog open, with why, and saves nothing."""
+    screen = machines_app.screen
+    screen.machine_buttons.add.clicked.emit()
+    _fill(screen, name="cluster", address="server", workspace="/w", cores="all")
+    _fill(screen, **texts)
+
+    screen.editor.accept()
+
+    assert screen.editor.is_visible
+    form = screen.editor.form
+    messages = [form.name.log_message, form.workspace.log_message, form.cores.log_message]
+    messages.append(screen.editor.log_view.log_message)
+    assert any(message in text for text in messages)
+    assert len(machines_app.machines()) == 2
+
+
+@pytest.mark.parametrize(
+    ("names", "message"),
+    [(["", ""], "needs a name"), (["dev", "dev"], "Two environments are named dev.")],
+)
+def test_the_dialog_keeps_environments_that_break_a_rule(
+    machines_app: MachinesApp, names: list[str], message: str
+) -> None:
+    """Each environment needs its own name and a folder that starts with /."""
+    screen = machines_app.screen
+    _select(screen, "server")
+    screen.machine_buttons.edit.clicked.emit()
+    form = screen.editor.form
+    form.add_environment.clicked.emit()
+    for view, name in zip(form.environments.item_views, names):
+        assert isinstance(view, EnvironmentView)
+        view.name.text = name
+
+    screen.editor.accept()
+
+    assert screen.editor.is_visible
+    assert message in screen.editor.log_view.log_message
+
+
+def test_an_environment_with_a_relative_folder_is_refused(machines_app: MachinesApp) -> None:
+    """A folder of the machine starts with /."""
+    screen = machines_app.screen
+    _select(screen, "server")
+    screen.machine_buttons.edit.clicked.emit()
+    (view,) = screen.editor.form.environments.item_views
+    assert isinstance(view, EnvironmentView)
+    view.path.text = "opt/solver"
+
+    screen.editor.accept()
+
+    assert "The folder of the environment dev starts with /." in screen.editor.log_view.log_message
+
+
+def test_an_edited_environment_keeps_its_version_until_its_folder_changes(
+    machines_app: MachinesApp, server: Machine, local: Machine
+) -> None:
+    """New setup lines keep the version; a new folder drops it; Remove takes one away."""
+    stable = Environment(name="stable", path=PurePosixPath("/opt/stable"), version="18.1")
+    dev = attrs.evolve(server.environments[0], version="17.0")
+    save_machines(machines_app.path, local, [attrs.evolve(server, environments=(dev, stable))])
+    machines_app.show()
+    screen = machines_app.screen
+    _select(screen, "server")
+    screen.machine_buttons.edit.clicked.emit()
+    first, second = screen.editor.form.environments.item_views
+    assert isinstance(first, EnvironmentView)
+    assert isinstance(second, EnvironmentView)
+    first.setup.text = "module load solver"
+    second.path.text = "/opt/stable-2"
+    screen.editor.form.add_environment.clicked.emit()
+    added = screen.editor.form.environments.item_views[-1]
+    assert isinstance(added, EnvironmentView)
+
+    added.remove.clicked.emit()
+    screen.editor.accept()
+
+    assert machines_app.machines()[-1].environments == (
+        attrs.evolve(dev, setup=("module load solver",)),
+        Environment(name="stable", path=PurePosixPath("/opt/stable-2")),
+    )
+
+
+def _record_run(app: App) -> str:
+    """Start a run of the fake solver, held by its gate: it holds its machine."""
+    run_id = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(run_id, ExecutionState.running)
+    return run_id
+
+
+def test_an_edit_of_a_machine_with_runs_locks_the_fields_that_find_them(
+    machines_app: MachinesApp, records: RunRecordTable, server: Machine
+) -> None:
+    """The dialog names the runs; its other settings change, and the app saves them."""
+    runs = App(records, server)
+    run_id = _record_run(runs)
+    machines_app.show()
+    screen = machines_app.screen
+    _select(screen, "server")
+
+    screen.machine_buttons.edit.clicked.emit()
+    form = screen.editor.form
+    locked = [row.is_enabled for row in (form.name, form.address, form.workspace, form.cores)]
+    _fill(screen, cores="0")
+    screen.editor.accept()
+
+    assert locked == [False, False, False, True]
+    assert run_id in screen.editor.text
+    assert machines_app.machines()[-1].kind == SSH(address="server", cores=(0,))
+    (runs.folder(run_id) / GATE).touch()
+    runs.wait_for(run_id, ExecutionState.completed)
+
+
+def test_a_run_that_starts_while_the_dialog_is_open_makes_the_app_refuse(
+    machines_app: MachinesApp, records: RunRecordTable, server: Machine
+) -> None:
+    """The fields were open: the app checks the runs again, and the dialog shows its refusal."""
+    screen = machines_app.screen
+    _select(screen, "server")
+    screen.machine_buttons.edit.clicked.emit()
+    runs = App(records, server)
+    run_id = _record_run(runs)
+    _fill(screen, workspace="/scratch/other")
+
+    screen.editor.accept()
+
+    assert screen.editor.is_visible
+    assert "The workspace of the machine 'server' can't change" in (
+        screen.editor.log_view.log_message
+    )
+    assert machines_app.machines()[-1] == server
+    (runs.folder(run_id) / GATE).touch()
+    runs.wait_for(run_id, ExecutionState.completed)
+
+
+def test_a_machine_removed_once_the_user_confirms_leaves_the_file(
+    machines_app: MachinesApp, local: Machine
+) -> None:
+    """The confirmation names the machine; its runs stay on it."""
+    screen = machines_app.screen
+    _select(screen, "server")
+
+    screen.machine_buttons.remove.clicked.emit()
+    assert screen.confirm.is_visible
+    assert screen.confirm.title == "Remove server?"
+    screen.confirm.accept()
+
+    assert machines_app.machines() == (local,)
+    assert screen.selected_machine is None
+
+
+def test_a_removal_that_the_runs_forbid_is_refused_with_why(
+    machines_app: MachinesApp, records: RunRecordTable, server: Machine
+) -> None:
+    """A run started since the screen showed the machine: the app refuses, and says why."""
+    screen = machines_app.screen
+    _select(screen, "server")
+    runs = App(records, server)
+    run_id = _record_run(runs)
+
+    screen.machine_buttons.remove.clicked.emit()
+    screen.confirm.accept()
+
+    assert screen.notice.is_visible
+    assert "can't be removed" in screen.notice.text
+    assert machines_app.machines()[-1] == server
+    assert not screen.machine_buttons.remove.is_enabled
+    screen.machine_buttons.remove.clicked.emit()  # a click from a button shown before
+    assert not screen.confirm.is_visible
+    (runs.folder(run_id) / GATE).touch()
+    runs.wait_for(run_id, ExecutionState.completed)
+
+
+def test_an_export_gives_the_shared_settings(machines_app: MachinesApp, server: Machine) -> None:
+    """The file holds what ``export_machine`` writes, named after the machine.
+
+    A click from a button shown before the selection went gives no file.
+    """
+    screen = machines_app.screen
+    screen.machine_buttons.export.clicked.emit()
+    assert machines_app.main_view.downloads == []
+    assert "Select the machine to export." in machines_app.main_view.notification.message
+    _select(screen, "server")
+
+    screen.machine_buttons.export.clicked.emit()
+
+    (file,) = machines_app.main_view.downloads
+    assert file.filename == "server.json"
+    assert file.content == export_machine(server).encode()
+
+
+def test_an_import_opens_the_dialog_for_the_personal_settings(
+    machines_app: MachinesApp, server: Machine, tmp_path: Path
+) -> None:
+    """The shared settings fill the form; the user name, workspace and cores stay to fill in."""
+    shared = attrs.evolve(server, name="cluster", kind=SSH("me@cluster", cores=(0, 1)))
+    path = tmp_path / "cluster.json"
+    path.write_text(export_machine(shared))
+    screen = machines_app.screen
+
+    screen.machine_buttons.import_.uploaded.emit(
+        UploadedFile(name="cluster.json", size=0, media_type="", path=path, is_temporary=False)
+    )
+
+    form = screen.editor.form
+    assert screen.editor.is_visible
+    assert (form.name.text, form.address.text) == ("cluster", "cluster")
+    assert (form.workspace.text, form.cores.text) == ("", "")
+    assert "user name" in screen.editor.text
+
+
+def test_a_file_that_isn_t_a_machine_isn_t_imported(
+    machines_app: MachinesApp, tmp_path: Path
+) -> None:
+    """The screen says why, and opens no dialog."""
+    path = tmp_path / "notes.json"
+    path.write_text("[1, 2]")
+    screen = machines_app.screen
+
+    screen.machine_buttons.import_.uploaded.emit(
+        UploadedFile(name="notes.json", size=0, media_type="", path=path, is_temporary=False)
+    )
+
+    assert not screen.editor.is_visible
+    assert screen.notice.text.startswith("notes.json can't be imported: ")
+
+
+# ---------------------------------------------------------------------------------------------
+# The runs stored on a machine
+
+
+def _stored(app: MachinesApp, name: str = "server") -> list[list[str]]:
+    """Select the machine, wait for its runs; return each row's folder, run, execution, problem."""
+    screen = app.screen
+    if screen.selected_machine is None or screen.selected_machine.name != name:
+        _select(screen, name)
+    else:
+        screen.refresh()
+    app.wait(lambda: not screen.reading.is_running)
+    return [[cells[0], cells[1], cells[5], cells[7]] for _, cells in screen.stored.rows(0, 100)]
+
+
+def _select_runs(screen: MachinesScreen, *folders: str) -> None:
+    screen.stored.selected_ids = list(folders)
+    screen.stored.selection_changed.emit(list(folders))
+
+
+def test_the_runs_show_by_folder_with_those_that_can_t_be_read(
+    machines_app: MachinesApp, records: RunRecordTable, server: Machine
+) -> None:
+    """A folder of a newer version, or not made by the app, shows at its place, with why."""
+    runs = App(records, server)
+    run_id = runs.run("--steps", "1")
+    runs.wait_for(run_id, ExecutionState.completed)
+    workspace = Path(server.workspace.as_posix())
+    (workspace / "20200101-000000-00000000").mkdir()
+
+    rows = _stored(machines_app)
+
+    assert rows[0][:3] == ["20200101-000000-00000000", "", ""]
+    assert "no request.json" in rows[0][3]
+    assert rows[1] == [run_id, run_id, "Completed", ""]
+    screen = machines_app.screen
+    assert screen.stored_title.text == "Runs on server"
+    assert not screen.stored_notice.is_visible
+
+
+def test_the_actions_on_the_runs_follow_who_holds_them(
+    machines_app: MachinesApp,
+    records: RunRecordTable,
+    other_records: RunRecordTable,
+    server: Machine,
+) -> None:
+    """The computer removes its own ended runs, and takes over the others.
+
+    Nothing acts on a folder that can't be read, nor on a run that goes on.
+    """
+    mine = App(records, server)
+    ended, going_on = mine.run("--steps", "1"), mine.run("--wait-for", f"../{GATE}")
+    mine.wait_for(ended, ExecutionState.completed)
+    mine.wait_for(going_on, ExecutionState.running)
+    desktop = App(other_records, server, computer="desktop")
+    theirs = desktop.run("--steps", "1")
+    desktop.wait_for(theirs, ExecutionState.completed)
+    (Path(server.workspace.as_posix()) / "unreadable").mkdir()
+    _stored(machines_app)
+    screen = machines_app.screen
+    buttons = screen.stored_buttons
+    enabled: dict[str, tuple[bool, bool]] = {}
+
+    none: list[str] = []
+    for folders in ([ended], [going_on], [theirs], ["unreadable"], [ended, theirs], none):
+        _select_runs(screen, *folders)
+        enabled[",".join(folders)] = (buttons.remove.is_enabled, buttons.take_over.is_enabled)
+
+    assert enabled == {
+        ended: (True, False),
+        going_on: (False, False),
+        theirs: (False, True),
+        "unreadable": (False, False),
+        f"{ended},{theirs}": (False, False),
+        "": (False, False),
+    }
+    for folders in (none, [going_on]):
+        _select_runs(screen, *folders)
+        for click in (buttons.remove.clicked, buttons.take_over.clicked):
+            click.emit()  # clicks from buttons shown before the last change, as on the web
+    assert not screen.confirm.is_visible
+    assert machines_app.study == []
+    (mine.folder(going_on) / GATE).touch()
+    mine.wait_for(going_on, ExecutionState.completed)
+
+
+def test_runs_removed_once_the_user_confirms_leave_the_table(
+    machines_app: MachinesApp, records: RunRecordTable, server: Machine
+) -> None:
+    """The table reads the machine again once the removal is over."""
+    runs = App(records, server)
+    run_id = runs.run("--steps", "1")
+    runs.wait_for(run_id, ExecutionState.completed)
+    _stored(machines_app)
+    screen = machines_app.screen
+    _select_runs(screen, run_id)
+
+    screen.stored_buttons.remove.clicked.emit()
+    assert screen.confirm.title == "Remove 1 runs from server?"
+    screen.confirm.accept()
+    machines_app.wait(lambda: records.get(run_id).transfer is TransferState.removed)
+
+    assert _stored(machines_app) == []
+    assert screen.stored_notice.text == "No run on this machine."
+
+
+def test_a_run_taken_over_is_held_here_once_the_table_reads_again(
+    machines_app: MachinesApp, other_records: RunRecordTable, server: Machine
+) -> None:
+    """The run of another computer joins this app's runs and study."""
+    desktop = App(other_records, server, computer="desktop")
+    run_id = desktop.run("--steps", "1")
+    desktop.wait_for(run_id, ExecutionState.completed)
+    _stored(machines_app)
+    screen = machines_app.screen
+    _select_runs(screen, run_id)
+
+    screen.stored_buttons.take_over.clicked.emit()
+    machines_app.wait(lambda: screen.selected_runs[0].holder == "laptop")
+
+    assert machines_app.study == [run_id]
+    assert not screen.stored_buttons.take_over.is_enabled
+
+
+def test_a_refused_removal_says_why_and_reads_the_runs_again(
+    machines_app: MachinesApp, records: RunRecordTable, server: Machine
+) -> None:
+    """The run started again elsewhere: the machine refuses, and the screen says so."""
+    runs = App(records, server)
+    run_id = runs.run("--steps", "1")
+    runs.wait_for(run_id, ExecutionState.completed)
+    _stored(machines_app)
+    screen = machines_app.screen
+    _select_runs(screen, run_id)
+    (runs.folder(run_id) / "holder").write_text("desktop\n")  # taken over since the read
+
+    screen.stored_buttons.remove.clicked.emit()
+    screen.confirm.accept()
+    machines_app.wait(lambda: screen.notice.is_visible)
+
+    assert "desktop" in screen.notice.text
+    assert runs.folder(run_id).exists()
+
+
+@pytest.mark.usefixtures("server")
+def test_runs_that_can_t_be_read_say_why(
+    machines_app: MachinesApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The machine doesn't answer: the screen says so where the runs would show."""
+    monkeypatch.setenv("FAKE_SSH_FAIL", "refused")
+
+    assert _stored(machines_app) == []
+
+    notice = machines_app.screen.stored_notice
+    assert notice.role is TextRole.ERROR
+    assert notice.text.startswith("The runs couldn't be read: ")
+
+
+def test_a_machine_left_while_its_runs_are_read_shows_no_error(
+    machines_app: MachinesApp, server: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The machine doesn't answer, and the user selects none: its failure comes, unseen."""
+    monkeypatch.setenv("FAKE_SSH_FAIL", "hang")
+    screen = machines_app.screen
+    _select(screen, "server")
+    screen.read_stored(PlainProvider(server, SSHTransport("server"), timeout=0.5))
+    assert screen.reading.is_running
+
+    screen.machines.selected_ids = []
+    screen.machines.selection_changed.emit([])
+    machines_app.wait(lambda: not screen.reading.is_running)
+
+    assert not screen.stored_notice.is_visible
+    assert screen.stored_title.text == ""

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Optional
 import attrs
 from composeui.core.model import RefusedError
 from composeui.core.sqlitemodel import SqliteDatabase, SqliteTable, table
+from typing_extensions import assert_never
 
 from composeui_hpc.runner import serialization
 from composeui_hpc.runner.model import (
@@ -29,7 +30,7 @@ from composeui_hpc.runner.model import (
 if TYPE_CHECKING:
     import sqlite3
 
-__all__ = ["RunIdTakenError", "RunRecord", "RunRecordTable", "RunRecords"]
+__all__ = ["RunIdTakenError", "RunRecord", "RunRecordTable", "RunRecords", "holds_machine"]
 
 
 class RunIdTakenError(RefusedError):
@@ -190,6 +191,16 @@ class RunRecordTable(SqliteTable):
             if record.execution is not None and not record.execution.execution.ended
         )
 
+    def holding(self, machine: str) -> tuple[str, ...]:
+        """Return the IDs of the runs that hold ``machine`` as it is, in the order they were made.
+
+        These runs go on, wait, or aren't completely retrieved (``holds_machine``): the
+        machine's removal, and a change of its name, address, workspace or kind, wait for
+        them (``check_change``).
+        """
+        rows = self.fetch(_Row, f"{_SELECT} WHERE runs.machine = ? ORDER BY runs.id", (machine,))
+        return tuple(record.run.id for record in map(_record, rows) if holds_machine(record))
+
     def observe(self, run_id: str, state: RunState) -> None:
         """Write the run's execution ``state``, read by a provider, if it is new.
 
@@ -251,6 +262,39 @@ class RunRecordTable(SqliteTable):
                 (*values, run_id),
             )
             _event(db, run_id, at, kind, str(columns[kind]))
+
+
+# one branch per state, so that mypy refuses a new state without its answer
+def holds_machine(record: RunRecord) -> bool:
+    """Return whether the run of ``record`` holds its machine: it goes on, or isn't retrieved.
+
+    A run whose send failed never started. A run retrieved, removed from the machine, or taken
+    over by another computer leaves nothing that this computer still needs there.
+    """
+    execution = record.execution
+    if execution is not None and not execution.execution.ended:
+        return True
+    transfer = record.transfer
+    if transfer is TransferState.waiting_to_send or transfer is TransferState.sending:
+        return True  # the send goes on
+    if (
+        transfer is TransferState.sent
+        or transfer is TransferState.waiting_to_retrieve
+        or transfer is TransferState.retrieving
+        or transfer is TransferState.partly_retrieved
+        or transfer is TransferState.destination_missing
+    ):
+        return True  # the results are on the machine, not all here
+    if transfer is TransferState.failed:
+        # a failed retrieval leaves the results there; a failed send started nothing
+        return execution is not None
+    if (
+        transfer is TransferState.retrieved
+        or transfer is TransferState.removed
+        or transfer is TransferState.taken_over
+    ):
+        return False
+    assert_never(transfer)
 
 
 class RunRecords(SqliteDatabase):

@@ -15,11 +15,13 @@ import pytest
 
 from composeui_hpc.runner import serialization
 from composeui_hpc.runner.machines import (
+    RUN_FIELDS,
     ChoiceMatch,
     MachineChoice,
     MachinesError,
     SharedMachine,
     address_without_user,
+    check_change,
     choose_machine,
     diff_machine,
     export_machine,
@@ -29,6 +31,7 @@ from composeui_hpc.runner.machines import (
     save_machines,
     transport_for,
     update_machines,
+    with_versions,
 )
 from composeui_hpc.runner.model import SSH, WSL, Environment, Local, Machine, MachineKind
 from composeui_hpc.runner.transport import LocalTransport, SSHTransport
@@ -708,3 +711,62 @@ def test_each_kind_of_machine_gets_its_transport() -> None:
     assert (ssh.target, ssh.compress) == ("user@server.example.org", False)
     with pytest.raises(MachinesError, match="'ubuntu' is a WSL machine"):
         transport_for(UBUNTU)
+
+
+# ---------------------------------------------------------------------------------------------
+# The rules of an edit while the machine has runs
+
+
+_CHANGES = {
+    "name": attrs.evolve(CALCUL, name="cluster"),
+    "address": attrs.evolve(CALCUL, kind=attrs.evolve(SERVER, address="server-b.example.org")),
+    "workspace": attrs.evolve(CALCUL, workspace=PurePosixPath("/scratch/user/other")),
+    "kind": attrs.evolve(CALCUL, kind=WSL(address=SERVER.address, cores=SERVER.cores)),
+}
+
+
+@pytest.mark.parametrize("field", RUN_FIELDS)
+def test_a_field_that_finds_the_runs_can_t_change_while_the_machine_has_runs(field: str) -> None:
+    """The message names the field and each run, and says what to do."""
+    with pytest.raises(MachinesError) as refused:
+        check_change(CALCUL, _CHANGES[field], ["run-1", "run-2"])
+
+    message = str(refused.value)
+    assert f"The {field} of the machine 'server' can't change" in message
+    assert "run-1, run-2" in message
+    assert "remove them from the machine" in message
+
+
+def test_a_machine_with_runs_can_t_be_removed() -> None:
+    """The removal is refused, and the message names the runs."""
+    with pytest.raises(MachinesError, match=r"'server' can't be removed .*: run-1\."):
+        check_change(CALCUL, None, ["run-1"])
+
+
+def test_a_machine_with_runs_changes_its_other_settings() -> None:
+    """Cores, limits and environments apply to the runs that start later."""
+    edited = attrs.evolve(
+        CALCUL,
+        kind=attrs.evolve(SERVER, cores=(0, 1)),
+        send_confirm_mb=10,
+        environments=(STABLE,),
+    )
+
+    check_change(CALCUL, edited, ["run-1"])
+
+
+@pytest.mark.parametrize("new", [*_CHANGES.values(), None])
+def test_a_machine_without_runs_changes_or_goes(new: Machine | None) -> None:
+    """Without a run that holds it, every change and the removal pass."""
+    check_change(CALCUL, new, [])
+
+
+def test_the_versions_found_go_to_their_environments_only() -> None:
+    """An environment that the test didn't read keeps its version; the others take theirs."""
+    dev = Environment(name="dev", path=PurePosixPath("/opt/dev"), version="17.0")
+    stable = attrs.evolve(STABLE, version="18.0")
+    machine = attrs.evolve(CALCUL, environments=(stable, dev))
+
+    updated = with_versions(machine, {"stable": "18.1", "gone": "1.0"})
+
+    assert updated.environments == (attrs.evolve(stable, version="18.1"), dev)

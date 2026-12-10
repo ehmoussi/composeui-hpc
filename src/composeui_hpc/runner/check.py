@@ -11,7 +11,7 @@ import re
 import shlex
 import shutil
 import sys
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Optional, Union
 
 import attrs
 from typing_extensions import assert_never
@@ -29,7 +29,7 @@ from composeui_hpc.runner.transport import (
 from composeui_hpc.runner.transport.errors import decode_output
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Sequence
 
     from typing_extensions import TypeAlias
 
@@ -71,34 +71,56 @@ class CheckStep(enum.Enum):
     ready = "ready"
 
 
-class CheckStatus(enum.Enum):
-    """How a step ended. A warning doesn't stop the checks."""
-
-    ok = "ok"
-    warning = "warning"
-    failed = "failed"
-
-
 @attrs.frozen
-class CheckResult:
-    """The end of one step: its status, a message, and the help for a failure or a warning.
+class CheckSucceeded:
+    """A step that passed, with its message.
 
     ``subject`` names the environment or the app's check of the step. ``found`` is what the
-    step found: an environment's version. ``output`` is the output of the command that failed,
-    for a reader who wants the details.
+    step found: an environment's version, when its app gives a version probe.
     """
 
     step: CheckStep
-    status: CheckStatus
+    message: str
+    subject: Optional[str] = None
+    found: Optional[str] = None
+
+
+@attrs.frozen
+class CheckWarning:
+    """A step that passed with a warning: the checks go on, and ``help`` says what to fix.
+
+    ``output`` is the output of the command that gave the warning, for a reader who wants the
+    details.
+    """
+
+    step: CheckStep
     message: str
     help: tuple[HelpLine, ...] = ()
     subject: Optional[str] = None
-    found: Optional[str] = None
     output: str = ""
 
 
+@attrs.frozen
+class CheckFailed:
+    """A step that failed: the checks stop there, and ``help`` says what to do.
+
+    ``subject`` names the environment or the app's check of the step. ``output`` is the output
+    of the command that failed, cut to its last 4000 characters.
+    """
+
+    step: CheckStep
+    message: str
+    help: tuple[HelpLine, ...] = ()
+    subject: Optional[str] = None
+    output: str = ""
+
+
+CheckResult = Union[CheckSucceeded, CheckWarning, CheckFailed]
+"""The end of one step of Test connection: a success, a warning or a failure."""
+
+
 class _Stop(Exception):  # noqa: N818 (a signal between the steps, not an error)
-    def __init__(self, result: CheckResult) -> None:
+    def __init__(self, result: CheckFailed) -> None:
         super().__init__(result.message)
         self.result = result
 
@@ -173,7 +195,23 @@ def check_machine(
         return
     cores = len(online if machine.kind.cores is ALL_CORES else machine.kind.cores)
     found = [f"{name} — {version}" if version else name for name, version in versions]
-    yield CheckResult(CheckStep.ready, CheckStatus.ok, ", ".join([f"ready: {cores} cores", *found]))
+    yield CheckSucceeded(CheckStep.ready, ", ".join([f"ready: {cores} cores", *found]))
+
+
+def found_versions(results: Iterable[CheckResult]) -> dict[str, str]:
+    """Return the version of each environment that ``results`` found, by the environment's name.
+
+    An environment without a version, such as one whose app gives no version probe, isn't
+    there.
+    """
+    return {
+        result.subject: result.found
+        for result in results
+        if isinstance(result, CheckSucceeded)
+        and result.step is CheckStep.environment
+        and result.subject is not None
+        and result.found is not None
+    }
 
 
 def _uses_ssh(machine: Machine) -> bool:
@@ -187,17 +225,16 @@ def _uses_ssh(machine: Machine) -> bool:
     assert_never(kind)
 
 
-def _check_ssh_client(windows: bool) -> CheckResult:  # noqa: FBT001 (a private helper)
+def _check_ssh_client(windows: bool) -> CheckSucceeded:  # noqa: FBT001 (a private helper)
     if shutil.which("ssh") is not None:
-        return CheckResult(CheckStep.ssh_client, CheckStatus.ok, "The ssh command is installed.")
+        return CheckSucceeded(CheckStep.ssh_client, "The ssh command is installed.")
     if windows:
         help_lines = (HelpLine("Install the OpenSSH client from Optional features."),)
     else:
         help_lines = (HelpLine("Install the OpenSSH client, such as the openssh-client package."),)
     raise _Stop(
-        CheckResult(
+        CheckFailed(
             CheckStep.ssh_client,
-            CheckStatus.failed,
             "The ssh command isn't installed on your computer.",
             help_lines,
         )
@@ -206,7 +243,7 @@ def _check_ssh_client(windows: bool) -> CheckResult:  # noqa: FBT001 (a private 
 
 def _check_login(
     machine: Machine, transport: Transport, *, timeout: float, windows: bool
-) -> CheckResult:
+) -> CheckSucceeded:
     try:
         transport.run(["true"], timeout=timeout)
     except ConnectionFailedError as error:
@@ -217,7 +254,7 @@ def _check_login(
         raise _Stop(_connection_failed(CheckStep.login, machine, kind, stderr, windows)) from None
     except CommandTimeoutError as error:
         raise _Stop(_timed_out(CheckStep.login, machine, error)) from None
-    return CheckResult(CheckStep.login, CheckStatus.ok, f"Logged in to {machine.name}.")
+    return CheckSucceeded(CheckStep.login, f"Logged in to {machine.name}.")
 
 
 def _login_again_verbose(
@@ -254,9 +291,8 @@ def _probe(
     )
     if completed.returncode != 0:
         raise _Stop(
-            CheckResult(
+            CheckFailed(
                 CheckStep.system,
-                CheckStatus.failed,
                 f"The checks of {machine.name} couldn't run: is it a Linux machine with sh?",
                 output=_output(completed),
             )
@@ -269,13 +305,12 @@ def _probe(
     return facts
 
 
-def _check_system(machine: Machine, facts: dict[str, str]) -> CheckResult:
+def _check_system(machine: Machine, facts: dict[str, str]) -> CheckSucceeded:
     system = facts.get("os", "")
     if system != "Linux":
         raise _Stop(
-            CheckResult(
+            CheckFailed(
                 CheckStep.system,
-                CheckStatus.failed,
                 f"{machine.name} runs {system or 'an unknown system'}, not Linux.",
                 (HelpLine("Choose a Linux machine."),),
             )
@@ -287,16 +322,13 @@ def _check_system(machine: Machine, facts: dict[str, str]) -> CheckResult:
         missing.append("timeout (with --kill-after)")
     if missing:
         raise _Stop(
-            CheckResult(
+            CheckFailed(
                 CheckStep.system,
-                CheckStatus.failed,
                 f"{machine.name} lacks these tools: {', '.join(missing)}.",
                 (HelpLine("Ask the machine's administrator to install them."),),
             )
         )
-    return CheckResult(
-        CheckStep.system, CheckStatus.ok, f"{machine.name} runs Linux, with the tools it needs."
-    )
+    return CheckSucceeded(CheckStep.system, f"{machine.name} runs Linux, with the tools it needs.")
 
 
 def _online_cores(machine: Machine, facts: dict[str, str]) -> tuple[int, ...]:
@@ -304,48 +336,42 @@ def _online_cores(machine: Machine, facts: dict[str, str]) -> tuple[int, ...]:
         return parse_cores(facts.get("online", ""))
     except CoreListError:
         raise _Stop(
-            CheckResult(
+            CheckFailed(
                 CheckStep.cores,
-                CheckStatus.failed,
                 f"The cores of {machine.name} couldn't be read.",
                 output=facts.get("online", ""),
             )
         ) from None
 
 
-def _check_cores(machine: Machine, online: tuple[int, ...]) -> CheckResult:
+def _check_cores(machine: Machine, online: tuple[int, ...]) -> CheckSucceeded:
     cores = machine.kind.cores
     if cores is ALL_CORES:
-        return CheckResult(
-            CheckStep.cores, CheckStatus.ok, f"{machine.name} has {len(online)} cores."
-        )
+        return CheckSucceeded(CheckStep.cores, f"{machine.name} has {len(online)} cores.")
     absent = sorted(set(cores) - set(online))
     if absent:
         raise _Stop(
-            CheckResult(
+            CheckFailed(
                 CheckStep.cores,
-                CheckStatus.failed,
                 f"The cores {format_cores(absent)} don't exist on {machine.name}: "
                 f"its cores are {format_cores(online)}.",
                 (HelpLine("Change the machine's core list."),),
             )
         )
-    return CheckResult(
+    return CheckSucceeded(
         CheckStep.cores,
-        CheckStatus.ok,
         f"The cores {format_cores(cores)} exist on {machine.name}.",
     )
 
 
 def _check_folder(
     machine: Machine, facts: dict[str, str], step: CheckStep, path: str
-) -> CheckResult:
+) -> Union[CheckSucceeded, CheckWarning]:
     name = step.value
     if facts.get(f"{name}_writable") != "1":
         raise _Stop(
-            CheckResult(
+            CheckFailed(
                 step,
-                CheckStatus.failed,
                 f"The {name} {path} can't be made or written to on {machine.name}.",
                 (HelpLine(f"Choose a {name} that this account can write to."),),
                 output=facts.get(f"{name}_error", ""),
@@ -355,9 +381,8 @@ def _check_folder(
     space = f"{int(free) / _KB_PER_GB:.1f} GB free" if free.isdigit() else "free space unknown"
     mode = facts.get(f"{name}_mode", "")
     if step is CheckStep.workspace and _open_to_others(mode):
-        return CheckResult(
+        return CheckWarning(
             step,
-            CheckStatus.warning,
             f"Other accounts can open the workspace {path} (mode {mode}), {space}. The run "
             "folders stay private, but their names can be read.",
             (
@@ -365,7 +390,7 @@ def _check_folder(
                 HelpLine(f"chmod 700 {shlex.quote(path)}", is_command=True),
             ),
         )
-    return CheckResult(step, CheckStatus.ok, f"The {name} {path} can be written to, {space}.")
+    return CheckSucceeded(step, f"The {name} {path} can be written to, {space}.")
 
 
 def _open_to_others(mode: str) -> bool:
@@ -402,7 +427,7 @@ def _check_environment(  # noqa: PLR0913 (the step's inputs)
     *,
     timeout: float,
     windows: bool,
-) -> CheckResult:
+) -> CheckSucceeded:
     probe = hooks.version_probe(environment) if hooks is not None else None
     command = [probe.program, *probe.arguments] if probe is not None else []
     step = CheckStep.environment
@@ -426,17 +451,15 @@ def _check_environment(  # noqa: PLR0913 (the step's inputs)
             message = f"The version probe of the environment {environment.name} wrote nothing."
         else:
             text = f", version {version}" if version else ""
-            return CheckResult(
+            return CheckSucceeded(
                 step,
-                CheckStatus.ok,
                 f"The environment {environment.name} is ready{text}.",
                 subject=environment.name,
                 found=version,
             )
     raise _Stop(
-        CheckResult(
+        CheckFailed(
             step,
-            CheckStatus.failed,
             message,
             (HelpLine("Check the environment's folder and setup lines, in the output below."),),
             subject=environment.name,
@@ -447,7 +470,7 @@ def _check_environment(  # noqa: PLR0913 (the step's inputs)
 
 def _check_extra(
     machine: Machine, transport: Transport, check: ExtraCheck, *, timeout: float, windows: bool
-) -> CheckResult:
+) -> CheckSucceeded:
     command = [check.command.program, *check.command.arguments]
     if check.environment is not None:
         environment = next(
@@ -455,9 +478,8 @@ def _check_extra(
         )
         if environment is None:
             raise _Stop(
-                CheckResult(
+                CheckFailed(
                     CheckStep.extra,
-                    CheckStatus.failed,
                     f"The check {check.name} needs the environment {check.environment}, "
                     f"which {machine.name} lacks.",
                     check.help,
@@ -476,31 +498,27 @@ def _check_extra(
     )
     if completed.returncode != 0:
         raise _Stop(
-            CheckResult(
+            CheckFailed(
                 CheckStep.extra,
-                CheckStatus.failed,
                 f"The check {check.name} failed on {machine.name}.",
                 check.help,
                 subject=check.name,
                 output=_output(completed),
             )
         )
-    return CheckResult(
-        CheckStep.extra, CheckStatus.ok, f"The check {check.name} passed.", subject=check.name
-    )
+    return CheckSucceeded(CheckStep.extra, f"The check {check.name} passed.", subject=check.name)
 
 
 def _check_memory_cap(
     machine: Machine, transport: Transport, *, timeout: float, windows: bool
-) -> CheckResult:
+) -> Union[CheckSucceeded, CheckWarning]:
     completed = _run(
         CheckStep.memory_cap, machine, transport, _MEMORY_CAP, timeout=timeout, windows=windows
     )
     if completed.returncode == 0:
-        return CheckResult(CheckStep.memory_cap, CheckStatus.ok, "Memory can be capped.")
-    return CheckResult(
+        return CheckSucceeded(CheckStep.memory_cap, "Memory can be capped.")
+    return CheckWarning(
         CheckStep.memory_cap,
-        CheckStatus.warning,
         "Memory is not capped on this machine: systemd-run --user doesn't work.",
         (
             HelpLine(
@@ -531,7 +549,7 @@ def _run(  # noqa: PLR0913 (the step's inputs)
     except CommandTimeoutError as error:
         result = _timed_out(step, machine, error)
     except TransportError as error:  # pragma: no cover (run raises only the two above)
-        result = CheckResult(step, CheckStatus.failed, str(error))
+        result = CheckFailed(step, str(error))
     raise _Stop(attrs.evolve(result, subject=subject))
 
 
@@ -540,10 +558,9 @@ def _output(completed: Completed) -> str:
     return text[-_OUTPUT_LIMIT:]
 
 
-def _timed_out(step: CheckStep, machine: Machine, error: CommandTimeoutError) -> CheckResult:
-    return CheckResult(
+def _timed_out(step: CheckStep, machine: Machine, error: CommandTimeoutError) -> CheckFailed:
+    return CheckFailed(
         step,
-        CheckStatus.failed,
         f"{machine.name} didn't answer within {error.timeout:g} s.",
         _NETWORK_HELP,
     )
@@ -704,12 +721,10 @@ def _connection_failed(
     kind: SSHErrorKind,
     stderr: str,
     windows: bool,  # noqa: FBT001 (a private helper)
-) -> CheckResult:
+) -> CheckFailed:
     text = stderr.replace("\r\n", "\n")
     message, help_lines = _answer(kind)(_Failure(machine, text, windows))
-    return CheckResult(
-        step, CheckStatus.failed, message, help_lines, output=text.strip()[-_OUTPUT_LIMIT:]
-    )
+    return CheckFailed(step, message, help_lines, output=text.strip()[-_OUTPUT_LIMIT:])
 
 
 _KEY_PATH = re.compile(r"^Permissions (?:\S+ )?for '(.+)' are too open\.$", re.MULTILINE)

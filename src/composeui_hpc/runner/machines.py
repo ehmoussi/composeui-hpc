@@ -28,7 +28,7 @@ from composeui_hpc.runner.model import (
 from composeui_hpc.runner.transport import LocalTransport, SSHTransport
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
+    from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
     from pathlib import Path
 
     from composeui_hpc.runner.transport import Transport
@@ -504,3 +504,45 @@ def diff_machine(old: Machine, new: Machine) -> set[str]:
         for field in attrs.fields(type(old.kind))
         if getattr(old.kind, field.name) != getattr(new.kind, field.name)
     }
+
+
+#: the fields that find a machine's runs: a run's request and its ``RunRef`` name the machine,
+#: and its run folder is in the workspace, at the address, through the kind's transport
+RUN_FIELDS = ("name", "address", "workspace", "kind")
+
+
+def check_change(old: Machine, new: Optional[Machine], runs: Sequence[str]) -> None:
+    """Raise ``MachinesError`` if ``runs`` forbid removing ``old``, or changing it into ``new``.
+
+    ``runs`` are the IDs of the machine's runs that go on, wait, or aren't completely
+    retrieved. While there is one, the machine can't be removed (``new`` is ``None``), and its
+    ``RUN_FIELDS`` can't change. Everything else may change: it applies to the runs that start
+    later.
+    """
+    if not runs:
+        return
+    if new is None:
+        refused = f"The machine {old.name!r} can't be removed"
+    else:
+        changed = [name for name in RUN_FIELDS if name in diff_machine(old, new)]
+        if not changed:
+            return
+        refused = f"The {', '.join(changed)} of the machine {old.name!r} can't change"
+    msg = (
+        f"{refused} while it has runs that go on or aren't retrieved: {', '.join(runs)}. "
+        "Wait for them to end and retrieve them, or remove them from the machine."
+    )
+    raise MachinesError(msg)
+
+
+def with_versions(machine: Machine, versions: Mapping[str, str]) -> Machine:
+    """Return ``machine`` with the version of each environment that ``versions`` names.
+
+    ``versions`` maps an environment's name to the version that Test connection found. An
+    environment that it doesn't name keeps its version.
+    """
+    environments = tuple(
+        attrs.evolve(environment, version=versions.get(environment.name, environment.version))
+        for environment in machine.environments
+    )
+    return attrs.evolve(machine, environments=environments)

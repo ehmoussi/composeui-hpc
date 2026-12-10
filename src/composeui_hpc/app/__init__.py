@@ -12,9 +12,17 @@ from composeui_hpc.app.jobs import (
     LogText,
     RunJobs,
     can_cancel,
+    check_connection,
+    read_stored_runs,
     stream_log,
 )
-from composeui_hpc.app.records import RunIdTakenError, RunRecord, RunRecords, RunRecordTable
+from composeui_hpc.app.records import (
+    RunIdTakenError,
+    RunRecord,
+    RunRecords,
+    RunRecordTable,
+    holds_machine,
+)
 
 __all__ = [
     "LogConnection",
@@ -27,5 +35,8 @@ __all__ = [
     "RunRecordTable",
     "RunRecords",
     "can_cancel",
+    "check_connection",
+    "holds_machine",
+    "read_stored_runs",
     "stream_log",
 ]

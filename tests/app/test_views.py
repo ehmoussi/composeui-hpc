@@ -16,12 +16,19 @@ from attrs import Factory
 from composeui.core.view import MainView, TextRole, define_view
 
 from composeui_hpc.app.views import RunLog, RunTable
+from composeui_hpc.app.views.connection import result_role, step_label
+from composeui_hpc.app.views.machines import kind_label
 from composeui_hpc.app.views.runs import connection_label, execution_label, transfer_label
+from composeui_hpc.runner.check import CheckFailed, CheckStep, CheckSucceeded, CheckWarning
 from composeui_hpc.runner.model import (
+    ALL_CORES,
+    SSH,
+    WSL,
     Attempt,
     Command,
     ConnectionState,
     ExecutionState,
+    Local,
     LocalPath,
     Resources,
     Run,
@@ -111,10 +118,31 @@ def test_each_state_of_a_run_shows_in_a_column_of_its_own(records: RunRecordTabl
         ),
         pytest.param([transfer_label(state) for state in TransferState], id="transfer"),
         pytest.param([connection_label(state) for state in ConnectionState], id="connection"),
+        pytest.param(
+            [step_label(CheckSucceeded(step, "", subject="dev")) for step in CheckStep], id="step"
+        ),
+        pytest.param(
+            [
+                kind_label(kind)
+                for kind in (Local(), SSH(address="h", cores=ALL_CORES), WSL("d", ALL_CORES))
+            ],
+            id="kind",
+        ),
+        pytest.param(
+            [
+                result_role(result).name
+                for result in (
+                    CheckSucceeded(CheckStep.login, ""),
+                    CheckWarning(CheckStep.login, ""),
+                    CheckFailed(CheckStep.login, ""),
+                )
+            ],
+            id="status",
+        ),
     ],
 )
 def test_each_value_of_a_state_has_its_own_text(texts: list[str]) -> None:
-    """Two values with one text would look alike in the table."""
+    """Two values with one text would look alike on the screen."""
     assert all(texts)
     assert len(set(texts)) == len(texts)
 

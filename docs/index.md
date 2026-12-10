@@ -7,8 +7,8 @@ follows the run, can close, and finds the run again later.
 It is made for [ComposeUI](https://github.com/ehmoussi/composeui) apps, but **you don't need
 ComposeUI to use it.** Its runner layer depends only on `attrs` and `cattrs`: any Python app,
 script or command line can use it. ComposeUI comes in only with the app layer: the run records,
-the jobs that start, follow and cancel the runs, the run table and the log are built. The other
-views are not yet.
+the jobs that start, follow and cancel the runs, the run table, the log, the Machines screen and
+Test connection are built. The other views are not yet.
 
 ComposeUI HPC runs a computation in these places:
 
@@ -19,8 +19,9 @@ ComposeUI HPC runs a computation in these places:
 > **Status:** early. The runner layer is built and tested: machines, transports, Test
 > connection, runs on a plain machine, sending and retrieving, and core bookings. On ComposeUI,
 > the app layer records the runs, starts them, follows them, also after Open, and cancels them.
-> It shows them in a table, and a run's log as it comes. Its other views and the `composeui-hpc`
-> command are not built yet. The API can change in any release.
+> It shows them in a table, and a run's log as it comes. Its Machines screen edits the machines,
+> tests them, and removes or takes over the runs stored on them. Its other views and the
+> `composeui-hpc` command are not built yet. The API can change in any release.
 
 ## Start here
 

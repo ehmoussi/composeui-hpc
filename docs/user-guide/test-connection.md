@@ -15,34 +15,43 @@ import composeui_hpc as hpc
 
 transport = hpc.transport_for(server)
 for result in hpc.check_machine(server, transport, hooks=SolverHooks()):
-    print(result.status.value, result.message)
-    for line in result.help:
-        print("  $" if line.is_command else " ", line.text)
+    print(type(result).__name__, result.message)
+    if not isinstance(result, hpc.CheckSucceeded):
+        for line in result.help:
+            print("  $" if line.is_command else " ", line.text)
 ```
 
 A machine that is ready gives, for example:
 
 ```text
-ok ssh_client The ssh command is installed.
-ok login Logged in to server.
-ok system server runs Linux, with the tools it needs.
-ok cores The cores 0-15 exist on server.
-ok workspace The workspace /scratch/user/my-app can be written to, 812.4 GB free.
-ok tmpdir The tmpdir /tmp can be written to, 41.0 GB free.
-ok environment The environment stable is ready, version fake solver 1.0.
-ok extra The check solver passed.
-ok memory_cap Memory can be capped.
-ok ready ready: 16 cores, stable — fake solver 1.0
+CheckSucceeded The ssh command is installed.
+CheckSucceeded Logged in to server.
+CheckSucceeded server runs Linux, with the tools it needs.
+CheckSucceeded The cores 0-15 exist on server.
+CheckSucceeded The workspace /scratch/user/my-app can be written to, 812.4 GB free.
+CheckSucceeded The tmpdir /tmp can be written to, 41.0 GB free.
+CheckSucceeded The environment stable is ready, version fake solver 1.0.
+CheckSucceeded The check solver passed.
+CheckSucceeded Memory can be capped.
+CheckSucceeded ready: 16 cores, stable — fake solver 1.0
 ```
 
-Each `CheckResult` has:
+A `CheckResult` is one of three classes, one for each outcome of a step:
 
-- **`step`**, a `CheckStep`, and **`status`**: `ok`, `warning` or `failed`. A warning doesn't
-  stop the checks.
+- **`CheckSucceeded`**: the step passed. Its **`found`** is the version that the probe read, in
+  the `environment` step.
+- **`CheckWarning`**: the step passed, with a problem to fix. A warning doesn't stop the checks.
+- **`CheckFailed`**: the step failed, and the checks stop.
+
+They all have:
+
+- **`step`**, a `CheckStep`.
 - **`message`**, which names the machine, the environment or the check.
+- **`subject`**, the environment or the app's check of the step.
+
+A warning and a failure also have:
+
 - **`help`**, a tuple of `HelpLine`. A line with `is_command` is a command to copy.
-- **`subject`**, the environment or the app's check of the step, and **`found`**, the version
-  that the probe read.
 - **`output`**, the output of the command that failed, for a reader who wants the details.
 
 `timeout` bounds each command (60 s by default). `windows` chooses the help for your computer's
@@ -112,8 +121,24 @@ class SolverHooks:
 
 Without hooks, the `environment` step checks the environments' folders and setup lines only.
 
-The app keeps the versions that Test connection found in its machines, with
-`attrs.evolve(environment, version=result.found)`. A study saves the version with its choice.
+The app keeps the versions that Test connection found in its machines.
+`found_versions(results)` gives them by environment name, and `with_versions(machine, versions)`
+returns the machine with them:
+
+```python
+results = list(hpc.check_machine(server, transport, hooks=SolverHooks()))
+versions = hpc.found_versions(results)  # {"stable": "fake solver 1.0"}
+
+
+def change(machines):
+    return [hpc.with_versions(m, versions) if m.name == server.name else m for m in machines]
+
+
+hpc.update_machines(path, local, change)
+```
+
+A study saves the version with its choice. The local machine is not in `machines.json`: keep its
+versions in your app, if it needs them.
 
 ## SSH failures and their help
 

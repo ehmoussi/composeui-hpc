@@ -17,7 +17,7 @@ provider = hpc.PlainProvider(machine, hpc.LocalTransport())
 
 | Topic | Names | Documented in |
 | --- | --- | --- |
-| Machines | `Machine`, `Local`, `SSH`, `WSL`, `ALL_CORES`, `MachineKind`, `Environment`, `load_machines`, `update_machines`, `save_machines`, `export_machine`, `import_machine`, `SharedMachine`, `diff_machine`, `transport_for` | [machines](machines.md), [model](model.md) |
+| Machines | `Machine`, `Local`, `SSH`, `WSL`, `ALL_CORES`, `MachineKind`, `Environment`, `load_machines`, `update_machines`, `save_machines`, `export_machine`, `import_machine`, `SharedMachine`, `diff_machine`, `check_change`, `with_versions`, `transport_for` | [machines](machines.md), [model](model.md) |
 | A study's choice | `choose_machine`, `match_choice`, `MachineChoice`, `EnvironmentChoice`, `ChoiceMatch` | [machines](machines.md) |
 | Core lists | `parse_cores`, `format_cores` | [cores](cores.md) |
 | Core counts | `CoreCount`, `PlainProvider.cores`, `PlainProvider.free_cores` | [bookings](bookings.md), [providers](providers.md) |
@@ -25,7 +25,7 @@ provider = hpc.PlainProvider(machine, hpc.LocalTransport())
 | Transports | `SSHTransport`, `LocalTransport`, `LoggingTransport`, `Transport` | [transport](transport.md) |
 | Transfers | `build_file_list`, `FileList`, `list_results`, `RemoteFile`, `retrieve` | [transfers](transfers.md) |
 | The app's queues | `next_runs`, `move_to_front`, `WaitingRun`, `next_transfers`, `QueuedTransfer` | [bookings](bookings.md), [transfers](transfers.md) |
-| Test connection | `check_machine`, `CheckResult`, `CheckStep`, `CheckStatus`, `CheckHooks`, `ExtraCheck`, `HelpLine` | [check](check.md), [hooks](hooks.md) |
+| Test connection | `check_machine`, `CheckResult`, `CheckSucceeded`, `CheckWarning`, `CheckFailed`, `CheckStep`, `found_versions`, `CheckHooks`, `ExtraCheck`, `HelpLine` | [check](check.md), [hooks](hooks.md) |
 | Saving | `to_json`, `from_json` | [serialization](serialization.md) |
 
 Every error is in `hpc` too, and all of them together in `hpc.errors`, such as

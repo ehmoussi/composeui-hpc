@@ -91,11 +91,12 @@ first, as requests #33 to #38 of its `composeui-requests.md`:
 | Need | Used by the companion for |
 | --- | --- |
 | A system notification, on the desktop and in the browser | A run ended, or needs the user |
-| Copy a text to the clipboard | The commands of the key help, "Copy diagnostic" |
+| Copy a text to the clipboard: a button that copies a given text | The commands of Test connection's help, "Copy diagnostic" |
+| A text field that can be selected but not edited | The commands of Test connection's help, until the copy button comes |
 | Ask before the window closes, on the app's condition | Runs going or waiting |
 | Know when a list opens | Checking the machines when the selector opens |
 | An item shown but not selectable, with its reason | A machine that doesn't answer |
-| A step-by-step dialog | "Add a machine" (ComposeUI's "A wizard" item) |
+| A step-by-step dialog | "Add a machine" (ComposeUI's "A wizard" item). Until it comes, one form dialog adds, edits and imports a machine |
 
 A task that waits without holding a thread, and tasks restarted on reopen, are ComposeUI's
 "Repeating jobs": a `Task` with `every`, `backoff` and `max_wait`. The companion's checking job
@@ -218,7 +219,7 @@ lost its connection. So a run has four states, each with its own values:
 | State | Values |
 | --- | --- |
 | Execution | `waiting_for_cores`, `submitting`, `unknown`, `pending`, `running`, `completed`, `failed`, `canceled`, `timeout`, `out_of_memory`, `machine_stopped` |
-| Transfer | `waiting_to_send`, `sending`, `sent`, `waiting_to_retrieve`, `retrieving`, `retrieved`, `partly_retrieved`, `failed`, `destination_missing`, `taken_over` |
+| Transfer | `waiting_to_send`, `sending`, `sent`, `waiting_to_retrieve`, `retrieving`, `retrieved`, `partly_retrieved`, `failed`, `destination_missing`, `taken_over`, `removed` |
 | Connection | `connected`, `reconnecting`, `lost` |
 | Request | none, `cancel_requested` |
 
@@ -231,6 +232,8 @@ lost its connection. So a run has four states, each with its own values:
 - `machine_stopped`: the process is gone and no exit code was written, such as after a reboot.
 - `taken_over`: another computer took the run over (section 10). It retrieves the results; this
   computer doesn't, and it is no failure.
+- `removed`: the user removed the run folder from the machine, from the Machines screen. Nothing
+  is left to retrieve.
 - Schedulers also requeue, suspend and preempt jobs: the provider maps these to `pending` or
   `running`, and keeps the native state.
 - Each transfer shows its bytes: "Sending: 120 / 450 MB".
@@ -852,8 +855,12 @@ app" may then be unnecessary: an app that needs it uses the companion.
 Compositions of ComposeUI's views, in `composeui_hpc.app.views`, behind the `ui` extra:
 
 - **`MachinesScreen`**: the machines, add (step by step), edit with its rules, remove, test,
-  export, import, and the runs stored on each machine.
-- **`TestConnection`**: the checks and their help, with copy buttons.
+  export, import, and the runs stored on each machine, in one table sorted by folder, with
+  Remove and Take over. A folder that can't be read shows its reason. Until ComposeUI's wizard
+  comes, one form dialog adds, edits and imports.
+- **`TestConnection`**: the checks and their help, with copy buttons. Until ComposeUI's copy
+  button comes, each command is in a field to select. A successful test gives the versions
+  found, and shows those that changed.
 - **`MachineSelector`**: machines with their state (reachable, not reachable with the reason,
   checking), checked when the list opens; then the environments, `stable — 18.1.0`, with a
   warning for a version the app wasn't tested with.

@@ -135,8 +135,28 @@ alone, and the app asks the user to update.
 
 **Edits while runs go on.** `diff_machine(old, new)` returns the names of the fields that
 differ. The fields of the kind are named as fields of the machine, such as `address` and
-`cores`. `kind` is in the result only when the machine changes kind. The app uses it to refuse a change of the name, address, workspace or kind while the
-machine has runs that go on, wait, or aren't completely retrieved.
+`cores`. `kind` is in the result only when the machine changes kind.
+
+`check_change(old, new, runs)` applies the rule of these edits. `runs` are the IDs of the
+machine's runs that go on, wait, or aren't completely retrieved. While there are such runs, it
+refuses with `MachinesError`:
+
+- a change of the name, address, workspace or kind (`RUN_FIELDS`);
+- the removal of the machine, with `None` as `new`.
+
+The message lists the runs. Call it inside `update_machines`, on the machine as the file has it
+now:
+
+```python
+def rename(current: tuple[hpc.Machine, ...]) -> list[hpc.Machine]:
+    old = next(m for m in current if m.name == "server")
+    new = attrs.evolve(old, name="cluster")
+    hpc.check_change(old, new, runs)  # runs: from the app's records
+    return [new if m is old else m for m in current]
+```
+
+In a ComposeUI app, `RunRecordTable.holding(name)` gives these runs (see
+[In a ComposeUI app](app.md#manage-the-machines)).
 
 ## Share a machine with colleagues
 
