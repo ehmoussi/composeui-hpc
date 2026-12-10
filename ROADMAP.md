@@ -501,8 +501,9 @@ ssh <target> "setsid nohup sh <dir>/run.sh </dev/null >/dev/null 2>&1 &
 ### Caps
 
 - **Cores.** `taskset -c` on the whole process tree: OpenMP threads and MPI ranks inherit it. The
-  wrapper turns off the MPI library's own binding (`OMPI_MCA_hwloc_base_binding_policy=none`, and
-  the MPICH equivalent), so that the ranks stay on the run's cores. A test reads each rank's
+  wrapper turns off the MPI library's own binding (`OMPI_MCA_hwloc_base_binding_policy=none`,
+  `PRTE_MCA_hwloc_default_binding_policy=none` for Open MPI 5, and the MPICH equivalent), so
+  that the ranks stay on the run's cores. A test reads each rank's
   `Cpus_allowed_list` in `/proc`. Binding each rank to its own cores comes later, only if measured
   faster.
 - **Time.** `timeout`, with the app's limit, then `KILL` 30 s later. The state is `timeout`

@@ -361,6 +361,7 @@ module load openmpi/4.1
 
 export OMP_NUM_THREADS=4 TMPDIR=/tmp PATH=/opt/solver/18.1.0/bin:"$PATH"
 export OMPI_MCA_hwloc_base_binding_policy=none HYDRA_BIND=none
+export PRTE_MCA_hwloc_default_binding_policy=none
 
 if [ -n "$chpc_cancel" ] || [ -e "$chpc_dir/cancel_requested" ]; then
   chpc_cancel=1; chpc_finish 143; exit 143
@@ -415,6 +416,10 @@ Why it looks like this:
 - **The setup lines run in `run.sh`'s own shell**, so that `module load` changes the command's
   environment. They could change any variable or function of `run.sh`: these all start with
   `chpc_`. Their output goes to the log, after the `exec >>`.
+- **Open MPI 5 binds in its launcher, PRRTE,** which ignores
+  `OMPI_MCA_hwloc_base_binding_policy`. Its default binding puts a rank even off the cores of
+  `taskset`: on Ubuntu 26.04, the ranks of a run on cores 2 and 3 ran on 0-1 and on 2-3.
+  `PRTE_MCA_hwloc_default_binding_policy=none` turns it off. Open MPI 4 reads the first one.
 - **`run/` missing** ends the run with `90` and `exit_code`, never as `machine_stopped`.
 - **Two runs can get the same ID.** The folder is made with `mkdir`, without `-p`: it fails
   when the folder exists. Then draw a new ID and try again. With `-p`, the second run would

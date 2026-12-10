@@ -75,7 +75,8 @@ timeout --kill-after=30 <time limit> \
 - **`MemorySwapMax=0` is needed.** With swap, a run past `MemoryMax` would go on in the swap,
   never killed.
 - **The ranks stay on the run's cores.** `run.sh` turns off the MPI libraries' own binding
-  (`OMPI_MCA_hwloc_base_binding_policy=none`, `HYDRA_BIND=none`).
+  (`OMPI_MCA_hwloc_base_binding_policy=none`, `PRTE_MCA_hwloc_default_binding_policy=none` for
+  Open MPI 5, `HYDRA_BIND=none`).
 
 [Caps on time, memory and cores](runs.md#caps-on-time-memory-and-cores) says what each cap
 does to a run.
