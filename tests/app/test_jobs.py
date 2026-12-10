@@ -6,11 +6,13 @@ main view that no toolkit shows: on this computer, or over the fake ``ssh``.
 
 from __future__ import annotations
 
+import itertools
 import os
+import shutil
 import subprocess
 import sys
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Callable, Union
 
@@ -31,6 +33,7 @@ from composeui_hpc.runner.model import (
     Local,
     LocalPath,
     Machine,
+    Resources,
     Run,
     RunRequest,
     RunState,
@@ -83,9 +86,9 @@ class App:
         """Hand the jobs' results to the main thread until ``until()`` is true."""
         self.main_view.jobs.wait(DEADLINE_S, until=until)
 
-    def run(self, *solver_args: str, inputs: Union[FileList, None] = None) -> str:
+    def run(self, *solver_args: str, inputs: Union[FileList, None] = None, threads: int = 1) -> str:
         """Start the solver, wait for the start's outcome, and return the run's ID."""
-        assert self.jobs.run(request(*solver_args), inputs)
+        assert self.jobs.run(request(*solver_args, threads=threads), inputs)
         starting = self.jobs.starting
         self.wait(lambda: not starting.is_running)
         assert starting.error is None, starting.error
@@ -109,13 +112,14 @@ class App:
         return Path(self.records.get(run_id).attempt.folder.as_posix())
 
 
-def request(*solver_args: str, machine: str = "server") -> RunRequest:
+def request(*solver_args: str, machine: str = "server", threads: int = 1) -> RunRequest:
     """Return a request of the fake solver with ``solver_args``."""
     return RunRequest(
         machine=machine,
         environment="dev",
         command=Command(sys.executable, (str(SOLVER), *solver_args)),
         input_folder=LocalPath("/home/user/case"),
+        resources=Resources(threads=threads),
     )
 
 
@@ -238,6 +242,44 @@ def test_a_send_dropped_each_time_is_failed_with_no_folder_left(
     assert _workspace(app) == []
 
 
+# tar, as the send runs it: its first call fails, as a dropped connection does
+_TAR_FAILS_ONCE = """if [ "$1" = -C ] && [ ! -e "{marks}/tar" ]; then
+  : > "{marks}/tar"; cat > /dev/null; echo "tar: connection lost" >&2; exit 2
+fi
+exec {tar} "$@"
+"""
+# rm, as the failed send's own removal runs it: its first call on a run folder fails
+_RM_FAILS_ONCE = """case "$*" in *{workspace}/*)
+  [ -e "{marks}/rm" ] || {{ : > "{marks}/rm"; echo "rm: connection lost" >&2; exit 1; }}
+esac
+exec {rm} "$@"
+"""
+
+
+def test_a_dropped_send_is_tried_again_from_the_start_and_the_run_starts(
+    app: App, tmp_path: Path, on_path: Callable[[str, str], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The drop also cut the failed send's removal: the retry removes the folder first."""
+    marks = tmp_path / "marks"
+    marks.mkdir()
+    tar, rm = shutil.which("tar"), shutil.which("rm")
+    assert tar is not None
+    assert rm is not None
+    on_path("tar", _TAR_FAILS_ONCE.format(marks=marks, tar=tar))
+    on_path("rm", _RM_FAILS_ONCE.format(marks=marks, rm=rm, workspace=app.machine.workspace))
+    monkeypatch.setattr(jobs_module, "SEND_RETRY_DELAY_S", 0.01)
+    case = tmp_path / "case"
+    case.mkdir()
+    (case / "case.json").write_text("{}")
+
+    assert app.jobs.run(request(), build_file_list(case))
+    app.wait(lambda: not app.jobs.starting.is_running)
+
+    assert app.jobs.starting.error is None
+    assert {path.name for path in marks.iterdir()} == {"tar", "rm"}  # both failed once
+    app.wait_for(app.study[0], ExecutionState.completed)
+
+
 def test_a_send_refused_by_the_machine_is_failed_at_once(app: App, tmp_path: Path) -> None:
     """Only a dropped connection is tried again: the free space won't grow by itself."""
     (tmp_path / "case.json").write_text("{}")
@@ -292,15 +334,20 @@ def test_a_run_id_recorded_already_is_drawn_again(
     assert app.study == [first, second]
 
 
+def _with_cores(machine: Machine, cores: tuple[int, ...]) -> Machine:
+    """Return ``machine`` with ``cores`` of this computer: its runs wait for them."""
+    return Machine(
+        name=machine.name,
+        kind=Local(cores=cores),
+        workspace=machine.workspace,
+        tmpdir=machine.tmpdir,
+        environments=machine.environments,
+    )
+
+
 def test_a_run_waits_for_its_cores_and_starts_once_they_are_free(app: App) -> None:
     """The checking job launches a waiting run as soon as a run on its cores has ended."""
-    app.machine = Machine(
-        name="server",
-        kind=Local(cores=(max(os.sched_getaffinity(0)),)),
-        workspace=app.machine.workspace,
-        tmpdir=app.machine.tmpdir,
-        environments=app.machine.environments,
-    )
+    app.machine = _with_cores(app.machine, (max(os.sched_getaffinity(0)),))
     first = app.run("--wait-for", f"../{GATE}")
     app.wait_for(first, ExecutionState.running)
 
@@ -310,6 +357,49 @@ def test_a_run_waits_for_its_cores_and_starts_once_they_are_free(app: App) -> No
     (app.folder(first) / GATE).touch()
     app.wait_for(first, ExecutionState.completed)
     app.wait_for(second, ExecutionState.completed)
+
+
+@pytest.mark.skipif(len(os.sched_getaffinity(0)) < 2, reason="needs two cores")
+def test_a_waiting_run_that_can_t_start_holds_no_other_back(app: App) -> None:
+    """The run behind it starts once the cores are free; the check tells the other's error."""
+    cores = sorted(os.sched_getaffinity(0))[-2:]
+    app.machine = _with_cores(app.machine, tuple(cores))
+    one_core = _with_cores(app.machine, tuple(cores[:1]))
+    read_one_core = threading.Event()
+
+    def machines() -> list[Machine]:
+        if app.machine is one_core:
+            read_one_core.set()
+        return [app.machine]
+
+    start = datetime.now(timezone.utc)
+    ticks = itertools.count()
+
+    def clock() -> datetime:  # a second a reading: the runs' IDs sort as they are made
+        return start + timedelta(seconds=next(ticks))
+
+    app.jobs = RunJobs(
+        app.main_view, app.records, machines, app.study.append, every=0.05, clock=clock
+    )
+    first = app.run("--wait-for", f"../{GATE}", threads=2)
+    app.wait_for(first, ExecutionState.running)
+    stuck = app.run(threads=2)
+    behind = app.run()
+    app.wait_for(behind, ExecutionState.waiting_for_cores)
+    # the user takes a core out of the machine: the stuck run can no longer be booked. A
+    # round that read the two cores before must end first, or it would launch the stuck run
+    app.machine = one_core
+    app.wait(read_one_core.is_set)
+
+    (app.folder(first) / GATE).touch()
+
+    app.wait_for(behind, ExecutionState.completed)
+    check = app.jobs.checks["server"]
+    app.wait(lambda: check.error is not None)
+    assert isinstance(check.error, BookingError)
+    stuck_state = app.records.get(stuck).execution
+    assert stuck_state is not None
+    assert stuck_state.execution is ExecutionState.waiting_for_cores
 
 
 def test_a_launch_that_can_t_book_leaves_the_run_sent_for_the_checking_job(
@@ -394,8 +484,12 @@ def test_open_fails_a_send_that_the_app_s_stop_cut_and_removes_its_folder(
     assert _workspace(app) == []
 
 
-def test_open_leaves_alone_a_run_that_this_app_sends_now(app: App) -> None:
-    """Open during a send: the run is in the study, ``waiting_to_send``, and its send goes on."""
+def test_open_during_a_send_leaves_the_send_alone_and_follows_the_run(app: App) -> None:
+    """The run is in the study, ``waiting_to_send``: its send goes on, then Open's check reads it.
+
+    Open drops the start's outcome, so only ``follow`` can start the check of its machine, and
+    that check must not stop while the run is still sent.
+    """
     entered, release = threading.Event(), threading.Event()
 
     def held_study(run_id: str) -> None:
@@ -407,12 +501,13 @@ def test_open_leaves_alone_a_run_that_this_app_sends_now(app: App) -> None:
     assert app.jobs.run(request())
     assert entered.wait(DEADLINE_S)
     try:
+        app.main_view.jobs.drop()  # as Open does
         app.jobs.follow(app.study)
+        check = app.jobs.checks["server"]
+        app.wait(lambda: check.has_result)  # a round has read no run going on
     finally:
         release.set()
-    app.wait(lambda: not app.jobs.starting.is_running)
 
-    assert app.jobs.starting.error is None
     app.wait_for(app.study[0], ExecutionState.completed)
     app.main_view.jobs.wait(DEADLINE_S)
     with app.records.reading() as db:

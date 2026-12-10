@@ -62,8 +62,9 @@ the job's thread, the task does these steps:
 2. It records the run, then calls `add_to_study` with its ID. `add_to_study` writes to a
    ComposeUI database, never to a view.
 3. It sends the inputs. A dropped connection sends again from the start, up to 3 times, with a
-   growing wait. Any other error, such as too little free space, fails the run at once. A failed
-   send leaves nothing on the machine.
+   growing wait. Before each try, it removes the folder that a drop left. Any other error, such
+   as too little free space, fails the run at once. A failed send removes the run folder, if the
+   machine still answers.
 4. It launches the run. A run whose cores aren't free is `waiting_for_cores`. A launch that
    fails leaves the run sent, not failed.
 
@@ -72,8 +73,10 @@ run's ID.
 
 Then one checking task per machine, in `jobs.checks`, reads the states of the machine's runs
 every 30 s (`every=`), in one command. It writes only the states that changed. It launches the
-runs that wait for cores, in their order, once cores are free. It stops once none of the
-machine's runs goes on.
+runs that wait for cores, in their order, once cores are free. A waiting run that can't start
+for another reason, such as cores taken out of the machine, holds no other back: the read fails
+with its error after the others. The task stops once none of the machine's runs goes on, and
+this app sends none to the machine.
 
 **A dropped connection changes the connection state only.** The runs show `lost`, with their
 last execution state. The task's next read comes later after each failure, and a read that works
@@ -94,7 +97,8 @@ main_view.loaded.connect(lambda: jobs.follow(model.study.runs.ids()))
   the run stays as it is, for the next Open.
 - **A run sent, whose launch the app's stop cut,** gets the execution state `unknown`. The
   checking task reads its folder, and launches it when its cores are free.
-- **A run that this app still sends** is left alone.
+- **A run that this app still sends** is left alone, and its machine is checked: Open drops the
+  start's outcome, so the checking task starts here.
 
 Closing the app cancels its jobs, not its runs: they go on, and the next Open finds them.
 

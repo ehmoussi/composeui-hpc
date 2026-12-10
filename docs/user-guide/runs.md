@@ -106,9 +106,10 @@ machine's name and the run's folder. With it, any later call finds the run, also
 restarts.
 
 **Send, then launch, to tell the errors apart.** `start` calls `provider.send(attempt, inputs,
-progress)`, then `provider.launch(attempt)`. An error of `send` leaves nothing on the machine:
-the run can start again from the start. An error of `launch` comes after the inputs are sent:
-the run is `sent`, and its state tells whether it started. An app calls the two apart.
+progress)`, then `provider.launch(attempt)`. An error of `send` removes the run folder, if the
+machine still answers: the run can start again from the start. An error of `launch` comes after
+the inputs are sent: the run is `sent`, and its state tells whether it started. An app calls the
+two apart.
 
 **A run starts once.** A second launch of the same attempt, from your computer or another, is
 refused.
