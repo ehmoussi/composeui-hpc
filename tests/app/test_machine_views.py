@@ -10,14 +10,20 @@ from __future__ import annotations
 import sys
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Callable, Optional
+from typing import TYPE_CHECKING, Callable, Optional, Union
 
 import attrs
 import pytest
-from composeui.core.view import InputView, LabelView, TextRole, UploadedFile
+from composeui.core.view import (
+    InputView,
+    LabelRowInputView,
+    LabelRowTextAreaView,
+    LabelView,
+    TextRole,
+    UploadedFile,
+)
 
 from composeui_hpc.app.views.connection import CheckView
-from composeui_hpc.app.views.machines import EnvironmentView
 from composeui_hpc.runner.check import CheckStep
 from composeui_hpc.runner.machines import export_machine, load_machines, save_machines
 from composeui_hpc.runner.model import (
@@ -42,6 +48,7 @@ if TYPE_CHECKING:
 
     from composeui_hpc.app import RunRecordTable
     from composeui_hpc.app.views import MachinesScreen, TestConnection
+    from composeui_hpc.app.views.machines import EnvironmentsTab
     from composeui_hpc.runner.hooks import ExtraCheck
 
 pytestmark = [
@@ -275,9 +282,19 @@ def test_the_actions_on_a_machine_follow_its_kind_and_its_runs(
 def _fill(screen: MachinesScreen, **texts: str) -> None:
     form = screen.editor.form
     for name, text in texts.items():
-        row = getattr(form, name)
-        row.text = text
-        row.text_edited.emit(text)
+        _type(getattr(form, name), text)
+
+
+def _type(row: Union[LabelRowInputView, LabelRowTextAreaView], text: str) -> None:
+    """Type ``text`` in ``row``, as the user does."""
+    row.text = text
+    row.text_edited.emit(text)
+
+
+def _select_environment(environments: EnvironmentsTab, row: int) -> None:
+    """Select the environment of ``row``, as the user does."""
+    environments.table.selected_rows = [row]
+    environments.table.selection_changed.emit([row])
 
 
 def test_a_machine_added_is_saved_then_tested(
@@ -293,12 +310,11 @@ def test_a_machine_added_is_saved_then_tested(
         workspace=server.workspace.as_posix(),
         cores="0",
     )
-    screen.editor.form.add_environment.clicked.emit()
-    (environment,) = screen.editor.form.environments.item_views
-    assert isinstance(environment, EnvironmentView)
-    environment.name.text = "dev"
-    environment.path.text = server.tmpdir.as_posix()
-    environment.setup.text = "export A=1\n\nexport B=2"
+    environments = screen.editor.form.environments
+    environments.buttons.add.clicked.emit()
+    environments.table.edit_cell(0, 0, "dev")
+    environments.table.edit_cell(0, 1, server.tmpdir.as_posix())
+    _type(environments.setup_form.setup, "export A=1\n\nexport B=2")
 
     screen.editor.accept()
 
@@ -356,11 +372,10 @@ def test_the_dialog_keeps_environments_that_break_a_rule(
     screen = machines_app.screen
     _select(screen, "server")
     screen.machine_buttons.edit.clicked.emit()
-    form = screen.editor.form
-    form.add_environment.clicked.emit()
-    for view, name in zip(form.environments.item_views, names):
-        assert isinstance(view, EnvironmentView)
-        view.name.text = name
+    environments = screen.editor.form.environments
+    environments.buttons.add.clicked.emit()
+    for row, name in enumerate(names):
+        environments.table.edit_cell(row, 0, name)
 
     screen.editor.accept()
 
@@ -373,9 +388,7 @@ def test_an_environment_with_a_relative_folder_is_refused(machines_app: Machines
     screen = machines_app.screen
     _select(screen, "server")
     screen.machine_buttons.edit.clicked.emit()
-    (view,) = screen.editor.form.environments.item_views
-    assert isinstance(view, EnvironmentView)
-    view.path.text = "opt/solver"
+    screen.editor.form.environments.table.edit_cell(0, 1, "opt/solver")
 
     screen.editor.accept()
 
@@ -393,22 +406,45 @@ def test_an_edited_environment_keeps_its_version_until_its_folder_changes(
     screen = machines_app.screen
     _select(screen, "server")
     screen.machine_buttons.edit.clicked.emit()
-    first, second = screen.editor.form.environments.item_views
-    assert isinstance(first, EnvironmentView)
-    assert isinstance(second, EnvironmentView)
-    first.setup.text = "module load solver"
-    second.path.text = "/opt/stable-2"
-    screen.editor.form.add_environment.clicked.emit()
-    added = screen.editor.form.environments.item_views[-1]
-    assert isinstance(added, EnvironmentView)
+    environments = screen.editor.form.environments
+    setup = environments.setup_form.setup
+    _type(setup, "module load solver")
+    _select_environment(environments, 1)
+    assert setup.text == ""  # the setup lines of the row selected
+    environments.table.edit_cell(1, 1, "/opt/stable-2")
+    environments.buttons.add.clicked.emit()
+    assert environments.table.selected_rows == [2]
 
-    added.remove.clicked.emit()
+    environments.buttons.remove.clicked.emit()
+    _select_environment(environments, 0)
+    assert setup.text == "module load solver"
     screen.editor.accept()
 
     assert machines_app.machines()[-1].environments == (
         attrs.evolve(dev, setup=("module load solver",)),
         Environment(name="stable", path=PurePosixPath("/opt/stable-2")),
     )
+
+
+def test_once_every_environment_is_removed_none_is_selected(
+    machines_app: MachinesApp,
+) -> None:
+    """Without a row, the setup lines and Remove are off, and a late click changes nothing."""
+    screen = machines_app.screen
+    _select(screen, "server")
+    screen.machine_buttons.edit.clicked.emit()
+    environments = screen.editor.form.environments
+    setup = environments.setup_form.setup
+
+    environments.buttons.remove.clicked.emit()
+
+    assert environments.table.rows == []
+    assert not setup.is_enabled
+    assert not environments.buttons.remove.is_enabled
+    environments.buttons.remove.clicked.emit()  # a click from a button not yet disabled
+    _type(setup, "module load solver")
+    screen.editor.accept()
+    assert machines_app.machines()[-1].environments == ()
 
 
 def _record_run(app: App) -> str:

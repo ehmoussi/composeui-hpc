@@ -67,8 +67,8 @@ from composeui.core.view import MainView, View, define_view  # noqa: E402
 from composeui.qtcore.qtapplication import QtApplication  # noqa: E402
 from composeui.textualcore.textualapplication import TextualApplication  # noqa: E402
 from composeui.webcore.webapplication import WebApplication  # noqa: E402
-from playwright.sync_api import sync_playwright  # noqa: E402
-from qtpy.QtWidgets import QApplication  # noqa: E402
+from playwright.sync_api import Page, sync_playwright  # noqa: E402
+from qtpy.QtWidgets import QAbstractScrollArea, QApplication  # noqa: E402
 
 from composeui_hpc.app import RunJobs, RunRecords  # noqa: E402
 from composeui_hpc.app.views import (  # noqa: E402
@@ -214,7 +214,11 @@ def _new_study() -> Study:
         workspace=PurePosixPath("/scratch/ada/composeui-hpc"),
         tmpdir=PurePosixPath("/scratch/ada/tmp"),
         environments=(
-            Environment(name="stable", path=PurePosixPath("/opt/solver/2.4")),
+            Environment(
+                name="stable",
+                path=PurePosixPath("/opt/solver/2.4"),
+                setup=("module load openmpi/4.1", "export OMP_NUM_THREADS=1"),
+            ),
             Environment(name="dev", path=PurePosixPath("/opt/solver/dev")),
         ),
     )
@@ -424,6 +428,11 @@ def _machine_dialog(main_view: MachinesView, study: Study) -> None:
     main_view.machines.editor.edit(cluster, [m.name for m in machines], ())
 
 
+def _machine_environments(main_view: MachinesView, study: Study) -> None:
+    _machine_dialog(main_view, study)
+    main_view.machines.editor.form.tabs.current_index = 1
+
+
 def scenes() -> list[Scene]:
     """Return the scenes, in the order of the user guide."""
     return [
@@ -449,6 +458,13 @@ def scenes() -> list[Scene]:
             "machine-dialog",
             MachinesView,
             _machine_dialog,
+            lambda v: not v.machines.reading.is_running,
+            dialog=lambda v: v.machines.editor,
+        ),
+        Scene(
+            "machine-environments",
+            MachinesView,
+            _machine_environments,
             lambda v: not v.machines.reading.is_running,
             dialog=lambda v: v.machines.editor,
         ),
@@ -479,6 +495,28 @@ def _wait_until(ready: Callable[[], bool], step: Callable[[], None]) -> None:
         step()
 
 
+#: how many times the image grows by what still scrolls: a taller view can lay out anew
+_GROWTHS = 5
+
+
+def _qt_unscroll(target: Any, step: Callable[[], None]) -> None:  # noqa: ANN401 (a Qt widget)
+    """Make ``target`` taller by what its scroll areas hide, until none scrolls."""
+    for _ in range(_GROWTHS):
+        hidden = max(
+            (
+                area.verticalScrollBar().maximum()
+                for area in target.findChildren(QAbstractScrollArea)
+                if area.isVisible()
+            ),
+            default=0,
+        )
+        if hidden == 0:
+            return
+        target.resize(target.width(), target.height() + hidden)
+        for _ in range(10):
+            step()
+
+
 def qt_screenshot(scene: Scene, study: Study, path: Path) -> None:
     """Render ``scene`` on Qt, offscreen, and save its window, or its dialog."""
     qt_app = QApplication.instance() or QApplication(sys.argv[:1])
@@ -502,9 +540,13 @@ def qt_screenshot(scene: Scene, study: Study, path: Path) -> None:
     if scene.dialog is not None:
         # a dialog opens at its smallest: the size of the web's, to show its rows
         target = _renderer(scene.dialog(main_view)).qt_object
+        # sized once shown: Qt sizes a dialog to its content as it shows it
+        for _ in range(10):
+            step()
         target.resize(*DIALOG)
         for _ in range(10):
             step()
+        _qt_unscroll(target, step)
     try:
         if not target.grab().save(str(path)):
             msg = f"Could not save {path}"
@@ -516,13 +558,43 @@ def qt_screenshot(scene: Scene, study: Study, path: Path) -> None:
     main_view.jobs.cancel()
 
 
-def textual_svg(scene: Scene, study: Study) -> str:
+async def _textual_unscroll(textual_app: Any, pilot: Any) -> None:  # noqa: ANN401 (Textual's)
+    """Make the terminal taller by the rows that the dialog's scrolling views hide."""
+    rows = TERMINAL[1]
+    for _ in range(_GROWTHS):
+        screen = textual_app.screen
+        hidden = max(
+            (
+                int(widget.max_scroll_y)
+                for widget in (screen, *screen.query("*"))
+                if widget.show_vertical_scrollbar
+                and all(node.display for node in widget.ancestors_with_self)
+            ),
+            default=0,
+        )
+        if hidden == 0:
+            return
+        rows += hidden
+        await pilot.resize_terminal(TERMINAL[0], rows)
+        await pilot.pause(0.3)
+
+
+@attrs.frozen
+class TextualShot:
+    """Textual's screen as an SVG, and the dialog's box in it, in cells, if one is open."""
+
+    svg: str
+    #: column, row, width and height
+    box: Optional[tuple[int, int, int, int]]
+
+
+def textual_svg(scene: Scene, study: Study) -> TextualShot:
     """Render ``scene`` on Textual, and return its screen as an SVG."""
     app = TextualApplication(build_main_view=scene.build_main_view)
     main_view = app.main_view
     _quiet(main_view)
 
-    async def export() -> str:
+    async def export() -> TextualShot:
         # rendered in the event loop: on Python 3.9, a widget's lock takes the running one
         app.render(RendererType.TEXTUAL)
         textual_app = _renderer(main_view).app
@@ -536,11 +608,18 @@ def textual_svg(scene: Scene, study: Study) -> str:
                     raise TimeoutError(msg)
                 await pilot.pause(0.05)
             await pilot.pause(0.5)
+            if scene.dialog is not None:
+                await _textual_unscroll(textual_app, pilot)
             for widget in textual_app.screen.query("*"):
                 if widget.is_scrollable:
                     widget.scroll_home(animate=False)
             await pilot.pause(0.2)
-            return str(textual_app.export_screenshot())
+            box = None
+            if scene.dialog is not None:
+                # the modal screen's first widget is the dialog's frame
+                region = textual_app.screen.children[0].region
+                box = (region.x, region.y, region.width, region.height)
+            return TextualShot(str(textual_app.export_screenshot()), box)
 
     try:
         return asyncio.run(export())
@@ -548,12 +627,40 @@ def textual_svg(scene: Scene, study: Study) -> str:
         main_view.jobs.cancel()
 
 
-def svg_to_png(browser: Browser, svg: str, path: Path) -> None:
-    """Draw Textual's ``svg`` in Chromium, and save it as a PNG."""
+# where Rich's ``export_svg`` draws a cell: its size, and the terminal's corner in the SVG
+_CELL_WIDTH = 20 * 0.61
+_CELL_HEIGHT = 20 * 1.22
+_TERMINAL_X = 1 + 8
+_TERMINAL_Y = 1 + 40
+
+
+def svg_to_png(browser: Browser, shot: TextualShot, path: Path) -> None:
+    """Draw Textual's screen in Chromium, and save it, or only its dialog, as a PNG."""
     page = browser.new_page()
-    page.set_content(f'<body style="margin:0;background:#fff">{svg}</body>')
+    page.set_content(f'<body style="margin:0;background:#fff">{shot.svg}</body>')
     page.wait_for_timeout(300)
-    page.locator("svg").first.screenshot(path=str(path))
+    svg = page.locator("svg").first
+    if shot.box is None:
+        svg.screenshot(path=str(path))
+    else:
+        bounds = svg.bounding_box()
+        if bounds is None:
+            msg = "Textual's screen isn't drawn"
+            raise RuntimeError(msg)
+        # the SVG drawn as wide as the page: its units are scaled
+        width = page.evaluate("document.querySelector('svg').viewBox.baseVal.width")
+        scale = bounds["width"] / width
+        column, row, columns, rows = shot.box
+        page.screenshot(
+            path=str(path),
+            full_page=True,
+            clip={
+                "x": bounds["x"] + (_TERMINAL_X + column * _CELL_WIDTH) * scale,
+                "y": bounds["y"] + (_TERMINAL_Y + row * _CELL_HEIGHT) * scale,
+                "width": columns * _CELL_WIDTH * scale,
+                "height": rows * _CELL_HEIGHT * scale,
+            },
+        )
     page.close()
 
 
@@ -587,6 +694,25 @@ def _serve(app: Starlette) -> Iterator[str]:
         thread.join()
 
 
+# the rows that the open dialog's scrolling boxes hide, the tallest of them
+_DIALOG_HIDDEN = """() => Math.max(0, ...Array.from(
+    document.querySelectorAll("dialog[open], dialog[open] *"),
+    (box) => box.scrollHeight - box.clientHeight,
+))"""
+
+
+def _web_unscroll(page: Page) -> None:
+    """Make the page taller by what the open dialog scrolls, until it shows whole."""
+    height = WINDOW[1]
+    for _ in range(_GROWTHS):
+        hidden = int(page.evaluate(_DIALOG_HIDDEN))
+        if hidden <= 0:
+            return
+        height += hidden
+        page.set_viewport_size({"width": WINDOW[0], "height": height})
+        page.wait_for_timeout(300)
+
+
 def web_screenshot(browser: Browser, scene: Scene, study: Study, path: Path) -> None:
     """Show ``scene``'s page in Chromium, and save it once the scene is ready."""
     shown: list[MainView] = []
@@ -607,7 +733,11 @@ def web_screenshot(browser: Browser, scene: Scene, study: Study, path: Path) -> 
             height = max(WINDOW[1], page.evaluate("document.documentElement.scrollHeight"))
             page.set_viewport_size({"width": WINDOW[0], "height": height})
             page.wait_for_timeout(500)
-        page.screenshot(path=str(path))
+            page.screenshot(path=str(path))
+        else:
+            _web_unscroll(page)
+            # the dialog alone, without the page under it
+            page.locator("dialog[open] > .modal-box").last.screenshot(path=str(path))
         context.close()
         shown[0].jobs.cancel()
 
@@ -616,20 +746,20 @@ def capture(chosen: Sequence[Scene], study: Study, renderer: Optional[str]) -> N
     """Capture each scene on each renderer, or on ``renderer`` alone."""
     # Qt and Textual first: Playwright's sync API keeps an event loop running, which
     # Textual's own can't run beside
-    svgs: dict[Path, str] = {}
+    shots: dict[Path, TextualShot] = {}
     for scene in chosen:
         if renderer in (None, "qt"):
             path = IMAGES / f"{scene.name}-qt.png"
             qt_screenshot(scene, study, path)
             print(path.relative_to(ROOT))  # noqa: T201 (the command's output)
         if renderer in (None, "textual"):
-            svgs[IMAGES / f"{scene.name}-textual.png"] = textual_svg(scene, study)
+            shots[IMAGES / f"{scene.name}-textual.png"] = textual_svg(scene, study)
     if renderer == "qt":
         return
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
-        for path, svg in svgs.items():
-            svg_to_png(browser, svg, path)
+        for path, shot in shots.items():
+            svg_to_png(browser, shot, path)
             print(path.relative_to(ROOT))  # noqa: T201 (the command's output)
         for scene in chosen:
             if renderer in (None, "web"):

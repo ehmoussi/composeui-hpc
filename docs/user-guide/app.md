@@ -391,6 +391,10 @@ main_view.connection.versions_found.connect(save_versions)  # with with_versions
   folders that start with `/`, a core list, environments with a name and a folder each. Then
   the screen emits `machine_saved`. After an add or an import, start Test connection on the new
   machine.
+- **The dialog has a tab per topic.** Connection holds the name, the address, the folders and
+  the cores, and opens first. Environments holds a table, a row per environment, whose name
+  and folder the user edits in place; the setup lines of the row selected are under it.
+  Transfers holds the compression, the sizes that ask first, and the removal after retrieval.
 - **The dialog of a machine with runs locks its name, address and workspace,** and names the
   runs. Remove is disabled. A run can start while the dialog is open: check again with
   `check_change` in `update_machines`. A `RefusedError` from `save` keeps the dialog open, with
@@ -405,11 +409,16 @@ main_view.connection.versions_found.connect(save_versions)  # with with_versions
   versions that changed since the last test: save them with `with_versions`. The local machine
   is not in `machines.json`, so its versions are not saved.
 
-The dialog of Edit, and Test connection on the local machine:
+The dialog of Edit, on its Connection tab and its Environments tab, and Test connection on the
+local machine:
 
 | Web | Qt | Textual |
 | --- | --- | --- |
 | ![The dialog of a machine on the web](../images/machine-dialog-web.png) | ![The dialog of a machine on Qt](../images/machine-dialog-qt.png) | ![The dialog of a machine on Textual](../images/machine-dialog-textual.png) |
+
+| Web | Qt | Textual |
+| --- | --- | --- |
+| ![The environments of a machine on the web](../images/machine-environments-web.png) | ![The environments of a machine on Qt](../images/machine-environments-qt.png) | ![The environments of a machine on Textual](../images/machine-environments-textual.png) |
 
 | Web | Qt | Textual |
 | --- | --- | --- |

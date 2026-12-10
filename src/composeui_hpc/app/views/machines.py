@@ -16,6 +16,7 @@ from composeui.core.jobs import JobCanceledError, Task
 from composeui.core.signal import Signal
 from composeui.core.view import (
     OMIT,
+    STRETCH,
     Align,
     ButtonVariant,
     ButtonView,
@@ -32,14 +33,15 @@ from composeui.core.view import (
     LabelRowTextAreaView,
     LabelView,
     ListSource,
-    ListView,
     SelectionMode,
     SourceTableView,
     T,
+    TableView,
+    TabPage,
+    TabView,
     TextRole,
     TypedFormDialogView,
     VerticalView,
-    View,
     child,
     define_view,
 )
@@ -219,86 +221,24 @@ _STORED_HEADERS = {
 # The machine's dialog
 
 
-@define_view
-class EnvironmentView(VerticalView):
-    """One environment of the machine's form: its name, its folder and its setup lines."""
+def _environment(name: str, path: str, setup: str, before: Optional[Environment]) -> Environment:
+    """Return the environment of these texts; it keeps the version ``before`` had.
 
-    name: LabelRowInputView = child(LabelRowInputView, label=T("Environment"))
-    path: LabelRowInputView = child(LabelRowInputView, label=T("Folder"))
-    setup: LabelRowTextAreaView = child(
-        LabelRowTextAreaView,
-        label=T("Setup lines"),
-        help=T("Run before the solver, one per line, such as module load openmpi"),
-    )
-    remove: ButtonView = child(ButtonView, text=T("Remove environment"))
-
-    def environment(self, before: Optional[Environment]) -> Environment:
-        """Return the environment of the fields; it keeps the version ``before`` had.
-
-        A new name or folder drops the version: the next Test connection reads it again.
-        """
-        name, path = self.name.text.strip(), PurePosixPath(self.path.text.strip())
-        same = before is not None and (before.name, before.path) == (name, path)
-        return Environment(
-            name=name,
-            path=path,
-            setup=tuple(line for line in self.setup.text.splitlines() if line.strip()),
-            version=before.version if same and before is not None else None,
-        )
-
-
-@define_view
-class EnvironmentList(ListView[int]):
-    """The environments of the machine's form, a view each, by a number of the form's own.
-
-    It keeps each environment as the machine had it, by its number.
+    A new name or folder drops the version: the next Test connection reads it again.
     """
-
-    #: the environment each number had when the form was filled, None for a new one. Private:
-    #: a renderer draws each public field
-    _before: dict[int, Optional[Environment]] = attrs.field(
-        factory=dict, init=False, repr=False, eq=False, metadata={OMIT: True}
+    name, folder = name.strip(), PurePosixPath(path.strip())
+    same = before is not None and (before.name, before.path) == (name, folder)
+    return Environment(
+        name=name,
+        path=folder,
+        setup=tuple(line for line in setup.splitlines() if line.strip()),
+        version=before.version if same and before is not None else None,
     )
-
-    @override
-    def build_item(self, item: int) -> View:
-        """Return the fields of the environment ``item``, filled as the machine had it."""
-        view = EnvironmentView()
-        environment = self._before.get(item)
-        if environment is not None:
-            view.name.text = environment.name
-            view.path.text = environment.path.as_posix()
-            view.setup.text = "\n".join(environment.setup)
-        view.remove.clicked.connect(lambda: self._remove(item))
-        return view
-
-    def fill(self, environments: Iterable[Environment]) -> None:
-        """Show ``environments``, in place of those shown."""
-        self.items = []
-        self._before = dict(enumerate(environments))
-        self.items = list(self._before)
-
-    def add(self) -> None:
-        """Add the fields of a new environment, after the others."""
-        number = max(self.items, default=-1) + 1
-        self._before = {**self._before, number: None}
-        self.items = [*self.items, number]
-
-    def environments(self) -> tuple[Environment, ...]:
-        """Return the environments of the fields, in order."""
-        return tuple(
-            view.environment(self._before.get(number))
-            for number, view in zip(self.items, self.item_views)
-            if isinstance(view, EnvironmentView)
-        )
-
-    def _remove(self, number: int) -> None:
-        self.items = [item for item in self.items if item != number]
 
 
 @define_view
-class MachineForm(FormView):
-    """The settings of an SSH machine: how to reach it, its folders, cores, limits, environments."""
+class ConnectionForm(FormView):
+    """How to reach the machine: its name, its address, its folders and its cores."""
 
     name: LabelRowInputView = child(LabelRowInputView, label=T("Name"))
     address: LabelRowInputView = child(
@@ -318,6 +258,130 @@ class MachineForm(FormView):
         text=_ALL,
         help=T("A core list, such as 0-15 or 0-7,32-39, or all"),
     )
+
+
+@define_view
+class ConnectionTab(TabPage):
+    """The tab of the machine's connection."""
+
+    form: ConnectionForm = Factory(ConnectionForm)
+
+
+@define_view
+class EnvironmentButtons(HorizontalView):
+    """Add an environment, or remove the one selected."""
+
+    add: ButtonView = child(ButtonView, text=T("Add environment"))
+    remove: ButtonView = child(
+        ButtonView, text=T("Remove"), variant=ButtonVariant.DANGER, is_enabled=False
+    )
+
+
+@define_view
+class SetupForm(FormView):
+    """The setup lines of the environment selected."""
+
+    setup: LabelRowTextAreaView = child(
+        LabelRowTextAreaView,
+        label=T("Setup lines"),
+        help=T("Run before the solver, one per line, such as module load openmpi"),
+        is_enabled=False,
+    )
+
+
+#: the columns of the environments' table
+_ENVIRONMENT, _FOLDER = 0, 1
+
+
+@define_view
+class EnvironmentsTab(TabPage):
+    """The machine's environments: a row each, then the setup lines of the one selected.
+
+    It keeps each environment as the machine had it, and its setup lines, by its row.
+    """
+
+    table: TableView = child(
+        TableView,
+        headers=[T("Environment"), T("Folder")],
+        editable_columns=[_ENVIRONMENT, _FOLDER],
+    )
+    buttons: EnvironmentButtons = Factory(EnvironmentButtons)
+    setup_form: SetupForm = Factory(SetupForm)
+    #: by row: the environment as the machine had it, None for a new one, and its setup lines.
+    #: Private: a renderer draws each public field
+    _before: list[Optional[Environment]] = attrs.field(
+        factory=list, init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
+    _setups: list[str] = attrs.field(
+        factory=list, init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
+
+    @override
+    def __attrs_post_init__(self) -> None:
+        """Show the setup lines of the row selected, and keep what the user types in them."""
+        super().__attrs_post_init__()
+        self.table.selection_changed.connect(lambda _rows: self._show_setup())
+        self.setup_form.setup.text_edited.connect(self._keep_setup)
+        self.buttons.add.clicked.connect(self.add)
+        self.buttons.remove.clicked.connect(self._remove)
+
+    def fill(self, environments: Iterable[Environment]) -> None:
+        """Show ``environments``, in place of those shown, the first one selected."""
+        shown = tuple(environments)
+        self._before = list(shown)
+        self._setups = ["\n".join(environment.setup) for environment in shown]
+        self.table.rows = [[environment.name, environment.path.as_posix()] for environment in shown]
+        self._select(0 if shown else None)
+
+    def add(self) -> None:
+        """Add a row for a new environment, after the others, and select it."""
+        self._before = [*self._before, None]
+        self._setups = [*self._setups, ""]
+        self.table.rows = [*self.table.rows, ["", ""]]
+        self._select(len(self._before) - 1)
+
+    def environments(self) -> tuple[Environment, ...]:
+        """Return the environments of the rows, in order."""
+        return tuple(
+            _environment(row[_ENVIRONMENT], row[_FOLDER], setup, before)
+            for row, setup, before in zip(self.table.rows, self._setups, self._before)
+        )
+
+    def _selected(self) -> Optional[int]:
+        rows = self.table.selected_rows
+        return rows[0] if rows else None
+
+    def _select(self, row: Optional[int]) -> None:
+        self.table.selected_rows = [] if row is None else [row]
+        self._show_setup()
+
+    def _show_setup(self) -> None:
+        row = self._selected()
+        setup = self.setup_form.setup
+        setup.text = "" if row is None else self._setups[row]
+        setup.is_enabled = self.buttons.remove.is_enabled = row is not None
+
+    def _keep_setup(self, text: str) -> None:
+        row = self._selected()
+        if row is not None:
+            self._setups = [
+                text if index == row else lines for index, lines in enumerate(self._setups)
+            ]
+
+    def _remove(self) -> None:
+        row = self._selected()
+        if row is None:
+            return
+        self._before = [*self._before[:row], *self._before[row + 1 :]]
+        self._setups = [*self._setups[:row], *self._setups[row + 1 :]]
+        self.table.rows = [*self.table.rows[:row], *self.table.rows[row + 1 :]]
+        self._select(min(row, len(self._before) - 1) if self._before else None)
+
+
+@define_view
+class TransfersForm(FormView):
+    """How the files go to the machine and come back."""
+
     compress: LabelRowCheckBoxView = child(
         LabelRowCheckBoxView, label=T("Compression"), text=T("Compress the transfers")
     )
@@ -335,12 +399,33 @@ class MachineForm(FormView):
     workspace_warn_gb: LabelRowIntInputView = child(
         LabelRowIntInputView, label=T("Warn when the workspace passes (GB)"), minimum=0
     )
-    environments: EnvironmentList = Factory(EnvironmentList)
-    add_environment: ButtonView = child(ButtonView, text=T("Add environment"))
+
+
+@define_view
+class TransfersTab(TabPage):
+    """The tab of the machine's transfers."""
+
+    form: TransfersForm = Factory(TransfersForm)
+
+
+@define_view
+class MachineTabs(TabView):
+    """The machine's settings, a tab per topic."""
+
+    connection: ConnectionTab = child(ConnectionTab, title=T("Connection"))
+    environments: EnvironmentsTab = child(EnvironmentsTab, title=T("Environments"))
+    transfers: TransfersTab = child(TransfersTab, title=T("Transfers"))
+
+
+@define_view
+class MachineForm(FormView):
+    """The settings of an SSH machine: how to reach it, its environments, its transfers."""
+
+    tabs: MachineTabs = Factory(MachineTabs)
 
     @override
     def __attrs_post_init__(self) -> None:
-        """Check each field as the user types, and add an environment on its button."""
+        """Check each field as the user types."""
         super().__attrs_post_init__()
         for row in (self.name, self.address, self.workspace):
             row.set_validator(_required(row), row.text_edited)
@@ -349,7 +434,61 @@ class MachineForm(FormView):
         self.cores.set_validator(self._check_cores, self.cores.text_edited)
         for number in (self.send_confirm_mb, self.retrieve_choose_mb, self.workspace_warn_gb):
             number.set_validator(_count(number), number.text_edited)
-        self.add_environment.clicked.connect(self.environments.add)
+
+    @property
+    def name(self) -> LabelRowInputView:
+        """The machine's name, on the Connection tab."""
+        return self.tabs.connection.form.name
+
+    @property
+    def address(self) -> LabelRowInputView:
+        """The machine's address, on the Connection tab."""
+        return self.tabs.connection.form.address
+
+    @property
+    def workspace(self) -> LabelRowInputView:
+        """The machine's workspace, on the Connection tab."""
+        return self.tabs.connection.form.workspace
+
+    @property
+    def tmpdir(self) -> LabelRowInputView:
+        """The machine's temporary folder, on the Connection tab."""
+        return self.tabs.connection.form.tmpdir
+
+    @property
+    def cores(self) -> LabelRowInputView:
+        """The machine's cores, on the Connection tab."""
+        return self.tabs.connection.form.cores
+
+    @property
+    def environments(self) -> EnvironmentsTab:
+        """The machine's environments, on their tab."""
+        return self.tabs.environments
+
+    @property
+    def compress(self) -> LabelRowCheckBoxView:
+        """Whether the transfers are compressed, on the Transfers tab."""
+        return self.tabs.transfers.form.compress
+
+    @property
+    def send_confirm_mb(self) -> LabelRowIntInputView:
+        """The size above which a send asks first, on the Transfers tab."""
+        return self.tabs.transfers.form.send_confirm_mb
+
+    @property
+    def retrieve_choose_mb(self) -> LabelRowIntInputView:
+        """The size above which the user chooses the files to retrieve, on the Transfers tab."""
+        return self.tabs.transfers.form.retrieve_choose_mb
+
+    @property
+    def remove_after_retrieval(self) -> LabelRowCheckBoxView:
+        """Whether the remote copy goes once retrieved, on the Transfers tab."""
+        return self.tabs.transfers.form.remove_after_retrieval
+
+    @property
+    def workspace_warn_gb(self) -> LabelRowIntInputView:
+        """The workspace's size that warns, on the Transfers tab."""
+        return self.tabs.transfers.form.workspace_warn_gb
 
     def fill(self, machine: Union[Machine, SharedMachine]) -> None:
         """Fill the fields with ``machine``; a shared machine leaves the personal ones empty."""
@@ -527,8 +666,13 @@ class MachineButtons(HorizontalView):
     """The actions on the machines: add, import, and those on the machine selected."""
 
     add: ButtonView = child(ButtonView, text=T("Add…"))
-    import_: FileUploadView = child(
-        FileUploadView, extensions={T("Machine"): (".json",)}, browse_text=T("Import…")
+    # as wide as its button, as the others: with a share of the row, the web lets it shrink
+    # below its text. The dialog that it opens names the file: no name beside the button
+    import_: FileUploadView = attrs.field(
+        factory=lambda: FileUploadView(
+            extensions={T("Machine"): (".json",)}, browse_text=T("Import…"), empty_text=""
+        ),
+        metadata={STRETCH: 0},
     )
     edit: ButtonView = child(ButtonView, text=T("Edit…"), is_enabled=False)
     test: ButtonView = child(ButtonView, text=T("Test connection"), is_enabled=False)
