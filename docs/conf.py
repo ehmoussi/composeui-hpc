@@ -42,6 +42,10 @@ autodoc_class_signature = "separated"
 intersphinx_mapping = {"python": ("https://docs.python.org/3", None)}
 
 html_theme = "furo"
+# each image opens at its own size in a popup, on a click
+html_static_path = ["_static"]
+html_js_files = ["images.js"]
+html_css_files = ["images.css"]
 html_title = "ComposeUI HPC: send long computations to a server, and get the results back later"
 
 # The guides link to the repository's files (`../ROADMAP.md`, `../examples/solver.py`), which

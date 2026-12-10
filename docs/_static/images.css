@@ -1,0 +1,27 @@
+/* The popup of an image: the image at its own size, at most the window's. */
+.image-popup-link {
+  cursor: zoom-in;
+}
+
+.image-popup {
+  max-width: 95vw;
+  max-height: 95vh;
+  padding: 0;
+  border: none;
+  border-radius: 0.5rem;
+  background: transparent;
+  box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.7);
+  cursor: zoom-out;
+}
+
+/* the page behind, darkened by the popup's own shadow: a backdrop isn't drawn everywhere */
+.image-popup::backdrop {
+  background: transparent;
+}
+
+.image-popup img {
+  display: block;
+  max-width: 95vw;
+  max-height: 95vh;
+  object-fit: contain;
+}
