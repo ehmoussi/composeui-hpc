@@ -1008,10 +1008,15 @@ Start these only once the runner is stable. Before that, check in `composeui-new
 lowest version of the range the companion pins, §5) the real signatures of `SqliteDatabase`, `shared`,
 `Jobs.start`, `Task` and `MainView.loaded`. ComposeUI is pre-alpha (§5).
 
-- `RunRecords`: the tables of §12. Write the record **before** sending. Each state write drops
-  a state older than the stored one (§13).
-- `RunRecords` refuses a run whose ID is already recorded, and the app draws a new ID. The check
-  of step 4 sees only one machine's workspace: two runs on two machines can still share an ID.
+- `RunRecords` (done): the tables of §12, in `app/records.py`. `RunRecords.records.add` writes
+  the record **before** sending, in `waiting_to_send`. `observe` drops a state older than the
+  stored one (§13), an unchanged one, and any state after an ended one. `unfinished(machine)`
+  gives the checking job its runs.
+- `add` refuses a run whose ID is already recorded (`RunIdTakenError`), and the app draws a new
+  ID. The check of step 4 sees only one machine's workspace: two runs on two machines can still
+  share an ID.
+- Pitfall: a time is stored as ISO text with its zone, and compared as a `datetime`, never as
+  text. A provider can read a time in another zone: `10:00+01:00` is before `09:30+00:00`.
 - One checking job per machine: a `Task` that loops with a sleep until "Repeating jobs" lands
   (§2). It calls `provider.states(...)` and writes only the states that changed. A failure
   changes `ConnectionState` only.
