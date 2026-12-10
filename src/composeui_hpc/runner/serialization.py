@@ -201,7 +201,9 @@ def _structure_machine(value: object, cls: type) -> Machine:
 def _fail(key: str, exc: Exception) -> NoReturn:
     """Raise ``exc`` as cattrs does for a field, so that its message names ``key``'s path."""
     note = AttributeValidationNote(f"Structuring class Machine @ attribute {key}", key, Machine)
-    exc.__notes__ = [note]  # type: ignore[attr-defined] # Python 3.11 adds __notes__
+    # Python 3.11 adds __notes__: before it, mypy refuses the attribute; from it, the ignore is
+    # unused
+    exc.__notes__ = [note]  # type: ignore[attr-defined,unused-ignore]
     msg = "While structuring Machine"
     raise ClassValidationError(msg, [exc], Machine)
 

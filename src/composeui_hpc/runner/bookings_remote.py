@@ -119,7 +119,9 @@ def _write(path: Path, text: str) -> None:
 def _load(path: Path) -> Optional[Dict[str, Any]]:
     """Return the bookings, or ``None`` for those of a newer companion, which are left alone."""
     text = _read(path)
-    data = json.loads(text) if text else {"format_version": FORMAT_VERSION, "bookings": []}
+    data: Dict[str, Any] = (
+        json.loads(text) if text else {"format_version": FORMAT_VERSION, "bookings": []}
+    )
     if data.get("format_version", 0) > FORMAT_VERSION:
         sys.stderr.write("The bookings were written by a newer version of the companion.\n")
         return None
