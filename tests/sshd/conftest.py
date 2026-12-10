@@ -3,6 +3,7 @@
 ``COMPOSEUI_HPC_SSHD_CONFIG`` names an ``ssh`` config file whose ``Host composeui-hpc-sshd``
 reaches a Linux machine: the tests then run there. Otherwise they start the image of this
 folder with Docker, and log in with a key they generate. Without either, they are skipped.
+``COMPOSEUI_HPC_SSHD_BASE`` names the image's system, such as ``ubuntu:26.04``: Debian by default.
 
 The tests' ``ssh`` reads only that config file: never the tester's ``~/.ssh/config``, keys or
 agent.
@@ -11,6 +12,7 @@ agent.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -28,6 +30,7 @@ HOST = "composeui-hpc-sshd"
 """The ``Host`` of the config file that reaches the machine."""
 
 IMAGE = "composeui-hpc-sshd"
+_BASE = "COMPOSEUI_HPC_SSHD_BASE"
 DEADLINE_S = 60
 _HERE = Path(__file__).resolve().parent
 
@@ -75,6 +78,24 @@ def _wait_for_login(config: Path) -> None:
         time.sleep(0.2)
 
 
+def _build(lock: Path) -> str:
+    """Build the image, one worker at a time, and return its tag.
+
+    Two builds of one tag at once fail: the second finds the image "already exists". The
+    workers of ``pytest-xdist`` share the folder of ``lock``.
+    """
+    import fcntl  # noqa: PLC0415 (POSIX only: the tests skip on Windows before)
+
+    base = os.environ.get(_BASE, "")
+    # a tag per system: two systems' tests can run at once
+    image = f"{IMAGE}:{re.sub(r'[^A-Za-z0-9_.-]', '-', base)}" if base else IMAGE
+    build_arg = ["--build-arg", f"BASE={base}"] if base else []
+    with lock.open("a") as file:
+        fcntl.flock(file, fcntl.LOCK_EX)
+        _docker("build", "--tag", image, *build_arg, str(_HERE))
+    return image
+
+
 @pytest.fixture(scope="session")
 def sshd_config(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
     """Return an ``ssh`` config file whose ``Host composeui-hpc-sshd`` reaches the machine."""
@@ -90,7 +111,7 @@ def sshd_config(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
         ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)],  # noqa: S607
         check=True,
     )
-    _docker("build", "--tag", IMAGE, str(_HERE))
+    image = _build(tmp_path_factory.getbasetemp().parent / "sshd-build.lock")
     container = _docker(
         "run",
         "--detach",
@@ -100,7 +121,7 @@ def sshd_config(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
         "127.0.0.1::22",
         "--env",
         f"AUTHORIZED_KEY={key.with_suffix('.pub').read_text().strip()}",
-        IMAGE,
+        image,
     )
     try:
         port = _docker("port", container, "22/tcp").splitlines()[0].rpartition(":")[2]
