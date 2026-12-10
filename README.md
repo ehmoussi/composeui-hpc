@@ -52,6 +52,9 @@ on a server over SSH.
 
 ## Documentation
 
+The documentation site is at <https://ehmoussi.github.io/composeui-hpc/>. The CI builds it from
+the `main` branch. Its pages are also in the repository:
+
 - [The documentation's home page](docs/index.md): what ComposeUI HPC does and how it works.
 - [Getting started](docs/getting-started.md): install, and a first run.
 - [The user guide](docs/user-guide.md): machines, runs, transfers, Test connection.
