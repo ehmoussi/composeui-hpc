@@ -40,10 +40,17 @@ check: format lint_fix mypy pyright pyrefly ty
 PYTEST_WORKERS ?= auto
 
 # the documentation site (Sphinx + MyST): the guides and the API reference, in docs/_build/html;
-# any warning fails it
+# any warning fails it. The app layer's pages need the `ui` extra
 .PHONY: docs
 docs:
-	uv run --group docs sphinx-build -W --keep-going -b html docs docs/_build/html
+	uv run --group docs --all-extras sphinx-build -W --keep-going -b html docs docs/_build/html
+
+# the screenshots of the views, on Qt, Textual and the web, into docs/images/; needs the
+# screenshots group's Chromium (`uv run --group screenshots playwright install chromium`).
+# Pass names to take only some of them: make screenshots SCENES="runs machines"
+.PHONY: screenshots
+screenshots:
+	QT_QPA_PLATFORM=offscreen uv run --group screenshots python docs/screenshots.py $(SCENES)
 
 .PHONY: test
 # in parallel, a worker per CPU by default, with coverage of src/

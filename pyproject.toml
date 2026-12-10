@@ -37,6 +37,13 @@ dev = [
     "ruff>=0.17.6",
     "ty>=1.2.0",
 ]
+# the screenshots of the views (`make screenshots`): ComposeUI's three renderers, and Chromium
+# through Playwright for the web and for Textual's SVG (`uv run --group screenshots playwright
+# install chromium` once)
+screenshots = [
+    "composeui[pyside6,tui,web] @ git+https://github.com/ehmoussi/composeui.git@main",
+    "playwright>=1.60.0",
+]
 # the documentation site (`make docs`): Sphinx, MyST and the Furo theme
 docs = [
     "furo>=2024.8.6",

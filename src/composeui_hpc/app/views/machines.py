@@ -251,11 +251,12 @@ class EnvironmentView(VerticalView):
 class EnvironmentList(ListView[int]):
     """The environments of the machine's form, a view each, by a number of the form's own.
 
-    ``before`` keeps each environment as the machine had it, by its number.
+    It keeps each environment as the machine had it, by its number.
     """
 
-    #: the environment each number had when the form was filled, None for a new one
-    before: dict[int, Optional[Environment]] = attrs.field(
+    #: the environment each number had when the form was filled, None for a new one. Private:
+    #: a renderer draws each public field
+    _before: dict[int, Optional[Environment]] = attrs.field(
         factory=dict, init=False, repr=False, eq=False, metadata={OMIT: True}
     )
 
@@ -263,7 +264,7 @@ class EnvironmentList(ListView[int]):
     def build_item(self, item: int) -> View:
         """Return the fields of the environment ``item``, filled as the machine had it."""
         view = EnvironmentView()
-        environment = self.before.get(item)
+        environment = self._before.get(item)
         if environment is not None:
             view.name.text = environment.name
             view.path.text = environment.path.as_posix()
@@ -274,19 +275,19 @@ class EnvironmentList(ListView[int]):
     def fill(self, environments: Iterable[Environment]) -> None:
         """Show ``environments``, in place of those shown."""
         self.items = []
-        self.before = dict(enumerate(environments))
-        self.items = list(self.before)
+        self._before = dict(enumerate(environments))
+        self.items = list(self._before)
 
     def add(self) -> None:
         """Add the fields of a new environment, after the others."""
         number = max(self.items, default=-1) + 1
-        self.before = {**self.before, number: None}
+        self._before = {**self._before, number: None}
         self.items = [*self.items, number]
 
     def environments(self) -> tuple[Environment, ...]:
         """Return the environments of the fields, in order."""
         return tuple(
-            view.environment(self.before.get(number))
+            view.environment(self._before.get(number))
             for number, view in zip(self.items, self.item_views)
             if isinstance(view, EnvironmentView)
         )
@@ -433,12 +434,12 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
     """
 
     form: MachineForm = Factory(MachineForm)
-    #: the machine edited, None for a new one
-    editing: Optional[Machine] = attrs.field(
+    #: the machine edited, None for a new one, and the names of the other machines: a name
+    #: can't be taken twice. Private: a renderer draws each public field
+    _editing: Optional[Machine] = attrs.field(
         default=None, init=False, repr=False, eq=False, metadata={OMIT: True}
     )
-    #: the names of the other machines: a name can't be taken twice
-    taken: tuple[str, ...] = attrs.field(
+    _taken: tuple[str, ...] = attrs.field(
         default=(), init=False, repr=False, eq=False, metadata={OMIT: True}
     )
 
@@ -449,6 +450,11 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
         self.accept_text = T("Save")
         self.add_check(self._name_is_free, self.form.name.text_edited)
         self.add_check(self._environments_are_valid)
+
+    @property
+    def editing(self) -> Optional[Machine]:
+        """Return the machine edited, ``None`` for a new one."""
+        return self._editing
 
     def add(self, taken: Iterable[str]) -> None:
         """Open the dialog for a new machine, among the machines named ``taken``."""
@@ -484,8 +490,8 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
         taken: Iterable[str],
         filled: Union[Machine, SharedMachine],
     ) -> None:
-        self.title, self.text, self.editing = title, text, editing
-        self.taken = tuple(name for name in taken if editing is None or name != editing.name)
+        self.title, self.text, self._editing = title, text, editing
+        self._taken = tuple(name for name in taken if editing is None or name != editing.name)
         for row in (self.form.name, self.form.address, self.form.workspace):
             row.is_enabled = True
         self.form.fill(filled)
@@ -493,7 +499,7 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
 
     def _name_is_free(self) -> Optional[str]:
         name = self.form.name.text.strip()
-        if name in self.taken:
+        if name in self._taken:
             return T("Another machine is named {name}.").format(name=name)
         return None
 
