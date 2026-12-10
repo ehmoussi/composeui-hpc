@@ -448,9 +448,9 @@ class PlainProvider:
     ) -> RunRef:
         """Send the attempt's run with ``send``, then ``launch`` it.
 
-        The errors of ``send`` leave nothing on the machine. The errors of ``launch`` come
-        after the inputs are sent: the run is then ``sent``. Call the two apart to tell them
-        apart.
+        An error of ``send`` removes the run folder, if the machine answers. The errors of
+        ``launch`` come after the inputs are sent: the run is then ``sent``. Call the two apart
+        to tell them apart.
         """
         self.send(attempt, inputs, progress)
         return self.launch(attempt)

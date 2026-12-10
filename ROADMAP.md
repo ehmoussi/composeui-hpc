@@ -438,7 +438,7 @@ class Provider(Protocol):
     ) -> RunRef: ...  # sends, then launches
     def send(
         self, attempt: Attempt, inputs: Optional[FileList] = None, progress=None
-    ) -> None: ...  # the folder and its inputs, not launched; a failure leaves nothing
+    ) -> None: ...  # the folder and its inputs, not launched; a failure removes the folder
     def launch(self, attempt: Attempt) -> RunRef: ...  # a sent run, such as one that waited
     def states(self, refs: Sequence[RunRef]) -> dict[RunRef, RunState]: ...  # one call for all
     def cancel(self, ref: RunRef) -> None: ...
@@ -780,7 +780,7 @@ marking it `unknown`.
 4. The run is recorded locally, and the study adds its ID, before anything is sent. So Open
    finds a run whose send a crash cut. The database's `changed` signal updates the run table.
 5. It is sent (section 11), then launched apart (`send`, then `launch`): an error of the send
-   leaves nothing on the machine, an error of the launch leaves the run sent.
+   removes the run folder, when the machine answers; an error of the launch leaves the run sent.
 6. It waits for its cores, then starts detached. On a scheduler, it is submitted.
 
 ### Follow
@@ -817,9 +817,9 @@ app" may then be unnecessary: an app that needs it uses the companion.
 | Case | Behavior |
 | --- | --- |
 | The machine doesn't answer at Run | Run refused, with the reason; no run made |
-| The connection drops while sending | 3 retries from the start, then `failed`, and the remote folder removed |
-| The machine refuses the send, such as for its free space | `failed` at once, with the reason; nothing is left on the machine |
-| The app stopped while sending | On Open, `failed` ("the app stopped while it sent the run"), and the remote folder removed. A machine that doesn't answer: tried again at the next Open. A send that this app still runs is left alone |
+| The connection drops while sending | 3 retries from the start, each after removing the folder that the drop left, then `failed`, and the remote folder removed when the machine answers |
+| The machine refuses the send, such as for its free space | `failed` at once, with the reason; the run folder is removed |
+| The app stopped while sending | On Open, `failed` ("the app stopped while it sent the run"), and the remote folder removed. A machine that doesn't answer: tried again at the next Open. A send that this app still runs is left alone, and its machine is checked |
 | The app stopped between the send and the launch | On Open, execution `unknown`; the checking job reads the folder, and launches the run when its cores are free |
 | The launch fails after the send, such as a booking that can't be read | The run stays `sent`, not `failed`; the checking job reads it, and its error says why |
 | The connection drops while following | Connection `reconnecting`, then `lost`; the stream restarts from byte N; the execution state stays |

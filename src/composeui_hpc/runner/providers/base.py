@@ -157,8 +157,8 @@ class Provider(Protocol):
     ) -> None:
         """Make the run's folder on the machine and send ``inputs``, without launching the run.
 
-        A send that fails leaves nothing on the machine. Once it returns, the run is sent, and
-        waits for ``launch``.
+        A send that fails removes the run folder it made, if the machine still answers. Once it
+        returns, the run is sent, and waits for ``launch``.
         """
         ...
 

@@ -786,8 +786,8 @@ Done: `runner/bookings.py`, `runner/bookings_remote.py`, and the bookings in `Pl
   that prints a line, such as `~/.bashrc`, puts it before the answer.
 - `PlainProvider.send(attempt, inputs, progress)` makes the folder, sends the inputs and writes
   `state` `sent`. A failure up to `sent` removes the folder. `start` calls `send`, then
-  `launch(attempt)`. An app calls the two apart (step 12): an error of `send` leaves nothing on
-  the machine, an error of `launch` leaves the run `sent`.
+  `launch(attempt)`. An app calls the two apart (step 12): an error of `send` removes the folder
+  when the machine answers, an error of `launch` leaves the run `sent`.
 - `PlainProvider.launch(attempt)` books the cores, on every machine. When they
   aren't free, it raises `WaitingForCoresError(ref, free)`: the run stays `sent`, and the app
   calls `launch` again later. Then it starts `run.sh`, as in step 5.

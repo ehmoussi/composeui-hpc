@@ -16,6 +16,7 @@ from composeui_hpc.runner.model import (
     ConnectionState,
     ExecutionState,
     Run,
+    RunRef,
     RunState,
     TransferState,
 )
@@ -50,6 +51,56 @@ _NEW_IDS = 3
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _launch_cut(transfer: TransferState) -> bool:
+    """Return whether a run in ``transfer``, never read on its machine, may have started there."""
+    if transfer is TransferState.sent:
+        return True
+    if (
+        transfer is TransferState.waiting_to_send
+        or transfer is TransferState.sending
+        or transfer is TransferState.waiting_to_retrieve
+        or transfer is TransferState.retrieving
+        or transfer is TransferState.retrieved
+        or transfer is TransferState.partly_retrieved
+        or transfer is TransferState.failed
+        or transfer is TransferState.destination_missing
+        or transfer is TransferState.taken_over
+    ):
+        return False
+    assert_never(transfer)
+
+
+def _waits(execution: ExecutionState) -> bool:
+    """Return whether a run in ``execution`` waits for its app to launch it."""
+    if execution is ExecutionState.waiting_for_cores:
+        return True
+    if (
+        execution is ExecutionState.submitting
+        or execution is ExecutionState.unknown
+        or execution is ExecutionState.pending
+        or execution is ExecutionState.running
+        or execution is ExecutionState.completed
+        or execution is ExecutionState.failed
+        or execution is ExecutionState.canceled
+        or execution is ExecutionState.timeout
+        or execution is ExecutionState.out_of_memory
+        or execution is ExecutionState.machine_stopped
+    ):
+        return False
+    assert_never(execution)
+
+
+def _try_launch(provider: PlainProvider, attempt: Attempt) -> Optional[Exception]:
+    """Launch a waiting run; return why it can't start, or ``None`` when it starts or waits."""
+    try:
+        provider.launch(attempt)
+    except WaitingForCoresError:
+        return None
+    except (ProviderError, BookingError) as error:
+        return error
+    return None
 
 
 def _interrupted(transfer: TransferState) -> bool:
@@ -106,8 +157,9 @@ class RunJobs:
         self.starting.finished.connect(self._started)
         #: the checking task of each machine, by its name, while it has runs that go on
         self.checks: dict[str, Task[int, [str], None]] = {}
-        # the runs that a job of this process sends now: Open leaves them alone
-        self._sending: set[str] = set()
+        # the runs that a job of this process sends or launches now, with their machines:
+        # Open leaves them alone, and their machine's check goes on for them
+        self._sending: dict[str, str] = {}
         self._sending_lock = threading.Lock()
 
     def run(self, request: RunRequest, inputs: Optional[FileList] = None) -> bool:
@@ -127,8 +179,11 @@ class RunJobs:
                 record = self._records.get(run_id)
             except KeyError:
                 continue  # a study from another computer: its runs aren't recorded here
+            machine = record.run.request.machine
             with self._sending_lock:
                 if run_id in self._sending:
+                    # Open dropped its start's outcome: check its machine from here
+                    machines.add(machine)
                     continue
             if _interrupted(record.transfer):
                 interrupted.append(record)
@@ -136,11 +191,11 @@ class RunJobs:
             if record.execution is not None and record.execution.execution.ended:
                 continue
             if record.execution is None:
-                if record.transfer is not TransferState.sent:
-                    continue  # a send that failed: nothing of it is on the machine
+                if not _launch_cut(record.transfer):
+                    continue  # a send that failed: run.sh never started
                 # sent, and its launch cut: whether run.sh started, only the folder knows
                 self._records.observe(run_id, RunState(ExecutionState.unknown, self._clock()))
-            machines.add(record.run.request.machine)
+            machines.add(machine)
         for machine in sorted(machines):
             self._check(machine)
         if interrupted:
@@ -164,7 +219,7 @@ class RunJobs:
         attempt = self._record(provider, request)
         run_id = attempt.run_id
         with self._sending_lock:
-            self._sending.add(run_id)
+            self._sending[run_id] = request.machine
         try:
             try:
                 self._add_to_study(run_id)
@@ -175,7 +230,7 @@ class RunJobs:
             self._launch(provider, attempt)
         finally:
             with self._sending_lock:
-                self._sending.discard(run_id)
+                del self._sending[run_id]
         return run_id
 
     def _record(self, provider: PlainProvider, request: RunRequest) -> Attempt:
@@ -225,6 +280,10 @@ class RunJobs:
                     self._fail_send(run_id, error)
                     raise
                 delay *= 2
+                # the failed send removes its folder, unless the drop cut that removal too.
+                # A folder still there makes the next try fail, with the reason
+                with contextlib.suppress(TransportError, ProviderError, UnreadableError):
+                    provider.remove(RunRef(machine=provider.machine.name, folder=attempt.folder))
             except Exception as error:
                 self._fail_send(run_id, error)
                 raise
@@ -249,9 +308,16 @@ class RunJobs:
         task.start(machine)
 
     def _stop_check(self, machine: str, going_on: int) -> None:
-        """Stop checking ``machine`` once none of its runs goes on."""
-        if going_on == 0:
-            self.checks.pop(machine).cancel()
+        """Stop checking ``machine`` once none of its runs goes on, nor starts in this app.
+
+        The round that read none may have read before a run started: read the records again.
+        """
+        if going_on > 0 or self._records.unfinished(machine):
+            return
+        with self._sending_lock:
+            if machine in self._sending.values():
+                return
+        self.checks.pop(machine).cancel()
 
     def _read_states(self, _job: Job[int, None], machine: str) -> int:
         """Read the states of the machine's runs that go on, and launch the waiting ones.
@@ -275,11 +341,14 @@ class RunJobs:
             state = states.get(record.ref)
             if state is not None:
                 self._records.observe(run_id, state)
-                if state.execution is ExecutionState.waiting_for_cores:
+                if _waits(state.execution):
                     waiting.append(record)
-        for record in waiting:  # in the order the runs were made: a small one may pass
-            with contextlib.suppress(WaitingForCoresError):
-                provider.launch(record.attempt)
+        # in the order the runs were made: a small one may pass. A run that can't start for
+        # another reason holds no other back; the first such error fails the round, after them
+        errors = [_try_launch(provider, record.attempt) for record in waiting]
+        error = next((error for error in errors if error is not None), None)
+        if error is not None:
+            raise error
         return len(going_on)
 
     def _abandon(self, _job: Job[None, None], interrupted: Sequence[RunRecord]) -> None:

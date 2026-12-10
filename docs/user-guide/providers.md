@@ -25,7 +25,7 @@ Each method blocks until the machine has answered, and each command it runs has 
 | `check(request)` | Refuses a request that the machine can't run. Runs nothing on the machine |
 | `new_attempt(request)` | Gives the first attempt of a new run: a run ID and a folder |
 | `start(attempt, inputs, progress)` | Calls `send`, then `launch` |
-| `send(attempt, inputs, progress)` | Makes the run folder and sends the inputs, without starting the run. A failure leaves nothing on the machine |
+| `send(attempt, inputs, progress)` | Makes the run folder and sends the inputs, without starting the run. A failure removes the run folder, if the machine still answers |
 | `launch(attempt)` | Starts a run whose inputs are sent. On a plain machine, it books the run's cores first: call it again for a run that waits for them |
 | `states(refs)` | Reads the states of many runs in one command |
 | `wait(ref, poll, timeout)` | Reads the state until the run has ended, and returns it |
