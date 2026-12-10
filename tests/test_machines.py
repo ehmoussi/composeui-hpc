@@ -428,8 +428,7 @@ def test_a_choice_is_read_from_its_stored_form() -> None:
         {
             "machine": "server",
             "host": "server.example.org",
-            "environment": "stable",
-            "version": "18.1.0",
+            "environment": {"name": "stable", "version": "18.1.0"},
         },
     )
 

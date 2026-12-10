@@ -399,6 +399,14 @@ def _refused_import(text: str) -> Optional[str]:
 
 
 @attrs.frozen
+class EnvironmentChoice:
+    """The environment a study chose: its name, and its version to find it by elsewhere."""
+
+    name: str
+    version: Optional[str] = None
+
+
+@attrs.frozen
 class MachineChoice:
     """The machine and environment a study chose, as it saves them to find them elsewhere.
 
@@ -407,8 +415,7 @@ class MachineChoice:
 
     machine: str
     host: Optional[str] = None
-    environment: Optional[str] = None
-    version: Optional[str] = None
+    environment: Optional[EnvironmentChoice] = None
 
 
 def choose_machine(machine: Machine, environment: Optional[Environment] = None) -> MachineChoice:
@@ -416,8 +423,11 @@ def choose_machine(machine: Machine, environment: Optional[Environment] = None) 
     return MachineChoice(
         machine=machine.name,
         host=_host(machine),
-        environment=None if environment is None else environment.name,
-        version=None if environment is None else environment.version,
+        environment=(
+            None
+            if environment is None
+            else EnvironmentChoice(name=environment.name, version=environment.version)
+        ),
     )
 
 
@@ -458,16 +468,20 @@ def match_choice(choice: MachineChoice, machines: Iterable[Machine]) -> ChoiceMa
     found = next(iter(both or same_host or same_name), None)
     if found is None:
         return None
-    by_name = [env for env in found.environments if env.name == choice.environment]
+    differs = choice.host is not None and found not in same_host
+    chosen = choice.environment
+    if chosen is None:
+        return ChoiceMatch(machine=found, environment=None, host_differs=differs)
+    by_name = [env for env in found.environments if env.name == chosen.name]
     by_version = [
         env
         for env in found.environments
-        if choice.version is not None and env.version == choice.version
+        if chosen.version is not None and env.version == chosen.version
     ]
     return ChoiceMatch(
         machine=found,
         environment=next(iter(by_name or by_version), None),
-        host_differs=choice.host is not None and found not in same_host,
+        host_differs=differs,
     )
 
 
