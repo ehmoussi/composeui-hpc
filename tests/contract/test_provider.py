@@ -387,7 +387,7 @@ def test_a_failed_command_gives_its_exit_code(provider: PlainProvider) -> None:
 
 
 def test_a_refused_request_makes_no_run_folder(provider: PlainProvider) -> None:
-    """``start`` checks the request before anything reaches the machine."""
+    """``send`` checks the request before anything reaches the machine."""
     attempt = _attempt(provider)
     attempt = Attempt(
         run_id=attempt.run_id,
@@ -402,7 +402,7 @@ def test_a_refused_request_makes_no_run_folder(provider: PlainProvider) -> None:
     )
 
     with pytest.raises(RequestRefusedError, match="missing"):
-        provider.start(attempt)
+        provider.send(attempt)
 
     assert not _folder(RunRef("server", attempt.folder)).exists()
 
@@ -442,7 +442,7 @@ def test_inputs_bigger_than_the_free_space_make_no_run_folder(
     )
 
     with pytest.raises(NotEnoughSpaceError, match="GB needed"):
-        provider.start(_attempt(provider), inputs=inputs)
+        provider.send(_attempt(provider), inputs=inputs)
 
     assert list(Path(provider.machine.workspace.as_posix()).iterdir()) == []
 
@@ -459,7 +459,7 @@ def test_a_send_that_fails_removes_the_run_folder(
     monkeypatch.setenv("FAKE_SSH_FAIL", "drop_after=1000000")
 
     with pytest.raises(ConnectionFailedError):
-        provider.start(_attempt(provider), inputs=build_file_list(case))
+        provider.send(_attempt(provider), inputs=build_file_list(case))
 
     assert list(Path(provider.machine.workspace.as_posix()).iterdir()) == []
 
@@ -496,7 +496,7 @@ def test_a_workspace_that_can_t_be_made_is_an_error_that_names_it(provider: Plai
     fresh = _in_workspace(provider, provider.machine.workspace / "file" / "runs")
 
     with pytest.raises(ProviderError, match=r"The workspace .*/file/runs couldn't be made"):
-        fresh.start(_attempt(fresh))
+        fresh.send(_attempt(fresh))
 
     assert blocker.is_file()
 
@@ -515,9 +515,22 @@ def test_a_run_folder_that_can_t_be_marked_sent_is_removed(
     on_path("mv", _FULL_MV)
 
     with pytest.raises(ProviderError, match="couldn't be marked sent: mv: No space left"):
-        provider.start(_attempt(provider))
+        provider.send(_attempt(provider))
 
     assert list(Path(provider.machine.workspace.as_posix()).iterdir()) == []
+
+
+def test_a_run_sent_waits_unlaunched_until_launch_starts_it(provider: PlainProvider) -> None:
+    """``send`` books and starts nothing: the app decides when the run starts."""
+    attempt = _attempt(provider)
+    ref = RunRef(provider.machine.name, attempt.folder)
+
+    provider.send(attempt)
+
+    assert provider.states([ref])[ref].execution is ExecutionState.waiting_for_cores
+    assert not (_folder(ref) / "cores").exists()
+    assert provider.launch(attempt) == ref
+    _wait_for_state(provider, ref, ExecutionState.completed)
 
 
 def _pinned(provider: PlainProvider, cores: tuple[int, ...]) -> PlainProvider:
