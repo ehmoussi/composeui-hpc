@@ -1,0 +1,116 @@
+name: CI
+
+on:
+  # pull requests cover every other branch; this avoids running twice per PR push
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# a new push to a pull request stops its runs that are now out of date; main keeps each run
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # lint, mypy and the tests with their 100% coverage, on each Python from 3.9 to 3.15. The
+  # runner has Docker: the tests of tests/sshd/ run on the sshd image
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # setuptools-scm makes the version from the history
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          python-version: ${{ matrix.python-version }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --locked --group dev --all-extras
+      # `make format` and `make lint_fix` rewrite files; CI only verifies them
+      - run: uv run --locked ruff format --check
+      - run: uv run --locked ruff check
+      # on each version: the libraries that each one resolves give mypy other types
+      - run: make mypy
+      - run: make test
+
+  # pyright, pyrefly and ty check the tests only, against Python 3.9 (`[tool.pyright]`)
+  typecheck:
+    name: typecheck (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [pyright, pyrefly, ty]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # setuptools-scm makes the version from the history
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          python-version: "3.9"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --locked --group dev --all-extras
+      - run: make ${{ matrix.target }}
+
+  # a Python without tarfile.data_filter (before 3.9.17): the retrieval must refuse to unpack
+  # (implementation guide, §0). Its test alone: every other retrieval is refused here too
+  old-tarfile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # setuptools-scm makes the version from the history
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          python-version: "3.9.16"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --locked --group dev --all-extras
+      # else the test skips, and the job passes without testing anything
+      - run: uv run --locked python -c "import sys, tarfile; assert not hasattr(tarfile, 'data_filter'), sys.version"
+      - run: uv run --locked pytest tests/test_transfers.py -k without_tarfile_s_data_filter
+
+  # the client-side tests (paths, names, tar, help texts) on Windows (ROADMAP §16): the tests
+  # that run sh, run.sh or the fake ssh skip there. Without the ui extra: the app layer's
+  # tests need Linux. No coverage: the skipped tests leave lines out
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.14"]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # setuptools-scm makes the version from the history
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          python-version: ${{ matrix.python-version }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --locked --group dev
+      - run: uv run --locked pytest tests -n auto
+
+  # the documentation site: any warning fails it
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # setuptools-scm makes the version from the history
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --locked --group docs --all-extras
+      - run: make docs
