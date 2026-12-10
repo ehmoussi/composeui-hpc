@@ -234,10 +234,11 @@ class _LogFollower:
         """Stream the log until it stops; return whether to wait and try again.
 
         A stream ends with 0 for a run not started yet too: only the state tells the end. The
-        rest of an ended run's log, cut by a drop, is read at once.
+        state is read after the stream: the run may have started and ended between them, so
+        the log of an ended run is read once more, at once. So is its rest, cut by a drop.
         """
-        again, ended = True, False
-        while again:
+        ended = False
+        while True:
             self._errors.clear()
             start = self._offset
             code = self._job.run_process(
@@ -250,10 +251,15 @@ class _LogFollower:
             if got_more:
                 self._delay, self._failures = self._stream.retry_delay, 0
             # a folder removed, such as after its retrieval, holds no more log
-            ended = code == LOG_GONE or self._ended(stream_failed=code != 0)
+            if code == LOG_GONE:
+                return False
+            if not ended:
+                ended = self._ended(stream_failed=code != 0)
+                if not ended:
+                    return True
             # a run canceled before it started has no log: its stream fails with nothing new
-            again = ended and code != 0 and got_more
-        return not ended
+            elif code == 0 or not got_more:
+                return False
 
     def _ended(self, *, stream_failed: bool) -> bool:
         """Read the run's state after the stream stopped; return whether the run has ended.

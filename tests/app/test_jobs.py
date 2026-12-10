@@ -11,6 +11,7 @@ import os
 import shutil
 import sys
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Callable, Union
@@ -688,6 +689,46 @@ def test_the_log_of_a_waiting_run_comes_once_it_starts(
     assert log.text == _log_file(app, second)
 
 
+def _wait_for_file(path: Path) -> None:
+    """Wait, outside the main thread, until ``path`` exists."""
+    deadline = time.monotonic() + DEADLINE_S
+    while not path.exists():
+        assert time.monotonic() < deadline, f"{path} didn't come"
+        time.sleep(0.01)
+
+
+def test_the_log_of_a_run_that_starts_and_ends_between_two_reads_comes_whole(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stream finds no log; the run starts and ends before its state is read: it is read."""
+    app.machine = _with_cores(app.machine, (max(os.sched_getaffinity(0)),))
+    first = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(first, ExecutionState.running)
+    second = app.run()
+    app.wait_for(second, ExecutionState.waiting_for_cores)
+    streams: list[threading.Thread] = []
+    follow_log, states = PlainProvider.follow_log, PlainProvider.states
+
+    def follow(provider: PlainProvider, ref: RunRef, offset: int = 0) -> tuple[str, ...]:
+        streams.append(threading.current_thread())
+        return follow_log(provider, ref, offset)
+
+    def read(provider: PlainProvider, refs: Sequence[RunRef]) -> dict[RunRef, RunState]:
+        # the stream's state, read once its try found no log: the run starts and ends first
+        if streams and threading.current_thread() is streams[0] and len(streams) == 1:
+            (app.folder(first) / GATE).touch()
+            _wait_for_file(app.folder(second) / "exit_code")
+        return states(provider, refs)
+
+    monkeypatch.setattr(PlainProvider, "follow_log", follow)
+    monkeypatch.setattr(PlainProvider, "states", read)
+    log = Log(app, _quick(app.jobs.log(second)))
+    app.wait(lambda: bool(log.outcome))
+
+    assert log.outcome == [None]
+    assert log.text == _log_file(app, second)
+
+
 @pytest.mark.parametrize("machine", ["local", "ssh"], indirect=True)
 def test_the_log_of_a_run_whose_folder_is_gone_ends_at_once(app: App) -> None:
     """Removed after its retrieval, the folder holds no more log: the stream ends, no error.
@@ -757,6 +798,33 @@ def test_a_removed_run_leaves_the_machine_and_no_longer_holds_it(app: App) -> No
     assert not app.folder(run_id).exists()
     assert app.records.get(run_id).transfer is TransferState.removed
     assert app.records.holding("server") == ()
+
+
+def test_a_remove_ends_though_a_file_is_written_by_its_path_meanwhile(
+    app: App, on_path: Callable[[str, str], None]
+) -> None:
+    """A file written by the folder's path while rm empties it doesn't stop the removal.
+
+    Such as run.sh's last state, or the lock that another command opens.
+    """
+    run_id = app.run("--steps", "1")
+    app.wait_for(run_id, ExecutionState.completed)
+    folder = app.folder(run_id)
+    real_rm = shutil.which("rm")
+    # rm empties the folder, the late write comes by the folder's path, then rm takes the folder
+    on_path(
+        "rm",
+        f"""{real_rm} -rf -- "$3"/*
+touch {folder}/lock 2>/dev/null
+rmdir -- "$3"
+""",
+    )
+
+    outcome = _outcome(app, app.jobs.remove([_stored(app)[run_id]]))
+
+    assert outcome is None
+    assert not folder.exists()
+    assert list(folder.parent.glob(".removing-*")) == []
 
 
 def test_a_remove_leaves_a_run_that_goes_on_and_removes_the_others(app: App) -> None:

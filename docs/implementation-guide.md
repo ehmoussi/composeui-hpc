@@ -1006,6 +1006,11 @@ Pitfalls:
   `flock` doesn't replace the shell (no `exec`): once `flock` fails, the shell tests the folder
   again, and a folder gone exits with the code of a folder gone. A folder removed while the
   action waits for the lock is found by the test that each command makes under the lock.
+- **A file can be written in the folder while `rm -rf` empties it.** `run.sh` writes `state`
+  after `exit_code`, and `flock` creates `lock` again, both by the folder's path. `rm` then
+  can't remove the folder: "Directory not empty". So `remove` moves the folder to a hidden
+  name, `.removing-<run-id>`, in the same workspace, and removes it there. A hidden folder left
+  by a removal that failed is removed first. The listing of the stored runs leaves it out.
 - **A `tar` that fails before its first byte is a `TransferError`; one that fails later is
   not always.** When a requested file is missing, `tar` still ends the archive: the check of
   the members fails first, with `UnsafeArchiveError`. Either way, nothing is written.
@@ -1070,6 +1075,9 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   job that streams it with `Job.run_process`. It reports `LogText` and `LogConnection` values.
   After each stop, it reads the run's state: an ended run ends the stream; a state read that
   fails reports `reconnecting`, and the stream tries again from its byte, every 30 s at most.
+- Pitfall: the state is read after the stream stopped. A run waiting for its cores has no log
+  yet: its stream stops at once, and the run can start and end before the state is read. So
+  the log of an ended run is read once more, from its byte, before the stream ends.
 - The retrieval (done, with its views): `RunJobs` retrieves each ended run in a job, once the
   check, a cancel or `follow` sees the end. `provider.results(ref)` lists `run/` with the
   holder and `retrieved` in one command; the files that this computer has are left out. Above
