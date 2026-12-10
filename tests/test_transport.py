@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 pytestmark = posix_only
 
 
-_ARGUMENT = st.text(st.characters(exclude_categories=("Cs",), exclude_characters="\x00"))
+_ARGUMENT = st.text(st.characters(exclude_categories=["Cs"], exclude_characters="\x00"))
 
 
 @given(arguments=st.lists(_ARGUMENT, max_size=4))
