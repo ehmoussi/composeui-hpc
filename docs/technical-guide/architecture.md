@@ -6,7 +6,7 @@ reasons, is in the [roadmap](../../ROADMAP.md): this page links to its sections 
 ## The modules
 
 The runner layer, `composeui_hpc.runner`, is built. The app layer, `composeui_hpc.app`, holds
-only its package today.
+the run records and the jobs; its views are planned.
 
 | Module | Holds |
 | --- | --- |
@@ -22,6 +22,8 @@ only its package today.
 | `runner.bookings_remote` | The booking script, run by the machine's `python3` |
 | `runner.check` | Test connection and its help (§8) |
 | `runner.hooks` | The app's version probe and checks (§3) |
+| `app.records` | `RunRecords`: the local record of each run, in a `shared` ComposeUI database (§12) |
+| `app.jobs` | `RunJobs`: the ComposeUI jobs that start the runs, check them, and find them after Open (§13) |
 
 ## The rules between the parts
 

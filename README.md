@@ -6,14 +6,14 @@ and find the run again later.
 
 ComposeUI HPC is made for [ComposeUI](https://github.com/ehmoussi/composeui) apps, but you don't
 need ComposeUI to use it. Its runner layer depends only on `attrs` and `cattrs`: any Python app,
-script or command line can use it. ComposeUI comes in only with the app layer (records, jobs and
-views), which is not built yet.
+script or command line can use it. ComposeUI comes in only with the app layer: the run records and
+the jobs that start and follow the runs are built, the views are not yet.
 
 > **Status:** early. The runner layer is built and tested: machines, transports, Test
 > connection, runs on a plain machine, sending and retrieving, core bookings, and the stored
-> runs of a machine. The app layer
-> on ComposeUI (records, jobs and views), WSL, SLURM and the `composeui-hpc` command are
-> planned. The API can change in any release.
+> runs of a machine. On ComposeUI, the app layer records the runs, starts them and follows
+> them, also after Open. Its views, WSL, SLURM and the `composeui-hpc` command are planned.
+> The API can change in any release.
 
 ## Installation
 
@@ -22,7 +22,7 @@ repository.
 
 ```bash
 pip install .            # the runner layer: attrs and cattrs only
-pip install ".[ui]"      # with ComposeUI, for the app layer (not built yet)
+pip install ".[ui]"      # with ComposeUI, for the app layer
 ```
 
 On the machine that runs the computations, ComposeUI HPC installs nothing. The machine needs

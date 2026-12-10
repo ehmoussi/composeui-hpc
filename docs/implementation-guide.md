@@ -110,8 +110,8 @@ over the fake `ssh`.
 | 9 | `runner/bookings.py` | Two concurrent bookings never overlap (done) |
 | 10 | `tests/sshd/` | End to end on a real `sshd`: caps, timeout, out of memory (done) |
 | 11 | `runner/providers/plain.py` | The stored runs are listed; a second app takes a run over and retrieves it (done) |
-| 12 | `app/records.py`, `app/jobs.py` | `RunRecords`, recovery on `loaded` |
-| 13 | `app/views/` | The views of §14 in a small example app |
+| 12 | `app/records.py`, `app/jobs.py` | `RunRecords`, `RunJobs`: start, check, recovery on `loaded` (done) |
+| 13 | `app/views/` | The views of §14 in a small example app, with Cancel, the log streams and the retrieval |
 | 14 | `examples/app.py` | The reference app: the fake solver, locally and over SSH, with the three hooks |
 
 Steps 1 to 11 need no ComposeUI. After step 8 the runner is usable from a script, by any app.
@@ -1019,11 +1019,27 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   share an ID.
 - Pitfall: a time is stored as ISO text with its zone, and compared as a `datetime`, never as
   text. A provider can read a time in another zone: `10:00+01:00` is before `09:30+00:00`.
-- One checking job per machine: a `Task` that loops with a sleep until "Repeating jobs" lands
-  (§2). It calls `provider.states(...)` and writes only the states that changed. A failure
-  changes `ConnectionState` only.
-- `on_loaded`: read the study's run IDs, read their run folders, and restart the checks, the log
-  streams and the waiting queue.
+- `RunJobs` (done), in `app/jobs.py`. `run(request, inputs)` starts the `starting` task: it
+  checks the request, runs `true` on the machine (a machine that doesn't answer records
+  nothing), records the run, calls `add_to_study`, then `provider.send` and `provider.launch`
+  apart (§13). A dropped connection retries the send from the start, `SEND_RETRIES` times; any
+  other error fails it at once.
+- One checking job per machine: a ComposeUI `Task` with `every` (§2), in `RunJobs.checks`. It
+  calls `provider.states(...)` for `records.unfinished(machine)`, writes only the states that
+  changed, and launches the runs that wait for cores, in their order. A failure changes
+  `ConnectionState` only, and the task's backoff slows the next read. It stops once no run of
+  the machine goes on.
+- `RunJobs.follow(run_ids)`, from `MainView.loaded`: it restarts the checks, so the waiting
+  queue comes back. A run cut in `waiting_to_send` or `sending` is `failed` and its folder
+  removed; a run cut between the send and the launch gets `unknown`, which the check reads.
+- The log streams, Cancel and the retrieval need their views: they come with step 13.
+- Pitfall: `BookingError` is not a `ProviderError`. A launch that can't book leaves the run
+  `sent`: catch it with the provider's errors, or the run looks failed.
+- Pitfall: Open can come while this app still sends a run of the study. `RunJobs` keeps the runs
+  it sends in a set, and `follow` leaves them alone: without it, Open would remove a folder
+  mid-send.
+- Tests: `tests/app/test_jobs.py` runs the fake solver through `RunJobs` and a `MainView` that
+  no toolkit shows (`Jobs.wait(until=...)`), locally and over the fake `ssh`.
 - Views: start with `RunTable` and `RunLog`, then `MachinesScreen` and `TestConnection`, then the
   dialogs.
 - The Machines screen shows `StoredRuns.runs` and `StoredRuns.unreadable`. A run started by a

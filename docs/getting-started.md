@@ -17,7 +17,7 @@ pip install .            # the runner layer: attrs and cattrs only
 
 You don't need [ComposeUI](https://github.com/ehmoussi/composeui): this page, like the whole runner layer, works in any
 Python program.
-Later, `pip install ".[ui]"` will add ComposeUI for the app layer, which is not built yet.
+`pip install ".[ui]"` adds ComposeUI, for the app layer: see [In a ComposeUI app](user-guide/app.md).
 
 To retrieve results, the Python on your computer must be recent enough to unpack files safely
 (`tarfile.data_filter`):

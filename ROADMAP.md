@@ -75,7 +75,7 @@ machine, a transport, a scheduler or a run folder belongs in the companion.
 
 | ComposeUI item | Horizon | What the companion does with it |
 | --- | --- | --- |
-| Repeating jobs | Next | Checks machines and schedulers every N seconds, with a backoff; restarted by `loaded` |
+| Repeating jobs | Landed | Checks machines and schedulers every N seconds, with a backoff; restarted by `loaded` |
 | Services of the app | Next | One checker per machine for the whole process, shared by the web sessions |
 | Following a log file | Next | Local logs; remote logs use the transport's stream (section 8) |
 | Points added to a series | Next | Draws a solver's residual live |
@@ -98,7 +98,8 @@ first, as requests #33 to #38 of its `composeui-requests.md`:
 | A step-by-step dialog | "Add a machine" (ComposeUI's "A wizard" item) |
 
 A task that waits without holding a thread, and tasks restarted on reopen, are ComposeUI's
-"Repeating jobs". Until it lands, the companion uses a `Task` that loops with a sleep.
+"Repeating jobs": a `Task` with `every`, `backoff` and `max_wait`. The companion's checking job
+per machine is one.
 
 ## 3. The frontier with the apps
 
@@ -776,10 +777,11 @@ marking it `unknown`.
 2. The machine must answer: a machine that doesn't refuses the run, with the reason and "Test
    connection". No run is made.
 3. The request is checked: environment, resources, a run bigger than the core list.
-4. The run is recorded locally, then sent (section 11).
-5. It waits for its cores, then starts detached. On a scheduler, it is submitted.
-6. On the main thread, the study adds the run's ID. The database's `changed` signal updates the
-   run table.
+4. The run is recorded locally, and the study adds its ID, before anything is sent. So Open
+   finds a run whose send a crash cut. The database's `changed` signal updates the run table.
+5. It is sent (section 11), then launched apart (`send`, then `launch`): an error of the send
+   leaves nothing on the machine, an error of the launch leaves the run sent.
+6. It waits for its cores, then starts detached. On a scheduler, it is submitted.
 
 ### Follow
 
@@ -816,6 +818,10 @@ app" may then be unnecessary: an app that needs it uses the companion.
 | --- | --- |
 | The machine doesn't answer at Run | Run refused, with the reason; no run made |
 | The connection drops while sending | 3 retries from the start, then `failed`, and the remote folder removed |
+| The machine refuses the send, such as for its free space | `failed` at once, with the reason; nothing is left on the machine |
+| The app stopped while sending | On Open, `failed` ("the app stopped while it sent the run"), and the remote folder removed. A machine that doesn't answer: tried again at the next Open. A send that this app still runs is left alone |
+| The app stopped between the send and the launch | On Open, execution `unknown`; the checking job reads the folder, and launches the run when its cores are free |
+| The launch fails after the send, such as a booking that can't be read | The run stays `sent`, not `failed`; the checking job reads it, and its error says why |
 | The connection drops while following | Connection `reconnecting`, then `lost`; the stream restarts from byte N; the execution state stays |
 | The process is gone without `exit_code` | `machine_stopped`: "the machine stopped during the run" |
 | `sbatch` gave no answer | `unknown`. Look for the job by its name and the run's folder before any retry. Not found: the user decides |
