@@ -73,6 +73,20 @@ one of them. Above the machine's `retrieve_choose_mb`, the app lets the user cho
 retrieve. The others stay on the machine. `list_results` raises `OSError` when the files can't
 be listed, such as when the run folder is gone.
 
+The provider's `results` reads the same list, and also what the run folder says of it, in one
+command:
+
+```python
+results = provider.results(ref)
+results.files  # the RemoteFile values, as list_results gives them
+results.holder  # the computer that holds the run
+new = [f for f in results.files if f.name not in results.retrieved_by("laptop")]
+```
+
+`results.retrieved` holds each retrieval that the folder's `retrieved` file records.
+`results.problem` says why that file couldn't be read, such as one written by a newer version:
+`retrieved` is then empty. `results` raises `RemoteCopyGoneError` when the run folder is gone.
+
 ## Retrieve the results
 
 The provider's `retrieve` gets the chosen files into a destination folder:
@@ -140,6 +154,16 @@ series, or Python 3.12 or newer." There is no unsafe fallback.
 
 A failed retrieval doesn't change the run's execution state: the run stays `completed`, and the
 remote copy stays on the machine. Retry it, or retrieve into another folder.
+
+`copy` gets the files of a run that goes on, as they are now, with the same checks:
+
+```python
+provider.copy(ref, results.files, Path("/home/user/studies/plate/results/copy-1"))
+```
+
+A copy isn't a retrieval: the folder's `retrieved` file doesn't change, and the run goes on. A
+file that the run writes meanwhile can come incomplete. Only the computer that holds the run
+copies it.
 
 ## The queue per machine
 

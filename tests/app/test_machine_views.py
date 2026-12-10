@@ -661,6 +661,38 @@ def test_runs_removed_once_the_user_confirms_leave_the_table(
     assert screen.stored_notice.text == "No run on this machine."
 
 
+def test_the_runs_retrieved_here_are_removed_together_once_the_user_confirms(
+    machines_app: MachinesApp, records: RunRecordTable, server: Machine, tmp_path: Path
+) -> None:
+    """Only the runs whose results came here: not a run whose results the machine still has.
+
+    A click from a button shown before the last change does nothing.
+    """
+    study = tmp_path / "study"
+    study.mkdir()
+    runs = App(records, server, case=study)
+    retrieved = runs.run("--steps", "1")
+    runs.wait_for_transfer(retrieved, TransferState.retrieved)
+    runs.case = None  # its results have nowhere to go
+    missing = runs.run("--steps", "1")
+    runs.wait_for_transfer(missing, TransferState.destination_missing)
+    machines_app.show()
+    _stored(machines_app)
+    screen = machines_app.screen
+    assert screen.stored_buttons.remove_retrieved.is_enabled
+
+    screen.stored_buttons.remove_retrieved.clicked.emit()
+    assert screen.confirm.title == "Remove the 1 retrieved runs from server?"
+    screen.confirm.accept()
+    machines_app.wait(lambda: records.get(retrieved).transfer is TransferState.removed)
+
+    assert [row[0] for row in _stored(machines_app)] == [missing]
+    machines_app.show()
+    assert not screen.stored_buttons.remove_retrieved.is_enabled
+    screen.stored_buttons.remove_retrieved.clicked.emit()
+    assert not screen.confirm.is_visible
+
+
 def test_a_run_taken_over_is_held_here_once_the_table_reads_again(
     machines_app: MachinesApp, other_records: RunRecordTable, server: Machine
 ) -> None:

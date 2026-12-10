@@ -1,0 +1,521 @@
+"""The views of the transfers: the confirmation of a send, the choice of the results, the files.
+
+The confirmation comes before a big send, the choice before a big retrieval, and the files are
+those of a run on its machine.
+
+They show what the app gives them and tell the app with their signals: the app holds the
+records and the ``RunJobs``, and wires them (see "Structure an app" in ComposeUI's guide).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import TYPE_CHECKING, Optional
+
+import attrs
+from attrs import Factory
+from composeui.core.jobs import JobCanceledError, Task
+from composeui.core.signal import Signal
+from composeui.core.view import (
+    OMIT,
+    Align,
+    ButtonVariant,
+    ButtonView,
+    CellStyle,
+    CellWidget,
+    Column,
+    ContentDialogView,
+    DialogKind,
+    DialogView,
+    HorizontalView,
+    LabelRowFolderPathInputView,
+    LabelView,
+    ListSource,
+    RecordTableView,
+    SelectionMode,
+    SourceTableView,
+    T,
+    TextRole,
+    VerticalView,
+    child,
+    define_view,
+)
+from typing_extensions import override
+
+from composeui_hpc.app.jobs import (
+    always_retrieved,
+    can_copy,
+    can_retrieve,
+    read_results,
+    results_folder,
+)
+from composeui_hpc.app.records import RunRecord
+from composeui_hpc.runner.model import Machine, RunRequest
+from composeui_hpc.runner.providers.base import RemoteCopyGoneError, RunResults
+from composeui_hpc.runner.transfers import FileList, ListedFile, RemoteFile
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from pathlib import PurePosixPath
+
+    from composeui_hpc.runner.model import RunRef
+    from composeui_hpc.runner.providers.plain import PlainProvider
+
+__all__ = [
+    "FileRow",
+    "RemoteFileRow",
+    "RemoteFiles",
+    "RetrieveDialog",
+    "SendDialog",
+    "confirms_send",
+    "size_text",
+]
+
+_MB = 1024 * 1024
+_UNITS = ("bytes", "KB", "MB", "GB", "TB")
+_KB = 1024
+#: the biggest files that the confirmation before a send shows, each with its box
+_SHOWN = 10
+
+
+def size_text(size: int) -> str:
+    """Return ``size``, in bytes, as the views show it, such as ``1.2 GB``."""
+    value = float(size)
+    for unit in _UNITS[:-1]:
+        if value < _KB:
+            return f"{size} bytes" if unit == "bytes" else f"{value:.1f} {unit}"
+        value /= _KB
+    return f"{value:.1f} {_UNITS[-1]}"
+
+
+def confirms_send(machine: Machine, files: FileList) -> bool:
+    """Return whether sending ``files`` to ``machine`` asks first: above its ``send_confirm_mb``."""
+    return files.total > machine.send_confirm_mb * _MB
+
+
+@attrs.frozen
+class FileRow:
+    """A file as a choice shows it: whether it goes, its name and its size."""
+
+    chosen: bool
+    name: str
+    size: str
+
+
+def _choice_table(header: str) -> RecordTableView[FileRow]:
+    return RecordTableView[FileRow](
+        columns=[
+            Column("chosen", header, editable=True, widget=CellWidget.check_box(check_all=True)),
+            Column("name", T("File")),
+            Column("size", T("Size")),
+        ]
+    )
+
+
+# ---------------------------------------------------------------------------------------------
+# The confirmation before a send
+
+
+@define_view
+class SendChoice(VerticalView):
+    """The total to send, and the biggest files, each with its box."""
+
+    total: LabelView = Factory(LabelView)
+    files: RecordTableView[FileRow] = Factory(lambda: _choice_table(T("Send")))
+
+
+@define_view
+class SendDialog(ContentDialogView[SendChoice]):
+    """The confirmation before a send above the machine's ``send_confirm_mb``.
+
+    ``confirm`` shows the total and the biggest files. The user unticks the files to leave
+    out of this run: the total follows. "Send" emits ``send_clicked`` with the request and the
+    files kept; the app starts the run with them (``RunJobs.run``).
+    """
+
+    content: SendChoice = Factory(SendChoice)
+    send_clicked: Signal[RunRequest, FileList] = Factory(Signal[RunRequest, FileList])
+    #: the request and the files shown, and the biggest files, a row each
+    _request: Optional[RunRequest] = attrs.field(
+        default=None, init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
+    _files: FileList = attrs.field(
+        factory=lambda: FileList(()), init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
+    _shown: tuple[ListedFile, ...] = attrs.field(
+        default=(), init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
+
+    @override
+    def __attrs_post_init__(self) -> None:
+        """Name the dialog, and follow the boxes."""
+        super().__attrs_post_init__()
+        self.title = T("Send the inputs?")
+        self.accept_text = T("Send")
+        self.content.files.cell_edit_applied.connect(lambda *_: self._show_total())
+        self.accepting.connect(self._send)
+
+    def confirm(self, request: RunRequest, files: FileList) -> None:
+        """Ask before ``files`` of ``request`` are sent: open the dialog with every box ticked."""
+        self._request, self._files = request, files
+        self._shown = files.biggest(_SHOWN)
+        self.content.files.records = [
+            FileRow(chosen=True, name=str(file.name), size=size_text(file.size))
+            for file in self._shown
+        ]
+        self._show_total()
+        self.open()
+
+    def kept(self) -> FileList:
+        """Return the files to send: those shown and unticked are left out."""
+        rows = self.content.files.records
+        left_out = {file.name for file, row in zip(self._shown, rows) if not row.chosen}
+        return FileList(tuple(file for file in self._files.files if file.name not in left_out))
+
+    def _send(self) -> None:
+        if self._request is not None:
+            self.send_clicked.emit(self._request, self.kept())
+
+    def _show_total(self) -> None:
+        total = self._files.total
+        kept = self.kept().total
+        text = T("{size} to send to {machine}. The biggest files:").format(
+            size=size_text(total), machine="" if self._request is None else self._request.machine
+        )
+        if kept != total:
+            text = T("{size} to send to {machine}, {kept} once the files unticked are left out.")
+            text = text.format(
+                size=size_text(total),
+                machine="" if self._request is None else self._request.machine,
+                kept=size_text(kept),
+            )
+        self.content.total.text = text
+
+
+# ---------------------------------------------------------------------------------------------
+# The choice before a retrieval
+
+
+@define_view
+class RetrieveChoice(VerticalView):
+    """The results not retrieved yet, each with its box, and where they go."""
+
+    total: LabelView = Factory(LabelView)
+    files: RecordTableView[FileRow] = Factory(lambda: _choice_table(T("Retrieve")))
+    into: LabelRowFolderPathInputView = child(LabelRowFolderPathInputView, label=T("Retrieve into"))
+
+
+@define_view
+class RetrieveDialog(ContentDialogView[RetrieveChoice]):
+    """The choice of the results to retrieve, read from the machine.
+
+    ``choose`` reads the files of the run that this computer hasn't retrieved yet, each
+    ticked. The files that ``always`` matches, such as ``*.log``, stay ticked. "Retrieve"
+    emits ``retrieve_clicked`` with the run's ID, the files ticked, and the folder to retrieve
+    into, ``None`` for ``results_folder``: the app calls ``RunJobs.retrieve``.
+    """
+
+    content: RetrieveChoice = Factory(RetrieveChoice)
+    retrieve_clicked: Signal[str, tuple[RemoteFile, ...], Optional[Path]] = Factory(
+        Signal[str, tuple[RemoteFile, ...], Optional[Path]]
+    )
+    #: the run whose files show, its default folder, and the files, a row each
+    _record: Optional[RunRecord] = attrs.field(
+        default=None, init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
+    _computer: str = attrs.field(
+        default="", init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
+    _always: tuple[str, ...] = attrs.field(
+        default=(), init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
+    _files: tuple[RemoteFile, ...] = attrs.field(
+        default=(), init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
+
+    @override
+    def __attrs_post_init__(self) -> None:
+        """Name the dialog, build the reading task, and check the choice."""
+        super().__attrs_post_init__()
+        self.title = T("Choose the files to retrieve")
+        self.accept_text = T("Retrieve")
+        files = self.content.files
+        files.cell_edit_applied.connect(lambda *_: self._show_total())
+        self.add_check(self._check, files.cell_edit_applied, self.content.into.text_changed)
+        self.accepting.connect(self._retrieve)
+        task: Task[RunResults, [PlainProvider, RunRef], None] = self.build_task(
+            read_results, debounce=0
+        )
+        task.finished.connect(self._show)
+        task.failed.connect(self._failed)
+        #: the task that reads the files. Not a field: the state never saves it, and its type
+        #: can't be read at run time on Python 3.9
+        self.reading = task
+        self.rejected.connect(task.cancel)
+
+    def choose(
+        self, record: RunRecord, provider: PlainProvider, always: Sequence[str] = ()
+    ) -> None:
+        """Open the dialog on the run's files that this computer hasn't retrieved yet."""
+        self._record, self._computer, self._always = record, provider.computer, tuple(always)
+        self._files = ()
+        self.content.files.records = []
+        self.content.files.cell_styles = {}
+        self.content.into.text = str(results_folder(record))
+        self.content.total.text = T("Reading the files…")
+        self.is_accept_enabled = False
+        self.reading.start_latest(provider, record.ref)
+        self.open()
+
+    def chosen(self) -> tuple[RemoteFile, ...]:
+        """Return the files ticked."""
+        rows = self.content.files.records
+        return tuple(file for file, row in zip(self._files, rows) if row.chosen)
+
+    def _retrieve(self) -> None:
+        record = self._record
+        if record is None:  # pragma: no cover (the check refuses the dialog without a run)
+            return
+        text = self.content.into.text.strip()
+        into = None if text == str(results_folder(record)) else Path(text)
+        self.retrieve_clicked.emit(record.run.id, self.chosen(), into)
+
+    def _show(self, results: RunResults) -> None:
+        retrieved = results.retrieved_by(self._computer)
+        self._files = tuple(file for file in results.files if file.name not in retrieved)
+        self.content.files.records = [
+            FileRow(chosen=True, name=str(file.name), size=size_text(file.size))
+            for file in self._files
+        ]
+        self.content.files.cell_styles = {
+            (row, 0): CellStyle(is_enabled=False)
+            for row, file in enumerate(self._files)
+            if always_retrieved(file.name, self._always)
+        }
+        self.is_accept_enabled = bool(self._files)
+        self._show_total()
+
+    def _failed(self, error: Exception) -> None:
+        if isinstance(error, JobCanceledError):
+            return  # closed, or another run chosen
+        self.content.total.text = T("The files couldn't be read: {error}").format(error=error)
+
+    def _show_total(self) -> None:
+        if not self._files:
+            self.content.total.text = T("Every file of the run is retrieved.")
+            return
+        self.content.total.text = T("{size} of {total} ticked.").format(
+            size=size_text(sum(file.size for file in self.chosen())),
+            total=size_text(sum(file.size for file in self._files)),
+        )
+
+    def _check(self) -> Optional[str]:
+        # the dialog may show a run before its last change, as on the web
+        if self._record is None or not can_retrieve(self._record):
+            return T("The run can't be retrieved now: another computer holds it, or it is gone.")
+        if not self.chosen():
+            return T("Tick the files to retrieve.")
+        if not self.content.into.text.strip():
+            return T("Choose the folder to retrieve into.")
+        return None
+
+
+# ---------------------------------------------------------------------------------------------
+# The files of a run on its machine
+
+
+@attrs.frozen
+class RemoteFileRow:
+    """A file of a run on its machine, as its table shows it."""
+
+    name: str
+    size: str
+    retrieved: str
+
+
+_REMOTE_HEADERS = {"name": T("File"), "size": T("Size"), "retrieved": T("Retrieved")}
+
+
+@define_view
+class RemoteFileButtons(HorizontalView):
+    """The actions on the files of the run shown."""
+
+    align = Align.END
+
+    refresh: ButtonView = child(ButtonView, text=T("Refresh"), is_enabled=False)
+    copy: ButtonView = child(ButtonView, text=T("Fetch a copy"), is_enabled=False)
+    retrieve: ButtonView = child(ButtonView, text=T("Retrieve"), is_enabled=False)
+    remove_copies: ButtonView = child(
+        ButtonView, text=T("Remove copies"), variant=ButtonVariant.DANGER, is_enabled=False
+    )
+
+
+@define_view
+class RemoteFiles(VerticalView):
+    """The files of a run on its machine, with what this computer retrieved of them.
+
+    Give it a run with ``read``: it reads the files in a job. The app does the work that its
+    signals ask for:
+
+    - ``retrieve_clicked`` gives the run's ID and the files selected, once the run has ended:
+      the app calls ``RunJobs.retrieve``.
+    - ``copy_clicked`` gives them while the run goes on: the app calls ``RunJobs.copy``.
+    - ``remove_copies_clicked`` gives the run's ID, once the user confirms: the app calls
+      ``RunJobs.remove_copies``.
+    - ``files_wanted`` gives the run's ID to read again, from Refresh.
+    """
+
+    title: LabelView = child(LabelView, role=TextRole.SUBTITLE)
+    notice: LabelView = child(LabelView, is_visible=False)
+    files: SourceTableView = child(SourceTableView, selection_mode=SelectionMode.MULTIPLE)
+    buttons: RemoteFileButtons = Factory(RemoteFileButtons)
+    confirm: DialogView = child(DialogView, kind=DialogKind.CONFIRM, is_destructive=True)
+    retrieve_clicked: Signal[str, tuple[RemoteFile, ...]] = Factory(
+        Signal[str, tuple[RemoteFile, ...]]
+    )
+    copy_clicked: Signal[str, tuple[RemoteFile, ...]] = Factory(Signal[str, tuple[RemoteFile, ...]])
+    remove_copies_clicked: Signal[str] = Factory(Signal[str])
+    files_wanted: Signal[str] = Factory(Signal[str])
+    #: the rows' source, kept typed: the table's field holds any source
+    _source: ListSource[RemoteFileRow] = attrs.field(
+        factory=lambda: ListSource(RemoteFileRow, _REMOTE_HEADERS, id_field="name"),
+        init=False,
+        repr=False,
+        eq=False,
+        metadata={OMIT: True},
+    )
+    #: the run shown, the computer that reads it, its files by name, and its copies
+    _record: Optional[RunRecord] = attrs.field(
+        default=None, init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
+    _computer: str = attrs.field(
+        default="", init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
+    _files: dict[str, RemoteFile] = attrs.field(
+        factory=dict, init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
+    _copies: tuple[Path, ...] = attrs.field(
+        default=(), init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
+
+    @override
+    def __attrs_post_init__(self) -> None:
+        """Give the table its source, connect the buttons, and build the reading task."""
+        super().__attrs_post_init__()
+        self.files.source = self._source
+        self.files.selection_changed.connect(self._update_buttons)
+        buttons = self.buttons
+        buttons.refresh.clicked.connect(self._refresh)
+        buttons.retrieve.clicked.connect(self._retrieve)
+        buttons.copy.clicked.connect(self._copy)
+        buttons.remove_copies.clicked.connect(self._remove_copies)
+        task: Task[RunResults, [PlainProvider, RunRef], None] = self.build_task(
+            read_results, debounce=0
+        )
+        task.finished.connect(self._show)
+        task.failed.connect(self._failed)
+        task.disables(buttons.refresh)
+        #: the task that reads the files. Not a field: the state never saves it, and its type
+        #: can't be read at run time on Python 3.9
+        self.reading = task
+
+    @property
+    def selected_files(self) -> tuple[RemoteFile, ...]:
+        """Return the files selected."""
+        return tuple(self._files[str(n)] for n in self.files.selected_ids if n in self._files)
+
+    def read(self, record: RunRecord, provider: PlainProvider, copies: Sequence[Path] = ()) -> None:
+        """Read the files of ``record``'s run, in place of those shown; ``copies`` are its copies.
+
+        The files stay while the same run is read again.
+        """
+        if self._record is None or self._record.run.id != record.run.id:
+            self._show_files(())
+        self._record, self._computer, self._copies = record, provider.computer, tuple(copies)
+        self.title.text = T("Files of {run} on {machine}").format(
+            run=record.run.id, machine=record.run.request.machine
+        )
+        self._show_notice(T("Reading the files…"), TextRole.BODY)
+        self.reading.start_latest(provider, record.ref)
+        self._update_buttons()
+
+    def clear(self) -> None:
+        """Show no run: stop reading, and empty the table."""
+        self.reading.cancel()
+        self._record, self._copies = None, ()
+        self._show_files(())
+        self.title.text = ""
+        self.notice.is_visible = False
+        self._update_buttons()
+
+    def _show(self, results: RunResults) -> None:
+        self.notice.is_visible = False
+        retrieved = results.retrieved_by(self._computer)
+        self._show_files(results.files, retrieved)
+        if not results.files:
+            self._show_notice(T("The run wrote no file."), TextRole.BODY)
+
+    def _show_files(
+        self, files: Sequence[RemoteFile], retrieved: frozenset[PurePosixPath] = frozenset()
+    ) -> None:
+        self._files = {str(file.name): file for file in files}
+        self._source.records = [
+            RemoteFileRow(
+                name=str(file.name),
+                size=size_text(file.size),
+                retrieved=T("Yes") if file.name in retrieved else "",
+            )
+            for file in files
+        ]
+        self._update_buttons()
+
+    def _failed(self, error: Exception) -> None:
+        if isinstance(error, JobCanceledError):
+            return  # another run shown, or read again
+        if isinstance(error, RemoteCopyGoneError):
+            self._show_files(())
+            text = T("The run's folder is no longer on the machine.")
+        else:
+            text = T("The files couldn't be read: {error}").format(error=error)
+        self._show_notice(text, TextRole.ERROR)
+
+    def _show_notice(self, text: str, role: TextRole) -> None:
+        self.notice.text, self.notice.role = text, role
+        self.notice.is_visible = True
+
+    def _update_buttons(self) -> None:
+        record, selected = self._record, bool(self.selected_files)
+        buttons = self.buttons
+        buttons.refresh.is_enabled = record is not None
+        buttons.retrieve.is_enabled = record is not None and selected and can_retrieve(record)
+        buttons.copy.is_enabled = record is not None and selected and can_copy(record)
+        buttons.remove_copies.is_enabled = (
+            record is not None and bool(self._copies) and not can_copy(record)
+        )
+
+    def _refresh(self) -> None:
+        if self._record is not None:
+            self.files_wanted.emit(self._record.run.id)
+
+    # a click can come from a button shown before the run's last change, as on the web
+    def _retrieve(self) -> None:
+        record, files = self._record, self.selected_files
+        if record is not None and files and can_retrieve(record):
+            self.retrieve_clicked.emit(record.run.id, files)
+
+    def _copy(self) -> None:
+        record, files = self._record, self.selected_files
+        if record is not None and files and can_copy(record):
+            self.copy_clicked.emit(record.run.id, files)
+
+    def _remove_copies(self) -> None:
+        record, copies = self._record, self._copies
+        if record is None or not copies or can_copy(record):
+            return
+        run_id = record.run.id
+        self.confirm.title = T("Remove the copies of {run}?").format(run=run_id)
+        self.confirm.text = T(
+            "The {count} folders of copies are deleted from your computer, in {folder}."
+        ).format(count=len(copies), folder=copies[0].parent)
+        self.confirm.accept_text = T("Remove copies")
+        self.confirm.ask(lambda: self.remove_copies_clicked.emit(run_id))

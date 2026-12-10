@@ -29,10 +29,12 @@ Each method blocks until the machine has answered, and each command it runs has 
 | `launch(attempt)` | Starts a run whose inputs are sent. On a plain machine, it books the run's cores first: call it again for a run that waits for them |
 | `states(refs)` | Reads the states of many runs in one command |
 | `wait(ref, poll, timeout)` | Reads the state until the run has ended, and returns it |
-| `follow_log(ref, offset)` | Gives the command that streams the run's log until the run ends |
+| `follow_log(ref, offset)` | Gives the command that streams the run's log until the run ends. It ends with `LOG_GONE` once the run folder no longer exists |
 | `stored_runs()` | Lists the run folders of the machine's workspace, with their states |
 | `take_over(ref)` | Makes your computer hold a run that another computer started or held |
+| `results(ref)` | Lists the files of the run's working folder, with its holder and the files retrieved by each computer |
 | `retrieve(ref, files, destination, progress)` | Retrieves the results of a run that your computer holds |
+| `copy(ref, files, destination, progress)` | Copies the files of a run that goes on, as they are now. Records no retrieval |
 | `remove(ref)` | Removes the run folder of a run that your computer holds and that has ended |
 | `cancel(ref)` | Stops the run, and returns once it has ended |
 

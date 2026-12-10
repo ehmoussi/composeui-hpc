@@ -423,11 +423,21 @@ def test_the_inputs_are_sent_and_the_results_retrieved(
     study = tmp_path / "study"
     study.mkdir()
 
-    results = list_results(provider.transport, ref.folder, timeout=DEADLINE_S)
-    provider.retrieve(ref, results, study)
+    results = provider.results(ref)
+    provider.retrieve(ref, results.files, study)
 
     assert sent
     assert sent[-1] >= inputs.total
+    # the inputs stay behind: only what the command wrote comes
+    assert [file.name for file in results.files] == [
+        PurePosixPath("log"),
+        PurePosixPath("result.json"),
+    ]
+    assert results.files == list_results(provider.transport, ref.folder, timeout=DEADLINE_S)
+    assert (results.holder, results.retrieved, results.problem) == (provider.computer, (), None)
+    assert provider.results(ref).retrieved == (
+        Retrieval(provider.computer, OBSERVED_AT, tuple(file.name for file in results.files)),
+    )
     assert json.loads((study / "result.json").read_text())["steps"] == 2
     assert "step 2/2" in (study / "log").read_text()
 
@@ -1648,9 +1658,18 @@ def test_a_run_that_can_t_be_read_is_never_taken_over(
 def test_a_run_folder_gone_can_t_be_taken_over_or_retrieved(
     provider: PlainProvider, tmp_path: Path
 ) -> None:
-    """Removed, perhaps after a retrieval elsewhere: a state to show, not a failure."""
-    ref = RunRef("server", provider.machine.workspace / "gone")
+    """Removed, perhaps after a retrieval elsewhere: a state to show, not a failure.
 
+    A folder without its working folder has no results to list: that one is an error.
+    """
+    ref = RunRef("server", provider.machine.workspace / "gone")
+    empty = RunRef("server", provider.machine.workspace / "empty")
+    _folder(empty).mkdir()
+
+    with pytest.raises(RemoteCopyGoneError):
+        provider.results(ref)
+    with pytest.raises(ProviderError, match="couldn't be listed"):
+        provider.results(empty)
     with pytest.raises(RemoteCopyGoneError):
         provider.take_over(ref)
     with pytest.raises(RemoteCopyGoneError):
@@ -1687,6 +1706,28 @@ def test_a_run_folder_removed_just_before_the_lock_is_gone(
     assert not _folder(ref).exists()
 
 
+def test_a_copy_of_a_run_that_goes_on_is_not_a_retrieval(
+    provider: PlainProvider, tmp_path: Path
+) -> None:
+    """The files as they are now come; ``retrieved`` stays empty, and only the holder copies."""
+    ref = _start_held(provider)
+    files = provider.results(ref).files
+    copy = _empty_folder(tmp_path / "copy")
+    received: list[int] = []
+
+    provider.copy(ref, files, copy, progress=received.append)
+
+    assert [path.name for path in copy.iterdir()] == ["log"]
+    assert "waiting for" in (copy / "log").read_text()
+    assert received
+    assert provider.results(ref).retrieved == ()
+    desktop = _other(provider, "desktop")
+    with pytest.raises(RunTakenOverError):
+        desktop.copy(ref, files, _empty_folder(tmp_path / "desktop"))
+    (_folder(ref) / GATE).touch()
+    _wait_for_state(provider, ref, ExecutionState.completed)
+
+
 @pytest.mark.parametrize(
     "retrieved", ['{"format_version": 2, "retrievals": []}', "not json"], ids=["newer", "damaged"]
 )
@@ -1706,6 +1747,9 @@ def test_a_retrieved_file_that_can_t_be_read_is_left_as_it_is(
     assert (tmp_path / "study" / "result.json").exists()
     assert (_folder(ref) / "retrieved").read_text() == retrieved
     assert "wasn't recorded" in caplog.text
+    results = provider.results(ref)
+    assert results.retrieved == ()
+    assert isinstance(results.problem, UnreadableError)
 
 
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root writes anywhere")

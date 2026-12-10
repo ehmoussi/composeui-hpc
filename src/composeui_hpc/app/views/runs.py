@@ -37,9 +37,11 @@ from composeui_hpc.app.jobs import (
     LogStream,
     LogText,
     can_cancel,
+    can_retrieve,
     stream_log,
 )
 from composeui_hpc.app.records import RunRecord
+from composeui_hpc.app.views.transfers import size_text
 from composeui_hpc.runner.bookings import cores_wanted
 from composeui_hpc.runner.model import ConnectionState, ExecutionState, RunState, TransferState
 
@@ -133,6 +135,8 @@ def transfer_label(transfer: TransferState) -> str:  # noqa: C901, PLR0911
         return T("Sending")
     if transfer is TransferState.sent:
         return T("Sent")
+    if transfer is TransferState.waiting_for_choice:
+        return T("Choose the files")
     if transfer is TransferState.waiting_to_retrieve:
         return T("Waiting to retrieve")
     if transfer is TransferState.retrieving:
@@ -169,6 +173,7 @@ class RunButtons(HorizontalView):
 
     align = Align.END
 
+    retrieve: ButtonView = child(ButtonView, text=T("Retrieve…"), is_enabled=False)
     cancel: ButtonView = child(
         ButtonView, text=T("Cancel run"), variant=ButtonVariant.DANGER, is_enabled=False
     )
@@ -176,10 +181,12 @@ class RunButtons(HorizontalView):
 
 @define_view
 class RunTable(VerticalView):
-    """The runs that the app gives, a row each, and Cancel for the run selected.
+    """The runs that the app gives, a row each, with Cancel and Retrieve for the run selected.
 
-    Give it the study's records with ``show``, again after each change of the records.
-    ``cancel_clicked`` gives the ID of the run to cancel: the app cancels it with ``RunJobs``.
+    Give it the study's records with ``show``, again after each change of the records, and
+    the bytes of a transfer as it goes with ``show_progress``. ``cancel_clicked`` gives the ID
+    of the run to cancel: the app cancels it with ``RunJobs``. ``retrieve_clicked`` gives the
+    ID of an ended run whose files to choose: the app opens ``RetrieveDialog``.
     """
 
     table: SourceTableView = child(
@@ -187,6 +194,7 @@ class RunTable(VerticalView):
     )
     buttons: RunButtons = Factory(RunButtons)
     cancel_clicked: Signal[str] = Factory(Signal[str])
+    retrieve_clicked: Signal[str] = Factory(Signal[str])
     #: the rows' source, kept typed: the table's field holds any source
     _source: ListSource[RunRow] = attrs.field(
         factory=lambda: ListSource(RunRow, _HEADERS, id_field="id"),
@@ -207,6 +215,7 @@ class RunTable(VerticalView):
         self.table.source = self._source
         self.table.selection_changed.connect(self._update_buttons)
         self.buttons.cancel.clicked.connect(self._cancel)
+        self.buttons.retrieve.clicked.connect(self._retrieve)
 
     @property
     def selected_run(self) -> Optional[str]:
@@ -220,15 +229,36 @@ class RunTable(VerticalView):
         self._source.records = [RunRow.of(record) for record in self._records.values()]
         self._update_buttons()
 
+    def show_progress(self, run_id: str, done: int, total: int) -> None:
+        """Show the bytes of the run's transfer, such as "Retrieving: 40 / 120 MB"."""
+        record = self._records.get(run_id)
+        if record is None:
+            return  # a run of another study
+        label = transfer_label(record.transfer)
+        text = T("{state}: {done} / {total}").format(
+            state=label, done=size_text(done), total=size_text(max(total, done))
+        )
+        self._source.records = [
+            attrs.evolve(row, transfer=text) if row.id == run_id else row
+            for row in self._source.records
+        ]
+
     def _update_buttons(self) -> None:
         run_id = self.selected_run
-        self.buttons.cancel.is_enabled = run_id is not None and can_cancel(self._records[run_id])
+        record = None if run_id is None else self._records[run_id]
+        self.buttons.cancel.is_enabled = record is not None and can_cancel(record)
+        self.buttons.retrieve.is_enabled = record is not None and can_retrieve(record)
 
     def _cancel(self) -> None:
         # a click can come from a button shown before the run's last change, as on the web
         run_id = self.selected_run
         if run_id is not None and can_cancel(self._records[run_id]):
             self.cancel_clicked.emit(run_id)
+
+    def _retrieve(self) -> None:
+        run_id = self.selected_run
+        if run_id is not None and can_retrieve(self._records[run_id]):
+            self.retrieve_clicked.emit(run_id)
 
 
 @define_view

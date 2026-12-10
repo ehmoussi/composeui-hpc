@@ -29,6 +29,7 @@ from composeui_hpc.runner.model import (
 
 if TYPE_CHECKING:
     import sqlite3
+    from collections.abc import Collection, Iterator, Sequence
 
 __all__ = ["RunIdTakenError", "RunRecord", "RunRecordTable", "RunRecords", "holds_machine"]
 
@@ -183,12 +184,28 @@ class RunRecordTable(SqliteTable):
 
         A run is there once a provider has read its state, and until that state has ended.
         """
-        rows = self.fetch(_Row, f"{_SELECT} WHERE runs.machine = ? ORDER BY runs.id", (machine,))
-        records = (_record(row) for row in rows)
+        records = self._on(machine)
         return tuple(
             record
             for record in records
             if record.execution is not None and not record.execution.execution.ended
+        )
+
+    def ended(self, machine: str) -> tuple[RunRecord, ...]:
+        """Return the runs on ``machine`` whose execution has ended, in the order they were made."""
+        records = self._on(machine)
+        return tuple(
+            record
+            for record in records
+            if record.execution is not None and record.execution.execution.ended
+        )
+
+    def retrieved(self, machine: str) -> tuple[str, ...]:
+        """Return the IDs of the runs on ``machine`` whose results are retrieved, in order."""
+        return tuple(
+            record.run.id
+            for record in self._on(machine)
+            if record.transfer is TransferState.retrieved
         )
 
     def holding(self, machine: str) -> tuple[str, ...]:
@@ -198,8 +215,12 @@ class RunRecordTable(SqliteTable):
         machine's removal, and a change of its name, address, workspace or kind, wait for
         them (``check_change``).
         """
+        return tuple(record.run.id for record in self._on(machine) if holds_machine(record))
+
+    def _on(self, machine: str) -> Iterator[RunRecord]:
+        """Return the records of the runs on ``machine``, in the order they were made."""
         rows = self.fetch(_Row, f"{_SELECT} WHERE runs.machine = ? ORDER BY runs.id", (machine,))
-        return tuple(record.run.id for record in map(_record, rows) if holds_machine(record))
+        return map(_record, rows)
 
     def observe(self, run_id: str, state: RunState) -> None:
         """Write the run's execution ``state``, read by a provider, if it is new.
@@ -230,20 +251,41 @@ class RunRecordTable(SqliteTable):
             _event(db, run_id, state.observed_at, "execution", state.execution.value)
 
     def set_transfer(
-        self, run_id: str, state: TransferState, at: datetime, reason: Optional[str] = None
+        self,
+        run_id: str,
+        state: TransferState,
+        at: datetime,
+        reason: Optional[str] = None,
+        *,
+        unless: Collection[TransferState] = (),
     ) -> None:
-        """Write the run's transfer ``state`` and its ``reason``, if they changed."""
-        self._set(run_id, "transfer", at, transfer=state.value, transfer_reason=reason)
+        """Write the run's transfer ``state`` and its ``reason``, if they changed.
+
+        Nothing is written while the stored state is one of ``unless``, read in the same
+        transaction: a retrieval that ends never writes over a removal that came first.
+        """
+        skip = tuple(transfer.value for transfer in unless)
+        self._set(run_id, "transfer", at, skip, transfer=state.value, transfer_reason=reason)
 
     def set_connection(self, run_id: str, state: ConnectionState, at: datetime) -> None:
         """Write whether the app reaches the run's machine, if it changed.
 
         It never changes the run's execution state: a dropped connection fails no run.
         """
-        self._set(run_id, "connection", at, connection=state.value)
+        self._set(run_id, "connection", at, (), connection=state.value)
 
-    def _set(self, run_id: str, kind: str, at: datetime, **columns: Optional[str]) -> None:
-        """Write ``columns`` of the run's states, and the event of ``kind``, if they are new."""
+    def _set(
+        self,
+        run_id: str,
+        kind: str,
+        at: datetime,
+        unless: Sequence[str],
+        **columns: Optional[str],
+    ) -> None:
+        """Write ``columns`` of the run's states, and the event of ``kind``, if they are new.
+
+        Nothing is written while the stored value of ``kind`` is one of ``unless``.
+        """
         # the columns' names are written in this module, never a caller's text
         names = ", ".join(columns)
         assignments = ", ".join(f"{name} = ?" for name in columns)
@@ -255,7 +297,7 @@ class RunRecordTable(SqliteTable):
             ).fetchone()
             if row is None:
                 raise KeyError(run_id)
-            if tuple(row) == values:
+            if tuple(row) == values or row[kind] in unless:
                 return
             db.execute(
                 f"UPDATE states SET {assignments} WHERE run_id = ?",  # noqa: S608 (see above)
@@ -279,6 +321,7 @@ def holds_machine(record: RunRecord) -> bool:
         return True  # the send goes on
     if (
         transfer is TransferState.sent
+        or transfer is TransferState.waiting_for_choice
         or transfer is TransferState.waiting_to_retrieve
         or transfer is TransferState.retrieving
         or transfer is TransferState.partly_retrieved

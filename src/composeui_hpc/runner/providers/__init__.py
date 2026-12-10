@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from composeui_hpc.runner.providers.base import (
+    LOG_GONE,
     Provider,
     ProviderError,
     RemoteCopyGoneError,
     RequestRefusedError,
     RunBusyError,
+    RunResults,
     RunTakenOverError,
     StoredRun,
     StoredRuns,
@@ -17,12 +19,14 @@ from composeui_hpc.runner.providers.base import (
 from composeui_hpc.runner.providers.plain import PlainProvider
 
 __all__ = [
+    "LOG_GONE",
     "PlainProvider",
     "Provider",
     "ProviderError",
     "RemoteCopyGoneError",
     "RequestRefusedError",
     "RunBusyError",
+    "RunResults",
     "RunTakenOverError",
     "StoredRun",
     "StoredRuns",
