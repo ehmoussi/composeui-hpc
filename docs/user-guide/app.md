@@ -25,6 +25,7 @@ from composeui.core.sqlitemodel import DatabaseModel, per_session, shared
 
 from composeui_hpc.app import RunRecords
 
+
 class Model(DatabaseModel):
     runs = shared(RunRecords, location=lambda: app_folder() / "runs.sqlite")
     study = per_session(Study)  # your study's data, with the IDs of its runs
@@ -189,6 +190,7 @@ from composeui.core.view import MainView, define_view
 
 from composeui_hpc.app.views import RunLog, RunTable
 
+
 @define_view
 class AppView(MainView):
     runs: RunTable = Factory(RunTable)
@@ -207,15 +209,23 @@ def show_runs() -> None:
             continue  # recorded on another computer
     main_view.runs.show(records)
 
+
 def show_log() -> None:
     run_id = main_view.runs.selected_run
     if run_id is not None:
         main_view.log.follow(jobs.log(run_id))
 
+
 model.runs.records.changed.connect(show_runs)
 main_view.runs.table.selection_changed.connect(show_log)
 main_view.runs.cancel_clicked.connect(cancel)  # a function that calls jobs.cancel
 ```
+
+The run table, with the log of the run selected, which goes on:
+
+| Web | Qt | Textual |
+| --- | --- | --- |
+| ![The run table and the log on the web](../images/runs-web.png) | ![The run table and the log on Qt](../images/runs-qt.png) | ![The run table and the log on Textual](../images/runs-textual.png) |
 
 - **`RunTable` shows the records that you give it,** a row each, in their order. Give it the
   study's records again after each change. A run of the study that isn't recorded on this
@@ -242,6 +252,7 @@ as `send: SendDialog`, `choice: RetrieveDialog` and `files: RemoteFiles`, then c
 ```python
 from composeui_hpc.app.views import confirms_send
 
+
 def run(request, inputs):
     machine = next(m for m in load_machines(machines_path, local) if m.name == request.machine)
     if confirms_send(machine, inputs):
@@ -249,12 +260,15 @@ def run(request, inputs):
     else:
         jobs.run(request, inputs)
 
+
 main_view.send.send_clicked.connect(jobs.run)
+
 
 def choose(run_id):
     record = model.runs.records.get(run_id)
     provider = jobs.provider(record.run.request.machine)
     main_view.choice.choose(record, provider, jobs.always_retrieve)
+
 
 main_view.runs.retrieve_clicked.connect(choose)
 main_view.choice.retrieve_clicked.connect(jobs.retrieve)
@@ -267,17 +281,37 @@ main_view.files.remove_copies_clicked.connect(jobs.remove_copies)
   and the 10 biggest files, each ticked. The user unticks the files to leave out: the total
   follows. "Send" emits `send_clicked` with the request and the files kept.
 
+| Web | Qt | Textual |
+| --- | --- | --- |
+| ![The confirmation before a send on the web](../images/send-dialog-web.png) | ![The confirmation before a send on Qt](../images/send-dialog-qt.png) | ![The confirmation before a send on Textual](../images/send-dialog-textual.png) |
+
 - **`RetrieveDialog.choose(record, provider, always)` reads the files** that this computer
   hasn't retrieved, each ticked. The files that `always` matches stay ticked. "Retrieve into"
   holds `results_folder(record)`. "Retrieve" refuses nothing ticked, an empty folder, and a run
   that `can_retrieve` no longer accepts. It emits `retrieve_clicked` with the run's ID, the files,
   and the folder, `None` for the default one.
 
+| Web | Qt | Textual |
+| --- | --- | --- |
+| ![The choice of the results on the web](../images/retrieve-dialog-web.png) | ![The choice of the results on Qt](../images/retrieve-dialog-qt.png) | ![The choice of the results on Textual](../images/retrieve-dialog-textual.png) |
+
 - **`RemoteFiles.read(record, provider, copies)` shows the run's files on its machine,** with
   "Yes" for those that this computer retrieved. Give it `jobs.copies(run_id)`. "Fetch a copy"
   acts on a run that goes on, "Retrieve" on an ended run, both on the files selected.
   "Remove copies" asks first. "Refresh" emits `files_wanted`: read the run again. A run folder
   that is gone shows "The run's folder is no longer on the machine." `clear()` shows no run.
+
+The files of an ended run, two of them not retrieved yet:
+
+| Web | Qt | Textual |
+| --- | --- | --- |
+| ![The files of an ended run on the web](../images/remote-files-web.png) | ![The files of an ended run on Qt](../images/remote-files-qt.png) | ![The files of an ended run on Textual](../images/remote-files-textual.png) |
+
+The files of a run that goes on, with "Fetch a copy":
+
+| Web | Qt | Textual |
+| --- | --- | --- |
+| ![The files of a run that goes on on the web](../images/copies-web.png) | ![The files of a run that goes on on Qt](../images/copies-qt.png) | ![The files of a run that goes on on Textual](../images/copies-textual.png) |
 
 ## Manage the machines
 
@@ -286,6 +320,7 @@ shows each step of Test connection as it ends. Put them in your main view:
 
 ```python
 from composeui_hpc.app.views import MachinesScreen, TestConnection
+
 
 @define_view
 class AppView(MainView):
@@ -310,12 +345,19 @@ aren't completely retrieved. `holds_machine(record)` tells it for one record.
 `RunRecordTable.retrieved(name)` returns the IDs of the machine's runs whose results are
 retrieved.
 
+The Machines screen, with the runs stored on the machine selected:
+
+| Web | Qt | Textual |
+| --- | --- | --- |
+| ![The Machines screen on the web](../images/machines-web.png) | ![The Machines screen on Qt](../images/machines-qt.png) | ![The Machines screen on Textual](../images/machines-textual.png) |
+
 Then connect the signals:
 
 ```python
 from composeui.core.model import RefusedError
 
 from composeui_hpc import MachinesError, check_change, update_machines, with_versions
+
 
 def save(old_name, machine):  # old_name is None for a new machine
     def change(machines):
@@ -332,6 +374,7 @@ def save(old_name, machine):  # old_name is None for a new machine
     show_machines()
     if old_name is None:
         main_view.connection.start(machine, hooks)
+
 
 screen = main_view.machines
 screen.machine_saved.connect(save)
@@ -361,6 +404,16 @@ main_view.connection.versions_found.connect(save_versions)  # with with_versions
   emits `versions_found` with the machine's name and the versions found. The view shows the
   versions that changed since the last test: save them with `with_versions`. The local machine
   is not in `machines.json`, so its versions are not saved.
+
+The dialog of Edit, and Test connection on the local machine:
+
+| Web | Qt | Textual |
+| --- | --- | --- |
+| ![The dialog of a machine on the web](../images/machine-dialog-web.png) | ![The dialog of a machine on Qt](../images/machine-dialog-qt.png) | ![The dialog of a machine on Textual](../images/machine-dialog-textual.png) |
+
+| Web | Qt | Textual |
+| --- | --- | --- |
+| ![Test connection on the web](../images/test-connection-web.png) | ![Test connection on Qt](../images/test-connection-qt.png) | ![Test connection on Textual](../images/test-connection-textual.png) |
 
 ### The runs stored on a machine
 

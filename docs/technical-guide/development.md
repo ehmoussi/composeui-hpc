@@ -28,6 +28,7 @@ make ty        # ty, every rule an error, on the tests only
 make check     # format + lint_fix + mypy + pyright + pyrefly + ty
 make test      # pytest in parallel (pytest-xdist), with coverage of src/
 make docs      # the documentation site, in docs/_build/html
+make screenshots  # the views' images of the user guide, in docs/images/
 ```
 
 Run a single test file or test:
@@ -80,3 +81,25 @@ make docs      # any warning fails the build
 - **The API reference** is built from the docstrings, with `autodoc`: `docs/api/` holds one page
   per module.
 - **The writing rules** are in the `documentation-style` skill, under `.agents/skills/`.
+
+### The screenshots
+
+The images of the views in the user guide are made by `docs/screenshots.py`. Take them again after
+each change to a view:
+
+```bash
+uv sync --group screenshots
+uv run --group screenshots playwright install chromium  # once
+make screenshots                    # every scene, on Qt, Textual and the web
+make screenshots SCENES="runs copies"  # some of them
+```
+
+- **The script makes a study first, for real.** It runs the fake solver of `examples/` on your
+  computer through `RunJobs`: a run retrieved, a run that failed, one waiting for the choice of
+  its files, one partly retrieved, and one that goes on. Its folders are in a temporary folder,
+  with its own `HOME`: your bookings and your machines are not read.
+- **Each scene is a main view set up on these runs,** captured once its views have read what
+  they show. A scene's image is `docs/images/<scene>-<renderer>.png`. Add a scene to `scenes()`
+  for a new view, then show its images in the guide.
+- **Qt renders offscreen.** Textual's screen is exported as an SVG, then drawn as a PNG by
+  Chromium. Chromium shows the web page too.
