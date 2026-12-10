@@ -446,15 +446,30 @@ class PlainProvider:
         inputs: Optional[FileList] = None,
         progress: Optional[Callable[[int], None]] = None,
     ) -> RunRef:
-        """Make the attempt's run folder, send its inputs, then ``launch`` it.
+        """Send the attempt's run with ``send``, then ``launch`` it.
+
+        The errors of ``send`` leave nothing on the machine. The errors of ``launch`` come
+        after the inputs are sent: the run is then ``sent``. Call the two apart to tell them
+        apart.
+        """
+        self.send(attempt, inputs, progress)
+        return self.launch(attempt)
+
+    def send(
+        self,
+        attempt: Attempt,
+        inputs: Optional[FileList] = None,
+        progress: Optional[Callable[[int], None]] = None,
+    ) -> None:
+        """Make the attempt's run folder and send its inputs, without launching the run.
 
         The workspace is made if it is missing, for the account only. ``progress`` gets the
         bytes of the inputs sent so far. Raise ``NotEnoughSpaceError`` when the workspace lacks
         the space for the inputs, before the run folder is made. Raise ``RunFolderExistsError``
         when the folder exists: draw a new run ID and try again. Raise ``RequestRefusedError``
         when the run takes more cores than the machine has. A send that fails removes the
-        folder, so that a retry starts again from the start. The errors of ``launch`` come after
-        the inputs are sent: the run is then ``sent``.
+        folder, so that a retry starts again from the start. Once it returns, the run is
+        ``sent``, and waits for ``launch``.
         """
         self.check(attempt.request)
         environment = self._environment(attempt.request.environment)
@@ -475,7 +490,6 @@ class PlainProvider:
         except BaseException:
             self._remove_quietly(folder)
             raise
-        return self.launch(attempt)
 
     def launch(self, attempt: Attempt) -> RunRef:
         """Book the run's cores, start ``run.sh`` detached, and wait until it writes ``pid``.

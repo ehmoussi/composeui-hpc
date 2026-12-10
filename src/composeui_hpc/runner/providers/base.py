@@ -143,13 +143,27 @@ class Provider(Protocol):
     ) -> RunRef:
         """Send ``inputs`` and start ``attempt``, detached from this process.
 
-        Return where to find the run. ``progress`` gets the bytes of the inputs sent so far.
-        Raise ``WaitingForCoresError`` when the run is sent and its cores aren't free.
+        It calls ``send``, then ``launch``. Return where to find the run. ``progress`` gets the
+        bytes of the inputs sent so far. Raise ``WaitingForCoresError`` when the run is sent and
+        its cores aren't free.
+        """
+        ...
+
+    def send(
+        self,
+        attempt: Attempt,
+        inputs: Optional[FileList] = None,
+        progress: Optional[Callable[[int], None]] = None,
+    ) -> None:
+        """Make the run's folder on the machine and send ``inputs``, without launching the run.
+
+        A send that fails leaves nothing on the machine. Once it returns, the run is sent, and
+        waits for ``launch``.
         """
         ...
 
     def launch(self, attempt: Attempt) -> RunRef:
-        """Start a run that is sent: ``start`` sends, then launches. Call it for a waiting run.
+        """Start a run that is sent, detached from this process. Call it again for a waiting run.
 
         Raise ``WaitingForCoresError`` when its cores still aren't free.
         """

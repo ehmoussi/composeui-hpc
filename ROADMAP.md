@@ -435,6 +435,9 @@ class Provider(Protocol):
     def start(
         self, attempt: Attempt, inputs: Optional[FileList] = None, progress=None
     ) -> RunRef: ...  # sends, then launches
+    def send(
+        self, attempt: Attempt, inputs: Optional[FileList] = None, progress=None
+    ) -> None: ...  # the folder and its inputs, not launched; a failure leaves nothing
     def launch(self, attempt: Attempt) -> RunRef: ...  # a sent run, such as one that waited
     def states(self, refs: Sequence[RunRef]) -> dict[RunRef, RunState]: ...  # one call for all
     def cancel(self, ref: RunRef) -> None: ...
