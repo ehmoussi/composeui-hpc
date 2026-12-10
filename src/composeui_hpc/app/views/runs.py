@@ -147,6 +147,8 @@ def transfer_label(transfer: TransferState) -> str:  # noqa: C901, PLR0911
         return T("Destination missing")
     if transfer is TransferState.taken_over:
         return T("Taken over")
+    if transfer is TransferState.removed:
+        return T("Removed")
     assert_never(transfer)
 
 

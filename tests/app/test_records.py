@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Callable
 
 import pytest
 
-from composeui_hpc.app import RunIdTakenError
+from composeui_hpc.app import RunIdTakenError, holds_machine
 from composeui_hpc.runner.model import (
     Attempt,
     Command,
@@ -160,6 +160,53 @@ def test_a_machine_s_checking_job_reads_its_runs_that_go_on(records: RunRecordTa
     assert [record.run.id for record in found] == ["b-waiting", "c-unknown", "d-running"]
     assert found[0].ref.folder == PurePosixPath("/work/b-waiting")
     assert {record.ref.machine for record in found} == {"server"}
+
+
+_HOLD = [
+    # the send goes on, then the run, then its results wait on the machine
+    (TransferState.waiting_to_send, None, True),
+    (TransferState.sending, None, True),
+    (TransferState.sent, ExecutionState.running, True),
+    (TransferState.sent, ExecutionState.completed, True),
+    (TransferState.waiting_to_retrieve, ExecutionState.completed, True),
+    (TransferState.retrieving, ExecutionState.completed, True),
+    (TransferState.partly_retrieved, ExecutionState.completed, True),
+    (TransferState.destination_missing, ExecutionState.completed, True),
+    (TransferState.failed, ExecutionState.failed, True),  # a failed retrieval
+    (TransferState.taken_over, ExecutionState.running, True),  # it still runs there
+    # nothing left there that this computer needs
+    (TransferState.failed, None, False),  # a failed send: the run never started
+    (TransferState.retrieved, ExecutionState.completed, False),
+    (TransferState.removed, ExecutionState.canceled, False),
+    (TransferState.taken_over, ExecutionState.completed, False),
+]
+
+
+@pytest.mark.parametrize(("transfer", "execution", "holds"), _HOLD)
+def test_a_run_holds_its_machine_while_it_goes_on_or_isn_t_retrieved(
+    records: RunRecordTable,
+    transfer: TransferState,
+    execution: ExecutionState | None,
+    holds: bool,  # noqa: FBT001 (pytest parameter)
+) -> None:
+    """Such a run keeps the machine as it is: its folder is there, at the machine's address."""
+    run, attempt = _run("run-1")
+    records.add(run, attempt, T0)
+    if execution is not None:
+        records.observe(run.id, RunState(execution, T0))
+    records.set_transfer(run.id, transfer, T0)
+
+    assert holds_machine(records.get(run.id)) is holds
+    assert records.holding("server") == (("run-1",) if holds else ())
+
+
+def test_a_machine_is_held_by_its_own_runs_only(records: RunRecordTable) -> None:
+    """The runs of another machine don't hold it; its own come in the order they were made."""
+    for run_id, machine in [("b", "server"), ("c", "cluster"), ("a", "server")]:
+        run, attempt = _run(run_id, machine=machine)
+        records.add(run, attempt, T0)
+
+    assert records.holding("server") == ("a", "b")
 
 
 def _get(records: RunRecordTable) -> None:

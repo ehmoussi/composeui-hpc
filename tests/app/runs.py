@@ -36,9 +36,17 @@ class App:
     """A main view that no toolkit shows, its ``RunJobs``, and the run IDs of its study."""
 
     def __init__(
-        self, records: RunRecordTable, machine: Machine, main_view: Optional[MainView] = None
+        self,
+        records: RunRecordTable,
+        machine: Machine,
+        main_view: Optional[MainView] = None,
+        *,
+        computer: str = "laptop",
     ) -> None:
-        """Start and follow the runs of ``machine`` in ``records``, checked every 50 ms."""
+        """Start and follow the runs of ``machine`` in ``records``, checked every 50 ms.
+
+        ``computer`` names the computer that the app runs on.
+        """
         self.records = records
         self.machine = machine
         self.main_view = MainView() if main_view is None else main_view
@@ -48,7 +56,7 @@ class App:
             records,
             lambda: [self.machine],
             self.study.append,
-            computer="laptop",
+            computer=computer,
             every=0.05,
         )
 

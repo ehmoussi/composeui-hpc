@@ -13,7 +13,7 @@ import sys
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
-from typing import Callable, Union
+from typing import TYPE_CHECKING, Any, Callable, Union
 
 import attrs
 import pytest
@@ -34,7 +34,12 @@ from composeui_hpc.runner.model import (
     RunState,
     TransferState,
 )
-from composeui_hpc.runner.providers import PlainProvider, ProviderError, RequestRefusedError
+from composeui_hpc.runner.providers import (
+    PlainProvider,
+    ProviderError,
+    RequestRefusedError,
+    StoredRun,
+)
 from composeui_hpc.runner.runfolder import RequestFile, create_run_folder, run_script
 from composeui_hpc.runner.transfers import (
     FileList,
@@ -42,8 +47,20 @@ from composeui_hpc.runner.transfers import (
     NotEnoughSpaceError,
     build_file_list,
 )
-from composeui_hpc.runner.transport import ConnectionFailedError, LocalTransport, SSHTransport
+from composeui_hpc.runner.transport import (
+    ConnectionFailedError,
+    LocalTransport,
+    SSHErrorKind,
+    SSHTransport,
+)
 from tests.app.runs import DEADLINE_S, GATE, App, request
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from composeui.core.jobs import Job
+
+    from composeui_hpc.app import RunRecordTable
 
 ENDED = tuple(state for state in ExecutionState if state.ended)
 
@@ -684,3 +701,142 @@ def test_the_log_of_a_run_canceled_before_it_started_is_empty(app: App) -> None:
     assert log.outcome == [None]
     assert log.events == []
     (app.folder(first) / GATE).touch()
+
+
+# ---------------------------------------------------------------------------------------------
+# The runs stored on the machine: remove, take over
+
+
+_T0 = datetime(2026, 12, 10, 9, 0, tzinfo=timezone.utc)
+
+
+def _stored(app: App) -> dict[str, StoredRun]:
+    """Return the runs stored on the app's machine, by run ID, as the Machines screen reads them."""
+    return {run.attempt.run_id: run for run in app.jobs.provider("server").stored_runs().runs}
+
+
+def _outcome(app: App, job: Job[Any, Any]) -> object:
+    """Wait for the job's end; return its result, or the error it failed with."""
+    outcome: list[object] = []
+    job.finished.connect(outcome.append)
+    job.failed.connect(outcome.append)
+    app.wait(lambda: bool(outcome))
+    return outcome[0]
+
+
+def test_a_removed_run_leaves_the_machine_and_no_longer_holds_it(app: App) -> None:
+    """Its folder is gone, its record says ``removed``, and the machine can change again."""
+    run_id = app.run("--steps", "1")
+    app.wait_for(run_id, ExecutionState.completed)
+    assert app.records.holding("server") == (run_id,)  # ended, but not retrieved
+
+    outcome = _outcome(app, app.jobs.remove([_stored(app)[run_id]]))
+
+    assert outcome is None
+    assert not app.folder(run_id).exists()
+    assert app.records.get(run_id).transfer is TransferState.removed
+    assert app.records.holding("server") == ()
+
+
+def test_a_remove_leaves_a_run_that_goes_on_and_removes_the_others(app: App) -> None:
+    """The refusal of one run fails the job once the others are removed."""
+    going_on = app.run("--wait-for", f"../{GATE}")
+    ended = app.run("--steps", "1")
+    app.wait_for(going_on, ExecutionState.running)
+    app.wait_for(ended, ExecutionState.completed)
+    stored = _stored(app)
+
+    outcome = _outcome(app, app.jobs.remove([stored[going_on], stored[ended]]))
+
+    assert isinstance(outcome, ProviderError)
+    assert "cancel it first" in str(outcome)
+    assert app.folder(going_on).exists()
+    assert app.records.get(going_on).transfer is TransferState.sent
+    assert not app.folder(ended).exists()
+    (app.folder(going_on) / GATE).touch()
+
+
+def test_a_removed_run_recorded_elsewhere_leaves_the_records_here_alone(
+    app: App, other_records: RunRecordTable
+) -> None:
+    """Another app of this computer, with records of its own, started the runs.
+
+    Only a record of the same run, on the same machine, gets ``removed``: a run of another
+    machine can have the same ID.
+    """
+    elsewhere = App(other_records, app.machine, computer="laptop")
+    not_here, same_id = elsewhere.run("--steps", "1"), elsewhere.run("--steps", "1")
+    elsewhere.wait_for(not_here, ExecutionState.completed)
+    elsewhere.wait_for(same_id, ExecutionState.completed)
+    cluster = request("--steps", "1", machine="cluster")
+    attempt = Attempt(run_id=same_id, number=1, request=cluster, folder=PurePosixPath("/w"))
+    app.records.add(Run(id=same_id, request=cluster, computer="laptop"), attempt, _T0)
+    stored = _stored(app)
+
+    outcome = _outcome(app, app.jobs.remove([stored[not_here], stored[same_id]]))
+
+    assert outcome is None
+    assert not elsewhere.folder(not_here).exists()
+    assert not elsewhere.folder(same_id).exists()
+    assert app.records.get(same_id).transfer is TransferState.waiting_to_send
+
+
+def test_a_run_taken_over_is_recorded_here_held_and_followed_to_its_end(
+    app: App, other_records: RunRecordTable
+) -> None:
+    """It joins the study, with the computer that started it; this app's check reads its end."""
+    started_elsewhere = App(other_records, app.machine, computer="desktop")
+    run_id = started_elsewhere.run("--wait-for", f"../{GATE}")
+    started_elsewhere.wait_for(run_id, ExecutionState.running)
+
+    outcome = _outcome(app, app.jobs.take_over(_stored(app)[run_id]))
+
+    assert outcome == run_id
+    assert app.study == [run_id]
+    record = app.records.get(run_id)
+    assert (record.run.computer, record.transfer) == ("desktop", TransferState.sent)
+    assert _stored(app)[run_id].holder == "laptop"
+    assert "server" in app.jobs.checks
+    (app.folder(run_id) / GATE).touch()
+    assert app.wait_for(run_id, *ENDED).execution is ExecutionState.completed
+
+
+def test_a_run_taken_back_keeps_its_record(app: App, other_records: RunRecordTable) -> None:
+    """The computer that started the run takes it back: its record stays, held here again."""
+    run_id = app.run("--steps", "1")
+    app.wait_for(run_id, ExecutionState.completed)
+    elsewhere = App(other_records, app.machine, computer="desktop")
+    _outcome(elsewhere, elsewhere.jobs.take_over(_stored(elsewhere)[run_id]))
+    first = app.records.get(run_id)
+
+    outcome = _outcome(app, app.jobs.take_over(_stored(app)[run_id]))
+
+    assert outcome == run_id
+    assert app.records.get(run_id) == first
+    assert _stored(app)[run_id].holder == "laptop"
+
+
+def test_a_run_taken_over_whose_state_can_t_be_read_is_left_to_the_check(
+    app: App, other_records: RunRecordTable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read that fails after the take over records ``unknown``: the checking task reads it."""
+    started_elsewhere = App(other_records, app.machine, computer="desktop")
+    run_id = started_elsewhere.run("--steps", "1")
+    started_elsewhere.wait_for(run_id, ExecutionState.completed)
+    stored = _stored(app)[run_id]
+    states = PlainProvider.states
+    failed: list[None] = []
+
+    def fails_once(provider: PlainProvider, refs: Sequence[RunRef]) -> dict[RunRef, RunState]:
+        if not failed:
+            failed.append(None)
+            raise ConnectionFailedError(SSHErrorKind.connection_lost, "Connection reset by peer")
+        return states(provider, refs)
+
+    monkeypatch.setattr(PlainProvider, "states", fails_once)
+
+    outcome = _outcome(app, app.jobs.take_over(stored))
+
+    assert outcome == run_id
+    assert app.study == [run_id]
+    assert app.wait_for(run_id, *ENDED).execution is ExecutionState.completed

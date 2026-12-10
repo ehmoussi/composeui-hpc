@@ -19,7 +19,15 @@ _EXPORTS = {
         "move_to_front",
         "next_runs",
     ),
-    "composeui_hpc.runner.check": ("CheckResult", "CheckStatus", "CheckStep", "check_machine"),
+    "composeui_hpc.runner.check": (
+        "CheckFailed",
+        "CheckResult",
+        "CheckStep",
+        "CheckSucceeded",
+        "CheckWarning",
+        "check_machine",
+        "found_versions",
+    ),
     "composeui_hpc.runner.cores": ("CoreListError", "format_cores", "parse_cores"),
     "composeui_hpc.runner.hooks": ("CheckHooks", "ExtraCheck", "HelpLine"),
     "composeui_hpc.runner.machines": (
@@ -28,6 +36,7 @@ _EXPORTS = {
         "MachineChoice",
         "MachinesError",
         "SharedMachine",
+        "check_change",
         "choose_machine",
         "diff_machine",
         "export_machine",
@@ -37,6 +46,7 @@ _EXPORTS = {
         "save_machines",
         "transport_for",
         "update_machines",
+        "with_versions",
     ),
     "composeui_hpc.runner.model": (
         "ALL_CORES",
@@ -117,7 +127,15 @@ if TYPE_CHECKING:
         move_to_front,
         next_runs,
     )
-    from composeui_hpc.runner.check import CheckResult, CheckStatus, CheckStep, check_machine
+    from composeui_hpc.runner.check import (
+        CheckFailed,
+        CheckResult,
+        CheckStep,
+        CheckSucceeded,
+        CheckWarning,
+        check_machine,
+        found_versions,
+    )
     from composeui_hpc.runner.cores import CoreListError, format_cores, parse_cores
     from composeui_hpc.runner.hooks import CheckHooks, ExtraCheck, HelpLine
     from composeui_hpc.runner.machines import (
@@ -126,6 +144,7 @@ if TYPE_CHECKING:
         MachineChoice,
         MachinesError,
         SharedMachine,
+        check_change,
         choose_machine,
         diff_machine,
         export_machine,
@@ -135,6 +154,7 @@ if TYPE_CHECKING:
         save_machines,
         transport_for,
         update_machines,
+        with_versions,
     )
     from composeui_hpc.runner.model import (
         ALL_CORES,
@@ -210,10 +230,12 @@ __all__ = [
     "WSL",
     "Attempt",
     "BookingError",
+    "CheckFailed",
     "CheckHooks",
     "CheckResult",
-    "CheckStatus",
     "CheckStep",
+    "CheckSucceeded",
+    "CheckWarning",
     "ChoiceMatch",
     "Command",
     "CommandTimeoutError",
@@ -274,12 +296,14 @@ __all__ = [
     "WaitingForCoresError",
     "WaitingRun",
     "build_file_list",
+    "check_change",
     "check_machine",
     "choose_machine",
     "diff_machine",
     "errors",
     "export_machine",
     "format_cores",
+    "found_versions",
     "from_json",
     "import_machine",
     "list_results",
@@ -294,6 +318,7 @@ __all__ = [
     "to_json",
     "transport_for",
     "update_machines",
+    "with_versions",
 ]
 
 

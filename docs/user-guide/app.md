@@ -8,9 +8,10 @@ it and finds it again after Open, in ComposeUI jobs. Install it with the `ui` ex
 pip install ".[ui]"
 ```
 
-Two views are built: the run table, with Cancel, and the log of a run (see
-[Show the runs and their log](#show-the-runs-and-their-log)). The Machines screen, Test
-connection and the dialogs are not built yet.
+Four views are built: the run table, with Cancel, the log of a run (see
+[Show the runs and their log](#show-the-runs-and-their-log)), the Machines screen and Test
+connection (see [Manage the machines](#manage-the-machines)). The machine selector and the
+dialogs of a run are not built yet.
 
 ## Record the runs
 
@@ -191,6 +192,106 @@ main_view.runs.cancel_clicked.connect(cancel)  # a function that calls jobs.canc
   While the stream reconnects, "Connection lost, reconnecting…" shows above the log. A stream
   that fails shows "The log stopped:" and the reason. `RunLog.stop()` stops the stream and keeps
   the text.
+
+## Manage the machines
+
+`MachinesScreen` shows the machines and the runs stored on the machine selected. `TestConnection`
+shows each step of Test connection as it ends. Put them in your main view:
+
+```python
+from composeui_hpc.app.views import MachinesScreen, TestConnection
+
+
+@define_view
+class AppView(MainView):
+    machines: MachinesScreen = Factory(MachinesScreen)
+    connection: TestConnection = Factory(TestConnection)
+```
+
+The views keep no machine and no record of their own. Your app holds `machines.json`, the
+records and `RunJobs`, and connects the views' signals to them. Give the screen the machines,
+with the runs that hold each one:
+
+```python
+def show_machines() -> None:
+    machines = load_machines(machines_path, local)
+    holding = {m.name: model.runs.records.holding(m.name) for m in machines}
+    main_view.machines.show(machines, holding)
+```
+
+`RunRecordTable.holding(name)` returns the IDs of the machine's runs that go on, wait, or
+aren't completely retrieved. `holds_machine(record)` tells it for one record.
+
+Then connect the signals:
+
+```python
+from composeui.core.model import RefusedError
+
+from composeui_hpc import MachinesError, check_change, update_machines, with_versions
+
+
+def save(old_name, machine):  # old_name is None for a new machine
+    def change(machines):
+        if old_name is None:
+            return [*machines, machine]
+        old = next(m for m in machines if m.name == old_name)
+        check_change(old, machine, model.runs.records.holding(old_name))
+        return [machine if m is old else m for m in machines]
+
+    try:
+        update_machines(machines_path, local, change)
+    except MachinesError as error:
+        raise RefusedError(str(error)) from error  # the dialog shows it, and stays open
+    show_machines()
+    if old_name is None:
+        main_view.connection.start(machine, hooks)
+
+
+screen = main_view.machines
+screen.machine_saved.connect(save)
+screen.machine_removed.connect(remove)  # check_change(old, None, ...), as in save
+screen.test_clicked.connect(lambda machine: main_view.connection.start(machine, hooks))
+screen.stored_runs_wanted.connect(lambda name: screen.read_stored(jobs.provider(name)))
+screen.remove_runs_clicked.connect(jobs.remove)
+screen.take_over_clicked.connect(jobs.take_over)
+main_view.connection.versions_found.connect(save_versions)  # with with_versions
+```
+
+- **Add, Edit and Import open one dialog.** Import fills it with the shared settings of the
+  file; the user fills in the user name, workspace and cores. OK checks the fields: a name,
+  folders that start with `/`, a core list, environments with a name and a folder each. Then
+  the screen emits `machine_saved`. After an add or an import, start Test connection on the new
+  machine.
+- **The dialog of a machine with runs locks its name, address and workspace,** and names the
+  runs. Remove is disabled. A run can start while the dialog is open: check again with
+  `check_change` in `update_machines`. A `RefusedError` from `save` keeps the dialog open, with
+  its message.
+- **Remove asks first.** `machine_removed` gives the machine's name. A refusal that your app
+  shows with `screen.show_error` appears above the machines.
+- **Export** gives a file, `<name>.json`, with `export_machine`'s text. The local machine can't
+  be exported, edited or removed. Only an SSH machine can be edited in this version.
+- **Test connection stops at the first failure.** Each command of a help shows in a field: the
+  user selects it and copies it. Stop ends the test once its step has ended. A successful test
+  emits `versions_found` with the machine's name and the versions found. The view shows the
+  versions that changed since the last test: save them with `with_versions`. The local machine
+  is not in `machines.json`, so its versions are not saved.
+
+### The runs stored on a machine
+
+The screen asks for the runs when a machine is selected, with `stored_runs_wanted`. Give it the
+machine's provider; it reads the runs in a job. Another machine selected cancels the read.
+
+- **One table shows the run folders, sorted by name,** so by date. A folder that can't be read,
+  such as one from a newer version, has its reason in the "Problem" column.
+- **Remove** acts on runs that this computer holds and that have ended. It asks first, then
+  emits `remove_runs_clicked`. `jobs.remove(runs)` removes them in a job. A run that the machine
+  refuses, such as one taken over since the read, stays; the job fails with the first refusal,
+  after it removes the others. The record of each removed run gets the transfer state
+  `removed`.
+- **Take over** acts on one run that another computer holds. `jobs.take_over(run)` takes it
+  over, records it, reads its state and adds it to the study. A run that this computer recorded
+  before, such as one that it started, keeps its record; its transfer state is `sent` again.
+- Read the runs again with `screen.refresh()` once a job ends.
 
 Not built yet: retrieving the results from the app layer. Call the provider for it, as
 [Send and retrieve](transfers.md) shows.

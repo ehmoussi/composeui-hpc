@@ -14,7 +14,16 @@ from typing import TYPE_CHECKING, Callable, Optional, Union
 import attrs
 import pytest
 
-from composeui_hpc.runner.check import TOOLS, CheckResult, CheckStatus, CheckStep, check_machine
+from composeui_hpc.runner.check import (
+    TOOLS,
+    CheckFailed,
+    CheckResult,
+    CheckStep,
+    CheckSucceeded,
+    CheckWarning,
+    check_machine,
+    found_versions,
+)
 from composeui_hpc.runner.cores import parse_cores
 from composeui_hpc.runner.hooks import ExtraCheck, HelpLine
 from composeui_hpc.runner.model import SSH, Command, Environment, Local, Machine
@@ -89,23 +98,38 @@ def _results(
     return list(check_machine(machine, transport, hooks or Hooks(), timeout=30, **options))
 
 
-def _steps(results: list[CheckResult]) -> list[tuple[CheckStep, CheckStatus]]:
-    return [(result.step, result.status) for result in results]
+def _steps(results: list[CheckResult]) -> list[tuple[CheckStep, type[CheckResult]]]:
+    return [(result.step, type(result)) for result in results]
 
 
-def _commands(result: CheckResult) -> list[str]:
+def _succeeded(result: CheckResult) -> CheckSucceeded:
+    assert isinstance(result, CheckSucceeded), result
+    return result
+
+
+def _warning(result: CheckResult) -> CheckWarning:
+    assert isinstance(result, CheckWarning), result
+    return result
+
+
+def _failed(result: CheckResult) -> CheckFailed:
+    assert isinstance(result, CheckFailed), result
+    return result
+
+
+def _commands(result: CheckWarning | CheckFailed) -> list[str]:
     return [line.text for line in result.help if line.is_command]
 
 
 _REMOTE_STEPS = [
-    (CheckStep.system, CheckStatus.ok),
-    (CheckStep.cores, CheckStatus.ok),
-    (CheckStep.workspace, CheckStatus.ok),
-    (CheckStep.tmpdir, CheckStatus.ok),
-    (CheckStep.environment, CheckStatus.ok),
-    (CheckStep.extra, CheckStatus.ok),
-    (CheckStep.memory_cap, CheckStatus.ok),
-    (CheckStep.ready, CheckStatus.ok),
+    (CheckStep.system, CheckSucceeded),
+    (CheckStep.cores, CheckSucceeded),
+    (CheckStep.workspace, CheckSucceeded),
+    (CheckStep.tmpdir, CheckSucceeded),
+    (CheckStep.environment, CheckSucceeded),
+    (CheckStep.extra, CheckSucceeded),
+    (CheckStep.memory_cap, CheckSucceeded),
+    (CheckStep.ready, CheckSucceeded),
 ]
 
 
@@ -116,7 +140,7 @@ def test_a_ready_machine_passes_each_step_in_order(reach: tuple[Machine, Transpo
 
     results = _results(machine, transport, hooks)
 
-    login = [(CheckStep.ssh_client, CheckStatus.ok), (CheckStep.login, CheckStatus.ok)]
+    login = [(CheckStep.ssh_client, CheckSucceeded), (CheckStep.login, CheckSucceeded)]
     assert _steps(results) == (login if isinstance(machine.kind, SSH) else []) + _REMOTE_STEPS
     assert results[-1].message == "ready: 2 cores, dev — fake solver 1.0"
     assert Path(machine.workspace.as_posix()).stat().st_mode & 0o777 == 0o700
@@ -152,9 +176,9 @@ def test_without_ssh_on_this_computer_nothing_runs(
 
     linux, windows = _results(machine, transport), _results(machine, transport, windows=True)
 
-    assert _steps(linux) == [(CheckStep.ssh_client, CheckStatus.failed)]
-    assert "openssh-client" in linux[0].help[0].text
-    assert "Optional features" in windows[0].help[0].text
+    assert _steps(linux) == [(CheckStep.ssh_client, CheckFailed)]
+    assert "openssh-client" in _failed(linux[0]).help[0].text
+    assert "Optional features" in _failed(windows[0]).help[0].text
 
 
 _AGENT_SERVICE = (
@@ -216,12 +240,12 @@ def test_a_failed_login_tells_what_to_fix(
     results = _results(machine, transport, windows=system == "windows")
 
     assert _steps(results) == [
-        (CheckStep.ssh_client, CheckStatus.ok),
-        (CheckStep.login, CheckStatus.failed),
+        (CheckStep.ssh_client, CheckSucceeded),
+        (CheckStep.login, CheckFailed),
     ]
-    assert _commands(results[-1]) == commands
-    assert results[-1].help
-    assert results[-1].output  # ssh's own words, for the details
+    assert _commands(_failed(results[-1])) == commands
+    assert _failed(results[-1]).help
+    assert _failed(results[-1]).output  # ssh's own words, for the details
 
 
 @_SSH
@@ -241,9 +265,9 @@ def test_an_ssh_failure_of_no_known_kind_points_to_a_terminal(
 
     results = _results(machine, transport)
 
-    assert _steps(results)[-1] == (CheckStep.login, CheckStatus.failed)
-    assert _commands(results[-1]) == ["ssh server"]
-    assert "Connection reset by peer" in results[-1].output
+    assert _steps(results)[-1] == (CheckStep.login, CheckFailed)
+    assert _commands(_failed(results[-1])) == ["ssh server"]
+    assert "Connection reset by peer" in _failed(results[-1]).output
 
 
 @_SSH
@@ -257,8 +281,8 @@ def test_a_connection_lost_during_a_later_step_ends_there(
     results = _results(machine, transport)
 
     assert _steps(results)[-2:] == [
-        (CheckStep.login, CheckStatus.ok),
-        (CheckStep.system, CheckStatus.failed),
+        (CheckStep.login, CheckSucceeded),
+        (CheckStep.system, CheckFailed),
     ]
     assert results[-1].message == "The connection to server was lost."
 
@@ -273,9 +297,9 @@ def test_a_login_that_doesn_t_answer_fails(
 
     results = list(check_machine(machine, transport, Hooks(), timeout=1))
 
-    assert _steps(results)[-1] == (CheckStep.login, CheckStatus.failed)
+    assert _steps(results)[-1] == (CheckStep.login, CheckFailed)
     assert results[-1].message == "server didn't answer within 1 s."
-    assert "VPN" in results[-1].help[0].text
+    assert "VPN" in _failed(results[-1]).help[0].text
 
 
 # ---------------------------------------------------------------------------------------------
@@ -323,9 +347,9 @@ def test_a_missing_tool_is_named(
 
     results = _results(machine, transport)
 
-    assert _steps(results)[-1] == (CheckStep.system, CheckStatus.failed)
+    assert _steps(results)[-1] == (CheckStep.system, CheckFailed)
     assert results[-1].message == f"server lacks these tools: {tool}."
-    assert "administrator" in results[-1].help[0].text
+    assert "administrator" in _failed(results[-1]).help[0].text
 
 
 @pytest.mark.parametrize(
@@ -358,7 +382,7 @@ def test_a_machine_that_isn_t_fit_fails_its_step(
 
     results = _results(machine, transport)
 
-    assert _steps(results)[-1] == (step, CheckStatus.failed)
+    assert _steps(results)[-1] == (step, CheckFailed)
     assert results[-1].message == message
 
 
@@ -371,8 +395,8 @@ def test_a_machine_without_sh_can_t_be_checked(
 
     results = _results(machine, transport)
 
-    assert _steps(results)[-1] == (CheckStep.system, CheckStatus.failed)
-    assert "sh: not found" in results[-1].output
+    assert _steps(results)[-1] == (CheckStep.system, CheckFailed)
+    assert "sh: not found" in _failed(results[-1]).output
 
 
 def test_cores_that_don_t_exist_are_named(reach: tuple[Machine, Transport]) -> None:
@@ -384,7 +408,7 @@ def test_cores_that_don_t_exist_are_named(reach: tuple[Machine, Transport]) -> N
         attrs.evolve(machine, kind=attrs.evolve(machine.kind, cores=(0, absent))), transport
     )
 
-    assert _steps(results)[-1] == (CheckStep.cores, CheckStatus.failed)
+    assert _steps(results)[-1] == (CheckStep.cores, CheckFailed)
     assert results[-1].message.startswith(f"The cores {absent} don't exist on server")
 
 
@@ -403,8 +427,8 @@ def test_a_workspace_that_can_t_be_made_fails(
     finally:
         locked.chmod(0o700)
 
-    assert _steps(results)[-1] == (CheckStep.workspace, CheckStatus.failed)
-    assert "Permission denied" in results[-1].output
+    assert _steps(results)[-1] == (CheckStep.workspace, CheckFailed)
+    assert "Permission denied" in _failed(results[-1]).output
 
 
 def test_a_workspace_open_to_others_is_a_warning(
@@ -423,7 +447,7 @@ def test_a_workspace_open_to_others_is_a_warning(
     results = _results(machine, transport)
 
     warning = next(result for result in results if result.step is CheckStep.workspace)
-    assert warning.status is CheckStatus.warning
+    assert isinstance(warning, CheckWarning)
     assert "(mode 755), free space unknown" in warning.message
     assert _commands(warning) == [f"chmod 700 {workspace}"]
     assert results[-1].step is CheckStep.ready
@@ -438,7 +462,7 @@ def test_a_folder_mode_that_can_t_be_read_is_no_warning(
 
     results = _results(machine, transport)
 
-    assert _steps(results)[-1] == (CheckStep.ready, CheckStatus.ok)
+    assert _steps(results)[-1] == (CheckStep.ready, CheckSucceeded)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -467,8 +491,9 @@ def test_the_probe_runs_after_the_setup_and_reads_only_its_own_output(
     results = _results(machine, transport, Hooks(probe))
 
     environment = next(result for result in results if result.step is CheckStep.environment)
-    assert (environment.found, environment.subject) == ("2.1", "dev")
+    assert (_succeeded(environment).found, environment.subject) == ("2.1", "dev")
     assert results[-1].message == "ready: 2 cores, dev — 2.1"
+    assert found_versions(results) == {"dev": "2.1"}
 
 
 def test_without_a_probe_the_environment_s_folder_is_checked(
@@ -481,6 +506,7 @@ def test_without_a_probe_the_environment_s_folder_is_checked(
 
     assert results[-1].message == "ready: 2 cores, dev"
     assert list(check_machine(machine, transport, timeout=30))[-1].message == results[-1].message
+    assert found_versions(results) == {}
 
 
 @pytest.mark.parametrize(
@@ -511,9 +537,9 @@ def test_an_environment_that_fails_shows_its_setup_s_output(
 
     results = _results(machine, transport, Hooks(probe))
 
-    assert _steps(results)[-1] == (CheckStep.environment, CheckStatus.failed)
+    assert _steps(results)[-1] == (CheckStep.environment, CheckFailed)
     assert results[-1].message == message
-    assert "loading" in results[-1].output
+    assert "loading" in _failed(results[-1]).output
 
 
 def test_an_app_check_that_fails_shows_its_help(reach: tuple[Machine, Transport]) -> None:
@@ -529,10 +555,10 @@ def test_an_app_check_that_fails_shows_its_help(reach: tuple[Machine, Transport]
     results = _results(machine, transport, Hooks(checks=checks))
 
     assert _steps(results)[-2:] == [
-        (CheckStep.extra, CheckStatus.ok),
-        (CheckStep.extra, CheckStatus.failed),
+        (CheckStep.extra, CheckSucceeded),
+        (CheckStep.extra, CheckFailed),
     ]
-    assert (results[-1].subject, results[-1].help) == ("missing", help_lines)
+    assert (results[-1].subject, _failed(results[-1]).help) == ("missing", help_lines)
 
 
 def test_an_app_check_in_an_environment_the_machine_lacks_fails(
@@ -544,7 +570,7 @@ def test_an_app_check_in_an_environment_the_machine_lacks_fails(
 
     results = _results(machine, transport, Hooks(checks=checks))
 
-    assert _steps(results)[-1] == (CheckStep.extra, CheckStatus.failed)
+    assert _steps(results)[-1] == (CheckStep.extra, CheckFailed)
     assert results[-1].message == (
         "The check solver needs the environment stable, which server lacks."
     )
@@ -564,10 +590,10 @@ def test_without_systemd_run_memory_isn_t_capped(
     results = _results(machine, transport)
 
     assert _steps(results)[-2:] == [
-        (CheckStep.memory_cap, CheckStatus.warning),
-        (CheckStep.ready, CheckStatus.ok),
+        (CheckStep.memory_cap, CheckWarning),
+        (CheckStep.ready, CheckSucceeded),
     ]
-    assert "Failed to connect to bus" in results[-2].output
+    assert "Failed to connect to bus" in _warning(results[-2]).output
 
 
 def test_a_step_that_doesn_t_answer_ends_the_checks(reach: tuple[Machine, Transport]) -> None:
@@ -576,7 +602,7 @@ def test_a_step_that_doesn_t_answer_ends_the_checks(reach: tuple[Machine, Transp
 
     results = list(check_machine(machine, transport, Hooks(Command("sleep", ("30",))), timeout=1))
 
-    assert _steps(results)[-1] == (CheckStep.environment, CheckStatus.failed)
+    assert _steps(results)[-1] == (CheckStep.environment, CheckFailed)
     assert (results[-1].message, results[-1].subject) == (
         "server didn't answer within 1 s.",
         "dev",

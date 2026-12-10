@@ -276,7 +276,11 @@ class ExecutionState(enum.Enum):
 
 
 class TransferState(enum.Enum):
-    """Where the sending of a run's inputs or the retrieval of its results is."""
+    """Where the sending of a run's inputs or the retrieval of its results is.
+
+    ``removed``: the user removed the run folder from the machine, so nothing more is sent or
+    retrieved.
+    """
 
     waiting_to_send = "waiting_to_send"
     sending = "sending"
@@ -288,6 +292,7 @@ class TransferState(enum.Enum):
     failed = "failed"
     destination_missing = "destination_missing"
     taken_over = "taken_over"
+    removed = "removed"
 
 
 class ConnectionState(enum.Enum):

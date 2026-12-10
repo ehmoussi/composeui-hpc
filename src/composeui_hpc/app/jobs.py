@@ -13,6 +13,7 @@ from typing_extensions import assert_never
 
 from composeui_hpc.app.records import RunIdTakenError
 from composeui_hpc.runner.bookings import BookingError
+from composeui_hpc.runner.check import check_machine
 from composeui_hpc.runner.machines import MachinesError, transport_for
 from composeui_hpc.runner.model import (
     ConnectionState,
@@ -38,7 +39,10 @@ if TYPE_CHECKING:
     from composeui.core.view import MainView
 
     from composeui_hpc.app.records import RunRecord, RunRecordTable
+    from composeui_hpc.runner.check import CheckResult
+    from composeui_hpc.runner.hooks import CheckHooks
     from composeui_hpc.runner.model import Attempt, Machine, RunRequest
+    from composeui_hpc.runner.providers.base import StoredRun, StoredRuns
     from composeui_hpc.runner.transfers import FileList
 
 __all__ = [
@@ -48,6 +52,8 @@ __all__ = [
     "LogText",
     "RunJobs",
     "can_cancel",
+    "check_connection",
+    "read_stored_runs",
     "stream_log",
 ]
 
@@ -86,6 +92,7 @@ def _launch_cut(transfer: TransferState) -> bool:
         or transfer is TransferState.failed
         or transfer is TransferState.destination_missing
         or transfer is TransferState.taken_over
+        or transfer is TransferState.removed
     ):
         return False
     assert_never(transfer)
@@ -248,6 +255,37 @@ class _LogFollower:
             self._job.report_progress(LogText(text))
 
 
+def check_connection(
+    job: Job[tuple[CheckResult, ...], CheckResult],
+    machine: Machine,
+    hooks: Optional[CheckHooks] = None,
+) -> tuple[CheckResult, ...]:
+    """Run Test connection on ``machine``, and report each step's result as it ends.
+
+    The function of a job. Return the results: the last one is ``ready`` when every step
+    passed. A cancel stops the checks once the step that runs has ended. Raise
+    ``MachinesError`` for a machine that this version can't reach, such as a WSL machine.
+    """
+    results: list[CheckResult] = []
+    for result in check_machine(machine, transport_for(machine), hooks):
+        job.raise_if_canceled()
+        results.append(result)
+        job.report_progress(result)
+    return tuple(results)
+
+
+def read_stored_runs(job: Job[StoredRuns, None], provider: PlainProvider) -> StoredRuns:
+    """Return the run folders of the provider's machine: the function of a job.
+
+    A read canceled meanwhile raises ``JobCanceledError``, whatever its outcome: its machine
+    may no longer be the one shown.
+    """
+    try:
+        return provider.stored_runs()
+    finally:
+        job.raise_if_canceled()
+
+
 def _try_launch(provider: PlainProvider, attempt: Attempt) -> Optional[Exception]:
     """Launch a waiting run; return why it can't start, or ``None`` when it starts or waits."""
     try:
@@ -272,6 +310,7 @@ def _interrupted(transfer: TransferState) -> bool:
         or transfer is TransferState.failed
         or transfer is TransferState.destination_missing
         or transfer is TransferState.taken_over
+        or transfer is TransferState.removed
     ):
         return False
     assert_never(transfer)
@@ -342,6 +381,27 @@ class RunJobs:
             self._canceling.add(run_id)
         return self._main_view.jobs.start(self._cancel, record)
 
+    def remove(self, runs: Sequence[StoredRun]) -> Job[None, None]:
+        """Remove the folders of ``runs`` from their machines in a job; on the main thread.
+
+        A run recorded here gets the transfer state ``removed``. A run that its machine
+        refuses to remove, as one that goes on or that another computer holds, is left as it
+        is, and the others are removed: the job then fails with the first refusal. A
+        machine that doesn't answer fails the job at once.
+        """
+        return self._main_view.jobs.start(self._remove, tuple(runs))
+
+    def take_over(self, run: StoredRun) -> Job[str, None]:
+        """Make this computer hold ``run`` in a job, record it, and follow it; on the main thread.
+
+        The job's result is the run's ID, added to the study. A run that this computer
+        recorded before, such as one it started, keeps its record. Its machine's checking
+        task then follows it.
+        """
+        job = self._main_view.jobs.start(self._take_over, run)
+        job.finished.connect(self._started)
+        return job
+
     def log(self, run_id: str) -> LogStream:
         """Return the stream of the run's log, for ``stream_log``.
 
@@ -349,7 +409,7 @@ class RunJobs:
         machine is no longer in the list of machines.
         """
         record = self._records.get(run_id)
-        return LogStream(self._provider(record.run.request.machine), record.ref)
+        return LogStream(self.provider(record.run.request.machine), record.ref)
 
     def follow(self, run_ids: Iterable[str]) -> None:
         """Follow the study's runs again, such as after Open: call it on the main thread.
@@ -386,7 +446,12 @@ class RunJobs:
         if interrupted:
             self._main_view.jobs.start(self._abandon, tuple(interrupted))
 
-    def _provider(self, name: str) -> PlainProvider:
+    def provider(self, name: str) -> PlainProvider:
+        """Return the provider of the machine ``name``, which acts as this app's computer.
+
+        Raise ``RequestRefusedError`` when the machine is no longer in the list of machines,
+        and ``MachinesError`` for one that this version can't reach.
+        """
         machine = next((machine for machine in self._machines() if machine.name == name), None)
         if machine is None:
             msg = f"The machine {name} is no longer in the list of machines."
@@ -397,7 +462,7 @@ class RunJobs:
 
     def _start(self, job: Job[str, int], request: RunRequest, inputs: Optional[FileList]) -> str:
         """Check, record, send and launch a run, in a job's thread; return its ID."""
-        provider = self._provider(request.machine)
+        provider = self.provider(request.machine)
         provider.check(request)
         # a machine that doesn't answer refuses the run before it is recorded (§13)
         provider.transport.run(["true"], timeout=provider.timeout)
@@ -509,7 +574,7 @@ class RunJobs:
 
         Return how many runs go on. A failed read changes the connection state only.
         """
-        provider = self._provider(machine)
+        provider = self.provider(machine)
         going_on = self._records.unfinished(machine)
         if not going_on:
             return 0
@@ -540,7 +605,7 @@ class RunJobs:
         """Cancel a run, then record the state it ended in; in a job's thread."""
         run_id = record.run.id
         try:
-            provider = self._provider(record.run.request.machine)
+            provider = self.provider(record.run.request.machine)
             provider.cancel(record.ref)
             # the cancel returns once the run has ended: its end, or a crossing exit code
             state = provider.states([record.ref]).get(record.ref)
@@ -550,12 +615,59 @@ class RunJobs:
             with self._canceling_lock:
                 self._canceling.discard(run_id)
 
+    def _remove(self, _job: Job[None, None], runs: Sequence[StoredRun]) -> None:
+        """Remove each run's folder, and record the runs removed; in a job's thread."""
+        providers: dict[str, PlainProvider] = {}
+        refusals: list[Exception] = []
+        for run in runs:
+            machine = run.ref.machine
+            provider = providers.get(machine) or providers.setdefault(
+                machine, self.provider(machine)
+            )
+            try:
+                provider.remove(run.ref)
+            except (ProviderError, UnreadableError) as error:
+                refusals.append(error)  # this run only: it goes on, or another computer holds it
+            else:
+                self._removed(run)
+        if refusals:
+            raise refusals[0]
+
+    def _removed(self, run: StoredRun) -> None:
+        """Record that the folder of ``run`` is removed, if this computer records the run."""
+        try:
+            record = self._records.get(run.attempt.run_id)
+        except KeyError:
+            return  # a run of another computer, never taken over here
+        if record.ref == run.ref:
+            self._records.set_transfer(record.run.id, TransferState.removed, self._clock())
+
+    def _take_over(self, _job: Job[str, None], run: StoredRun) -> str:
+        """Hold the run here, record it, and read its state; in a job's thread."""
+        provider = self.provider(run.ref.machine)
+        attempt = provider.take_over(run.ref)
+        run_id = attempt.run_id
+        with contextlib.suppress(RunIdTakenError):  # recorded already, such as started here
+            self._records.add(
+                Run(id=run_id, request=attempt.request, computer=run.computer),
+                attempt,
+                self._clock(),
+            )
+        self._records.set_transfer(run_id, TransferState.sent, self._clock())
+        try:
+            state = provider.states([run.ref]).get(run.ref)
+        except (TransportError, ProviderError):
+            state = None  # the checking task reads it
+        self._records.observe(run_id, state or RunState(ExecutionState.unknown, self._clock()))
+        self._add_to_study(run_id)
+        return run_id
+
     def _abandon(self, _job: Job[None, None], interrupted: Sequence[RunRecord]) -> None:
         """Mark failed the runs whose send the app's stop cut, and remove their folders."""
         for record in interrupted:
             reason = "The app stopped while it sent the run."
             try:
-                self._provider(record.run.request.machine).remove(record.ref)
+                self.provider(record.run.request.machine).remove(record.ref)
             except TransportError:
                 continue  # the machine doesn't answer: the run stays as it is, for the next Open
             except (ProviderError, UnreadableError, RequestRefusedError, MachinesError) as error:

@@ -45,6 +45,18 @@ def records(new_records: Callable[[], RunRecordTable]) -> RunRecordTable:
     return new_records()
 
 
+@pytest.fixture
+def other_records(tmp_path: Path) -> Iterator[RunRecordTable]:
+    """Open the records of another computer, in a file of their own."""
+
+    class Model(DatabaseModel):
+        runs = shared(RunRecords, location=tmp_path / "other-runs.sqlite")
+
+    model = Model()
+    yield model.runs.records
+    model.close()
+
+
 @pytest.fixture(params=["local"])
 def machine(
     request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

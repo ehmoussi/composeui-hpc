@@ -2,4 +2,8 @@
 
 ```{eval-rst}
 .. automodule:: composeui_hpc.app.views.runs
+
+.. automodule:: composeui_hpc.app.views.machines
+
+.. automodule:: composeui_hpc.app.views.connection
 ```

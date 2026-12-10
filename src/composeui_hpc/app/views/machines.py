@@ -1,0 +1,820 @@
+"""The Machines screen: the machines, their editing by the rules, and the runs stored on each one.
+
+It shows what the app gives it and tells the app with its signals: the app holds
+``machines.json``, the records and the ``RunJobs``, and wires them (see "Structure an app" in
+ComposeUI's guide).
+"""
+
+from __future__ import annotations
+
+from pathlib import PurePosixPath
+from typing import TYPE_CHECKING, Callable, Optional, Union
+
+import attrs
+from attrs import Factory
+from composeui.core.jobs import JobCanceledError, Task
+from composeui.core.signal import Signal
+from composeui.core.view import (
+    OMIT,
+    Align,
+    ButtonVariant,
+    ButtonView,
+    DialogKind,
+    DialogView,
+    DownloadedFile,
+    DownloadView,
+    FileUploadView,
+    FormView,
+    HorizontalView,
+    LabelRowCheckBoxView,
+    LabelRowInputView,
+    LabelRowIntInputView,
+    LabelRowTextAreaView,
+    LabelView,
+    ListSource,
+    ListView,
+    SelectionMode,
+    SourceTableView,
+    T,
+    TextRole,
+    TypedFormDialogView,
+    VerticalView,
+    View,
+    child,
+    define_view,
+)
+from typing_extensions import assert_never, override
+
+from composeui_hpc.app.jobs import read_stored_runs
+from composeui_hpc.app.views.runs import execution_label
+from composeui_hpc.runner.cores import CoreListError, format_cores, parse_cores
+from composeui_hpc.runner.machines import (
+    MachinesError,
+    SharedMachine,
+    export_machine,
+    import_machine,
+)
+from composeui_hpc.runner.model import (
+    ALL_CORES,
+    SSH,
+    WSL,
+    Environment,
+    Local,
+    Machine,
+    MachineKind,
+)
+from composeui_hpc.runner.providers.base import StoredRun, StoredRuns, UnreadableFolder
+from composeui_hpc.runner.serialization import UnreadableError
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping, Sequence
+
+    from composeui.core.view import UploadedFile
+
+    from composeui_hpc.runner.providers.plain import PlainProvider
+
+__all__ = ["MachineDialog", "MachineRow", "MachinesScreen", "StoredRow"]
+
+_ALL = "all"  # the cores field's text for ALL_CORES
+#: the settings that a new machine starts with: the machine's own temporary folder, which the
+#: user can change
+_NEW_MACHINE = SharedMachine(
+    name="",
+    kind=MachineKind.ssh,
+    tmpdir=PurePosixPath("/tmp"),  # noqa: S108 (a folder on the machine, not here)
+    address="",
+)
+
+
+def kind_label(kind: Union[Local, SSH, WSL]) -> str:
+    """Return the name of a machine's kind, as the table shows it."""
+    if isinstance(kind, Local):
+        return T("This computer")
+    if isinstance(kind, SSH):
+        return T("SSH")
+    if isinstance(kind, WSL):
+        return T("WSL")
+    assert_never(kind)
+
+
+def _editable(kind: Union[Local, SSH, WSL]) -> bool:
+    """Return whether the screen edits a machine of ``kind``.
+
+    The app gives the local machine. This version can't reach a WSL machine yet.
+    """
+    if isinstance(kind, SSH):
+        return True
+    if isinstance(kind, (Local, WSL)):
+        return False
+    assert_never(kind)
+
+
+def _shared(kind: Union[Local, SSH, WSL]) -> bool:
+    """Return whether a machine of ``kind`` is exported: every app has the local one."""
+    if isinstance(kind, (SSH, WSL)):
+        return True
+    if isinstance(kind, Local):
+        return False
+    assert_never(kind)
+
+
+def _cores_text(machine: Machine) -> str:
+    cores = machine.kind.cores
+    return _ALL if cores is ALL_CORES else format_cores(cores)
+
+
+@attrs.frozen
+class MachineRow:
+    """A machine as its table shows it."""
+
+    name: str
+    kind: str
+    address: str
+    cores: str
+    environments: str
+
+    @classmethod
+    def of(cls, machine: Machine) -> MachineRow:
+        """Return the row of ``machine``: each environment with its version, once tested."""
+        kind = machine.kind
+        return cls(
+            name=machine.name,
+            kind=kind_label(kind),
+            address="" if isinstance(kind, Local) else kind.address,
+            cores=_cores_text(machine),
+            environments=", ".join(
+                f"{env.name} — {env.version}" if env.version else env.name
+                for env in machine.environments
+            ),
+        )
+
+
+_MACHINE_HEADERS = {
+    "name": T("Machine"),
+    "kind": T("Kind"),
+    "address": T("Address"),
+    "cores": T("Cores"),
+    "environments": T("Environments"),
+}
+
+
+@attrs.frozen
+class StoredRow:
+    """A folder of a machine's workspace as its table shows it, read or not.
+
+    A folder that can't be read has no run, environment or state: ``problem`` says why.
+    """
+
+    folder: str
+    run: str
+    environment: str
+    started_by: str
+    holder: str
+    execution: str
+    retrieved_by: str
+    problem: str
+
+    @classmethod
+    def of_run(cls, run: StoredRun) -> StoredRow:
+        """Return the row of a run read from its folder."""
+        return cls(
+            folder=run.ref.folder.name,
+            run=run.attempt.run_id,
+            environment=run.attempt.request.environment,
+            started_by=run.computer,
+            holder=run.holder or "",
+            execution=execution_label(run.state),
+            retrieved_by=", ".join(sorted({retrieval.computer for retrieval in run.retrieved})),
+            problem="" if run.problem is None else str(run.problem),
+        )
+
+    @classmethod
+    def of_unreadable(cls, folder: UnreadableFolder) -> StoredRow:
+        """Return the row of a folder whose ``request.json`` can't be read, with the reason."""
+        return cls(
+            folder=folder.ref.folder.name,
+            run="",
+            environment="",
+            started_by="",
+            holder=folder.holder or "",
+            execution="",
+            retrieved_by=", ".join(sorted({retrieval.computer for retrieval in folder.retrieved})),
+            problem=str(folder.problem),
+        )
+
+
+_STORED_HEADERS = {
+    "folder": T("Folder"),
+    "run": T("Run"),
+    "environment": T("Environment"),
+    "started_by": T("Started by"),
+    "holder": T("Held by"),
+    "execution": T("Execution"),
+    "retrieved_by": T("Retrieved by"),
+    "problem": T("Problem"),
+}
+
+
+# ---------------------------------------------------------------------------------------------
+# The machine's dialog
+
+
+@define_view
+class EnvironmentView(VerticalView):
+    """One environment of the machine's form: its name, its folder and its setup lines."""
+
+    name: LabelRowInputView = child(LabelRowInputView, label=T("Environment"))
+    path: LabelRowInputView = child(LabelRowInputView, label=T("Folder"))
+    setup: LabelRowTextAreaView = child(
+        LabelRowTextAreaView,
+        label=T("Setup lines"),
+        help=T("Run before the solver, one per line, such as module load openmpi"),
+    )
+    remove: ButtonView = child(ButtonView, text=T("Remove environment"))
+
+    def environment(self, before: Optional[Environment]) -> Environment:
+        """Return the environment of the fields; it keeps the version ``before`` had.
+
+        A new name or folder drops the version: the next Test connection reads it again.
+        """
+        name, path = self.name.text.strip(), PurePosixPath(self.path.text.strip())
+        same = before is not None and (before.name, before.path) == (name, path)
+        return Environment(
+            name=name,
+            path=path,
+            setup=tuple(line for line in self.setup.text.splitlines() if line.strip()),
+            version=before.version if same and before is not None else None,
+        )
+
+
+@define_view
+class EnvironmentList(ListView[int]):
+    """The environments of the machine's form, a view each, by a number of the form's own.
+
+    ``before`` keeps each environment as the machine had it, by its number.
+    """
+
+    #: the environment each number had when the form was filled, None for a new one
+    before: dict[int, Optional[Environment]] = attrs.field(
+        factory=dict, init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
+
+    @override
+    def build_item(self, item: int) -> View:
+        """Return the fields of the environment ``item``, filled as the machine had it."""
+        view = EnvironmentView()
+        environment = self.before.get(item)
+        if environment is not None:
+            view.name.text = environment.name
+            view.path.text = environment.path.as_posix()
+            view.setup.text = "\n".join(environment.setup)
+        view.remove.clicked.connect(lambda: self._remove(item))
+        return view
+
+    def fill(self, environments: Iterable[Environment]) -> None:
+        """Show ``environments``, in place of those shown."""
+        self.items = []
+        self.before = dict(enumerate(environments))
+        self.items = list(self.before)
+
+    def add(self) -> None:
+        """Add the fields of a new environment, after the others."""
+        number = max(self.items, default=-1) + 1
+        self.before = {**self.before, number: None}
+        self.items = [*self.items, number]
+
+    def environments(self) -> tuple[Environment, ...]:
+        """Return the environments of the fields, in order."""
+        return tuple(
+            view.environment(self.before.get(number))
+            for number, view in zip(self.items, self.item_views)
+            if isinstance(view, EnvironmentView)
+        )
+
+    def _remove(self, number: int) -> None:
+        self.items = [item for item in self.items if item != number]
+
+
+@define_view
+class MachineForm(FormView):
+    """The settings of an SSH machine: how to reach it, its folders, cores, limits, environments."""
+
+    name: LabelRowInputView = child(LabelRowInputView, label=T("Name"))
+    address: LabelRowInputView = child(
+        LabelRowInputView,
+        label=T("Address"),
+        help=T("user@host, or a Host of ~/.ssh/config"),
+    )
+    workspace: LabelRowInputView = child(
+        LabelRowInputView,
+        label=T("Workspace"),
+        help=T("The folder on the machine where the run folders go"),
+    )
+    tmpdir: LabelRowInputView = child(LabelRowInputView, label=T("Temporary folder"))
+    cores: LabelRowInputView = child(
+        LabelRowInputView,
+        label=T("Cores"),
+        text=_ALL,
+        help=T("A core list, such as 0-15 or 0-7,32-39, or all"),
+    )
+    compress: LabelRowCheckBoxView = child(
+        LabelRowCheckBoxView, label=T("Compression"), text=T("Compress the transfers")
+    )
+    send_confirm_mb: LabelRowIntInputView = child(
+        LabelRowIntInputView, label=T("Confirm a send above (MB)"), minimum=0
+    )
+    retrieve_choose_mb: LabelRowIntInputView = child(
+        LabelRowIntInputView, label=T("Choose the files to retrieve above (MB)"), minimum=0
+    )
+    remove_after_retrieval: LabelRowCheckBoxView = child(
+        LabelRowCheckBoxView,
+        label=T("After retrieval"),
+        text=T("Remove the remote copy once everything is retrieved"),
+    )
+    workspace_warn_gb: LabelRowIntInputView = child(
+        LabelRowIntInputView, label=T("Warn when the workspace passes (GB)"), minimum=0
+    )
+    environments: EnvironmentList = Factory(EnvironmentList)
+    add_environment: ButtonView = child(ButtonView, text=T("Add environment"))
+
+    @override
+    def __attrs_post_init__(self) -> None:
+        """Check each field as the user types, and add an environment on its button."""
+        super().__attrs_post_init__()
+        for row in (self.name, self.address, self.workspace):
+            row.set_validator(_required(row), row.text_edited)
+        self.workspace.set_validator(_absolute(self.workspace), self.workspace.text_edited)
+        self.tmpdir.set_validator(_absolute(self.tmpdir), self.tmpdir.text_edited)
+        self.cores.set_validator(self._check_cores, self.cores.text_edited)
+        for number in (self.send_confirm_mb, self.retrieve_choose_mb, self.workspace_warn_gb):
+            number.set_validator(_count(number), number.text_edited)
+        self.add_environment.clicked.connect(self.environments.add)
+
+    def fill(self, machine: Union[Machine, SharedMachine]) -> None:
+        """Fill the fields with ``machine``; a shared machine leaves the personal ones empty."""
+        self.name.text = machine.name
+        self.tmpdir.text = machine.tmpdir.as_posix()
+        self.compress.is_checked = machine.compress
+        self.send_confirm_mb.value = machine.send_confirm_mb
+        self.retrieve_choose_mb.value = machine.retrieve_choose_mb
+        self.remove_after_retrieval.is_checked = machine.remove_after_retrieval
+        self.workspace_warn_gb.value = machine.workspace_warn_gb
+        self.environments.fill(machine.environments)
+        if isinstance(machine, SharedMachine):
+            self.address.text = machine.address
+            self.workspace.text = ""
+            self.cores.text = ""
+        else:
+            kind = machine.kind
+            self.address.text = "" if isinstance(kind, Local) else kind.address
+            self.workspace.text = machine.workspace.as_posix()
+            self.cores.text = _cores_text(machine)
+
+    def machine(self) -> Machine:
+        """Return the SSH machine of the fields, once the form's checks pass."""
+        text = self.cores.text.strip()
+        cores = ALL_CORES if text == _ALL else parse_cores(text)
+        return Machine(
+            name=self.name.text.strip(),
+            kind=SSH(address=self.address.text.strip(), cores=cores),
+            workspace=PurePosixPath(self.workspace.text.strip()),
+            tmpdir=PurePosixPath(self.tmpdir.text.strip()),
+            compress=self.compress.is_checked,
+            send_confirm_mb=self.send_confirm_mb.value or 0,
+            retrieve_choose_mb=self.retrieve_choose_mb.value or 0,
+            remove_after_retrieval=self.remove_after_retrieval.is_checked,
+            workspace_warn_gb=self.workspace_warn_gb.value or 0,
+            environments=self.environments.environments(),
+        )
+
+    def _check_cores(self) -> Optional[str]:
+        text = self.cores.text.strip()
+        if text == _ALL:
+            return None
+        try:
+            parse_cores(text)
+        except CoreListError as error:
+            return str(error)
+        return None
+
+
+def _required(row: LabelRowInputView) -> Callable[[], Optional[str]]:
+    def check() -> Optional[str]:
+        return T("Required.") if not row.text.strip() else None
+
+    return check
+
+
+def _absolute(row: LabelRowInputView) -> Callable[[], Optional[str]]:
+    def check() -> Optional[str]:
+        text = row.text.strip()
+        if text and not text.startswith("/"):
+            return T("A folder on the machine starts with /.")
+        return None
+
+    return check
+
+
+def _count(row: LabelRowIntInputView) -> Callable[[], Optional[str]]:
+    def check() -> Optional[str]:
+        return (
+            T("A number of 0 or more is required.") if row.value is None or row.value < 0 else None
+        )
+
+    return check
+
+
+@define_view
+class MachineDialog(TypedFormDialogView[MachineForm]):
+    """The dialog that adds a machine, imports one, or edits one by the rules of its runs.
+
+    While the machine has runs that hold it, its name, address and workspace can't change:
+    their fields are disabled, and the dialog's text names the runs.
+    """
+
+    form: MachineForm = Factory(MachineForm)
+    #: the machine edited, None for a new one
+    editing: Optional[Machine] = attrs.field(
+        default=None, init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
+    #: the names of the other machines: a name can't be taken twice
+    taken: tuple[str, ...] = attrs.field(
+        default=(), init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
+
+    @override
+    def __attrs_post_init__(self) -> None:
+        """Check that the name is free, and the environments' names and folders."""
+        super().__attrs_post_init__()
+        self.accept_text = T("Save")
+        self.add_check(self._name_is_free, self.form.name.text_edited)
+        self.add_check(self._environments_are_valid)
+
+    def add(self, taken: Iterable[str]) -> None:
+        """Open the dialog for a new machine, among the machines named ``taken``."""
+        self._open(T("Add a machine"), "", None, taken, _NEW_MACHINE)
+
+    def import_shared(self, shared: SharedMachine, taken: Iterable[str]) -> None:
+        """Open the dialog for an imported machine: the user fills in the personal settings."""
+        self._open(
+            T("Import a machine"),
+            T("Add your user name to the address, then fill in the workspace and the cores."),
+            None,
+            taken,
+            shared,
+        )
+
+    def edit(self, machine: Machine, taken: Iterable[str], holding: Sequence[str]) -> None:
+        """Open the dialog on ``machine``, whose runs ``holding`` lock the fields that find them."""
+        text = ""
+        if holding:
+            text = T(
+                "The name, the address and the workspace can't change while these runs go on "
+                "or aren't retrieved: {runs}."
+            ).format(runs=", ".join(holding))
+        self._open(T("Edit {name}").format(name=machine.name), text, machine, taken, machine)
+        for row in (self.form.name, self.form.address, self.form.workspace):
+            row.is_enabled = not holding
+
+    def _open(
+        self,
+        title: str,
+        text: str,
+        editing: Optional[Machine],
+        taken: Iterable[str],
+        filled: Union[Machine, SharedMachine],
+    ) -> None:
+        self.title, self.text, self.editing = title, text, editing
+        self.taken = tuple(name for name in taken if editing is None or name != editing.name)
+        for row in (self.form.name, self.form.address, self.form.workspace):
+            row.is_enabled = True
+        self.form.fill(filled)
+        self.open()
+
+    def _name_is_free(self) -> Optional[str]:
+        name = self.form.name.text.strip()
+        if name in self.taken:
+            return T("Another machine is named {name}.").format(name=name)
+        return None
+
+    def _environments_are_valid(self) -> Optional[str]:
+        names: set[str] = set()
+        for environment in self.form.environments.environments():
+            if not environment.name:
+                return T("Each environment needs a name.")
+            if environment.name in names:
+                return T("Two environments are named {name}.").format(name=environment.name)
+            names.add(environment.name)
+            if not environment.path.is_absolute():
+                return T("The folder of the environment {name} starts with /.").format(
+                    name=environment.name
+                )
+        return None
+
+
+# ---------------------------------------------------------------------------------------------
+# The screen
+
+
+@define_view
+class MachineButtons(HorizontalView):
+    """The actions on the machines: add, import, and those on the machine selected."""
+
+    add: ButtonView = child(ButtonView, text=T("Add…"))
+    import_: FileUploadView = child(
+        FileUploadView, extensions={T("Machine"): (".json",)}, browse_text=T("Import…")
+    )
+    edit: ButtonView = child(ButtonView, text=T("Edit…"), is_enabled=False)
+    test: ButtonView = child(ButtonView, text=T("Test connection"), is_enabled=False)
+    export: DownloadView = child(DownloadView, text=T("Export…"), is_enabled=False)
+    remove: ButtonView = child(
+        ButtonView, text=T("Remove"), variant=ButtonVariant.DANGER, is_enabled=False
+    )
+
+
+@define_view
+class StoredButtons(HorizontalView):
+    """The actions on the runs stored on the machine selected."""
+
+    align = Align.END
+
+    refresh: ButtonView = child(ButtonView, text=T("Refresh"), is_enabled=False)
+    take_over: ButtonView = child(ButtonView, text=T("Take over"), is_enabled=False)
+    remove: ButtonView = child(
+        ButtonView, text=T("Remove runs"), variant=ButtonVariant.DANGER, is_enabled=False
+    )
+
+
+@define_view
+class MachinesScreen(VerticalView):
+    """The machines, their editing, and the runs stored on the machine selected.
+
+    Give it the machines with ``show``, with the runs that hold each one, again after each
+    change. The app does the work that its signals ask for:
+
+    - ``machine_saved`` gives the old name, ``None`` for a new machine, and the machine to
+      save. The app saves it under the rules of ``check_change``: a ``RefusedError`` that it
+      raises shows in the dialog, which stays open.
+    - ``machine_removed`` gives the name of the machine to remove, once the user confirms.
+    - ``test_clicked`` gives the machine to test.
+    - ``stored_runs_wanted`` gives the machine whose runs to read: the app calls
+      ``read_stored`` with its provider.
+    - ``remove_runs_clicked`` and ``take_over_clicked`` give the runs to remove, once the
+      user confirms, and the run to take over.
+
+    A folder that can't be read shows with its reason, at its place: nothing acts on it.
+    """
+
+    machines: SourceTableView = Factory(SourceTableView)
+    machine_buttons: MachineButtons = Factory(MachineButtons)
+    notice: LabelView = child(LabelView, role=TextRole.ERROR, is_visible=False)
+    stored_title: LabelView = child(LabelView, role=TextRole.SUBTITLE)
+    stored: SourceTableView = child(SourceTableView, selection_mode=SelectionMode.MULTIPLE)
+    stored_notice: LabelView = child(LabelView, is_visible=False)
+    stored_buttons: StoredButtons = Factory(StoredButtons)
+    editor: MachineDialog = Factory(MachineDialog)
+    confirm: DialogView = child(DialogView, kind=DialogKind.CONFIRM, is_destructive=True)
+    machine_saved: Signal[Optional[str], Machine] = Factory(Signal[Optional[str], Machine])
+    machine_removed: Signal[str] = Factory(Signal[str])
+    test_clicked: Signal[Machine] = Factory(Signal[Machine])
+    stored_runs_wanted: Signal[str] = Factory(Signal[str])
+    remove_runs_clicked: Signal[tuple[StoredRun, ...]] = Factory(Signal[tuple[StoredRun, ...]])
+    take_over_clicked: Signal[StoredRun] = Factory(Signal[StoredRun])
+    #: the sources of the tables, kept typed: a table's field holds any source
+    _machine_source: ListSource[MachineRow] = attrs.field(
+        factory=lambda: ListSource(MachineRow, _MACHINE_HEADERS, id_field="name"),
+        init=False,
+        repr=False,
+        eq=False,
+        metadata={OMIT: True},
+    )
+    _stored_source: ListSource[StoredRow] = attrs.field(
+        factory=lambda: ListSource(StoredRow, _STORED_HEADERS, id_field="folder"),
+        init=False,
+        repr=False,
+        eq=False,
+        metadata={OMIT: True},
+    )
+    #: the machines shown, by name, and the runs that hold each one
+    _machines: dict[str, Machine] = attrs.field(
+        factory=dict, init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
+    _holding: dict[str, tuple[str, ...]] = attrs.field(
+        factory=dict, init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
+    #: the runs read on the machine shown, by folder name: the folders that can't be read
+    #: aren't there, so nothing acts on them
+    _runs: dict[str, StoredRun] = attrs.field(
+        factory=dict, init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
+    #: the machine whose runs show, and the computer that reads them, as its provider says
+    _stored_machine: Optional[str] = attrs.field(
+        default=None, init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
+    _computer: str = attrs.field(
+        default="", init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
+
+    @override
+    def __attrs_post_init__(self) -> None:
+        """Give the tables their sources, connect the buttons, and build the reading task."""
+        super().__attrs_post_init__()
+        self.machines.source = self._machine_source
+        self.stored.source = self._stored_source
+        buttons = self.machine_buttons
+        self.machines.selection_changed.connect(self._machine_selected)
+        buttons.add.clicked.connect(lambda: self.editor.add(self._machines))
+        buttons.import_.uploaded.connect(self._import)
+        buttons.edit.clicked.connect(self._edit)
+        buttons.test.clicked.connect(self._test)
+        buttons.export.content = self._export
+        buttons.remove.clicked.connect(self._remove_machine)
+        self.editor.accepting.connect(self._save)
+        self.stored.selection_changed.connect(self._update_stored_buttons)
+        self.stored_buttons.refresh.clicked.connect(self.refresh)
+        self.stored_buttons.take_over.clicked.connect(self._take_over)
+        self.stored_buttons.remove.clicked.connect(self._remove_runs)
+        task: Task[StoredRuns, [PlainProvider], None] = self.build_task(
+            read_stored_runs, debounce=0
+        )
+        task.finished.connect(self._show_stored)
+        task.failed.connect(self._stored_failed)
+        task.disables(self.stored_buttons.refresh)
+        #: the task that reads the runs stored on a machine. Not a field: the state never
+        #: saves it, and its type can't be read at run time on Python 3.9
+        self.reading = task
+
+    @property
+    def selected_machine(self) -> Optional[Machine]:
+        """Return the machine selected, or ``None``."""
+        selected = [name for name in self.machines.selected_ids if name in self._machines]
+        return self._machines[str(selected[0])] if selected else None
+
+    @property
+    def selected_runs(self) -> tuple[StoredRun, ...]:
+        """Return the runs selected that could be read; a folder that can't be read isn't."""
+        return tuple(self._runs[str(f)] for f in self.stored.selected_ids if f in self._runs)
+
+    def show(
+        self, machines: Iterable[Machine], holding: Optional[Mapping[str, Sequence[str]]] = None
+    ) -> None:
+        """Show ``machines``, and the IDs of the runs that ``holding`` gives for each one.
+
+        A machine with runs that go on or aren't retrieved can't be removed, and its name,
+        address and workspace can't change.
+        """
+        self._machines = {machine.name: machine for machine in machines}
+        self._holding = {name: tuple(runs) for name, runs in (holding or {}).items() if runs}
+        self._machine_source.records = [MachineRow.of(m) for m in self._machines.values()]
+        self._machine_selected()
+
+    def show_error(self, text: str) -> None:
+        """Show ``text`` above the machines' actions, such as why a change was refused."""
+        self.notice.text = text
+        self.notice.is_visible = True
+
+    def read_stored(self, provider: PlainProvider) -> None:
+        """Read the runs stored on the provider's machine, in place of those shown."""
+        name = provider.machine.name
+        if name != self._stored_machine:
+            self._show_runs(StoredRuns())
+        self._stored_machine, self._computer = name, provider.computer
+        self.stored_title.text = T("Runs on {name}").format(name=name)
+        self.stored_notice.role = TextRole.BODY
+        self.stored_notice.text = T("Reading the runs…")
+        self.stored_notice.is_visible = True
+        self.reading.start_latest(provider)
+
+    def refresh(self) -> None:
+        """Ask the app to read the runs of the machine selected again."""
+        machine = self.selected_machine
+        if machine is not None:
+            self.stored_runs_wanted.emit(machine.name)
+
+    def _machine_selected(self) -> None:
+        machine = self.selected_machine
+        buttons = self.machine_buttons
+        kind = None if machine is None else machine.kind
+        buttons.edit.is_enabled = kind is not None and _editable(kind)
+        buttons.test.is_enabled = machine is not None
+        buttons.export.is_enabled = kind is not None and _shared(kind)
+        buttons.remove.is_enabled = (
+            machine is not None and _shared(machine.kind) and machine.name not in self._holding
+        )
+        self.stored_buttons.refresh.is_enabled = machine is not None
+        name = None if machine is None else machine.name
+        if name == self._stored_machine:
+            return
+        self.reading.cancel()
+        self._stored_machine = None
+        self._show_runs(StoredRuns())
+        self.stored_title.text = ""
+        self.stored_notice.is_visible = False
+        if name is not None:
+            self.stored_runs_wanted.emit(name)
+
+    def _edit(self) -> None:
+        machine = self.selected_machine
+        if machine is not None and _editable(machine.kind):
+            self.editor.edit(machine, self._machines, self._holding.get(machine.name, ()))
+
+    def _test(self) -> None:
+        machine = self.selected_machine
+        if machine is not None:
+            self.test_clicked.emit(machine)
+
+    def _export(self) -> DownloadedFile:
+        machine = self.selected_machine
+        if machine is None:
+            msg = "Select the machine to export."
+            raise MachinesError(msg)
+        content = export_machine(machine).encode()
+        return DownloadedFile(f"{machine.name}.json", content, "application/json")
+
+    def _import(self, file: UploadedFile) -> None:
+        try:
+            shared = import_machine(file.path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, UnreadableError, MachinesError) as error:
+            self.show_error(
+                T("{name} can't be imported: {error}").format(name=file.name, error=error)
+            )
+            return
+        self.notice.is_visible = False
+        self.editor.import_shared(shared, self._machines)
+
+    def _save(self) -> None:
+        # the app checks the change again: a run can start while the dialog is open
+        editing = self.editor.editing
+        with self.editor.refusing(T("{error}")):
+            self.machine_saved.emit(
+                None if editing is None else editing.name, self.editor.form.machine()
+            )
+        self.notice.is_visible = False
+
+    def _remove_machine(self) -> None:
+        machine = self.selected_machine
+        if machine is None or not _shared(machine.kind) or machine.name in self._holding:
+            return  # a click from a button shown before the last change, as on the web
+        name = machine.name
+        self.confirm.title = T("Remove {name}?").format(name=name)
+        self.confirm.text = T("The machine leaves the list. Its runs stay on the machine.")
+        self.confirm.accept_text = T("Remove")
+        self.confirm.ask(lambda: self.machine_removed.emit(name))
+
+    def _show_stored(self, stored: StoredRuns) -> None:
+        self._show_runs(stored)
+        self.stored_notice.role = TextRole.BODY
+        self.stored_notice.text = T("No run on this machine.")
+        self.stored_notice.is_visible = not stored.runs and not stored.unreadable
+
+    def _show_runs(self, stored: StoredRuns) -> None:
+        self._runs = {run.ref.folder.name: run for run in stored.runs}
+        rows = [StoredRow.of_run(run) for run in stored.runs]
+        rows += [StoredRow.of_unreadable(folder) for folder in stored.unreadable]
+        # the folders' names start with the time of the run: by name is by time
+        self._stored_source.records = sorted(rows, key=lambda row: row.folder)
+        self._update_stored_buttons()
+
+    def _stored_failed(self, error: Exception) -> None:
+        if isinstance(error, JobCanceledError):
+            return  # another machine selected, or read again
+        self.stored_notice.role = TextRole.ERROR
+        self.stored_notice.text = T("The runs couldn't be read: {error}").format(error=error)
+        self.stored_notice.is_visible = True
+
+    def _removable(self, run: StoredRun) -> bool:
+        """Return whether this computer can remove ``run``: it holds it, and the run has ended."""
+        return run.holder == self._computer and (run.state is None or run.state.execution.ended)
+
+    def _update_stored_buttons(self) -> None:
+        selected = self.stored.selected_ids
+        runs = self.selected_runs
+        readable = bool(runs) and len(runs) == len(selected)
+        self.stored_buttons.remove.is_enabled = readable and all(map(self._removable, runs))
+        self.stored_buttons.take_over.is_enabled = (
+            readable and len(runs) == 1 and runs[0].holder != self._computer
+        )
+
+    def _remove_runs(self) -> None:
+        runs = self.selected_runs
+        if not runs or len(runs) != len(self.stored.selected_ids):
+            return
+        if not all(map(self._removable, runs)):
+            return  # a click from a button shown before the last change, as on the web
+        self.confirm.title = T("Remove {count} runs from {name}?").format(
+            count=len(runs), name=self._stored_machine
+        )
+        self.confirm.text = T(
+            "Their folders are deleted from the machine, with the results not retrieved."
+        )
+        self.confirm.accept_text = T("Remove runs")
+        self.confirm.ask(lambda: self.remove_runs_clicked.emit(runs))
+
+    def _take_over(self) -> None:
+        runs = self.selected_runs
+        if (
+            len(runs) == 1
+            and len(self.stored.selected_ids) == 1
+            and runs[0].holder != self._computer
+        ):
+            self.take_over_clicked.emit(runs[0])

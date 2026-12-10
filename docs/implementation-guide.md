@@ -636,13 +636,16 @@ Done: `runner/check.py` and `runner/hooks.py`.
   is a generator, so the view can show each step as it ends. The steps stop at the first
   failure; a warning doesn't stop them. The last result is `ready`, such as
   "ready: 64 cores, stable — 18.1.0, dev — 18.1.0".
-- `CheckResult(step, status, message, help, subject, found, output)`:
-  - `step` is a `CheckStep`: `ssh_client`, `login`, `system`, `cores`, `workspace`, `tmpdir`,
-    `environment`, `extra`, `memory_cap`, then `ready`.
-  - `status` is a `CheckStatus`: `ok`, `warning` or `failed`.
-  - `help` is a tuple of `HelpLine(text, is_command)`: a command has a copy button.
-  - `subject` names the environment or the app's check. `found` is an environment's version.
+- `CheckResult` is `Union[CheckSucceeded, CheckWarning, CheckFailed]`, a class per outcome
+  (step 13 split it):
+  - `CheckSucceeded(step, message, subject, found)`: `found` is an environment's version.
+  - `CheckWarning(step, message, help, subject, output)` and `CheckFailed(...)`, with the same
+    fields: `help` is a tuple of `HelpLine(text, is_command)`, and a command has a copy button.
     `output` is the output of the command that failed, cut to its last 4000 characters.
+  - `step` is a `CheckStep`: `ssh_client`, `login`, `system`, `cores`, `workspace`, `tmpdir`,
+    `environment`, `extra`, `memory_cap`, then `ready`. `subject` names the environment or the
+    app's check.
+  - `found_versions(results)` gives the versions found, by environment name.
 - `windows` chooses the help for this computer's system: `ssh-copy-id` or its PowerShell
   equivalent, `chmod 600` or `icacls`, and the agent's service.
 - The steps of §8, in order:
@@ -1097,13 +1100,29 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   `RunTable` checks `can_cancel` again before it emits `cancel_clicked`.
 - Tests: `tests/app/test_views.py` shows records written by the test in `RunTable`, and the
   fake solver's log in `RunLog`, in a main view that no toolkit shows.
-- The Machines screen shows `StoredRuns.runs` and `StoredRuns.unreadable`. A run started by a
-  newer version has a run ID for its name: decide there whether it shows in its place by time,
-  in one table sorted by `ref.folder`, or apart.
-- `TestConnection` shows the `CheckResult`s. Split `CheckResult` by status, such as
-  `CheckSucceeded`, `CheckWarning` and `CheckFailed`, each with its own fields: `help` belongs
-  to a warning or a failure, `found` to a success. Then `_Stop` takes a `CheckFailed` only. The
-  view shows which fields each status needs; today, only the tests read them.
+- `MachinesScreen` and `TestConnection` (done, in `app/views/machines.py` and
+  `app/views/connection.py`). The screen emits `machine_saved`, `machine_removed`,
+  `test_clicked`, `stored_runs_wanted`, `remove_runs_clicked` and `take_over_clicked`; the app
+  gives it `show(machines, holding)` and `read_stored(provider)`. `TestConnection.start(machine)`
+  runs `check_connection` in a task, and emits `versions_found`.
+- The stored runs are one table, `StoredRow`, sorted by folder: `StoredRuns.runs` and
+  `StoredRuns.unreadable` in their place by time, with a "Problem" column.
+- `CheckResult` is split by outcome: `CheckSucceeded`, `CheckWarning` and `CheckFailed`.
+  `_Stop` takes a `CheckFailed` only.
+- The rule of edits is `check_change(old, new, runs)` (runner) with `RunRecordTable.holding`
+  (app). The dialog locks the fields, and the app checks again in `update_machines`: a run can
+  start while the dialog is open.
+- `RunJobs.remove(runs)` and `RunJobs.take_over(run)`. A removed run gets the transfer state
+  `removed`, which holds no machine.
+- Pitfall: a read of the stored runs that the user left, by another selection, can still end
+  with an error. `read_stored_runs` raises `JobCanceledError` when its job was canceled, whatever
+  the outcome: the view then shows nothing of it.
+- Pitfall: a list of a `ListView` is not study data. The help's command fields are editable
+  `InputView`s there: ComposeUI has no field that can be selected and not edited (§2).
+- Tests: `tests/app/test_machine_views.py`, with the app of `tests/app/machines.py`, runs the
+  screen and Test connection over the fake `ssh`: the steps and their roles, a warning's
+  command, a stop, the dialog's checks, a refusal while runs hold the machine, export and
+  import, and the stored runs' actions. `tests/app/test_jobs.py` owns remove and take over.
 - Each label, icon or action that depends on a state names every value of its enum, then calls
   `assert_never` (see step 1's pitfalls). A new state then fails mypy in each view, instead of
   showing a blank cell.
