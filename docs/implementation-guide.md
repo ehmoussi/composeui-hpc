@@ -441,9 +441,10 @@ Why it looks like this:
 - **Telling the exit codes apart** (step 5 reads them): `0` means completed, even with
   `canceled`. Any other code with `canceled` means canceled: `124` or `143` after `TERM`, `137`
   after the cancel's `KILL`. Without `canceled`, `124` means timeout. `137` without it means
-  `systemd-run` killed the run for memory, or timeout's `KILL`. Check this on the `sshd` image (step 10). For a reliable
-  `out_of_memory`, read `systemctl --user show -p Result chpc-<id>.scope` in `chpc_finish`
-  before the scope goes away (step 10).
+  `systemd-run` killed the run for memory, or timeout's `KILL`. Check this on the `sshd` image
+  (step 10). For a reliable `out_of_memory`, read
+  `systemctl --user show -p Result chpc-<id>.scope` in `chpc_finish` before the scope goes
+  away (step 10).
 - Leave out the `systemd-run` line when Test connection found it doesn't work, and record that
   in the provenance (§6).
 
@@ -886,7 +887,9 @@ holds one, and removes a folder that can't be marked `sent`.
 Done: `tests/sshd/`.
 
 - `tests/sshd/Dockerfile`: Debian, `openssh-server`, `procps`, `util-linux`, `coreutils`,
-  `tar`, `python3` and `openmpi-bin`. Its entry point installs the tests' key for `user`
+  `tar`, `python3` and `openmpi-bin`. The build argument `BASE` picks another system:
+  `COMPOSEUI_HPC_SSHD_BASE=ubuntu:26.04` runs the tests on Ubuntu 26.04, with uutils'
+  coreutils and Open MPI 5. The CI runs both. Its entry point installs the tests' key for `user`
   (`AUTHORIZED_KEY`), makes the host keys, and runs `sshd`.
 - `tests/sshd/conftest.py`: the session fixture `sshd_config` builds the image, starts it with
   `--init` on a free port of `127.0.0.1`, and writes an `ssh` config file with a generated key
