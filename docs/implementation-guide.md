@@ -1089,7 +1089,7 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   check, a cancel or `follow` sees the end. `provider.results(ref)` lists `run/` with the
   holder and `retrieved` in one command; the files that this computer has are left out. Above
   `retrieve_choose_mb`, the run is `waiting_for_choice` and the main view notifies the user.
-  `RunJobs.retrieve(run_id, files, into)`, `copy`, `copies` and `remove_copies` are the user's
+  `RunJobs.retrieve(attempt, files, into)`, `copy`, `copies` and `remove_copies` are the user's
   calls. One big transfer per machine at a time: ComposeUI's `JobSlots`, with the place in the
   reason.
 - The folder of the results is `RunJobs(..., results="results")`: one folder's name, at the

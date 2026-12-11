@@ -474,7 +474,8 @@ def test_the_details_of_a_run_tried_again_list_its_attempts_and_show_the_one_sel
 ) -> None:
     """The last attempt shows first; another selected shows in its place, with its log.
 
-    Retrieve… acts on the attempt selected, Retry… and Cancel on the last one.
+    Retrieve… acts on the attempt selected, Retry… and Cancel on the last one. Another run
+    shows its own last attempt.
     """
     details = DetailsMainView().details
     selected: list[RunRecord] = []
@@ -510,6 +511,10 @@ def test_the_details_of_a_run_tried_again_list_its_attempts_and_show_the_one_sel
     assert (details.buttons.retrieve.is_enabled, details.buttons.retry.is_enabled) == (True, False)
     details.buttons.retrieve.clicked.emit()
     assert retrieved == [records.attempt("run-1", 1)]
+    other = _record(records, "run-2", TransferState.retrieved, ExecutionState.failed)
+    _tried_again(records, other, execution=ExecutionState.running)
+    details.show(records.attempts("run-2"))  # another run: its last attempt shows
+    assert details.attempts.selected_rows == [1]
 
 
 @pytest.mark.parametrize(
