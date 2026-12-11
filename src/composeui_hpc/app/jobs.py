@@ -692,8 +692,8 @@ class RunJobs:
 
         Return False while a retry goes on. The attempt is the same run, on its machine, with
         its environment and command; only the resources change. Its send starts at once, as
-        a run's does, even while an earlier attempt is retrieved. Raise
-        ``RequestRefusedError`` for a run that ``can_retry`` refuses.
+        a run's does, even while an earlier attempt is retrieved. Raise ``KeyError`` for a run
+        that isn't recorded, and ``RequestRefusedError`` for a run that ``can_retry`` refuses.
         """
         if not can_retry(self._records.get(run_id)):
             msg = (

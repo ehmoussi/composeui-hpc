@@ -183,7 +183,8 @@ _ATTEMPT_COLUMNS = [
 class RunDetails(VerticalView):
     """The details of the run that the app gives: its request, its attempts and their states.
 
-    Give it the run selected's attempts with ``show``, again after each change of the records.
+    Give it the attempts of the run selected with ``show``, again after each change of the
+    records.
     From two attempts, a table lists them, and the details are those of the attempt selected,
     the last one first. The app does what the signals ask, with ``RunJobs``:
 
@@ -239,11 +240,14 @@ class RunDetails(VerticalView):
         """Show the run of ``records``, its attempts by number; none shows no run.
 
         The last attempt is selected first, and a later one that comes takes its place. An
-        earlier attempt that the user selected stays selected while it is there.
+        earlier attempt that the user selected stays selected while its run shows.
         """
-        earlier = self._records and self._selected < len(self._records) - 1
-        number = self._records[self._selected].attempt.number if earlier else None
-        self._records = tuple(records)
+        records = tuple(records)
+        previous = self.selected
+        same_run = previous is not None and bool(records) and previous.run.id == records[0].run.id
+        earlier = same_run and self._selected < len(self._records) - 1
+        number = previous.attempt.number if earlier and previous is not None else None
+        self._records = records
         numbers = [record.attempt.number for record in self._records]
         self._selected = numbers.index(number) if number in numbers else len(numbers) - 1
         self.attempts.records = [AttemptRow.of(record) for record in self._records]

@@ -895,7 +895,7 @@ Compositions of ComposeUI's views, in `composeui_hpc.app.views`, behind the `ui`
   transfer and connection states each in a column, and the time the state was last read. Cancel
   acts on the run selected.
 - **`RunDetails`**: the request, the attempts, the four states and the native state, with Cancel,
-  Retry and "Run again on…".
+  Retry and "Run again on…", and Retrieve for the attempt selected.
 - **`RunLog`**: a `ConsoleView` of the run's log, with "Connection lost, reconnecting…", read
   from its retrieved copy once the run folder is gone.
 - **`TransferDialogs`**: the size confirmation before sending, and the file choice before
