@@ -1063,3 +1063,33 @@ def test_an_attempt_that_another_computer_started_first_is_forgotten_here(app: A
     assert str(error).startswith(f"Another computer started the attempt 2 of the run {run_id}.")
     assert [record.attempt.number for record in app.records.attempts(run_id)] == [1]
     assert theirs.is_dir()
+
+
+def test_an_earlier_attempt_is_retrieved_again_and_its_log_read_apart(app: App) -> None:
+    """Its bytes don't show in the run's row: the row shows the last attempt."""
+    run_id = app.run("--steps", "1", "--exit-code", "3")
+    first = app.wait_for_transfer(run_id, TransferState.retrieved)
+    _retried(app, run_id, Resources(threads=2))
+    app.wait_for_transfer(run_id, TransferState.retrieved)
+    results = app.jobs.results_folder(first)
+    shutil.rmtree(results)
+    app.records.set_transfer(first.attempt, TransferState.failed, datetime.now(timezone.utc))
+    progress: list[tuple[str, int, int]] = []
+
+    def report(run: str, done: int, total: int) -> None:
+        progress.append((run, done, total))
+
+    app.jobs.transfer_progress.connect(report)
+    files = app.jobs.provider("server").results(first.ref).files
+
+    job = app.jobs.retrieve(first.attempt, files)
+    assert job is not None
+    _outcome(app, job)
+
+    assert app.records.attempt(run_id, 1).transfer is TransferState.retrieved
+    assert app.records.get(run_id).attempt.number == 2
+    assert progress == []
+    log = Log(app, _quick(app.jobs.log(run_id, 1)))
+    app.wait(lambda: bool(log.outcome))
+    assert log.text == (results / "log").read_text()
+    assert "1 threads" in log.text

@@ -273,6 +273,9 @@ def make_study() -> Study:
     transfer(study.retrieved, TransferState.retrieved)
     study.failed = run("--steps", "2", "--exit-code", "3")
     transfer(study.failed, TransferState.retrieved)
+    # tried again with a time limit: it fails again, as its command does
+    _retry(study, main_view, jobs, study.failed, Resources(threads=2, time_limit_s=3600))
+    transfer(study.failed, TransferState.retrieved)
     # a run removed from the machine, whose log's copy is gone from this computer too
     study.gone = run("--steps", "1")
     transfer(study.gone, TransferState.retrieved)
@@ -289,7 +292,9 @@ def make_study() -> Study:
         setattr(study, name, run_id)
         transfer(run_id, TransferState.waiting_for_choice)
     small = [file for file in files(study.partly) if not str(file.name).startswith("fields/")]
-    _needed(jobs.retrieve(study.partly, small), "the retrieval didn't start")
+    _needed(
+        jobs.retrieve(study.records.get(study.partly).attempt, small), "the retrieval didn't start"
+    )
     transfer(study.partly, TransferState.retrieved)
     study.going_on = run("--steps", "50", "--wait-for", f"../{GATE}")
     wait(lambda: _execution(study, study.going_on) is ExecutionState.running)
@@ -301,6 +306,19 @@ def make_study() -> Study:
         task.cancel()
     main_view.jobs.wait(DEADLINE_S)
     return study
+
+
+def _retry(
+    study: Study, main_view: MainView, jobs: RunJobs, run_id: str, resources: Resources
+) -> None:
+    """Start the run's next attempt with ``resources``, and wait for its start."""
+    request = study.records.get(run_id).run.request
+    if not jobs.retry(run_id, resources, jobs.inputs(request)):
+        msg = "Another retry goes on"
+        raise RuntimeError(msg)
+    main_view.jobs.wait(DEADLINE_S, until=lambda: not jobs.retrying.is_running)
+    if jobs.retrying.error is not None:
+        raise jobs.retrying.error
 
 
 def _execution(study: Study, run_id: str) -> Optional[ExecutionState]:
@@ -435,7 +453,7 @@ def _choice(main_view: ChoiceView, study: Study) -> None:
 def _details(main_view: DetailsView, study: Study) -> None:
     main_view.runs.show(_records(study))
     main_view.runs.table.select_at(1)
-    main_view.details.show(study.records.get(study.failed))
+    main_view.details.show(study.records.attempts(study.failed))
 
 
 def _selector(main_view: BeforeRunView, study: Study) -> None:

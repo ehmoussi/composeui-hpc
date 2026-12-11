@@ -625,7 +625,8 @@ class RunJobs:
         self.results = results
         #: the patterns of the files that the choice before a retrieval always keeps
         self.always_retrieve = tuple(always_retrieve)
-        #: a run's ID, the bytes received and the bytes to receive, as a transfer goes on
+        #: a run's ID, the bytes received and the bytes to receive, as a transfer of its last
+        #: attempt goes on
         self.transfer_progress = Signal[str, int, int]()
         self._main_view = main_view
         self._records = records
@@ -733,21 +734,21 @@ class RunJobs:
         return job
 
     def retrieve(
-        self, run_id: str, files: Sequence[RemoteFile], into: Optional[Path] = None
+        self, attempt: Attempt, files: Sequence[RemoteFile], into: Optional[Path] = None
     ) -> Optional[Job[None, int]]:
-        """Retrieve ``files`` of the run in a job, into ``into`` or ``results_folder``.
+        """Retrieve ``files`` of a run's attempt in a job, into ``into`` or ``results_folder``.
 
-        Call it on the main thread. Return the job, or ``None`` while a retrieval of the run
-        goes on. Raise ``RequestRefusedError`` for a run that ``can_retrieve`` refuses. The
-        retrieval waits for the other transfers of its machine.
+        Call it on the main thread. Return the job, or ``None`` while a retrieval of the
+        attempt goes on. Raise ``RequestRefusedError`` for an attempt that ``can_retrieve``
+        refuses. The retrieval waits for the other transfers of its machine.
         """
         with self._transfers_lock:
-            if run_id in self._retrieving:
+            if attempt.name in self._retrieving:
                 return None
-        record = self._records.get(run_id)
+        record = self._records.attempt(attempt.run_id, attempt.number)
         if not can_retrieve(record):
             msg = (
-                f"The run {run_id} can't be retrieved: it goes on, it is retrieved now, "
+                f"The run {attempt.name} can't be retrieved: it goes on, it is retrieved now, "
                 "another computer took it over, or its folder was removed."
             )
             raise RequestRefusedError(msg)
@@ -814,13 +815,16 @@ class RunJobs:
         job.finished.connect(self._started)
         return job
 
-    def log(self, run_id: str) -> LogStream:
-        """Return the stream of the run's log, for ``stream_log``.
+    def log(self, run_id: str, number: Optional[int] = None) -> LogStream:
+        """Return the stream of the log of the run's attempt ``number``, for ``stream_log``.
 
-        Raise ``KeyError`` for a run that isn't recorded, and ``RequestRefusedError`` when its
-        machine is no longer in the list of machines.
+        Without ``number``, the run's last attempt. Raise ``KeyError`` for an attempt that
+        isn't recorded, and ``RequestRefusedError`` when its machine is no longer in the list
+        of machines.
         """
-        record = self._records.get(run_id)
+        record = (
+            self._records.get(run_id) if number is None else self._records.attempt(run_id, number)
+        )
         return LogStream(
             self.provider(record.run.request.machine),
             record.ref,
@@ -1165,6 +1169,9 @@ class RunJobs:
         return job
 
     def _report(self, attempt: Attempt, done: int) -> None:
+        # the run's row shows its last attempt: an earlier one's bytes would mix with its own
+        if self._records.get(attempt.run_id).attempt != attempt:
+            return
         # the stream counts tar's headers too: the files' bytes are fewer
         total = self._expected.get(attempt.name, 0)
         self.transfer_progress.emit(attempt.run_id, min(done, total), total)

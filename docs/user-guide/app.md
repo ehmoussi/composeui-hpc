@@ -14,8 +14,7 @@ the choice of the results and the files of a run (see
 [Choose and see the results](#choose-and-see-the-results)), the Machines screen and Test
 connection (see [Manage the machines](#manage-the-machines)), the choice of a machine, the
 resources of a request, the preview of a request and the details of a run (see
-[Choose where to run, and see a run](#choose-where-to-run-and-see-a-run)). Retry is not built
-yet.
+[Choose where to run, and see a run](#choose-where-to-run-and-see-a-run)), with Retry.
 
 ## Record the runs
 
@@ -182,7 +181,10 @@ checking task reads the end, after a cancel, and after Open.
   says which they are.
 - **Big results wait for the user.** Above the machine's `retrieve_choose_mb`, nothing comes.
   The transfer state is `waiting_for_choice`, and the main view shows "The run … ended: choose
-  the files to retrieve." Then call `jobs.retrieve(run_id, files)` with the files chosen.
+  the files to retrieve." Then call `jobs.retrieve(record.attempt, files)` with the files
+  chosen.
+- **Each attempt of a run is retrieved apart,** into its own folder. `jobs.transfer_progress`
+  gives the bytes of the run's last attempt only: its row shows that attempt.
 - **One big transfer per machine at a time.** The others are `waiting_to_retrieve`, and their
   reason says how many transfers come before them. A transfer under 5 MB doesn't wait.
 - **A dropped connection tries again,** up to 3 times, with a growing wait. Then the transfer is
@@ -195,7 +197,7 @@ checking task reads the end, after a cancel, and after Open.
   another computer holds the run. Retrieve again, with `into=` for another folder:
 
 ```python
-job = jobs.retrieve(run_id, files, into=other_folder)  # None while its retrieval goes on
+job = jobs.retrieve(record.attempt, files, into=other_folder)  # None while one goes on
 ```
 
 `can_retrieve(record)` says whether a run can be retrieved now: it has ended, and nothing of it
@@ -280,7 +282,8 @@ The run table, with the log of the run selected, which goes on:
 | --- | --- | --- |
 | ![The run table and the log on the web](../images/runs-web.png) | ![The run table and the log on Qt](../images/runs-qt.png) | ![The run table and the log on Textual](../images/runs-textual.png) |
 
-- **`RunTable` shows the records that you give it,** a row each, in their order. Give it the
+- **`RunTable` shows the records that you give it,** a row each, in their order, with the
+  number of each run's last attempt. Give it the
   study's records again after each change. A run of the study that isn't recorded on this
   computer, such as from a study made on another computer, has no record: leave it out. Each
   state is in a column of its own: execution, transfer and connection. "Last seen" is the time
@@ -312,6 +315,7 @@ Four more views come before a run, or show one run. Put them in your main view, 
 ```python
 import attrs
 
+from composeui_hpc import TransferState
 from composeui_hpc.app.views import (
     MachineSelector,
     ResourcesDialog,
@@ -339,16 +343,48 @@ def preview(request):
 
 def show_details():
     run_id = main_view.runs.selected_run
-    main_view.details.show(None if run_id is None else model.runs.records.get(run_id))
+    main_view.details.show(() if run_id is None else model.runs.records.attempts(run_id))
+
+
+retrying = []  # the run whose next attempt waits for its resources
+
+
+def edit_retry(run_id):
+    record = model.runs.records.get(run_id)
+    main_view.resources.edit(record.attempt.request, jobs.provider(record.run.request.machine))
+
+
+def retry(run_id):
+    retrying[:] = [run_id]
+    record = model.runs.records.get(run_id)
+    if record.transfer is TransferState.waiting_for_choice:
+        choose(record)  # its files first: "Retrieve" then opens the resources
+    else:
+        edit_retry(run_id)
+
+
+def resources_chosen(request):
+    if retrying:
+        jobs.retry(retrying.pop(), request.resources, jobs.inputs(request))
+    else:
+        preview(request)
+
+
+def show_log(record):
+    main_view.log.follow(jobs.log(record.run.id, record.attempt.number))
 
 
 main_view.selector.chosen.connect(chosen)
-main_view.resources.chosen.connect(preview)
+main_view.resources.chosen.connect(resources_chosen)
+main_view.resources.rejected.connect(retrying.clear)
 main_view.preview.run_clicked.connect(run)  # the function that starts a run, in the next section
 main_view.runs.table.selection_changed.connect(show_details)
 model.runs.records.changed.connect(show_details)
 main_view.details.cancel_clicked.connect(cancel)
 main_view.details.run_again_clicked.connect(choose_machine)
+main_view.details.retry_clicked.connect(retry)
+main_view.details.retrieve_clicked.connect(choose)  # in the next section
+main_view.details.attempt_selected.connect(show_log)
 ```
 
 - **`MachineSelector.choose(machines, tested)` opens the choice of a machine,** and runs `true`
@@ -389,18 +425,30 @@ main_view.details.run_again_clicked.connect(choose_machine)
 | --- | --- | --- |
 | ![The preview of a request on the web](../images/submission-preview-web.png) | ![The preview of a request on Qt](../images/submission-preview-qt.png) | ![The preview of a request on Textual](../images/submission-preview-textual.png) |
 
-- **`RunDetails.show(record)` shows the details of a run,** in place of those shown: who
-  started it, its machine and environment, its command, its input folder, its cores, memory and
-  time limit, its attempt and its folder. Then each state apart: the execution state, with the
-  native state, its reason, the exit code and the time it was read, the transfer state, with
-  its reason, and the connection state. `show(None)` shows no run.
+- **`RunDetails.show(records)` shows the details of a run,** from the records of its attempts,
+  in place of those shown: who started it, its machine and environment, its command, its input
+  folder, its cores, memory and time limit, its attempt and its folder. Then each state apart:
+  the execution state, with the native state, its reason, the exit code and the time it was
+  read, the transfer state, with its reason, and the connection state. `show(())` shows no
+  run.
+- **From two attempts, a table lists them,** each with its resources and its states. The
+  details are those of the attempt selected: the last one first, and a later one that comes
+  takes its place. An earlier attempt that the user selects stays selected, and
+  `attempt_selected` gives its record: show its log.
 - **Cancel is enabled only for a run that `can_cancel` accepts.** `cancel_clicked` gives the
-  run's ID. **"Run again on…"** emits `run_again_clicked` with the run's request: choose a
-  machine, change its resources, then start a new run. The first run doesn't change.
+  run's ID. **"Run again on…"** emits `run_again_clicked` with the request of the run's last
+  attempt: choose a machine, change its resources, then start a new run. The first run doesn't
+  change.
+- **"Retry…" is enabled for a run that `can_retry` accepts,** and for one whose choice of files
+  waits: `retry_clicked` gives the run's ID. Open the choice of its files first if it waits,
+  then the resources, then call `jobs.retry`. The preview doesn't come: it would draw another
+  run's ID.
+- **"Retrieve…" acts on the attempt selected,** once `can_retrieve` accepts it, such as an
+  earlier attempt whose retrieval failed: `retrieve_clicked` gives its record.
 - **The request state, `cancel_requested`, isn't recorded on your computer:** the details don't
   show it.
 
-The details of a failed run:
+The details of a failed run tried again, with its two attempts:
 
 | Web | Qt | Textual |
 | --- | --- | --- |
@@ -427,14 +475,20 @@ def run(request):
 main_view.send.send_clicked.connect(jobs.run)
 
 
-def choose(run_id):
-    record = model.runs.records.get(run_id)
+def choose(record):
     provider = jobs.provider(record.run.request.machine)
     main_view.choice.choose(record, provider, jobs.results_folder(record), jobs.always_retrieve)
 
 
-main_view.runs.retrieve_clicked.connect(choose)
-main_view.choice.retrieve_clicked.connect(jobs.retrieve)
+def retrieve(attempt, files, into):
+    jobs.retrieve(attempt, files, into)
+    if retrying:  # Retry asked for the choice first: its resources come next
+        edit_retry(retrying[0])
+
+
+main_view.runs.retrieve_clicked.connect(lambda run_id: choose(model.runs.records.get(run_id)))
+main_view.choice.retrieve_clicked.connect(retrieve)
+main_view.choice.rejected.connect(retrying.clear)
 main_view.files.retrieve_clicked.connect(jobs.retrieve)
 main_view.files.copy_clicked.connect(jobs.copy)
 main_view.files.remove_copies_clicked.connect(jobs.remove_copies)
@@ -452,7 +506,7 @@ main_view.files.remove_copies_clicked.connect(jobs.remove_copies)
   computer hasn't retrieved, each ticked. The files that `always` matches stay ticked.
   "Retrieve into" holds `into`: give it `jobs.results_folder(record)`. "Retrieve" refuses
   nothing ticked, an empty folder, and a run that `can_retrieve` no longer accepts. It emits
-  `retrieve_clicked` with the run's ID, the files, and the folder, `None` for `into`.
+  `retrieve_clicked` with the run's attempt, the files, and the folder, `None` for `into`.
 
 | Web | Qt | Textual |
 | --- | --- | --- |

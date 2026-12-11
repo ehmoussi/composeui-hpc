@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
     from composeui_hpc.app import RunRecordTable
-    from composeui_hpc.runner.model import Machine, RunRequest
+    from composeui_hpc.runner.model import Attempt, Machine, RunRequest
 
 
 @define_view
@@ -149,13 +149,13 @@ def test_the_choice_shows_the_files_not_retrieved_here_and_keeps_those_always_wa
     run_id = _choose(views)
     provider = views.jobs.provider("server")
     log, result = provider.results(views.records.get(run_id).ref).files
-    log_only = views.jobs.retrieve(run_id, [log])
+    log_only = views.jobs.retrieve(views.records.get(run_id).attempt, [log])
     assert log_only is not None
     views.wait(lambda: views.records.get(run_id).transfer is TransferState.retrieved)
     extra = views.folder(run_id) / "run" / "mesh.med"
     extra.write_bytes(b"x" * 2048)
     dialog = _main(views).choice
-    clicked: list[tuple[str, tuple[RemoteFile, ...], Optional[Path]]] = []
+    clicked: list[tuple[Attempt, tuple[RemoteFile, ...], Optional[Path]]] = []
     dialog.retrieve_clicked.connect(lambda run, chosen, into: clicked.append((run, chosen, into)))
 
     record = views.records.get(run_id)
@@ -172,7 +172,7 @@ def test_the_choice_shows_the_files_not_retrieved_here_and_keeps_those_always_wa
     table.edit_cell(0, 0, "False")
     assert dialog.content.total.text == f"{size_text(result.size)} of {total} ticked."
     dialog.accept()
-    assert clicked == [(run_id, (result,), None)]
+    assert clicked == [(record.attempt, (result,), None)]
 
 
 def test_the_choice_always_keeps_the_run_s_log(views: App) -> None:
@@ -213,7 +213,7 @@ def test_a_choice_with_nothing_ticked_or_no_folder_is_refused_with_why(
 
     assert nothing == "- Tick the files to retrieve."
     assert no_folder == "- Choose the folder to retrieve into."
-    assert clicked == [(run_id, dialog.chosen(), elsewhere)]
+    assert clicked == [(views.records.get(run_id).attempt, dialog.chosen(), elsewhere)]
 
 
 def test_a_choice_of_a_run_retrieved_whole_says_so(views: App) -> None:
@@ -311,12 +311,12 @@ def test_the_files_of_an_ended_run_say_which_came_here_and_the_copies_go_on_dema
     run_id = _choose(views)
     provider = views.jobs.provider("server")
     log, result = provider.results(views.records.get(run_id).ref).files
-    only_log = views.jobs.retrieve(run_id, [log])
+    only_log = views.jobs.retrieve(views.records.get(run_id).attempt, [log])
     assert only_log is not None
     views.wait(lambda: views.records.get(run_id).transfer is TransferState.retrieved)
     files = _main(views).files
     wanted: list[str] = []
-    retrieved: list[tuple[str, tuple[RemoteFile, ...]]] = []
+    retrieved: list[tuple[Attempt, tuple[RemoteFile, ...]]] = []
     removed: list[str] = []
     files.files_wanted.connect(wanted.append)
     files.retrieve_clicked.connect(lambda run, chosen: retrieved.append((run, chosen)))
@@ -342,7 +342,7 @@ def test_the_files_of_an_ended_run_say_which_came_here_and_the_copies_go_on_dema
     files.buttons.remove_copies.clicked.emit()
 
     assert wanted == [run_id]
-    assert retrieved == [(run_id, (result,))]
+    assert retrieved == [(record.attempt, (result,))]
     assert files.confirm.title == f"Remove the copies of {run_id}?"
     assert (
         files.confirm.text
@@ -417,6 +417,6 @@ def test_retrieve_in_the_table_asks_for_the_choice_of_an_ended_run_only(views: A
 
     assert enabled == [False, True]
     assert clicked == [waiting]
-    assert table.table.rows(0, 2)[1][1][5] == "Choose the files: 40.0 KB / 120.0 KB"
+    assert table.table.rows(0, 2)[1][1][6] == "Choose the files: 40.0 KB / 120.0 KB"
     (views.folder(going_on) / GATE).touch()
     views.wait_for(going_on, ExecutionState.completed)

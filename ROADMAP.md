@@ -891,8 +891,9 @@ Compositions of ComposeUI's views, in `composeui_hpc.app.views`, behind the `ui`
   checking), checked when the list opens; then the environments, `stable — 18.1.0`, with a
   warning for a version the app wasn't tested with.
 - **`RunTable`**: a `SourceTableView` over the run records, filtered to the study's runs, with
-  the machine, the environment, the cores, the execution, transfer and connection states each in
-  a column, and the time the state was last read. Cancel acts on the run selected.
+  the number of its last attempt, the machine, the environment, the cores, the execution,
+  transfer and connection states each in a column, and the time the state was last read. Cancel
+  acts on the run selected.
 - **`RunDetails`**: the request, the attempts, the four states and the native state, with Cancel,
   Retry and "Run again on…".
 - **`RunLog`**: a `ConsoleView` of the run's log, with "Connection lost, reconnecting…", read

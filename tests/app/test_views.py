@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Callable
 
+import attrs
 import pytest
 from attrs import Factory
 from composeui.core.view import MainView, TextRole, define_view
@@ -98,6 +99,7 @@ def test_each_state_of_a_run_shows_in_a_column_of_its_own(records: RunRecordTabl
 
     assert table.table.headers == [
         "Run",
+        "Attempt",
         "Machine",
         "Environment",
         "Cores",
@@ -111,6 +113,7 @@ def test_each_state_of_a_run_shows_in_a_column_of_its_own(records: RunRecordTabl
             "run-1",
             [
                 "run-1",
+                "1",
                 "server",
                 "stable",
                 "6",
@@ -370,7 +373,7 @@ def test_the_details_show_the_request_the_attempt_and_each_state_apart(
     records.set_connection(attempt, ConnectionState.lost, T0)
     details = DetailsMainView().details
 
-    details.show(records.get("run-1"))
+    details.show(records.attempts("run-1"))
 
     assert details.title.text == "Run run-1"
     assert details.table.records == [
@@ -399,7 +402,7 @@ def test_the_details_of_a_run_being_sent_have_no_execution_state_yet(
     """Before the machine is read, the run has no execution state, and can't be canceled."""
     details = DetailsMainView().details
 
-    details.show(_record(records, "sending", TransferState.sending))
+    details.show([_record(records, "sending", TransferState.sending)])
 
     rows = {row.name: row.value for row in details.table.records}
     assert rows["Cores"] == "6: 2 threads, 3 ranks"
@@ -410,7 +413,7 @@ def test_the_details_of_a_run_being_sent_have_no_execution_state_yet(
     assert details.buttons.run_again.is_enabled
     assert not details.buttons.cancel.is_enabled
 
-    details.show(None)
+    details.show([])
 
     assert details.title.text == ""
     assert details.table.records == []
@@ -430,17 +433,111 @@ def test_the_details_cancel_a_run_that_goes_on_and_run_its_request_again(
     details.cancel_clicked.connect(canceled.append)
     details.run_again_clicked.connect(again.append)
     running = _record(records, "running", execution=ExecutionState.running)
-    details.show(running)
+    details.show([running])
     assert details.buttons.cancel.is_enabled
 
     details.buttons.cancel.clicked.emit()
     details.buttons.run_again.clicked.emit()
-    details.show(_record(records, "ended", execution=ExecutionState.completed))
+    details.show([_record(records, "ended", execution=ExecutionState.completed)])
     details.buttons.cancel.clicked.emit()
 
     assert canceled == ["running"]
     assert again == [running.run.request]
     assert not details.buttons.cancel.is_enabled
+
+
+def _tried_again(
+    records: RunRecordTable,
+    first: RunRecord,
+    transfer: TransferState = TransferState.sent,
+    execution: ExecutionState | None = None,
+) -> RunRecord:
+    """Record the second attempt of the run of ``first``, with 8 GB, in ``transfer``."""
+    attempt = attrs.evolve(
+        first.attempt,
+        number=2,
+        request=attrs.evolve(
+            first.attempt.request,
+            resources=attrs.evolve(first.attempt.request.resources, memory_mb=8192),
+        ),
+        folder=first.attempt.folder.with_name(f"{first.run.id}.2"),
+    )
+    records.add_attempt(attempt, T0)
+    records.set_transfer(attempt, transfer, T0)
+    if execution is not None:
+        records.observe(attempt, RunState(execution, T0))
+    return records.attempt(first.run.id, 2)
+
+
+def test_the_details_of_a_run_tried_again_list_its_attempts_and_show_the_one_selected(
+    records: RunRecordTable,
+) -> None:
+    """The last attempt shows first; another selected shows in its place, with its log.
+
+    Retrieve… acts on the attempt selected, Retry… and Cancel on the last one.
+    """
+    details = DetailsMainView().details
+    selected: list[RunRecord] = []
+    retrieved: list[RunRecord] = []
+    details.attempt_selected.connect(selected.append)
+    details.retrieve_clicked.connect(retrieved.append)
+    first = _record(records, "run-1", TransferState.failed, ExecutionState.out_of_memory)
+    details.show(records.attempts("run-1"))
+    assert not details.attempts.is_visible
+    _tried_again(records, first, execution=ExecutionState.running)
+
+    details.show(records.attempts("run-1"))
+    rows = {row.name: row.value for row in details.table.records}
+    assert details.attempts.is_visible
+    assert [(row.number, row.memory, row.execution) for row in details.attempts.records] == [
+        (1, "No limit", "Out of memory"),
+        (2, "8192 MB", "Running"),
+    ]
+    assert details.attempts.selected_rows == [1]
+    assert rows["Attempt"] == "2, in /w/run-1.2"
+    assert (details.buttons.cancel.is_enabled, details.buttons.retrieve.is_enabled) == (True, False)
+    details.attempts.selection_changed.emit([1])  # the attempt selected already: nothing new
+    assert selected == []
+
+    details.attempts.selected_rows = [0]
+    details.attempts.selection_changed.emit([0])
+    details.show(records.attempts("run-1"))  # the records changed: the selection stays
+
+    rows = {row.name: row.value for row in details.table.records}
+    assert rows["Attempt"] == "1, in /w/run-1"
+    assert rows["Transfer"] == "Transfer failed"
+    assert selected == [records.attempt("run-1", 1)]
+    assert (details.buttons.retrieve.is_enabled, details.buttons.retry.is_enabled) == (True, False)
+    details.buttons.retrieve.clicked.emit()
+    assert retrieved == [records.attempt("run-1", 1)]
+
+
+@pytest.mark.parametrize(
+    ("transfer", "execution", "retries"),
+    [
+        (TransferState.retrieved, ExecutionState.failed, True),
+        # its files are chosen first: the app opens the choice, then the resources
+        (TransferState.waiting_for_choice, ExecutionState.timeout, True),
+        (TransferState.retrieved, ExecutionState.completed, False),
+        (TransferState.taken_over, ExecutionState.failed, False),
+    ],
+)
+def test_retry_gives_the_run_that_its_last_attempt_lets_try_again(
+    records: RunRecordTable,
+    transfer: TransferState,
+    execution: ExecutionState,
+    retries: bool,  # noqa: FBT001 (pytest parameter)
+) -> None:
+    """A click on a Retry… shown before the run's last change does nothing."""
+    details = DetailsMainView().details
+    clicked: list[str] = []
+    details.retry_clicked.connect(clicked.append)
+    details.show([_record(records, "run-1", transfer, execution)])
+
+    details.buttons.retry.clicked.emit()
+
+    assert details.buttons.retry.is_enabled is retries
+    assert clicked == (["run-1"] if retries else [])
 
 
 @pytest.mark.parametrize(
