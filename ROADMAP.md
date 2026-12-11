@@ -716,7 +716,8 @@ nothing proves that the companion made it, so the companion never removes it.
   `waiting_for_choice`, with a notification, and the user ticks the files to retrieve; the app's
   always-retrieved files are ticked and locked. The others stay on the machine, listed with
   "Retrieve".
-- The results go to `<input folder>/results/<run ID>/`, one folder per run.
+- The results go to `<input folder>/results/<run ID>/`, one folder per run. The app can give
+  the folder `results` another name. This folder is never sent with a later run.
 - **A copy of a run that goes on:** "Fetch a copy" gets the files as they are now into
   `results/<run ID>/copies/<local time>/`. It isn't a retrieval: `retrieved` doesn't change. The
   copies stay until the user removes them, with "Remove copies".

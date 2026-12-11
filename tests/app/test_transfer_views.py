@@ -16,7 +16,6 @@ import pytest
 from attrs import Factory
 from composeui.core.view import MainView, TextRole, define_view
 
-from composeui_hpc.app import results_folder
 from composeui_hpc.app.views import (
     RemoteFiles,
     RetrieveDialog,
@@ -67,6 +66,11 @@ def _choose(app: App) -> str:
     run_id = app.run("--steps", "1")
     app.wait_for_transfer(run_id, TransferState.waiting_for_choice)
     return run_id
+
+
+def _open_choice(app: App, run_id: str) -> None:
+    record = app.records.get(run_id)
+    _main(app).choice.choose(record, app.jobs.provider("server"), app.jobs.results_folder(record))
 
 
 def _refusal(dialog: RetrieveDialog) -> str:
@@ -154,7 +158,8 @@ def test_the_choice_shows_the_files_not_retrieved_here_and_keeps_those_always_wa
     clicked: list[tuple[str, tuple[RemoteFile, ...], Optional[Path]]] = []
     dialog.retrieve_clicked.connect(lambda run, chosen, into: clicked.append((run, chosen, into)))
 
-    dialog.choose(views.records.get(run_id), provider, always=("*.json",))
+    record = views.records.get(run_id)
+    dialog.choose(record, provider, views.jobs.results_folder(record), always=("*.json",))
     assert dialog.content.total.text == "Reading the files…"
     views.wait(lambda: not dialog.reading.is_running)
 
@@ -163,7 +168,7 @@ def test_the_choice_shows_the_files_not_retrieved_here_and_keeps_those_always_wa
     assert {cell for cell, style in table.cell_styles.items() if not style.is_enabled} == {(1, 0)}
     total = size_text(2048 + result.size)
     assert dialog.content.total.text == f"{total} of {total} ticked."
-    assert dialog.content.into.text == str(results_folder(views.records.get(run_id)))
+    assert dialog.content.into.text == str(views.jobs.results_folder(views.records.get(run_id)))
     table.edit_cell(0, 0, "False")
     assert dialog.content.total.text == f"{size_text(result.size)} of {total} ticked."
     dialog.accept()
@@ -178,7 +183,7 @@ def test_a_choice_with_nothing_ticked_or_no_folder_is_refused_with_why(
     dialog = _main(views).choice
     clicked: list[object] = []
     dialog.retrieve_clicked.connect(lambda run, chosen, into: clicked.append((run, chosen, into)))
-    dialog.choose(views.records.get(run_id), views.jobs.provider("server"))
+    _open_choice(views, run_id)
     views.wait(lambda: not dialog.reading.is_running)
     table = dialog.content.files
 
@@ -203,7 +208,7 @@ def test_a_choice_of_a_run_retrieved_whole_says_so(views: App) -> None:
     views.wait_for_transfer(run_id, TransferState.retrieved)
     dialog = _main(views).choice
 
-    dialog.choose(views.records.get(run_id), views.jobs.provider("server"))
+    _open_choice(views, run_id)
     views.wait(lambda: not dialog.reading.is_running)
 
     assert dialog.content.files.records == []
@@ -218,7 +223,7 @@ def test_a_choice_of_a_run_gone_says_why_and_a_closed_one_stops_reading(views: A
     shutil.rmtree(views.folder(run_id))
     views.records.set_transfer(run_id, TransferState.taken_over, datetime.now(timezone.utc))
 
-    dialog.choose(views.records.get(run_id), views.jobs.provider("server"))
+    _open_choice(views, run_id)
     views.wait(lambda: not dialog.reading.is_running)
 
     assert dialog.content.total.text.startswith("The files couldn't be read: ")
@@ -227,7 +232,7 @@ def test_a_choice_of_a_run_gone_says_why_and_a_closed_one_stops_reading(views: A
     assert _refusal(dialog) == (
         "- The run can't be retrieved now: another computer holds it, or it is gone."
     )
-    dialog.choose(views.records.get(run_id), views.jobs.provider("server"))
+    _open_choice(views, run_id)
     dialog.reject()
     views.wait(lambda: not dialog.reading.is_running)
     assert dialog.content.total.text == "Reading the files…"
@@ -256,7 +261,7 @@ def test_the_files_of_a_run_that_goes_on_can_be_copied_not_retrieved(views: App)
     files = _main(views).files
     copied: list[tuple[str, tuple[RemoteFile, ...]]] = []
     files.copy_clicked.connect(lambda run, chosen: copied.append((run, chosen)))
-    copy = results_folder(views.records.get(run_id)) / "copies" / "2026-12-10T09-00-00"
+    copy = views.jobs.results_folder(views.records.get(run_id)) / "copies" / "2026-12-10T09-00-00"
 
     files.read(views.records.get(run_id), views.jobs.provider("server"), [copy])
     assert files.title.text == f"Files of {run_id} on server"
@@ -301,7 +306,7 @@ def test_the_files_of_an_ended_run_say_which_came_here_and_the_copies_go_on_dema
     files.files_wanted.connect(wanted.append)
     files.retrieve_clicked.connect(lambda run, chosen: retrieved.append((run, chosen)))
     files.remove_copies_clicked.connect(removed.append)
-    copies = results_folder(views.records.get(run_id)) / "copies"
+    copies = views.jobs.results_folder(views.records.get(run_id)) / "copies"
     record = views.records.get(run_id)
 
     files.read(record, provider)

@@ -54,9 +54,15 @@ jobs = RunJobs(
     add_to_study=model.study.runs.add,  # your study's table: called in a job's thread
 )
 
-jobs.run(request, inputs)  # on Run: returns False while another start goes on
+jobs.run(request, jobs.inputs(request))  # on Run: returns False while another start goes on
 jobs.starting.failed.connect(show_error)  # the machine didn't answer, the send failed...
 ```
+
+`jobs.inputs(request)` lists the files to send, as `build_file_list` does, with the request's
+exclusions and external inputs. It leaves out the folder of the results (see
+[Retrieve the results](#retrieve-the-results)): the results of a run never go back to the
+machine with the next run. `jobs.run` leaves this folder out of a list that you build yourself
+too.
 
 `jobs.run` starts the `jobs.starting` task, a ComposeUI `Task`: a second click does nothing. In
 the job's thread, the task does these steps:
@@ -126,8 +132,11 @@ if job is not None:
 `RunJobs` retrieves the results of each run that ends, in a job, with no call of yours: when the
 checking task reads the end, after a cancel, and after Open.
 
-- **The results go to `<input folder>/results/<run ID>/`.** `results_folder(record)` returns
-  it. Only the files of the run's working folder come: the inputs stay behind.
+- **The results go to `<input folder>/results/<run ID>/`.** `jobs.results_folder(record)`
+  returns it. Only the files of the run's working folder come: the inputs stay behind.
+- **The folder of the results can have another name,** such as `RunJobs(..., results="out")`.
+  It is one folder's name, at the root of the input folder: `RunJobs` refuses a path. A folder
+  of the same name deeper in the input folder is yours: it is sent.
 - **The files that this computer retrieved before are left out.** The machine's `retrieved` file
   says which they are.
 - **Big results wait for the user.** Above the machine's `retrieve_choose_mb`, nothing comes.
@@ -253,7 +262,8 @@ as `send: SendDialog`, `choice: RetrieveDialog` and `files: RemoteFiles`, then c
 from composeui_hpc.app.views import confirms_send
 
 
-def run(request, inputs):
+def run(request):
+    inputs = jobs.inputs(request)
     machine = next(m for m in load_machines(machines_path, local) if m.name == request.machine)
     if confirms_send(machine, inputs):
         main_view.send.confirm(request, inputs)  # its send_clicked calls jobs.run
@@ -267,7 +277,7 @@ main_view.send.send_clicked.connect(jobs.run)
 def choose(run_id):
     record = model.runs.records.get(run_id)
     provider = jobs.provider(record.run.request.machine)
-    main_view.choice.choose(record, provider, jobs.always_retrieve)
+    main_view.choice.choose(record, provider, jobs.results_folder(record), jobs.always_retrieve)
 
 
 main_view.runs.retrieve_clicked.connect(choose)
@@ -285,11 +295,11 @@ main_view.files.remove_copies_clicked.connect(jobs.remove_copies)
 | --- | --- | --- |
 | ![The confirmation before a send on the web](../images/send-dialog-web.png) | ![The confirmation before a send on Qt](../images/send-dialog-qt.png) | ![The confirmation before a send on Textual](../images/send-dialog-textual.png) |
 
-- **`RetrieveDialog.choose(record, provider, always)` reads the files** that this computer
-  hasn't retrieved, each ticked. The files that `always` matches stay ticked. "Retrieve into"
-  holds `results_folder(record)`. "Retrieve" refuses nothing ticked, an empty folder, and a run
-  that `can_retrieve` no longer accepts. It emits `retrieve_clicked` with the run's ID, the files,
-  and the folder, `None` for the default one.
+- **`RetrieveDialog.choose(record, provider, into, always)` reads the files** that this
+  computer hasn't retrieved, each ticked. The files that `always` matches stay ticked.
+  "Retrieve into" holds `into`: give it `jobs.results_folder(record)`. "Retrieve" refuses
+  nothing ticked, an empty folder, and a run that `can_retrieve` no longer accepts. It emits
+  `retrieve_clicked` with the run's ID, the files, and the folder, `None` for `into`.
 
 | Web | Qt | Textual |
 | --- | --- | --- |
