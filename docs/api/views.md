@@ -8,4 +8,10 @@
 .. automodule:: composeui_hpc.app.views.connection
 
 .. automodule:: composeui_hpc.app.views.transfers
+
+.. automodule:: composeui_hpc.app.views.selector
+
+.. automodule:: composeui_hpc.app.views.preview
+
+.. automodule:: composeui_hpc.app.views.details
 ```

@@ -401,6 +401,17 @@ def test_a_failed_command_gives_its_exit_code(provider: PlainProvider) -> None:
     assert "3" in state.reason
 
 
+def test_the_script_of_an_attempt_is_the_run_sh_that_send_writes(provider: PlainProvider) -> None:
+    """``script`` shows the script before the send, and runs nothing on the machine."""
+    attempt = _attempt(provider, "--steps", "1")
+
+    script = provider.script(attempt)
+
+    assert not _folder(RunRef("server", attempt.folder)).exists()
+    provider.send(attempt)
+    assert (_folder(RunRef("server", attempt.folder)) / "run.sh").read_text() == script
+
+
 def test_a_refused_request_makes_no_run_folder(provider: PlainProvider) -> None:
     """``send`` checks the request before anything reaches the machine."""
     attempt = _attempt(provider)

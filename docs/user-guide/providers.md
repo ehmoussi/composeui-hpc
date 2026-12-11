@@ -18,12 +18,13 @@ provider = hpc.PlainProvider(server, hpc.transport_for(server))
 ## The methods of a provider
 
 Each method blocks until the machine has answered, and each command it runs has a timeout.
-`check` and `new_attempt` run nothing on the machine:
+`check`, `new_attempt` and `script` run nothing on the machine:
 
 | Method | What it does |
 | --- | --- |
 | `check(request)` | Refuses a request that the machine can't run. Runs nothing on the machine |
 | `new_attempt(request)` | Gives the first attempt of a new run: a run ID and a folder |
+| `script(attempt)` | Gives the script that `send` writes to start the attempt: `run.sh` on a plain machine. Runs nothing on the machine |
 | `start(attempt, inputs, progress)` | Calls `send`, then `launch` |
 | `send(attempt, inputs, progress)` | Makes the run folder and sends the inputs, without starting the run. A failure removes the run folder, if the machine still answers |
 | `launch(attempt)` | Starts a run whose inputs are sent. On a plain machine, it books the run's cores first: call it again for a run that waits for them |

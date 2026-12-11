@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from composeui_hpc.app.views.connection import TestConnection
+from composeui_hpc.app.views.details import DetailRow, RunDetails
 from composeui_hpc.app.views.machines import MachineDialog, MachineRow, MachinesScreen, StoredRow
+from composeui_hpc.app.views.preview import SubmissionPreview
 from composeui_hpc.app.views.runs import RunLog, RunRow, RunTable
+from composeui_hpc.app.views.selector import EnvironmentRow, MachineSelector, ReachRow, is_tested
 from composeui_hpc.app.views.transfers import (
     FileRow,
     RemoteFileRow,
@@ -16,19 +19,26 @@ from composeui_hpc.app.views.transfers import (
 )
 
 __all__ = [
+    "DetailRow",
+    "EnvironmentRow",
     "FileRow",
     "MachineDialog",
     "MachineRow",
+    "MachineSelector",
     "MachinesScreen",
+    "ReachRow",
     "RemoteFileRow",
     "RemoteFiles",
     "RetrieveDialog",
+    "RunDetails",
     "RunLog",
     "RunRow",
     "RunTable",
     "SendDialog",
     "StoredRow",
+    "SubmissionPreview",
     "TestConnection",
     "confirms_send",
+    "is_tested",
     "size_text",
 ]

@@ -1,0 +1,101 @@
+"""The preview of a request: the script that starts it on its machine, before anything is sent.
+
+It shows what the app gives it and tells the app with its signal: the app gives the request
+and its machine's provider, and starts the run once the user clicks "Run" (see "Structure an
+app" in ComposeUI's guide).
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Optional
+
+import attrs
+from attrs import Factory
+from composeui.core.signal import Signal
+from composeui.core.view import (
+    OMIT,
+    ContentDialogView,
+    LabelView,
+    T,
+    TextEditorView,
+    TextRole,
+    VerticalView,
+    child,
+    define_view,
+)
+from typing_extensions import override
+
+from composeui_hpc.runner.model import RunRequest, UnsupportedResourcesError
+from composeui_hpc.runner.providers.base import RequestRefusedError
+
+if TYPE_CHECKING:
+    from composeui_hpc.runner.providers.plain import PlainProvider
+
+__all__ = ["SubmissionPreview"]
+
+
+@define_view
+class PreviewContent(VerticalView):
+    """What the preview says of the script, and the script, to read and copy."""
+
+    notice: LabelView = child(LabelView, role=TextRole.CAPTION)
+    script: TextEditorView = child(TextEditorView, is_read_only=True, export_filename="run.sh")
+
+
+@define_view
+class SubmissionPreview(ContentDialogView[PreviewContent]):
+    """The script that would start a request on its machine: ``run.sh`` on a plain machine.
+
+    ``preview`` shows it; nothing is sent, and nothing runs on the machine. The run's ID, and
+    its folder, are drawn again when the run starts: only they differ. "Run" emits
+    ``run_clicked`` with the request: the app starts the run.
+    """
+
+    content: PreviewContent = Factory(PreviewContent)
+    run_clicked: Signal[RunRequest] = Factory(Signal[RunRequest])
+    #: the request shown, ``None`` when its machine refuses it
+    _request: Optional[RunRequest] = attrs.field(
+        default=None, init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
+
+    @override
+    def __attrs_post_init__(self) -> None:
+        """Name the dialog, and check the request before it runs."""
+        super().__attrs_post_init__()
+        self.title = T("Preview of the run")
+        self.accept_text = T("Run")
+        self.reject_text = T("Close")
+        self.add_check(self._check_request)
+        self.accepting.connect(self._run)
+
+    def preview(self, request: RunRequest, provider: PlainProvider) -> None:
+        """Open the dialog on the script of ``request``, written by its machine's ``provider``.
+
+        A request that the machine refuses, such as for an environment it lacks, shows why,
+        and can't run.
+        """
+        try:
+            script = provider.script(provider.new_attempt(request))
+        except (RequestRefusedError, UnsupportedResourcesError) as error:
+            self._request = None
+            self.content.notice.role = TextRole.ERROR
+            self.content.notice.text = T("This run can't start: {error}").format(error=error)
+            self.content.script.text = ""
+        else:
+            self._request = request
+            self.content.notice.role = TextRole.CAPTION
+            self.content.notice.text = T(
+                "run.sh on {machine}. The run's ID and its folder are drawn again when it starts."
+            ).format(machine=request.machine)
+            self.content.script.text = script
+        self.is_accept_enabled = self._request is not None
+        self.open()
+
+    def _check_request(self) -> Optional[str]:
+        if self._request is None:
+            return T("The machine refuses this run.")
+        return None
+
+    def _run(self) -> None:
+        if self._request is not None:
+            self.run_clicked.emit(self._request)

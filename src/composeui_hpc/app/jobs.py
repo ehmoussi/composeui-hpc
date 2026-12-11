@@ -9,6 +9,7 @@ import logging
 import re
 import shutil
 import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional, TypeVar, Union
@@ -72,12 +73,16 @@ __all__ = [
     "LogEvent",
     "LogStream",
     "LogText",
+    "NotReachable",
+    "Reach",
+    "Reachable",
     "RunJobs",
     "always_retrieved",
     "can_cancel",
     "can_copy",
     "can_retrieve",
     "check_connection",
+    "check_reachable",
     "read_results",
     "read_stored_runs",
     "stream_log",
@@ -113,6 +118,8 @@ COPIES_FOLDER = "copies"
 #: the name of a copy's folder: the local time of the copy. Only such folders are removed
 _COPY_NAME = "%Y-%m-%dT%H-%M-%S"
 _COPY_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}")
+#: seconds that the quick check of a machine, before a choice, waits for its answer
+REACH_TIMEOUT_S = 30.0
 
 
 def _now() -> datetime:
@@ -303,6 +310,47 @@ class _LogFollower:
         text = self._decoder.decode(data, final=final)
         if text:
             self._job.report_progress(LogText(text))
+
+
+@attrs.frozen
+class Reachable:
+    """A machine that ran ``true``: it answers now."""
+
+    machine: str
+
+
+@attrs.frozen
+class NotReachable:
+    """A machine that didn't run ``true``, and why: a ``TransportError`` or a ``MachinesError``."""
+
+    machine: str
+    error: Exception = attrs.field(eq=False)
+
+
+Reach = Union[Reachable, NotReachable]
+
+
+def check_reachable(job: Job[None, Reach], machines: Sequence[Machine]) -> None:
+    """Run ``true`` on each of ``machines`` at once, and report each answer as it comes.
+
+    The function of a job. Each machine waits ``REACH_TIMEOUT_S`` at most. A cancel ends the
+    job at the next answer; the checks still going end on their own, unreported.
+    """
+    pool = ThreadPoolExecutor(max_workers=max(1, len(machines)))
+    try:
+        for future in as_completed([pool.submit(_reach, machine) for machine in machines]):
+            job.raise_if_canceled()
+            job.report_progress(future.result())
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+def _reach(machine: Machine) -> Reach:
+    try:
+        transport_for(machine).run(["true"], timeout=REACH_TIMEOUT_S)
+    except (TransportError, MachinesError) as error:
+        return NotReachable(machine.name, error)
+    return Reachable(machine.name)
 
 
 def check_connection(

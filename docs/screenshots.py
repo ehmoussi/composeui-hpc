@@ -70,12 +70,15 @@ from qtpy.QtWidgets import QAbstractScrollArea, QApplication  # noqa: E402
 
 from composeui_hpc.app import RunJobs, RunRecords  # noqa: E402
 from composeui_hpc.app.views import (  # noqa: E402
+    MachineSelector,
     MachinesScreen,
     RemoteFiles,
     RetrieveDialog,
+    RunDetails,
     RunLog,
     RunTable,
     SendDialog,
+    SubmissionPreview,
     TestConnection,
 )
 from composeui_hpc.runner.machines import load_machines, save_machines  # noqa: E402
@@ -333,6 +336,23 @@ class ChoiceView(MainView):
 
 
 @define_view
+class DetailsView(MainView):
+    """The runs of the study, and the details of the run selected."""
+
+    runs: RunTable = Factory(RunTable)
+    details: RunDetails = Factory(RunDetails)
+
+
+@define_view
+class BeforeRunView(MainView):
+    """The choice of a machine, and the preview of a request, before a run."""
+
+    runs: RunTable = Factory(RunTable)
+    selector: MachineSelector = Factory(MachineSelector)
+    preview: SubmissionPreview = Factory(SubmissionPreview)
+
+
+@define_view
 class MachinesView(MainView):
     """The Machines screen, and Test connection."""
 
@@ -396,6 +416,36 @@ def _choice(main_view: ChoiceView, study: Study) -> None:
     )
 
 
+def _details(main_view: DetailsView, study: Study) -> None:
+    main_view.runs.show(_records(study))
+    main_view.runs.table.select_at(1)
+    main_view.details.show(study.records.get(study.failed))
+
+
+def _selector(main_view: BeforeRunView, study: Study) -> None:
+    main_view.runs.show(_records(study))
+    # the versions that Test connection would read; the app was tested with 1.0 only. The
+    # cluster's name isn't found: it can't be chosen
+    folder = study.local.environments[0].path
+    local = attrs.evolve(
+        study.local,
+        environments=(
+            Environment(name="stable", path=folder, version="1.0.2"),
+            Environment(name="dev", path=folder, version="1.1.0-beta"),
+            Environment(name="old", path=folder),
+        ),
+    )
+    main_view.selector.choose([local, *study.machines()[1:]], tested=("1.0.*",))
+
+
+def _preview(main_view: BeforeRunView, study: Study) -> None:
+    main_view.runs.show(_records(study))
+    request = attrs.evolve(
+        study.request("--steps", "8"), resources=Resources(threads=2, time_limit_s=3600)
+    )
+    main_view.preview.preview(request, study.jobs(main_view).provider("local"))
+
+
 def _machines(main_view: MachinesView, study: Study) -> None:
     jobs = study.jobs(main_view)
     screen = main_view.machines
@@ -441,6 +491,15 @@ def scenes() -> list[Scene]:
             lambda v: not v.choice.reading.is_running,
             dialog=lambda v: v.choice,
         ),
+        Scene("run-details", DetailsView, _details),
+        Scene(
+            "machine-selector",
+            BeforeRunView,
+            _selector,
+            lambda v: not v.selector.checking.is_running,
+            dialog=lambda v: v.selector,
+        ),
+        Scene("submission-preview", BeforeRunView, _preview, dialog=lambda v: v.preview),
         Scene("remote-files", FilesView, _files, lambda v: not v.files.reading.is_running),
         Scene("copies", FilesView, _copies, lambda v: not v.files.reading.is_running),
         Scene("machines", MachinesView, _machines, lambda v: not v.machines.reading.is_running),

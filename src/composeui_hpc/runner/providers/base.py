@@ -193,6 +193,13 @@ class Provider(Protocol):
         """
         ...
 
+    def script(self, attempt: Attempt) -> str:
+        """Return the script that ``send`` writes to start ``attempt``, such as ``run.sh``.
+
+        Nothing runs on the machine. Raise as ``check`` does.
+        """
+        ...
+
     def launch(self, attempt: Attempt) -> RunRef:
         """Start a run that is sent, detached from this process. Call it again for a waiting run.
 
