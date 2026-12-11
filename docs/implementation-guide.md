@@ -1095,7 +1095,12 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   write over `removed`. `set_transfer(..., unless=(removed,))` reads the stored state and
   writes in one transaction.
 - Pitfall: a run folder removed after its retrieval holds no log, and its state reads
-  `unknown`: the stream would try forever. `_FOLLOW` exits with `LOG_GONE`, and the stream ends.
+  `unknown`: the stream would try forever. `_FOLLOW` exits with `LOG_GONE`. The stream then
+  reads the rest from `LogStream.retrieved`, the copy in `results_folder`, from its byte, and
+  ends. Without the copy, it reports `LogGone`: an event, not an error, because ComposeUI logs
+  each job that fails with its traceback.
+- The choice before a retrieval always keeps `run/log` (`runfolder.LOG`): the log of an old
+  run is read from its copy, once its folder is removed.
 - Pitfall: a test that waits for many tries of a stream lets its delay grow to 30 s. Hold
   `LOG_RETRY_MAX_S` short in such a test, or the log comes after the test's deadline.
 - Pitfall: the stream's offset counts bytes (§13), but `run_process` decodes text. Decode as

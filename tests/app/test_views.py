@@ -6,6 +6,7 @@ log on the fake solver, run for real.
 
 from __future__ import annotations
 
+import shutil
 import sys
 from datetime import datetime, timezone
 from pathlib import PurePosixPath
@@ -42,6 +43,8 @@ from composeui_hpc.runner.transport.errors import SSHErrorKind
 from tests.app.runs import GATE, App
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from composeui_hpc.app import RunRecord, RunRecordTable
     from composeui_hpc.runner.model import Machine
 
@@ -323,6 +326,28 @@ def test_a_log_that_stopped_for_good_says_why(
     assert log.notice.text.startswith("The log stopped: ")
     assert "tail: broken" in log.notice.text
     (log_app.folder(run_id) / GATE).touch()
+
+
+@linux_only
+def test_a_log_gone_from_the_machine_and_never_retrieved_says_so(
+    records: RunRecordTable, machine: Machine, tmp_path: Path
+) -> None:
+    """Without the run folder and without a copy here, a notice says so; it is no error."""
+    log_app = App(records, machine, RunsMainView(), case=tmp_path)
+    run_id = log_app.run("--steps", "1")
+    log_app.wait_for(run_id, ExecutionState.completed)
+    log_app.wait_for_transfer(run_id, TransferState.retrieved)
+    shutil.rmtree(log_app.folder(run_id))
+    (log_app.jobs.results_folder(log_app.records.get(run_id)) / "log").unlink()
+    log = _log(log_app)
+
+    log.follow(log_app.jobs.log(run_id))
+    log_app.wait(lambda: not log.task.is_running)
+
+    assert log.notice.is_visible
+    assert log.notice.role is TextRole.BODY
+    assert log.notice.text.startswith("No more log: the run folder is gone from the machine")
+    assert log.console.text == ""
 
 
 def test_the_details_show_the_request_the_attempt_and_each_state_apart(

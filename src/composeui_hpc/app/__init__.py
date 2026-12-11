@@ -8,6 +8,7 @@ from __future__ import annotations
 from composeui_hpc.app.jobs import (
     LogConnection,
     LogEvent,
+    LogGone,
     LogStream,
     LogText,
     NotReachable,
@@ -35,6 +36,7 @@ from composeui_hpc.app.records import (
 __all__ = [
     "LogConnection",
     "LogEvent",
+    "LogGone",
     "LogStream",
     "LogText",
     "NotReachable",

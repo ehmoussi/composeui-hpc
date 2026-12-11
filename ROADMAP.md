@@ -713,9 +713,9 @@ nothing proves that the companion made it, so the companion never removes it.
   same command as the holder and the `retrieved` file. The files that this computer retrieved
   before are left out: the inputs, in `inputs/`, never come back.
 - At or below the machine's `retrieve_choose_mb`, everything is retrieved. Above it, the run is
-  `waiting_for_choice`, with a notification, and the user ticks the files to retrieve; the app's
-  always-retrieved files are ticked and locked. The others stay on the machine, listed with
-  "Retrieve".
+  `waiting_for_choice`, with a notification, and the user ticks the files to retrieve; the run's
+  log and the app's always-retrieved files are ticked and locked. The others stay on the
+  machine, listed with "Retrieve".
 - The results go to `<input folder>/results/<run ID>/`, one folder per run. The app can give
   the folder `results` another name. This folder is never sent with a later run.
 - **A copy of a run that goes on:** "Fetch a copy" gets the files as they are now into
@@ -807,6 +807,8 @@ marking it `unknown`.
 ### Follow
 
 - The run's log is streamed, from byte N after a reconnection.
+- Once the run folder is gone, such as removed after its retrieval, the log comes from its
+  retrieved copy. Without a copy, the view says so: it isn't an error.
 - One checking job per machine reads the states of its unfinished runs in one command: `state`,
   `exit_code`, and whether `pid` is alive. On a scheduler, `squeue` and `sacct`.
 - It writes only the states that changed. Each command has a timeout. A failed check changes the
@@ -856,7 +858,7 @@ app" may then be unnecessary: an app that needs it uses the companion.
 | Retrieving failed | Transfer `failed`, retried alone; the execution state stays `completed` |
 | The app stopped while retrieving | On Open, the run is listed again, and the files not retrieved yet come |
 | The user removes the run folder while it is retrieved | The transfer stays `removed`: the retrieval's end never writes over it |
-| The run folder is gone before its retrieval | Transfer `failed`, with the reason; its log stream ends without an error |
+| The run folder is gone before its retrieval | Transfer `failed`, with the reason; its log says that no copy of it is left, without an error |
 | The destination folder is gone | Transfer `destination_missing`; "Retrieve into…" |
 | The app crashed | The local record and the run folders are on disk; Open finds the runs again |
 | A run from a newer app | "Started by a newer version", left alone; it can't be taken over |
@@ -884,7 +886,8 @@ Compositions of ComposeUI's views, in `composeui_hpc.app.views`, behind the `ui`
   a column, and the time the state was last read. Cancel acts on the run selected.
 - **`RunDetails`**: the request, the attempts, the four states and the native state, with Cancel,
   Retry and "Run again on…".
-- **`RunLog`**: a `ConsoleView` of the run's log, with "Connection lost, reconnecting…".
+- **`RunLog`**: a `ConsoleView` of the run's log, with "Connection lost, reconnecting…", read
+  from its retrieved copy once the run folder is gone.
 - **`TransferDialogs`**: the size confirmation before sending, and the file choice before
   retrieving.
 - **`RemoteFiles`**: the files left on the machine, with "Retrieve", and "Fetch a copy" for a

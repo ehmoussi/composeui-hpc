@@ -18,6 +18,7 @@ import argparse
 import asyncio
 import contextlib
 import os
+import shutil
 import socket
 import sys
 import tempfile
@@ -144,6 +145,7 @@ class Study:
     partly: str = ""
     failed: str = ""
     going_on: str = ""
+    gone: str = ""
 
     @property
     def records(self) -> RunRecordTable:
@@ -270,6 +272,11 @@ def make_study() -> Study:
     transfer(study.retrieved, TransferState.retrieved)
     study.failed = run("--steps", "2", "--exit-code", "3")
     transfer(study.failed, TransferState.retrieved)
+    # a run removed from the machine, whose log's copy is gone from this computer too
+    study.gone = run("--steps", "1")
+    transfer(study.gone, TransferState.retrieved)
+    shutil.rmtree(study.folder(study.gone))
+    (jobs.results_folder(study.records.get(study.gone)) / "log").unlink()
     # the next runs' results are bigger than the machine's limit: they wait for the choice
     study.local = attrs.evolve(study.local, retrieve_choose_mb=1)
     for name in ("choose", "partly"):
@@ -384,6 +391,13 @@ def _runs(main_view: RunsView, study: Study) -> None:
     main_view.log.follow(jobs.log(study.going_on))
 
 
+def _log_gone(main_view: RunsView, study: Study) -> None:
+    jobs = study.jobs(main_view)
+    main_view.runs.show([*_records(study), study.records.get(study.gone)])
+    main_view.runs.table.select_at(5)
+    main_view.log.follow(jobs.log(study.gone))
+
+
 def _files(main_view: FilesView, study: Study) -> None:
     jobs = study.jobs(main_view)
     record = study.records.get(study.partly)
@@ -483,6 +497,7 @@ def scenes() -> list[Scene]:
     """Return the scenes, in the order of the user guide."""
     return [
         Scene("runs", RunsView, _runs, lambda v: "step" in v.log.console.text),
+        Scene("log-gone", RunsView, _log_gone, lambda v: v.log.notice.is_visible),
         Scene("send-dialog", SendView, _send, dialog=lambda v: v.send),
         Scene(
             "retrieve-dialog",

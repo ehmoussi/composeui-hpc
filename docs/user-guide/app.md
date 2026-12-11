@@ -161,8 +161,9 @@ job = jobs.retrieve(run_id, files, into=other_folder)  # None while its retrieva
 
 `can_retrieve(record)` says whether a run can be retrieved now: it has ended, and nothing of it
 is being sent or retrieved. `jobs.retrieve` refuses the others with `RequestRefusedError`.
-`jobs.transfer_progress` gives the run's ID, the bytes received so far and the total. Pass
-`always_retrieve=("*.log",)` to `RunJobs` to keep such files ticked in the choice.
+`jobs.transfer_progress` gives the run's ID, the bytes received so far and the total. The choice
+always keeps the run's log, `log`, ticked. Pass `always_retrieve=("*.json",)` to `RunJobs` to
+keep other files ticked too.
 
 A run that goes on can be copied: `jobs.copy(run_id, files)` copies its files as they are now
 into `results/<run ID>/copies/<local time>/`. The copy isn't a retrieval: the run and its folder
@@ -178,7 +179,7 @@ ends. The `RunLog` view runs it for you (see below). In a job of your own:
 from composeui_hpc.app import LogConnection, LogText, stream_log
 
 job = main_view.jobs.start(stream_log, jobs.log(run_id))
-job.progress.connect(show)  # a LogText, or a LogConnection
+job.progress.connect(show)  # a LogText, a LogConnection, or a LogGone
 ```
 
 - **The text comes as it is written,** decoded from UTF-8, in `LogText` values.
@@ -186,8 +187,10 @@ job.progress.connect(show)  # a LogText, or a LogConnection
   the job reports `LogConnection(ConnectionState.reconnecting)` and tries again, every 30 s at
   most. It reports `connected` once the log comes again.
 - **A run that waits for its cores has no log yet.** The stream waits for it.
-- **A run folder that is gone,** such as one removed after its retrieval, holds no more log. The
-  stream ends, without an error.
+- **A run folder that is gone,** such as one removed after its retrieval, holds no more log.
+  The rest of the log then comes from its retrieved copy, `results/<run ID>/log`, and the stream
+  ends. Without that copy, the job reports `LogGone` and ends, without an error. A run
+  retrieved into another folder with `into=` has no copy that the stream finds.
 - **A stream that fails 3 times in a row with nothing new,** while the machine answers and the
   run goes on, fails with its errors. The run goes on.
 
@@ -254,6 +257,12 @@ The run table, with the log of the run selected, which goes on:
   While the stream reconnects, "Connection lost, reconnecting…" shows above the log. A stream
   that fails shows "The log stopped:" and the reason. `RunLog.stop()` stops the stream and keeps
   the text.
+- **A log that is nowhere says so:** the run folder is gone from the machine, and no copy of its
+  log is on your computer.
+
+| Web | Qt | Textual |
+| --- | --- | --- |
+| ![A log gone on the web](../images/log-gone-web.png) | ![A log gone on Qt](../images/log-gone-qt.png) | ![A log gone on Textual](../images/log-gone-textual.png) |
 
 ## Choose where to run, and see a run
 

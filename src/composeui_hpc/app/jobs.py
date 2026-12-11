@@ -41,6 +41,7 @@ from composeui_hpc.runner.providers.base import (
     WaitingForCoresError,
 )
 from composeui_hpc.runner.providers.plain import PlainProvider
+from composeui_hpc.runner.runfolder import LOG
 from composeui_hpc.runner.serialization import UnreadableError
 from composeui_hpc.runner.transfers import (
     INPUTS,
@@ -106,6 +107,8 @@ LOG_RETRY_MAX_S = 30.0
 LOG_FAILURES = 3
 #: the characters of a log stream's errors kept for the message of its failure
 _LOG_ERRORS_KEPT = 2000
+#: the bytes of a retrieved log read at a time
+_LOG_CHUNK = 64 * 1024
 #: a retrieval that the connection drops, or that another app holds, is tried again this many
 #: times (§11), the first after ``RETRIEVE_RETRY_DELAY_S``, each one after twice the one before
 RETRIEVE_RETRIES = 3
@@ -192,16 +195,29 @@ class LogConnection:
     state: ConnectionState
 
 
-#: what a log stream reports, in order: its text, and the changes of its connection
-LogEvent = Union[LogText, LogConnection]
+@attrs.frozen
+class LogGone:
+    """The run folder is gone from the machine, and no copy of its log is on this computer."""
+
+    ref: RunRef
+
+
+#: what a log stream reports, in order: its text, the changes of its connection, and the end
+#: of a log that is nowhere
+LogEvent = Union[LogText, LogConnection, LogGone]
 
 
 @attrs.frozen
 class LogStream:
-    """The stream of one run's log: its provider and where the run is. ``stream_log`` runs it."""
+    """The stream of one run's log: its provider and where the run is. ``stream_log`` runs it.
+
+    ``retrieved`` is the log's copy on this computer, read once the run folder is gone, such as
+    after its retrieval.
+    """
 
     provider: PlainProvider
     ref: RunRef
+    retrieved: Optional[Path] = None
     #: seconds before the first new try of a stream that stopped
     retry_delay: float = LOG_RETRY_DELAY_S
 
@@ -209,11 +225,13 @@ class LogStream:
 def stream_log(job: Job[None, LogEvent], stream: LogStream) -> None:
     """Report the run's log as it comes, until the run ends: the function of a job.
 
-    The stream ends too once the run folder is gone, such as removed after its retrieval.
-    A stream that stops goes on from the byte it reached. While the machine doesn't answer,
-    it reports ``reconnecting`` and tries again, every 30 s at most: the run's state stays
-    as it is. Raise ``ProviderError`` when the stream stops ``LOG_FAILURES`` times in a row
-    with nothing new while the run goes on, with the stream's errors.
+    Once the run folder is gone, such as removed after its retrieval, the rest of the log
+    comes from the stream's ``retrieved`` copy, and the stream ends. Without that copy, it
+    reports ``LogGone`` and ends. A stream that stops goes on from the byte it reached.
+    While the machine doesn't answer, it reports ``reconnecting`` and tries again, every 30 s
+    at most: the run's state stays as it is. Raise ``ProviderError`` when the stream stops
+    ``LOG_FAILURES`` times in a row with nothing new while the run goes on, with the stream's
+    errors.
     """
     _LogFollower(job, stream).run()
 
@@ -261,8 +279,9 @@ class _LogFollower:
             got_more = self._offset > start
             if got_more:
                 self._delay, self._failures = self._stream.retry_delay, 0
-            # a folder removed, such as after its retrieval, holds no more log
+            # a folder removed, such as after its retrieval, holds no more log: its copy does
             if code == LOG_GONE:
+                self._read_retrieved()
                 return False
             if not ended:
                 ended = self._ended(stream_failed=code != 0)
@@ -295,6 +314,18 @@ class _LogFollower:
                 msg = f"The log of the run in {ref.folder} can't be followed: {reason}"
                 raise ProviderError(msg)
         return False
+
+    def _read_retrieved(self) -> None:
+        """Report the retrieved log from the byte reached, or ``LogGone`` without it."""
+        path = self._stream.retrieved
+        if path is None or not path.is_file():
+            self._job.report_progress(LogGone(self._stream.ref))
+            return
+        with path.open("rb") as file:
+            file.seek(self._offset)
+            for data in iter(lambda: file.read(_LOG_CHUNK), b""):
+                self._offset += len(data)
+                self._report(data)
 
     def _connected(self) -> None:
         if self._reconnecting:
@@ -477,8 +508,12 @@ def can_copy(record: RunRecord) -> bool:
 
 
 def always_retrieved(name: PurePosixPath, patterns: Sequence[str]) -> bool:
-    """Return whether one of ``patterns``, such as ``*.log``, matches the end of ``name``."""
-    return any(name.match(pattern) for pattern in patterns)
+    """Return whether the choice before a retrieval keeps ``name`` of a run's working folder.
+
+    It keeps the run's log, and the files whose name ends as one of ``patterns``, such as
+    ``*.log``.
+    """
+    return name == LOG or any(name.match(pattern) for pattern in patterns)
 
 
 def read_results(job: Job[RunResults, None], provider: PlainProvider, ref: RunRef) -> RunResults:
@@ -504,9 +539,9 @@ class RunJobs:
     ``add_to_study`` adds a run's ID to the study, once the run is recorded and before
     anything is sent. It is called in a job's thread: write to a ComposeUI database there,
     never to a view. ``always_retrieve`` holds patterns, such as ``*.log``, of the files that
-    the choice before a retrieval always keeps. ``results`` names the folder of the results in
-    each run's input folder: it is never sent. Build it on the main thread, once the main view
-    is built.
+    the choice before a retrieval always keeps, with the run's log. ``results`` names the
+    folder of the results in each run's input folder: it is never sent. Build it on the main
+    thread, once the main view is built.
 
     A run that ends is retrieved into ``results_folder``, one transfer at a time per machine.
     Above the machine's ``retrieve_choose_mb``, it waits for the user's choice instead
@@ -706,7 +741,11 @@ class RunJobs:
         machine is no longer in the list of machines.
         """
         record = self._records.get(run_id)
-        return LogStream(self.provider(record.run.request.machine), record.ref)
+        return LogStream(
+            self.provider(record.run.request.machine),
+            record.ref,
+            retrieved=self.results_folder(record) / LOG,
+        )
 
     def follow(self, run_ids: Iterable[str]) -> None:
         """Follow the study's runs again, such as after Open: call it on the main thread.

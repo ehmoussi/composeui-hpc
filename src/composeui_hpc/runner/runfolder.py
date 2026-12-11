@@ -27,6 +27,12 @@ if TYPE_CHECKING:
     from composeui_hpc.runner.model import Environment
     from composeui_hpc.runner.transport import Transport
 
+LOG = PurePosixPath("log")
+"""The run's log, in its working folder ``run/``: the command's output, as ``run.sh`` writes it.
+
+A retrieval brings it with the other files of ``run/``, to the same name.
+"""
+
 KILL_AFTER_S = 30
 """The grace between ``TERM`` and ``KILL`` when the time limit is reached."""
 
@@ -192,7 +198,7 @@ def run_script(
             f'cd "$chpc_dir/run" || {{ chpc_finish {EXIT_NO_RUN_FOLDER}; '
             f"exit {EXIT_NO_RUN_FOLDER}; }}"
         ),
-        'exec >> "$chpc_dir/run/log" 2>&1',
+        f'exec >> "$chpc_dir/run/{LOG}" 2>&1',
         f"chpc_put state {FolderState.running.value}",
         "",
         "# the environment's setup lines, as given (trusted)",
