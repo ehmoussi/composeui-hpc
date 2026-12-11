@@ -317,6 +317,10 @@ def test_an_attempt_recorded_already_or_of_a_run_never_recorded_is_refused(
     with pytest.raises(AttemptTakenError, match="attempt 2 of the run r1"):
         records.add_attempt(_second(first), T0)
     assert records.attempts("nowhere") == ()
+    with pytest.raises(ValueError, match="first attempt"):
+        records.forget(first)
+    records.forget(_second(first))
+    assert records.attempts(run.id) == (records.get(run.id),)
 
 
 # the tables as the version 1 of the records made them, before the states of each attempt

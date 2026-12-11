@@ -30,6 +30,8 @@ and a newer app can follow an older app's runs.
   lock              the lock of a takeover, a retrieval, a removal or run.sh's pid, with flock
 ```
 
+- **Each attempt of a run has its folder.** A run tried again runs in `<workspace>/<run-id>.2/`,
+  then `.3`. The folder of the first attempt keeps its name, `<run-id>`.
 - **The folder is private.** It is made with `umask 077`: only the account can read it.
 - **Each file is written beside, then moved.** A reader never finds an empty `pid` or
   `exit_code`.

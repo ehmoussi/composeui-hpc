@@ -228,6 +228,24 @@ class RunRecordTable(SqliteTable):
                 raise AttemptTakenError(attempt)
             _insert_attempt(db, attempt, at)
 
+    def forget(self, attempt: Attempt) -> None:
+        """Forget a later attempt that never started from here, with its states and events.
+
+        Such as one whose folder another computer made first: that computer's attempt, taken
+        over, is recorded in its place. Raise ``ValueError`` for a first attempt: its run
+        would be left without one.
+        """
+        if attempt.number == 1:
+            msg = f"The first attempt of the run {attempt.run_id} can't be forgotten."
+            raise ValueError(msg)
+        key = (attempt.run_id, attempt.number)
+        with self.connection() as db:
+            for table_name in ("events", "states", "attempts"):
+                db.execute(
+                    f"DELETE FROM {table_name} WHERE run_id = ? AND number = ?",  # noqa: S608 (the tables' names are written here)
+                    key,
+                )
+
     def get(self, run_id: str) -> RunRecord:
         """Return the record of the run's last attempt; raise ``KeyError`` if none is recorded."""
         rows = self.fetch(_Row, f"{_SELECT} WHERE runs.id = ? AND {_LAST}", (run_id,))

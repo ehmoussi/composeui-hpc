@@ -95,6 +95,43 @@ this app sends none to the machine.
 last execution state. The task's next read comes later after each failure, and a read that works
 sets them `connected` again.
 
+### Try a run again
+
+A run that ended without success, such as `out_of_memory`, can run again as the same run: its
+next attempt. Give it other resources, such as more memory:
+
+```python
+import attrs
+
+from composeui_hpc.app import can_retry
+
+record = model.runs.records.get(run_id)
+if can_retry(record):
+    resources = attrs.evolve(record.attempt.request.resources, memory_mb=8192)
+    jobs.retry(run_id, resources, jobs.inputs(record.run.request))
+jobs.retrying.failed.connect(show_error)
+```
+
+- **`can_retry(record)` accepts a run whose last attempt ended without success:** `failed`,
+  `canceled`, `timeout`, `out_of_memory` or `machine_stopped`. It refuses a run that goes on, a
+  run that completed, a run that another computer holds (`taken_over`), and a run whose choice
+  of files waits (`waiting_for_choice`): choose them first. `jobs.retry` refuses the others with
+  `RequestRefusedError`. To run a completed run again, with other resources or elsewhere, start
+  a new run from its request ("Run again on…").
+- **Only the resources change.** The attempt runs on the same machine, with the same
+  environment and command. The inputs are those of the input folder now: send them again with
+  `jobs.inputs`.
+- **The attempt has folders of its own:** `<workspace>/<run ID>.2/` on the machine, and
+  `results/<run ID>.2/` on your computer. The first attempt keeps its folders, its states and
+  its results. `records.get(run_id)` gives the last attempt, `records.attempts(run_id)` each
+  one.
+- **`jobs.retry` starts the `jobs.retrying` task,** as `jobs.run` starts `jobs.starting`: it
+  checks the request, runs `true` on the machine, records the attempt, then sends and launches
+  it. The send starts at once, also while the first attempt's results are retrieved.
+- **Another computer can try the same run again first.** Its attempt's folder is then on the
+  machine: the retry is refused, and nothing of it stays recorded here. Take the other
+  computer's attempt over from the Machines screen to follow it.
+
 ## Find the runs again after Open
 
 Connect `follow` to the main view's `loaded` signal, with the study's run IDs:
@@ -135,8 +172,9 @@ if job is not None:
 `RunJobs` retrieves the results of each run that ends, in a job, with no call of yours: when the
 checking task reads the end, after a cancel, and after Open.
 
-- **The results go to `<input folder>/results/<run ID>/`.** `jobs.results_folder(record)`
-  returns it. Only the files of the run's working folder come: the inputs stay behind.
+- **The results go to `<input folder>/results/<run ID>/`,** and those of a later attempt to
+  `results/<run ID>.2/`. `jobs.results_folder(record)` returns the folder of the record's
+  attempt. Only the files of the run's working folder come: the inputs stay behind.
 - **The folder of the results can have another name,** such as `RunJobs(..., results="out")`.
   It is one folder's name, at the root of the input folder: `RunJobs` refuses a path. A folder
   of the same name deeper in the input folder is yours: it is sent.

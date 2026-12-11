@@ -640,6 +640,9 @@ app follow an older app's runs.
   lock            flock's lock: a takeover, a retrieval, a removal, or run.sh's pid, at a time
 ```
 
+- **One folder per attempt.** A retry runs in `<workspace>/<run-id>.2/`, then `.3`: the first
+  attempt keeps its folder, its holder and its results. Each folder is taken over, retrieved and
+  removed apart.
 - **Format versions.** `request.json`, `retrieved` and the bookings carry a format version.
   `state` and `holder` hold one word: their format is the format of the folder's
   `request.json`. A newer app follows and retrieves runs started by an older one. An older app
@@ -805,6 +808,10 @@ marking it `unknown`.
    removes the run folder, when the machine answers; an error of the launch leaves the run sent.
 6. It waits for its cores, then starts detached. On a scheduler, it is submitted.
 
+A retry follows the same steps for the run's next attempt, once the last one ended without
+success, on the computer that holds it. Only its resources change. Its send starts at once,
+also while the earlier attempt is retrieved.
+
 ### Follow
 
 - The run's log is streamed, from byte N after a reconnection.
@@ -864,6 +871,7 @@ app" may then be unnecessary: an app that needs it uses the companion.
 | The app crashed | The local record and the run folders are on disk; Open finds the runs again |
 | A run from a newer app | "Started by a newer version", left alone; it can't be taken over |
 | Another computer took the run over | Retrieving refused, "held by <computer>"; transfer `taken_over`. Take it over again to retrieve it here |
+| Another computer tried the run again first | The folder of the attempt exists: the retry is refused, and its record forgotten here. Take the other computer's attempt over to follow it |
 | Two apps take over or retrieve one run at once | One at a time, under the run folder's lock; the last takeover holds the run. A retrieval in progress refuses a takeover |
 | The connection drops during a takeover or a retrieval | The lock goes with the session. `holder` names one computer, whole; nothing is retrieved; try again |
 | Another app removes the run folder just before a takeover, a retrieval or a removal | The remote copy is gone: a takeover or a retrieval says so, a removal does nothing |

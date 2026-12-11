@@ -33,6 +33,7 @@ from composeui_hpc.runner.model import (
     Resources,
     RunRef,
     RunState,
+    attempt_name,
     new_run_id,
 )
 from composeui_hpc.runner.providers.base import (
@@ -467,7 +468,25 @@ class PlainProvider:
         """
         run_id = new_run_id(self._clock())
         return Attempt(
-            run_id=run_id, number=1, request=request, folder=self.machine.workspace / run_id
+            run_id=run_id,
+            number=1,
+            request=request,
+            folder=self.machine.workspace / attempt_name(run_id, 1),
+        )
+
+    def next_attempt(self, previous: Attempt, resources: Resources) -> Attempt:
+        """Return the attempt after ``previous``, with ``resources``, in a folder of its own.
+
+        Only the resources change: the machine, the environment, the command and the inputs
+        stay those of the run. The folder is ``<run ID>.<number>`` in the workspace. Nothing
+        is made on the machine.
+        """
+        number = previous.number + 1
+        return Attempt(
+            run_id=previous.run_id,
+            number=number,
+            request=attrs.evolve(previous.request, resources=resources),
+            folder=self.machine.workspace / attempt_name(previous.run_id, number),
         )
 
     def start(
