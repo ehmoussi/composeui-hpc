@@ -21,7 +21,14 @@ import pytest
 
 from composeui_hpc.app import RunJobs
 from composeui_hpc.app import jobs as jobs_module
-from composeui_hpc.app.jobs import LogConnection, LogEvent, LogStream, LogText, stream_log
+from composeui_hpc.app.jobs import (
+    LogConnection,
+    LogEvent,
+    LogStream,
+    LogText,
+    can_retry,
+    stream_log,
+)
 from composeui_hpc.runner.bookings import BOOKINGS_FOLDER, BookingError
 from composeui_hpc.runner.model import (
     SSH,
@@ -30,6 +37,7 @@ from composeui_hpc.runner.model import (
     ExecutionState,
     Local,
     Machine,
+    Resources,
     Run,
     RunRef,
     RunState,
@@ -932,3 +940,126 @@ def test_a_run_taken_over_whose_state_can_t_be_read_is_left_to_the_check(
     assert outcome == run_id
     assert app.study == [run_id]
     assert app.wait_for(run_id, *ENDED).execution is ExecutionState.completed
+
+
+# ---------------------------------------------------------------------------------------------
+# Retry: the next attempt of a run
+
+
+def _retried(
+    app: App, run_id: str, resources: Resources, inputs: Union[FileList, None] = None
+) -> None:
+    """Start the run's next attempt, and wait for its start's outcome."""
+    assert app.jobs.retry(run_id, resources, inputs)
+    app.wait(lambda: not app.jobs.retrying.is_running)
+    assert app.jobs.retrying.error is None, app.jobs.retrying.error
+
+
+@pytest.mark.parametrize("machine", ["local", "ssh"], indirect=True)
+def test_a_retry_runs_the_same_run_again_with_new_resources_in_folders_of_its_own(
+    app: App,
+) -> None:
+    """The run keeps its ID and its row; its first attempt keeps its end and its results.
+
+    The input folder is sent again as it is now, without the results that came into it.
+    """
+    assert app.case is not None
+    (app.case / "case.json").write_text("{}")
+    run_id = app.run("--steps", "1", "--exit-code", "3")
+    first = app.wait_for_transfer(run_id, TransferState.retrieved)
+    (app.case / "case.json").write_text('{"fixed": true}')
+
+    _retried(app, run_id, Resources(threads=2), build_file_list(app.case))
+    second = app.wait_for_transfer(run_id, TransferState.retrieved)
+
+    assert second.attempt == Attempt(
+        run_id=run_id,
+        number=2,
+        request=attrs.evolve(first.attempt.request, resources=Resources(threads=2)),
+        folder=first.attempt.folder.with_name(f"{run_id}.2"),
+    )
+    assert app.records.attempts(run_id) == (first, second)
+    assert "fake solver · 2 threads" in (app.jobs.results_folder(second) / "log").read_text()
+    assert "1 threads" in (app.jobs.results_folder(first) / "log").read_text()
+    assert app.study == [run_id]
+    sent = app.folder(run_id) / "inputs"
+    assert sorted(path.name for path in sent.iterdir()) == ["case.json"]
+    assert (sent / "case.json").read_text() == '{"fixed": true}'
+
+
+def test_a_retry_is_refused_for_a_run_that_goes_on_or_completed(app: App) -> None:
+    """Retry corrects a run that failed: one that goes on is canceled first."""
+    completed = app.run("--steps", "1")
+    going_on = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(completed, ExecutionState.completed)
+    app.wait_for(going_on, ExecutionState.running)
+
+    for run_id in (completed, going_on):
+        with pytest.raises(RequestRefusedError, match="can't be tried again"):
+            app.jobs.retry(run_id, Resources(threads=2))
+
+    assert [len(app.records.attempts(run_id)) for run_id in (completed, going_on)] == [1, 1]
+    (app.folder(going_on) / GATE).touch()
+
+
+def test_a_retry_whose_run_changed_since_the_click_is_refused_in_its_job(app: App) -> None:
+    """The job checks the run again: it may have changed since ``retry`` checked it."""
+    run_id = app.run("--steps", "1")
+    app.wait_for(run_id, ExecutionState.completed)
+
+    assert app.jobs.retrying.start(run_id, Resources(threads=2), None)
+    app.wait(lambda: not app.jobs.retrying.is_running)
+
+    assert isinstance(app.jobs.retrying.error, RequestRefusedError)
+    assert len(app.records.attempts(run_id)) == 1
+
+
+_RETRY = [
+    # ended without success, whatever its results became
+    (ExecutionState.out_of_memory, TransferState.retrieved, True),
+    (ExecutionState.timeout, TransferState.retrieving, True),
+    (ExecutionState.failed, TransferState.failed, True),
+    (ExecutionState.machine_stopped, TransferState.sent, True),
+    (ExecutionState.canceled, TransferState.removed, True),
+    # it completed, goes on, never started, another computer holds it, or a choice waits
+    (ExecutionState.completed, TransferState.retrieved, False),
+    (ExecutionState.running, TransferState.sent, False),
+    (None, TransferState.failed, False),
+    (ExecutionState.failed, TransferState.taken_over, False),
+    (ExecutionState.failed, TransferState.waiting_for_choice, False),
+]
+
+
+@pytest.mark.parametrize(("execution", "transfer", "retries"), _RETRY)
+def test_a_run_can_be_tried_again_once_it_ended_without_success_here(
+    records: RunRecordTable,
+    execution: Union[ExecutionState, None],
+    transfer: TransferState,
+    retries: bool,  # noqa: FBT001 (pytest parameter)
+) -> None:
+    """Only the computer that holds the run tries it again, once no choice of its files waits."""
+    attempt = Attempt(run_id="run-1", number=1, request=request(), folder=PurePosixPath("/w/run-1"))
+    now = datetime.now(timezone.utc)
+    records.add(Run(id="run-1", request=attempt.request, computer="laptop"), attempt, now)
+    if execution is not None:
+        records.observe(attempt, RunState(execution, now))
+    records.set_transfer(attempt, transfer, now)
+
+    assert can_retry(records.get("run-1")) is retries
+
+
+def test_an_attempt_that_another_computer_started_first_is_forgotten_here(app: App) -> None:
+    """Its folder on the machine is theirs, and left alone: take it over to follow it."""
+    run_id = app.run("--steps", "1", "--exit-code", "3")
+    app.wait_for_transfer(run_id, TransferState.retrieved)
+    theirs = app.folder(run_id).with_name(f"{run_id}.2")
+    theirs.mkdir()
+
+    assert app.jobs.retry(run_id, Resources(threads=2))
+    app.wait(lambda: not app.jobs.retrying.is_running)
+
+    error = app.jobs.retrying.error
+    assert isinstance(error, RequestRefusedError)
+    assert str(error).startswith(f"Another computer started the attempt 2 of the run {run_id}.")
+    assert [record.attempt.number for record in app.records.attempts(run_id)] == [1]
+    assert theirs.is_dir()

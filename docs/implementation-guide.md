@@ -1186,6 +1186,19 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
 - Tests: `tests/app/test_choice_views.py` runs the selector on this computer, the fake `ssh`
   and a WSL machine, and the preview on the fake solver; `tests/app/test_views.py` owns the
   details.
+- Retry (in progress: `RunJobs.retry` done, the views remain): `can_retry(record)`, then
+  `RunJobs.retry(run_id, resources, inputs)` in the `retrying` task. `next_attempt` gives the
+  attempt its folder, `<run ID>.<number>`; only its resources change (§6). The records keep
+  each attempt's states (`add_attempt`), and Open follows each attempt of a run.
+- Pitfall: the sends don't wait in the queue per machine yet (§11): only the retrievals and
+  the copies do. The send of a retry starts at once, while the earlier attempt is retrieved.
+- Pitfall: another computer can make the same attempt's folder first. `send` raises
+  `RunFolderExistsError` before it writes anything: the attempt is forgotten here
+  (`RunRecordTable.forget`), never failed, so that a takeover records the other computer's.
+- Pitfall: "Remove all retrieved" names attempts (`Attempt.name`), not runs: a run ID would
+  remove a later attempt whose results wait.
+- Tests: `tests/app/test_jobs.py` owns Retry, on this computer and over the fake `ssh`;
+  `tests/app/test_machine_views.py` owns "Remove all retrieved" for a later attempt.
 - `ResourcesDialog` (done, in `app/views/resources.py`): the resources of a request, between
   the choice of a machine and the preview, after "Run again on…". `provider.check` checks each
   change; nothing runs on the machine. Retry reuses it.

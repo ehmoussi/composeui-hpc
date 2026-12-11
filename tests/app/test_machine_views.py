@@ -35,6 +35,7 @@ from composeui_hpc.runner.model import (
     ExecutionState,
     Local,
     Machine,
+    Resources,
     TransferState,
 )
 from composeui_hpc.runner.providers import PlainProvider
@@ -727,6 +728,38 @@ def test_the_runs_retrieved_here_are_removed_together_once_the_user_confirms(
     assert not screen.stored_buttons.remove_retrieved.is_enabled
     screen.stored_buttons.remove_retrieved.clicked.emit()
     assert not screen.confirm.is_visible
+
+
+def test_remove_all_retrieved_leaves_a_later_attempt_whose_results_wait(
+    machines_app: MachinesApp, records: RunRecordTable, server: Machine, tmp_path: Path
+) -> None:
+    """The first attempt of a run tried again is retrieved; the second's folder stays.
+
+    The second has ended, and its results wait for the user's choice: its folder can be
+    removed, and must not be.
+    """
+    study = tmp_path / "study"
+    study.mkdir()
+    runs = App(records, server, case=study)
+    run_id = runs.run("--wait-for", f"../{GATE}")
+    runs.wait_for(run_id, ExecutionState.running)
+    assert runs.jobs.cancel(run_id) is not None
+    runs.wait_for_transfer(run_id, TransferState.retrieved)
+    runs.machine = attrs.evolve(server, retrieve_choose_mb=0)  # every result waits for a choice
+    assert runs.jobs.retry(run_id, Resources())
+    runs.wait_for(run_id, ExecutionState.running)
+    (runs.folder(run_id) / GATE).touch()
+    runs.wait_for_transfer(run_id, TransferState.waiting_for_choice)
+    machines_app.show()
+    _stored(machines_app)
+    screen = machines_app.screen
+
+    screen.stored_buttons.remove_retrieved.clicked.emit()
+    assert screen.confirm.title == "Remove the 1 retrieved runs from server?"
+    screen.confirm.accept()
+    machines_app.wait(lambda: records.attempts(run_id)[0].transfer is TransferState.removed)
+
+    assert [row[0] for row in _stored(machines_app)] == [f"{run_id}.2"]
 
 
 def test_a_run_taken_over_is_held_here_once_the_table_reads_again(

@@ -41,7 +41,7 @@ from composeui_hpc.runner.providers.base import (
     WaitingForCoresError,
 )
 from composeui_hpc.runner.providers.plain import PlainProvider
-from composeui_hpc.runner.runfolder import LOG
+from composeui_hpc.runner.runfolder import LOG, RunFolderExistsError
 from composeui_hpc.runner.serialization import UnreadableError
 from composeui_hpc.runner.transfers import (
     INPUTS,
@@ -65,7 +65,7 @@ if TYPE_CHECKING:
     from composeui_hpc.app.records import RunRecord, RunRecordTable
     from composeui_hpc.runner.check import CheckResult
     from composeui_hpc.runner.hooks import CheckHooks
-    from composeui_hpc.runner.model import Attempt, Machine, RunRequest
+    from composeui_hpc.runner.model import Attempt, Machine, Resources, RunRequest
     from composeui_hpc.runner.providers.base import RunResults, StoredRun, StoredRuns
     from composeui_hpc.runner.transfers import ListedFile, RemoteFile
 
@@ -502,6 +502,58 @@ def can_retrieve(record: RunRecord) -> bool:
     assert_never(transfer)
 
 
+def can_retry(record: RunRecord) -> bool:
+    """Return whether the run of ``record``, its last attempt, can be tried again.
+
+    The attempt ended without success, and this computer holds it. A choice of its files
+    that waits comes first: it would stay hidden behind the next attempt.
+    """
+    if record.execution is None or not _unsuccessful(record.execution.execution):
+        return False
+    transfer = record.transfer
+    if (
+        transfer is TransferState.sent
+        or transfer is TransferState.waiting_to_retrieve
+        or transfer is TransferState.retrieving
+        or transfer is TransferState.retrieved
+        or transfer is TransferState.partly_retrieved
+        or transfer is TransferState.failed
+        or transfer is TransferState.destination_missing
+        or transfer is TransferState.removed
+    ):
+        return True
+    if (
+        transfer is TransferState.waiting_to_send
+        or transfer is TransferState.sending
+        or transfer is TransferState.waiting_for_choice
+        or transfer is TransferState.taken_over
+    ):
+        return False
+    assert_never(transfer)
+
+
+def _unsuccessful(execution: ExecutionState) -> bool:
+    """Return whether an attempt in ``execution`` ended without success."""
+    if (
+        execution is ExecutionState.failed
+        or execution is ExecutionState.canceled
+        or execution is ExecutionState.timeout
+        or execution is ExecutionState.out_of_memory
+        or execution is ExecutionState.machine_stopped
+    ):
+        return True
+    if (
+        execution is ExecutionState.completed
+        or execution is ExecutionState.waiting_for_cores
+        or execution is ExecutionState.submitting
+        or execution is ExecutionState.unknown
+        or execution is ExecutionState.pending
+        or execution is ExecutionState.running
+    ):
+        return False
+    assert_never(execution)
+
+
 def can_copy(record: RunRecord) -> bool:
     """Return whether the user can fetch a copy of the run's files: it is sent, and goes on."""
     return can_cancel(record)
@@ -588,6 +640,12 @@ class RunJobs:
             self._start
         )
         self.starting.finished.connect(self._started)
+        #: the next attempt that a click on Retry starts, as ``starting`` does a run: its
+        #: result is the run's ID; its progress, the bytes of the inputs sent so far
+        self.retrying: Task[str, [str, Resources, Optional[FileList]], int] = main_view.jobs.task(
+            self._retry
+        )
+        self.retrying.finished.connect(self._started)
         #: the checking task of each machine, by its name, while it has runs that go on
         self.checks: dict[str, Task[int, [str], None]] = {}
         # the runs that a job of this process sends or launches now, with their machines:
@@ -627,6 +685,24 @@ class RunJobs:
         if inputs is not None:
             inputs = FileList(tuple(file for file in inputs.files if not self._is_result(file)))
         return self.starting.start(request, inputs)
+
+    def retry(self, run_id: str, resources: Resources, inputs: Optional[FileList] = None) -> bool:
+        """Start the run's next attempt with ``resources`` and ``inputs``; on the main thread.
+
+        Return False while a retry goes on. The attempt is the same run, on its machine, with
+        its environment and command; only the resources change. Its send starts at once, as
+        a run's does, even while an earlier attempt is retrieved. Raise
+        ``RequestRefusedError`` for a run that ``can_retry`` refuses.
+        """
+        if not can_retry(self._records.get(run_id)):
+            msg = (
+                f"The run {run_id} can't be tried again: it goes on, it completed, another "
+                "computer holds it, or the choice of its files waits."
+            )
+            raise RequestRefusedError(msg)
+        if inputs is not None:
+            inputs = FileList(tuple(file for file in inputs.files if not self._is_result(file)))
+        return self.retrying.start(run_id, resources, inputs)
 
     def results_folder(self, record: RunRecord) -> Path:
         """Return where the attempt's results go, in its input folder.
@@ -820,11 +896,50 @@ class RunJobs:
         provider.transport.run(["true"], timeout=provider.timeout)
         attempt = self._record(provider, request)
         run_id = attempt.run_id
+        self._deliver(job, provider, attempt, inputs, lambda: self._add_to_study(run_id))
+        return run_id
+
+    def _retry(
+        self, job: Job[str, int], run_id: str, resources: Resources, inputs: Optional[FileList]
+    ) -> str:
+        """Check, record, send and launch the run's next attempt, in a job's thread."""
+        record = self._records.get(run_id)
+        if not can_retry(record):
+            # it changed since the click, such as taken over
+            msg = f"The run {run_id} can't be tried again now."
+            raise RequestRefusedError(msg)
+        provider = self.provider(record.run.request.machine)
+        attempt = provider.next_attempt(record.attempt, resources)
+        provider.check(attempt.request)
+        # a machine that doesn't answer refuses the attempt before it is recorded (§13)
+        provider.transport.run(["true"], timeout=provider.timeout)
+        self._records.add_attempt(attempt, self._clock())
+        try:
+            self._deliver(job, provider, attempt, inputs)
+        except RunFolderExistsError as error:
+            # another computer made this attempt first: it is theirs, to take over
+            self._records.forget(attempt)
+            msg = (
+                f"Another computer started the attempt {attempt.number} of the run {run_id}. "
+                "Take it over from the Machines screen to follow it here."
+            )
+            raise RequestRefusedError(msg) from error
+        return run_id
+
+    def _deliver(
+        self,
+        job: Job[str, int],
+        provider: PlainProvider,
+        attempt: Attempt,
+        inputs: Optional[FileList],
+        first: Callable[[], None] = lambda: None,
+    ) -> None:
+        """Call ``first``, then send and launch a recorded attempt; Open leaves it alone."""
         with self._sending_lock:
-            self._sending[attempt.name] = request.machine
+            self._sending[attempt.name] = attempt.request.machine
         try:
             try:
-                self._add_to_study(run_id)
+                first()
             except Exception as error:
                 self._fail_send(attempt, error)
                 raise
@@ -833,7 +948,6 @@ class RunJobs:
         finally:
             with self._sending_lock:
                 del self._sending[attempt.name]
-        return run_id
 
     def _record(self, provider: PlainProvider, request: RunRequest) -> Attempt:
         """Record a new run of ``request``, with a new ID while the one drawn is taken."""
