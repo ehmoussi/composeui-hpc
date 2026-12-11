@@ -7,6 +7,7 @@ solver, run for real on this computer.
 from __future__ import annotations
 
 import shutil
+import threading
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Optional
@@ -24,7 +25,8 @@ from composeui_hpc.app.views import (
     confirms_send,
     size_text,
 )
-from composeui_hpc.runner.model import ExecutionState, TransferState
+from composeui_hpc.runner.model import ExecutionState, RunRef, TransferState
+from composeui_hpc.runner.providers import PlainProvider
 from composeui_hpc.runner.transfers import FileList, ListedFile, RemoteFile
 from tests.app.runs import DEADLINE_S, GATE, App, request
 
@@ -33,6 +35,7 @@ if TYPE_CHECKING:
 
     from composeui_hpc.app import RunRecordTable
     from composeui_hpc.runner.model import Attempt, Machine, RunRequest
+    from composeui_hpc.runner.providers import RunResults
 
 
 @define_view
@@ -230,8 +233,13 @@ def test_a_choice_of_a_run_retrieved_whole_says_so(views: App) -> None:
     assert not dialog.is_accept_enabled
 
 
-def test_a_choice_of_a_run_gone_says_why_and_a_closed_one_stops_reading(views: App) -> None:
-    """Its folder left the machine: the dialog says so, and "Retrieve" stays off."""
+def test_a_choice_of_a_run_gone_says_why_and_a_closed_one_stops_reading(
+    views: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its folder left the machine: the dialog says so, and "Retrieve" stays off.
+
+    A dialog closed while it reads shows nothing of the read: it is held until then.
+    """
     run_id = _choose(views)
     dialog = _main(views).choice
     shutil.rmtree(views.folder(run_id))
@@ -247,8 +255,21 @@ def test_a_choice_of_a_run_gone_says_why_and_a_closed_one_stops_reading(views: A
     assert _refusal(dialog) == (
         "- The run can't be retrieved now: another computer holds it, or it is gone."
     )
+    entered, release = threading.Event(), threading.Event()
+    results = PlainProvider.results
+
+    def held(provider: PlainProvider, ref: RunRef) -> RunResults:
+        entered.set()
+        assert release.wait(DEADLINE_S)
+        return results(provider, ref)
+
+    monkeypatch.setattr(PlainProvider, "results", held)
     _open_choice(views, run_id)
-    dialog.reject()
+    assert entered.wait(DEADLINE_S)
+    try:
+        dialog.reject()
+    finally:
+        release.set()
     views.wait(lambda: not dialog.reading.is_running)
     assert dialog.content.total.text == "Reading the files…"
 
