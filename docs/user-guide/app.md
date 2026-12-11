@@ -112,7 +112,8 @@ jobs.retrying.failed.connect(show_error)
 ```
 
 - **`can_retry(record)` accepts a run whose last attempt ended without success:** `failed`,
-  `canceled`, `timeout`, `out_of_memory` or `machine_stopped`. It refuses a run that goes on, a
+  `canceled`, `timeout`, `out_of_memory` or `machine_stopped`. It accepts a run whose send
+  failed too, such as for too little free space: nothing of it started. It refuses a run that goes on, a
   run that completed, a run that another computer holds (`taken_over`), and a run whose choice
   of files waits (`waiting_for_choice`): choose them first. `jobs.retry` refuses the others with
   `RequestRefusedError`. To run a completed run again, with other resources or elsewhere, start

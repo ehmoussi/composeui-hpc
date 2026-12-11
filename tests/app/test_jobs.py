@@ -1021,10 +1021,12 @@ _RETRY = [
     (ExecutionState.failed, TransferState.failed, True),
     (ExecutionState.machine_stopped, TransferState.sent, True),
     (ExecutionState.canceled, TransferState.removed, True),
-    # it completed, goes on, never started, another computer holds it, or a choice waits
+    # its send failed: nothing started
+    (None, TransferState.failed, True),
+    # it completed, goes on, is being sent, another computer holds it, or a choice waits
     (ExecutionState.completed, TransferState.retrieved, False),
     (ExecutionState.running, TransferState.sent, False),
-    (None, TransferState.failed, False),
+    (None, TransferState.sending, False),
     (ExecutionState.failed, TransferState.taken_over, False),
     (ExecutionState.failed, TransferState.waiting_for_choice, False),
 ]
@@ -1037,7 +1039,10 @@ def test_a_run_can_be_tried_again_once_it_ended_without_success_here(
     transfer: TransferState,
     retries: bool,  # noqa: FBT001 (pytest parameter)
 ) -> None:
-    """Only the computer that holds the run tries it again, once no choice of its files waits."""
+    """Only the computer that holds the run tries it again, once no choice of its files waits.
+
+    A run whose send failed is tried again too: nothing of it started.
+    """
     attempt = Attempt(run_id="run-1", number=1, request=request(), folder=PurePosixPath("/w/run-1"))
     now = datetime.now(timezone.utc)
     records.add(Run(id="run-1", request=attempt.request, computer="laptop"), attempt, now)
@@ -1093,3 +1098,32 @@ def test_an_earlier_attempt_is_retrieved_again_and_its_log_read_apart(app: App) 
     app.wait(lambda: bool(log.outcome))
     assert log.text == (results / "log").read_text()
     assert "1 threads" in log.text
+
+
+def test_an_attempt_whose_send_failed_is_tried_again(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A retry that the machine refuses leaves the run free to try again, as a third attempt."""
+    run_id = app.run("--steps", "1", "--exit-code", "3")
+    app.wait_for_transfer(run_id, TransferState.retrieved)
+    send = PlainProvider.send
+
+    def full(*_args: object, **_kwargs: object) -> None:
+        where = "on the machine"
+        raise NotEnoughSpaceError(where, 2 * 2**30, 2**30)
+
+    monkeypatch.setattr(PlainProvider, "send", full)
+    assert app.jobs.retry(run_id, Resources(threads=2))
+    app.wait(lambda: not app.jobs.retrying.is_running)
+    assert isinstance(app.jobs.retrying.error, NotEnoughSpaceError)
+    monkeypatch.setattr(PlainProvider, "send", send)
+
+    _retried(app, run_id, Resources(threads=2))
+    third = app.wait_for_transfer(run_id, TransferState.retrieved)
+
+    assert third.attempt.folder.name == f"{run_id}.3"
+    assert [record.transfer for record in app.records.attempts(run_id)] == [
+        TransferState.retrieved,
+        TransferState.failed,
+        TransferState.retrieved,
+    ]

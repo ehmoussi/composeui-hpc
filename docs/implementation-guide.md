@@ -1190,6 +1190,9 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   `RunJobs.retry(run_id, resources, inputs)` in the `retrying` task. `next_attempt` gives the
   attempt its folder, `<run ID>.<number>`; only its resources change (§6). The records keep
   each attempt's states (`add_attempt`), and Open follows each attempt of a run.
+- Pitfall: an attempt whose send failed was never read on the machine: its execution state is
+  `None`. `can_retry` accepts it, or a retry that the machine refused would leave its run
+  without Retry.
 - Pitfall: the sends don't wait in the queue per machine yet (§11): only the retrievals and
   the copies do. The send of a retry starts at once, while the earlier attempt is retrieved.
 - Pitfall: another computer can make the same attempt's folder first. `send` raises
