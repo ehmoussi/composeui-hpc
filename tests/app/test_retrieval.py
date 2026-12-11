@@ -62,7 +62,8 @@ def _case(app: App) -> Path:
 
 def _cut(app: App, run_id: str) -> None:
     """Leave the run ``retrieving``, as an app that stopped during its retrieval does."""
-    app.records.set_transfer(run_id, TransferState.retrieving, datetime.now(timezone.utc))
+    attempt = app.records.get(run_id).attempt
+    app.records.set_transfer(attempt, TransferState.retrieving, datetime.now(timezone.utc))
 
 
 def _results(app: App, run_id: str) -> RunResults:

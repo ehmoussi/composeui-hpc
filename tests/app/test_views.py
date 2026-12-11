@@ -82,16 +82,16 @@ def _record(
     )
     attempt = Attempt(run_id=run_id, number=1, request=request, folder=PurePosixPath("/w") / run_id)
     records.add(Run(id=run_id, request=request, computer="laptop"), attempt, T0)
-    records.set_transfer(run_id, transfer, T0)
+    records.set_transfer(attempt, transfer, T0)
     if execution is not None:
-        records.observe(run_id, RunState(execution, T0))
+        records.observe(attempt, RunState(execution, T0))
     return records.get(run_id)
 
 
 def test_each_state_of_a_run_shows_in_a_column_of_its_own(records: RunRecordTable) -> None:
     """A run that goes on while its connection is lost shows both, never one merged state."""
-    _record(records, "run-1", execution=ExecutionState.running)
-    records.set_connection("run-1", ConnectionState.lost, T0)
+    record = _record(records, "run-1", execution=ExecutionState.running)
+    records.set_connection(record.attempt, ConnectionState.lost, T0)
     table = RunsMainView().runs
 
     table.show([records.get("run-1")])
@@ -196,7 +196,7 @@ def test_the_selection_stays_on_its_run_when_the_records_change(
     table.show([first, second])
     table.table.select_at(1)
     assert table.buttons.cancel.is_enabled
-    records.observe("second", RunState(ExecutionState.completed, T0))
+    records.observe(second.attempt, RunState(ExecutionState.completed, T0))
 
     table.show([records.get("second"), first])
 
@@ -364,10 +364,10 @@ def test_the_details_show_the_request_the_attempt_and_each_state_apart(
     attempt = Attempt(run_id="run-1", number=1, request=request, folder=PurePosixPath("/w/run-1"))
     records.add(Run(id="run-1", request=request, computer="laptop"), attempt, T0)
     records.observe(
-        "run-1", RunState(ExecutionState.failed, T0, native="ended", reason="exit 3", exit_code=3)
+        attempt, RunState(ExecutionState.failed, T0, native="ended", reason="exit 3", exit_code=3)
     )
-    records.set_transfer("run-1", TransferState.failed, T0, reason="no space left")
-    records.set_connection("run-1", ConnectionState.lost, T0)
+    records.set_transfer(attempt, TransferState.failed, T0, reason="no space left")
+    records.set_connection(attempt, ConnectionState.lost, T0)
     details = DetailsMainView().details
 
     details.show(records.get("run-1"))

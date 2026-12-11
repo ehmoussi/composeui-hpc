@@ -35,8 +35,9 @@ class Model(DatabaseModel):
 
 - **A run is recorded before anything is sent.** A crash never lets the app start the same run
   twice. The study holds only the IDs of its runs.
-- **`model.runs.records.get(run_id)`** returns a `RunRecord`: the run, its last attempt, and its
-  states kept apart. `execution` is `None` until the machine was read once. `transfer` and
+- **`model.runs.records.get(run_id)`** returns a `RunRecord`: the run, its last attempt, and the
+  attempt's states kept apart. `records.attempts(run_id)` returns a record for each attempt,
+  each with its own states. `execution` is `None` until the machine was read once. `transfer` and
   `transfer_reason` say where the inputs are, and why a send failed. `connection` says whether
   the app reaches the machine.
 - **The run folder on the machine stays the authority.** The record is an index of it.
@@ -466,8 +467,8 @@ def show_machines() -> None:
 
 `RunRecordTable.holding(name)` returns the IDs of the machine's runs that go on, wait, or
 aren't completely retrieved. `holds_machine(record)` tells it for one record.
-`RunRecordTable.retrieved(name)` returns the IDs of the machine's runs whose results are
-retrieved.
+`RunRecordTable.retrieved(name)` returns the names of the machine's attempts whose results are
+retrieved: their folders' names, `Attempt.name`, such as `<run ID>` or `<run ID>.2`.
 
 The Machines screen, with the runs stored on the machine selected:
 

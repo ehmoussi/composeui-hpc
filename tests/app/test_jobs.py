@@ -376,7 +376,7 @@ def _record(app: App, run_id: str, transfer: TransferState) -> Run:
     run = Run(id=run_id, request=attempt.request, computer="laptop")
     now = datetime.now(timezone.utc)
     app.records.add(run, attempt, now)
-    app.records.set_transfer(run_id, transfer, now)
+    app.records.set_transfer(attempt, transfer, now)
     request_file = RequestFile(attempt=attempt, computer="laptop")
     script = run_script(request_file, app.machine.environments[0], app.machine.tmpdir)
     create_run_folder(_provider(app.machine).transport, request_file, script, timeout=DEADLINE_S)
@@ -390,7 +390,7 @@ def _record_sent(app: App, run_id: str) -> Run:
     now = datetime.now(timezone.utc)
     app.records.add(run, attempt, now)
     _provider(app.machine).send(attempt)
-    app.records.set_transfer(run_id, TransferState.sent, now)
+    app.records.set_transfer(attempt, TransferState.sent, now)
     return run
 
 
@@ -480,7 +480,7 @@ def test_open_follows_the_study_s_runs_and_launches_a_sent_one(app: App) -> None
     run = _record_sent(app, "sent")
     ended = _record_sent(app, "ended")
     completed = RunState(ExecutionState.completed, datetime.now(timezone.utc), exit_code=0)
-    app.records.observe(ended.id, completed)
+    app.records.observe(app.records.get(ended.id).attempt, completed)
     failed = _record(app, "failed", TransferState.failed)
 
     app.jobs.follow(["colleague-s", "ended", "failed", "sent"])

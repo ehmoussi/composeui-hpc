@@ -774,7 +774,7 @@ class Model(DatabaseModel):
     study = per_session(Study)  # the app's own data, with the IDs of its runs
 ```
 
-`RunRecords` is a `SqliteDatabase` with the tables `runs`, `attempts`, `states` (a run's
+`RunRecords` is a `SqliteDatabase` with the tables `runs`, `attempts`, `states` (each attempt's
 transfer, connection and execution states, kept apart, section 6) and `events` (state changes),
 and its `migrations`. Cancel adds the request state. The transfer views need no `files` table:
 they read the files of a run from its machine, with what each computer retrieved. Later stages
