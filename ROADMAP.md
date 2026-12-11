@@ -809,7 +809,7 @@ marking it `unknown`.
 6. It waits for its cores, then starts detached. On a scheduler, it is submitted.
 
 A retry follows the same steps for the run's next attempt, once the last one ended without
-success, on the computer that holds it. Only its resources change. Its send starts at once,
+success, on the computer that holds it, or once its send failed. Only its resources change. Its send starts at once,
 also while the earlier attempt is retrieved.
 
 ### Follow

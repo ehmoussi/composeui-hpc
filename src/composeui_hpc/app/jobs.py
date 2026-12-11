@@ -505,10 +505,13 @@ def can_retrieve(record: RunRecord) -> bool:
 def can_retry(record: RunRecord) -> bool:
     """Return whether the run of ``record``, its last attempt, can be tried again.
 
-    The attempt ended without success, and this computer holds it. A choice of its files
-    that waits comes first: it would stay hidden behind the next attempt.
+    The attempt ended without success, and this computer holds it, or its send failed. A
+    choice of its files that waits comes first: it would stay hidden behind the next attempt.
     """
-    if record.execution is None or not _unsuccessful(record.execution.execution):
+    if record.execution is None:
+        # never read on the machine: a send that failed started nothing, and left no folder
+        return record.transfer is TransferState.failed
+    if not _unsuccessful(record.execution.execution):
         return False
     transfer = record.transfer
     if (
