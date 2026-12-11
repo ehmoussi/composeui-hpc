@@ -55,7 +55,13 @@ from composeui_hpc.runner.providers import (
     UnreadableFolder,
     WaitingForCoresError,
 )
-from composeui_hpc.runner.runfolder import RequestFile, Retrieval, create_run_folder, run_script
+from composeui_hpc.runner.runfolder import (
+    FolderState,
+    RequestFile,
+    Retrieval,
+    create_run_folder,
+    run_script,
+)
 from composeui_hpc.runner.serialization import (
     NewerFormatError,
     UnreadableError,
@@ -243,10 +249,19 @@ def _wait_for_log(ref: RunRef, text: str) -> None:
 
 
 def _wait_for_state(provider: PlainProvider, ref: RunRef, *wanted: ExecutionState) -> RunState:
+    """Wait until the run is in one of ``wanted``, and its folder has written all of it.
+
+    ``run.sh`` writes ``exit_code``, then ``state``: a read between the two has the end, and
+    the native state before it. A later read would differ.
+    """
     deadline = time.monotonic() + DEADLINE_S
     while True:
         state = provider.states([ref]).get(ref)
-        if state is not None and state.execution in wanted:
+        if (
+            state is not None
+            and state.execution in wanted
+            and (state.exit_code is None or state.native == FolderState.ended.value)
+        ):
             return state
         if time.monotonic() > deadline:
             msg = f"{ref.folder} never reached {wanted}; last seen: {state}"
