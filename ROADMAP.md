@@ -195,7 +195,8 @@ Frozen `attrs` classes in the runner layer, serialized with `cattrs`, with no Co
 | `RunRef` | Machine, remote folder, and for a scheduler its job ID and submission time |
 | `RunState` | One observation of the execution state by a provider: the normalized state, the native state, reason, exit code and observation time. The transfer, connection and request states stay apart |
 
-A "Run again on…" makes a new run from an old run's request, on another machine or environment.
+A "Run again on…" makes a new run from an old run's request, on another machine or environment,
+with other resources if the user changes them.
 A retry with more memory adds an `Attempt`. Neither changes the first run.
 
 A `Resources` field that a provider ignores is refused when the request is checked, not dropped.
@@ -892,6 +893,8 @@ Compositions of ComposeUI's views, in `composeui_hpc.app.views`, behind the `ui`
   retrieving.
 - **`RemoteFiles`**: the files left on the machine, with "Retrieve", and "Fetch a copy" for a
   running run.
+- **`ResourcesDialog`**: the resources of a request before it runs, checked by its machine: after
+  "Run again on…" and the choice of a machine, and for Retry.
 - **`SubmissionPreview`**: `run.sh` or the `sbatch` script before it is sent.
 
 They are checked on Qt, Textual and the web, as ComposeUI's own views are.

@@ -74,6 +74,7 @@ from composeui_hpc.app.views import (  # noqa: E402
     MachineSelector,
     MachinesScreen,
     RemoteFiles,
+    ResourcesDialog,
     RetrieveDialog,
     RunDetails,
     RunLog,
@@ -357,6 +358,7 @@ class BeforeRunView(MainView):
     runs: RunTable = Factory(RunTable)
     selector: MachineSelector = Factory(MachineSelector)
     preview: SubmissionPreview = Factory(SubmissionPreview)
+    resources: ResourcesDialog = Factory(ResourcesDialog)
 
 
 @define_view
@@ -460,6 +462,17 @@ def _preview(main_view: BeforeRunView, study: Study) -> None:
     main_view.preview.preview(request, study.jobs(main_view).provider("local"))
 
 
+def _resources(main_view: BeforeRunView, study: Study) -> None:
+    main_view.runs.show(_records(study))
+    # the failed run again, with its resources: the user gives it more memory
+    request = attrs.evolve(
+        study.records.get(study.failed).run.request,
+        resources=Resources(threads=2, memory_mb=4096, time_limit_s=3600),
+    )
+    main_view.resources.edit(request, study.jobs(main_view).provider("local"))
+    main_view.resources.content.memory.value = 8192
+
+
 def _machines(main_view: MachinesView, study: Study) -> None:
     jobs = study.jobs(main_view)
     screen = main_view.machines
@@ -515,6 +528,7 @@ def scenes() -> list[Scene]:
             dialog=lambda v: v.selector,
         ),
         Scene("submission-preview", BeforeRunView, _preview, dialog=lambda v: v.preview),
+        Scene("resources-dialog", BeforeRunView, _resources, dialog=lambda v: v.resources),
         Scene("remote-files", FilesView, _files, lambda v: not v.files.reading.is_running),
         Scene("copies", FilesView, _copies, lambda v: not v.files.reading.is_running),
         Scene("machines", MachinesView, _machines, lambda v: not v.machines.reading.is_running),
