@@ -730,8 +730,8 @@ def test_the_log_of_a_run_that_starts_and_ends_between_two_reads_comes_whole(
 
 
 @pytest.mark.parametrize("machine", ["local", "ssh"], indirect=True)
-def test_the_log_of_a_run_whose_folder_is_gone_ends_at_once(app: App) -> None:
-    """Removed after its retrieval, the folder holds no more log: the stream ends, no error.
+def test_the_log_of_a_run_whose_folder_is_gone_comes_from_its_retrieved_copy(app: App) -> None:
+    """Removed after its retrieval, the folder holds no more log: its copy here is read.
 
     Its state, read after, is ``unknown``: only the stream's end says that nothing comes.
     """
@@ -744,7 +744,9 @@ def test_the_log_of_a_run_whose_folder_is_gone_ends_at_once(app: App) -> None:
     app.wait(lambda: bool(log.outcome))
 
     assert log.outcome == [None]
-    assert log.events == []
+    copy = app.jobs.results_folder(app.records.get(run_id)) / "log"
+    assert log.text == copy.read_bytes().decode()
+    assert "done, exit code 0" in log.text
 
 
 def test_the_log_of_a_run_canceled_before_it_started_is_empty(app: App) -> None:

@@ -175,6 +175,20 @@ def test_the_choice_shows_the_files_not_retrieved_here_and_keeps_those_always_wa
     assert clicked == [(run_id, (result,), None)]
 
 
+def test_the_choice_always_keeps_the_run_s_log(views: App) -> None:
+    """Without a pattern of the app, the log stays ticked: it tells why a run ended so."""
+    run_id = _choose(views)
+    record = views.records.get(run_id)
+    dialog = _main(views).choice
+
+    dialog.choose(record, views.jobs.provider("server"), views.jobs.results_folder(record))
+    views.wait(lambda: not dialog.reading.is_running)
+
+    table = dialog.content.files
+    assert [row.name for row in table.records] == ["log", "result.json"]
+    assert {cell for cell, style in table.cell_styles.items() if not style.is_enabled} == {(0, 0)}
+
+
 def test_a_choice_with_nothing_ticked_or_no_folder_is_refused_with_why(
     views: App, tmp_path: Path
 ) -> None:

@@ -34,6 +34,7 @@ from typing_extensions import assert_never, override
 from composeui_hpc.app.jobs import (
     LogConnection,
     LogEvent,
+    LogGone,
     LogStream,
     LogText,
     can_cancel,
@@ -266,7 +267,9 @@ class RunLog(VerticalView):
     """The log of one run, as it comes, with the state of its connection.
 
     ``follow`` shows another run's log, from its start. A dropped connection shows
-    "Connection lost, reconnecting…" above the log, and the log goes on where it stopped.
+    "Connection lost, reconnecting…" above the log, and the log goes on where it stopped. Once
+    the run folder is gone from the machine, the log comes from its copy on this computer, or
+    the view says that there is none.
     """
 
     notice: LabelView = child(LabelView, is_visible=False)
@@ -296,8 +299,18 @@ class RunLog(VerticalView):
     def _show(self, event: LogEvent) -> None:
         if isinstance(event, LogText):
             self.console.append(event.text)
-        else:
+        elif isinstance(event, LogConnection):
             self._show_connection(event)
+        elif isinstance(event, LogGone):
+            # not a failure: the run folder was removed, and no copy of its log is here
+            self.notice.role = TextRole.BODY
+            self.notice.text = T(
+                "No more log: the run folder is gone from the machine, "
+                "and no copy of its log is on this computer."
+            )
+            self.notice.is_visible = True
+        else:
+            assert_never(event)
 
     def _show_connection(self, event: LogConnection) -> None:
         state = event.state
