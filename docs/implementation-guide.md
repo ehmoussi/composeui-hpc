@@ -1122,9 +1122,10 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   line to coverage: CPython 3.9 jumps past it. Write the loop with a condition instead.
 - Pitfall: `BookingError` is not a `ProviderError`. A launch that can't book leaves the run
   `sent`: catch it with the provider's errors, or the run looks failed.
-- Pitfall: Open can come while this app still sends a run of the study. `RunJobs` keeps the runs
-  it sends in a set, and `follow` leaves them alone: without it, Open would remove a folder
-  mid-send.
+- Pitfall: Open can come while this app still sends a run of the study. `RunJobs` keeps the
+  attempts it sends in a set, and `follow` leaves them alone: without it, Open would remove a
+  folder mid-send. An attempt joins the set before it is recorded, never after: an Open between
+  the two would find it `waiting_to_send`, and fail it.
 - Tests: `tests/app/test_jobs.py` runs the fake solver through `RunJobs` and a `MainView` that
   no toolkit shows (`Jobs.wait(until=...)`), locally and over the fake `ssh`. The app of the
   tests is in `tests/app/runs.py`, and its fixtures in `tests/app/conftest.py`.

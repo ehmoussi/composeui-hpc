@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any, Callable, Union
 import attrs
 import pytest
 
-from composeui_hpc.app import RunJobs
+from composeui_hpc.app import RunJobs, RunRecordTable
 from composeui_hpc.app import jobs as jobs_module
 from composeui_hpc.app.jobs import (
     LogConnection,
@@ -69,7 +69,6 @@ if TYPE_CHECKING:
 
     from composeui.core.jobs import Job
 
-    from composeui_hpc.app import RunRecordTable
 
 ENDED = tuple(state for state in ExecutionState if state.ended)
 
@@ -446,6 +445,59 @@ def test_open_during_a_send_leaves_the_send_alone_and_follows_the_run(app: App) 
         rows = db.execute(
             "SELECT value FROM events WHERE run_id = ? AND kind = 'transfer' ORDER BY id",
             (app.study[0],),
+        ).fetchall()
+    assert [row[0] for row in rows][:3] == ["waiting_to_send", "sending", "sent"]
+
+
+@pytest.mark.parametrize("start", ["run", "retry"])
+def test_open_right_after_an_attempt_is_recorded_leaves_its_send_alone(
+    app: App, monkeypatch: pytest.MonkeyPatch, start: str
+) -> None:
+    """The attempt is recorded ``waiting_to_send``, and its send hasn't begun: Open waits for it.
+
+    This app marks the attempt as its own before it records it, so that Open never fails it.
+    """
+    run_id = ""
+    if start == "retry":
+        run_id = app.run("--steps", "1", "--exit-code", "3")
+        app.wait_for_transfer(run_id, TransferState.retrieved)
+    entered, release = threading.Event(), threading.Event()
+    recorded: list[Attempt] = []
+    add, add_attempt = RunRecordTable.add, RunRecordTable.add_attempt
+
+    def held(attempt: Attempt) -> None:
+        recorded.append(attempt)
+        entered.set()
+        assert release.wait(DEADLINE_S)
+
+    def held_add(records: RunRecordTable, run: Run, attempt: Attempt, at: datetime) -> None:
+        add(records, run, attempt, at)
+        held(attempt)
+
+    def held_add_attempt(records: RunRecordTable, attempt: Attempt, at: datetime) -> None:
+        add_attempt(records, attempt, at)
+        held(attempt)
+
+    monkeypatch.setattr(RunRecordTable, "add", held_add)
+    monkeypatch.setattr(RunRecordTable, "add_attempt", held_add_attempt)
+    if start == "run":
+        assert app.jobs.run(request("--steps", "1"))
+    else:
+        assert app.jobs.retry(run_id, Resources(threads=2))
+    assert entered.wait(DEADLINE_S)
+    attempt = recorded[0]
+    try:
+        app.jobs.follow([attempt.run_id])
+    finally:
+        release.set()
+
+    app.wait(lambda: not app.jobs.starting.is_running and not app.jobs.retrying.is_running)
+    app.wait_for(attempt.run_id, *ENDED)
+    with app.records.reading() as db:
+        rows = db.execute(
+            "SELECT value FROM events WHERE run_id = ? AND number = ? AND kind = 'transfer'"
+            " ORDER BY id",
+            (attempt.run_id, attempt.number),
         ).fetchall()
     assert [row[0] for row in rows][:3] == ["waiting_to_send", "sending", "sent"]
 

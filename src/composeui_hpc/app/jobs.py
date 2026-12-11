@@ -903,7 +903,10 @@ class RunJobs:
         provider.transport.run(["true"], timeout=provider.timeout)
         attempt = self._record(provider, request)
         run_id = attempt.run_id
-        self._deliver(job, provider, attempt, inputs, lambda: self._add_to_study(run_id))
+        try:
+            self._deliver(job, provider, attempt, inputs, lambda: self._add_to_study(run_id))
+        finally:
+            self._unmark(attempt)
         return run_id
 
     def _retry(
@@ -920,8 +923,10 @@ class RunJobs:
         provider.check(attempt.request)
         # a machine that doesn't answer refuses the attempt before it is recorded (§13)
         provider.transport.run(["true"], timeout=provider.timeout)
-        self._records.add_attempt(attempt, self._clock())
+        # marked before it is recorded: an Open that reads the record leaves its send alone
+        self._mark(attempt)
         try:
+            self._records.add_attempt(attempt, self._clock())
             self._deliver(job, provider, attempt, inputs)
         except RunFolderExistsError as error:
             # another computer made this attempt first: it is theirs, to take over
@@ -931,6 +936,8 @@ class RunJobs:
                 "Take it over from the Machines screen to follow it here."
             )
             raise RequestRefusedError(msg) from error
+        finally:
+            self._unmark(attempt)
         return run_id
 
     def _deliver(
@@ -941,29 +948,39 @@ class RunJobs:
         inputs: Optional[FileList],
         first: Callable[[], None] = lambda: None,
     ) -> None:
-        """Call ``first``, then send and launch a recorded attempt; Open leaves it alone."""
+        """Call ``first``, then send and launch a recorded attempt that ``_mark`` marked."""
+        try:
+            first()
+        except Exception as error:
+            self._fail_send(attempt, error)
+            raise
+        self._send(job, provider, attempt, inputs)
+        self._launch(provider, attempt)
+
+    def _mark(self, attempt: Attempt) -> None:
+        """Mark ``attempt`` as sent or launched by this app: Open leaves it alone."""
         with self._sending_lock:
             self._sending[attempt.name] = attempt.request.machine
-        try:
-            try:
-                first()
-            except Exception as error:
-                self._fail_send(attempt, error)
-                raise
-            self._send(job, provider, attempt, inputs)
-            self._launch(provider, attempt)
-        finally:
-            with self._sending_lock:
-                del self._sending[attempt.name]
+
+    def _unmark(self, attempt: Attempt) -> None:
+        """Let Open read ``attempt`` again, once this app's send and launch of it ended."""
+        with self._sending_lock:
+            del self._sending[attempt.name]
 
     def _record(self, provider: PlainProvider, request: RunRequest) -> Attempt:
-        """Record a new run of ``request``, with a new ID while the one drawn is taken."""
+        """Record a new run of ``request``, with a new ID while the one drawn is taken.
+
+        The attempt returned is marked (``_mark``): ``_unmark`` it once its send ended.
+        """
         for retry in range(_NEW_IDS):  # pragma: no branch (it returns or raises)
             attempt = provider.new_attempt(request)
             run = Run(id=attempt.run_id, request=request, computer=provider.computer)
+            # marked before it is recorded: an Open that reads the record leaves its send alone
+            self._mark(attempt)
             try:
                 self._records.add(run, attempt, self._clock())
             except RunIdTakenError:
+                self._unmark(attempt)
                 if retry == _NEW_IDS - 1:  # pragma: no cover (32 random bits, taken 3 times)
                     raise
             else:
