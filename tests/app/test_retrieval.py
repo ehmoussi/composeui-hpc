@@ -17,12 +17,14 @@ from typing import TYPE_CHECKING, Any, Optional
 import attrs
 import pytest
 from composeui.core.jobs import JobCanceledError
+from composeui.core.view import MainView
 
-from composeui_hpc.app import RunJobs, results_folder
+from composeui_hpc.app import RunJobs
 from composeui_hpc.app import jobs as jobs_module
-from composeui_hpc.runner.model import ExecutionState, TransferState
+from composeui_hpc.runner.model import ExecutionState, LocalPath, TransferState
 from composeui_hpc.runner.providers import PlainProvider, RequestRefusedError
-from tests.app.runs import DEADLINE_S, GATE, App
+from composeui_hpc.runner.transfers import build_file_list
+from tests.app.runs import DEADLINE_S, GATE, App, request
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -30,7 +32,7 @@ if TYPE_CHECKING:
     from composeui.core.jobs import Job
 
     from composeui_hpc.app import RunRecordTable
-    from composeui_hpc.runner.model import RunRef
+    from composeui_hpc.runner.model import Machine, RunRef
     from composeui_hpc.runner.providers import RunResults
     from composeui_hpc.runner.transfers import RemoteFile
 
@@ -105,13 +107,52 @@ def test_an_ended_run_is_retrieved_into_its_own_folder_and_removed_from_the_mach
     app.wait(lambda: not folder.exists())
 
     record = app.records.get(run_id)
-    destination = results_folder(record)
+    destination = app.jobs.results_folder(record)
     assert destination == _case(app) / "results" / run_id
     assert sorted(path.name for path in destination.iterdir()) == ["log", "result.json"]
     assert "step 2/2" in (destination / "log").read_text()
     assert _events(app, run_id)[3:] == ["waiting_to_retrieve", "retrieving", "retrieved"]
     size = sum(path.stat().st_size for path in destination.iterdir())
     assert progress[-1] == (run_id, size, size)
+
+
+@pytest.mark.parametrize("results", ["results", "out[1]"])
+def test_the_folder_of_the_results_is_never_sent_with_the_next_run(
+    records: RunRecordTable, machine: Machine, tmp_path: Path, results: str
+) -> None:
+    """The results come into the folder that ``RunJobs`` names, and the next run leaves it out.
+
+    ``inputs`` lists the files without it, for the confirmation before a send. ``run`` leaves
+    it out of a list that the app builds itself. A folder of the same name deeper in the input
+    folder is the user's: it is sent.
+    """
+    case = tmp_path / "study"
+    (case / "mesh" / results).mkdir(parents=True)
+    (case / "mesh" / results / "kept.txt").write_text("kept")
+    app = App(records, machine, case=case, results=results)
+    first = _ended(app)
+    assert sorted(path.name for path in (case / results / first).iterdir()) == [
+        "log",
+        "result.json",
+    ]
+
+    listed = app.jobs.inputs(request(input_folder=LocalPath(str(case))))
+    run_id = app.run("--steps", "1", inputs=build_file_list(case))
+
+    assert [file.name.as_posix() for file in listed.files] == [f"inputs/mesh/{results}/kept.txt"]
+    inputs = app.folder(run_id) / "inputs"
+    assert [
+        path.relative_to(inputs).as_posix() for path in inputs.rglob("*") if path.is_file()
+    ] == [f"mesh/{results}/kept.txt"]
+
+
+@pytest.mark.parametrize("results", ["", ".", "..", "out/results", "out\\results"])
+def test_the_folder_of_the_results_must_be_one_folder_s_name(
+    records: RunRecordTable, results: str
+) -> None:
+    """A path, or a name that isn't a folder's, is refused when ``RunJobs`` is built."""
+    with pytest.raises(ValueError, match="must be one folder's name"):
+        RunJobs(MainView(), records, list, lambda _: None, results=results)
 
 
 def test_a_folder_kept_after_its_retrieval_records_the_files_retrieved(app: App) -> None:
@@ -139,7 +180,7 @@ def test_big_results_wait_for_the_user_s_choice_and_stay_until_all_are_retrieved
     app.wait(lambda: bool(notification.message))
     assert notification.message == f"The run {run_id} ended: choose the files to retrieve."
     log, result = _results(app, run_id).files
-    destination = results_folder(app.records.get(run_id))
+    destination = app.jobs.results_folder(app.records.get(run_id))
 
     _outcome(app, app.jobs.retrieve(run_id, [log]))
 
@@ -230,7 +271,7 @@ def test_open_retrieves_a_run_whose_retrieval_the_app_s_stop_cut(app: App) -> No
     app.jobs.follow([run_id])
 
     app.wait_for_transfer(run_id, TransferState.retrieved)
-    destination = results_folder(app.records.get(run_id))
+    destination = app.jobs.results_folder(app.records.get(run_id))
     assert sorted(path.name for path in destination.iterdir()) == ["log", "result.json"]
 
 
@@ -401,7 +442,7 @@ def test_a_copy_of_a_run_that_goes_on_lands_in_a_folder_of_its_own(app: App) -> 
     app.wait(lambda: bool(copies))
 
     (copy,) = copies
-    assert copy.parent == results_folder(app.records.get(run_id)) / "copies"
+    assert copy.parent == app.jobs.results_folder(app.records.get(run_id)) / "copies"
     assert [path.name for path in copy.iterdir()] == ["log"]
     assert app.jobs.copies(run_id) == (copy,)
     assert _results(app, run_id).retrieved == ()
@@ -430,7 +471,7 @@ def test_a_canceled_run_is_retrieved_too(app: App) -> None:
     _outcome(app, app.jobs.cancel(run_id))
 
     app.wait_for_transfer(run_id, TransferState.retrieved)
-    destination = results_folder(app.records.get(run_id))
+    destination = app.jobs.results_folder(app.records.get(run_id))
     assert (destination / "log").exists()
 
 
@@ -448,14 +489,14 @@ def test_results_that_the_machine_can_t_list_fail_the_retrieval_after_its_retrie
     record = app.wait_for_transfer(run_id, TransferState.failed)
     assert record.transfer_reason is not None
     assert "refused" in record.transfer_reason
-    assert not results_folder(record).exists()
+    assert not app.jobs.results_folder(record).exists()
 
 
 def test_results_that_can_t_land_in_their_folder_say_why(app: App, tmp_path: Path) -> None:
     """A folder gone, or a folder in a result's place: nothing comes, and the files stay there."""
     run_id = _ended(app, choose=True)
     files = _results(app, run_id).files
-    destination = results_folder(app.records.get(run_id))
+    destination = app.jobs.results_folder(app.records.get(run_id))
     (destination / "log").mkdir(parents=True)
 
     _outcome(app, app.jobs.retrieve(run_id, files, tmp_path / "nowhere"))
@@ -482,7 +523,7 @@ def test_results_whose_move_into_place_fails_are_partly_retrieved(app: App) -> N
     nested.parent.mkdir()
     nested.write_text("u")
     files = tuple(sorted(_results(app, run_id).files, key=lambda file: str(file.name)))
-    destination = results_folder(app.records.get(run_id))
+    destination = app.jobs.results_folder(app.records.get(run_id))
     locked = destination / "fields"
     locked.mkdir()
     locked.chmod(0o500)

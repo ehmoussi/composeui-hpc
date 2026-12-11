@@ -36,7 +36,7 @@ GATE = "release"  # the file in the run folder that lets a held solver end
 class App:
     """A main view that no toolkit shows, its ``RunJobs``, and the run IDs of its study."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 (each setting is a keyword argument with a default)
         self,
         records: RunRecordTable,
         machine: Machine,
@@ -44,11 +44,12 @@ class App:
         *,
         computer: str = "laptop",
         case: Optional[Path] = None,
+        results: str = "results",
     ) -> None:
         """Start and follow the runs of ``machine`` in ``records``, checked every 50 ms.
 
         ``computer`` names the computer that the app runs on. ``case`` is the input folder of
-        the runs that ``run`` starts: their results go to its ``results/``.
+        the runs that ``run`` starts: their results go to its folder ``results``.
         """
         self.records = records
         self.machine = machine
@@ -63,6 +64,7 @@ class App:
             computer=computer,
             every=0.05,
             retry_delay=0.01,
+            results=results,
         )
 
     def wait(self, until: Callable[[], bool]) -> None:

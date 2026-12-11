@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import codecs
 import contextlib
+import glob
 import logging
 import re
 import shutil
@@ -41,11 +42,14 @@ from composeui_hpc.runner.providers.base import (
 from composeui_hpc.runner.providers.plain import PlainProvider
 from composeui_hpc.runner.serialization import UnreadableError
 from composeui_hpc.runner.transfers import (
+    INPUTS,
     SMALL_TRANSFER_BYTES,
     DestinationMissingError,
+    FileList,
     NotEnoughSpaceError,
     PartlyRetrievedError,
     RetrievalError,
+    build_file_list,
 )
 from composeui_hpc.runner.transport.errors import TransportError
 
@@ -61,7 +65,7 @@ if TYPE_CHECKING:
     from composeui_hpc.runner.hooks import CheckHooks
     from composeui_hpc.runner.model import Attempt, Machine, RunRequest
     from composeui_hpc.runner.providers.base import RunResults, StoredRun, StoredRuns
-    from composeui_hpc.runner.transfers import FileList, RemoteFile
+    from composeui_hpc.runner.transfers import ListedFile, RemoteFile
 
 __all__ = [
     "LogConnection",
@@ -76,7 +80,6 @@ __all__ = [
     "check_connection",
     "read_results",
     "read_stored_runs",
-    "results_folder",
     "stream_log",
 ]
 
@@ -103,7 +106,8 @@ _LOG_ERRORS_KEPT = 2000
 RETRIEVE_RETRIES = 3
 RETRIEVE_RETRY_DELAY_S = 2.0
 _MB = 1024 * 1024
-#: the folder of a run's results in its input folder, and of the copies in its results
+#: the folder of the runs' results in their input folder, unless ``RunJobs`` names another,
+#: and the folder of a run's copies in its results
 RESULTS_FOLDER = "results"
 COPIES_FOLDER = "copies"
 #: the name of a copy's folder: the local time of the copy. Only such folders are removed
@@ -424,11 +428,6 @@ def can_copy(record: RunRecord) -> bool:
     return can_cancel(record)
 
 
-def results_folder(record: RunRecord) -> Path:
-    """Return where the run's results go: ``results/<run ID>/`` in the run's input folder."""
-    return Path(record.run.request.input_folder) / RESULTS_FOLDER / record.run.id
-
-
 def always_retrieved(name: PurePosixPath, patterns: Sequence[str]) -> bool:
     """Return whether one of ``patterns``, such as ``*.log``, matches the end of ``name``."""
     return any(name.match(pattern) for pattern in patterns)
@@ -457,8 +456,9 @@ class RunJobs:
     ``add_to_study`` adds a run's ID to the study, once the run is recorded and before
     anything is sent. It is called in a job's thread: write to a ComposeUI database there,
     never to a view. ``always_retrieve`` holds patterns, such as ``*.log``, of the files that
-    the choice before a retrieval always keeps. Build it on the main thread, once the main
-    view is built.
+    the choice before a retrieval always keeps. ``results`` names the folder of the results in
+    each run's input folder: it is never sent. Build it on the main thread, once the main view
+    is built.
 
     A run that ends is retrieved into ``results_folder``, one transfer at a time per machine.
     Above the machine's ``retrieve_choose_mb``, it waits for the user's choice instead
@@ -475,10 +475,19 @@ class RunJobs:
         computer: Optional[str] = None,
         every: float = 30.0,
         always_retrieve: Sequence[str] = (),
+        results: str = RESULTS_FOLDER,
         clock: Callable[[], datetime] = _now,
         retry_delay: float = RETRIEVE_RETRY_DELAY_S,
     ) -> None:
-        """Start and follow runs with the jobs of ``main_view``, recorded in ``records``."""
+        """Start and follow runs with the jobs of ``main_view``, recorded in ``records``.
+
+        Raise ``ValueError`` for a ``results`` that isn't the name of one folder.
+        """
+        if results in ("", ".", "..") or "/" in results or "\\" in results:
+            msg = f"The folder of the results must be one folder's name: {results!r}"
+            raise ValueError(msg)
+        #: the folder of the results in each run's input folder
+        self.results = results
         #: the patterns of the files that the choice before a retrieval always keeps
         self.always_retrieve = tuple(always_retrieve)
         #: a run's ID, the bytes received and the bytes to receive, as a transfer goes on
@@ -515,9 +524,30 @@ class RunJobs:
         self._expected: dict[str, int] = {}
         self._retry_delay = retry_delay
 
+    def inputs(self, request: RunRequest) -> FileList:
+        """Return the files to send for ``request``: ``build_file_list`` without the results.
+
+        The input folder's ``results`` folder is left out, with the request's exclusions.
+        Raise ``InputsError`` as ``build_file_list`` does.
+        """
+        return build_file_list(
+            Path(request.input_folder),
+            (*request.exclusions, f"{glob.escape(self.results)}/*"),
+            tuple(Path(path) for path in request.external_inputs),
+        )
+
     def run(self, request: RunRequest, inputs: Optional[FileList] = None) -> bool:
-        """Start a run of ``request`` with its ``inputs``; return False if a start goes on."""
+        """Start a run of ``request`` with its ``inputs``; return False if a start goes on.
+
+        The files of ``inputs`` in the input folder's ``results`` folder are not sent.
+        """
+        if inputs is not None:
+            inputs = FileList(tuple(file for file in inputs.files if not self._is_result(file)))
         return self.starting.start(request, inputs)
+
+    def results_folder(self, record: RunRecord) -> Path:
+        """Return where the run's results go: ``<results>/<run ID>/`` in its input folder."""
+        return Path(record.run.request.input_folder) / self.results / record.run.id
 
     def cancel(self, run_id: str) -> Optional[Job[None, None]]:
         """Cancel the run ``run_id`` in a job, and record the state it ended in; on the main thread.
@@ -586,7 +616,7 @@ class RunJobs:
 
     def copies(self, run_id: str) -> tuple[Path, ...]:
         """Return the folders of the run's copies, the oldest first."""
-        folder = results_folder(self._records.get(run_id)) / COPIES_FOLDER
+        folder = self.results_folder(self._records.get(run_id)) / COPIES_FOLDER
         if not folder.is_dir():
             return ()
         return tuple(sorted(path for path in folder.iterdir() if _is_copy(path)))
@@ -597,7 +627,7 @@ class RunJobs:
         Only the folders that ``copy`` names are removed, with what they hold. The
         ``copies/`` folder goes too once it is empty.
         """
-        folder = results_folder(self._records.get(run_id)) / COPIES_FOLDER
+        folder = self.results_folder(self._records.get(run_id)) / COPIES_FOLDER
         return self._main_view.jobs.start(_remove_copies, folder)
 
     def remove(self, runs: Sequence[StoredRun]) -> Job[None, None]:
@@ -670,6 +700,9 @@ class RunJobs:
         for run_id in run_ids:
             with contextlib.suppress(KeyError):  # a study from another computer
                 yield self._records.get(run_id)
+
+    def _is_result(self, file: ListedFile) -> bool:
+        return file.name.parts[:2] == (*INPUTS.parts, self.results)
 
     def provider(self, name: str) -> PlainProvider:
         """Return the provider of the machine ``name``, which acts as this app's computer.
@@ -1000,7 +1033,7 @@ class RunJobs:
         with self._slot(job, provider.machine.name, size, waiting):
             self._set_transfer(run_id, TransferState.retrieving)
             try:
-                destination = into or _made(results_folder(record))
+                destination = into or _made(self.results_folder(record))
             except DestinationMissingError as error:
                 self._set_transfer(run_id, TransferState.destination_missing, error)
                 return
@@ -1075,7 +1108,7 @@ class RunJobs:
         try:
             provider = self.provider(record.run.request.machine)
             name = self._clock().astimezone().strftime(_COPY_NAME)
-            destination = _made(results_folder(record)) / COPIES_FOLDER / name
+            destination = _made(self.results_folder(record)) / COPIES_FOLDER / name
             destination.mkdir(parents=True, exist_ok=True)
             with self._slot(job, provider.machine.name, _size(files)):
                 provider.copy(record.ref, files, destination, progress=job.report_progress)
@@ -1131,7 +1164,7 @@ def _made(folder: Path) -> Path:
 
 
 def _remove_if_empty(destination: Path, into: Optional[Path]) -> None:
-    """Remove the run's results folder, and ``results/``, while nothing came into them.
+    """Remove the run's results folder, and the folder of the results, while they are empty.
 
     A folder that the user chose, ``into``, stays.
     """

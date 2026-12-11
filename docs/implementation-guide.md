@@ -1085,6 +1085,12 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   `RunJobs.retrieve(run_id, files, into)`, `copy`, `copies` and `remove_copies` are the user's
   calls. One big transfer per machine at a time: ComposeUI's `JobSlots`, with the place in the
   reason.
+- The folder of the results is `RunJobs(..., results="results")`: one folder's name, at the
+  root of the input folder. `RunJobs.results_folder(record)` gives a run's, and the views get it
+  from the app. `RunJobs.inputs(request)` lists the files without it, and `run` removes it from
+  a list that the app built.
+- Pitfall: the results are in the input folder. Without this exclusion, each run sends the
+  results of the runs before it again.
 - Pitfall: a retrieval can end after the user removed the run folder. Its `failed` would then
   write over `removed`. `set_transfer(..., unless=(removed,))` reads the stored state and
   writes in one transaction.

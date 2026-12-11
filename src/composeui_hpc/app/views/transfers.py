@@ -47,7 +47,6 @@ from composeui_hpc.app.jobs import (
     can_copy,
     can_retrieve,
     read_results,
-    results_folder,
 )
 from composeui_hpc.app.records import RunRecord
 from composeui_hpc.runner.model import Machine, RunRequest
@@ -212,7 +211,7 @@ class RetrieveDialog(ContentDialogView[RetrieveChoice]):
     ``choose`` reads the files of the run that this computer hasn't retrieved yet, each
     ticked. The files that ``always`` matches, such as ``*.log``, stay ticked. "Retrieve"
     emits ``retrieve_clicked`` with the run's ID, the files ticked, and the folder to retrieve
-    into, ``None`` for ``results_folder``: the app calls ``RunJobs.retrieve``.
+    into, ``None`` for the folder that ``choose`` got: the app calls ``RunJobs.retrieve``.
     """
 
     content: RetrieveChoice = Factory(RetrieveChoice)
@@ -221,6 +220,9 @@ class RetrieveDialog(ContentDialogView[RetrieveChoice]):
     )
     #: the run whose files show, its default folder, and the files, a row each
     _record: Optional[RunRecord] = attrs.field(
+        default=None, init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
+    _into: Optional[Path] = attrs.field(
         default=None, init=False, repr=False, eq=False, metadata={OMIT: True}
     )
     _computer: str = attrs.field(
@@ -254,14 +256,18 @@ class RetrieveDialog(ContentDialogView[RetrieveChoice]):
         self.rejected.connect(task.cancel)
 
     def choose(
-        self, record: RunRecord, provider: PlainProvider, always: Sequence[str] = ()
+        self, record: RunRecord, provider: PlainProvider, into: Path, always: Sequence[str] = ()
     ) -> None:
-        """Open the dialog on the run's files that this computer hasn't retrieved yet."""
+        """Open the dialog on the run's files that this computer hasn't retrieved yet.
+
+        ``into`` is the folder that "Retrieve into" holds first: ``RunJobs.results_folder``.
+        """
         self._record, self._computer, self._always = record, provider.computer, tuple(always)
+        self._into = into
         self._files = ()
         self.content.files.records = []
         self.content.files.cell_styles = {}
-        self.content.into.text = str(results_folder(record))
+        self.content.into.text = str(into)
         self.content.total.text = T("Reading the files…")
         self.is_accept_enabled = False
         self.reading.start_latest(provider, record.ref)
@@ -277,7 +283,7 @@ class RetrieveDialog(ContentDialogView[RetrieveChoice]):
         if record is None:  # pragma: no cover (the check refuses the dialog without a run)
             return
         text = self.content.into.text.strip()
-        into = None if text == str(results_folder(record)) else Path(text)
+        into = None if text == str(self._into) else Path(text)
         self.retrieve_clicked.emit(record.run.id, self.chosen(), into)
 
     def _show(self, results: RunResults) -> None:

@@ -42,8 +42,6 @@ DIALOG = (760, 460)
 RENDERERS = ("qt", "textual", "web")
 #: how long a scene may take to read what it shows
 DEADLINE_S = 60.0
-#: the retrieved results are in the input folder: they aren't inputs of the next run
-INPUT_EXCLUSIONS = ("results/*",)
 #: the file in a run folder that lets the run that goes on end
 GATE = "release"
 #: the computer that the app runs on: the runs' holder
@@ -94,7 +92,6 @@ from composeui_hpc.runner.model import (  # noqa: E402
     RunRequest,
     TransferState,
 )
-from composeui_hpc.runner.transfers import build_file_list  # noqa: E402
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -251,8 +248,8 @@ def make_study() -> Study:
         main_view.jobs.wait(DEADLINE_S, until=until)
 
     def run(*solver_args: str) -> str:
-        inputs = build_file_list(study.case, INPUT_EXCLUSIONS)
-        if not jobs.run(study.request(*solver_args), inputs):
+        request = study.request(*solver_args)
+        if not jobs.run(request, jobs.inputs(request)):
             msg = "Another start goes on"
             raise RuntimeError(msg)
         wait(lambda: not jobs.starting.is_running)
@@ -385,18 +382,17 @@ def _copies(main_view: FilesView, study: Study) -> None:
 
 def _send(main_view: SendView, study: Study) -> None:
     main_view.runs.show(_records(study))
-    main_view.send.confirm(
-        attrs.evolve(study.request("--steps", "8"), machine="cluster"),
-        build_file_list(study.case, INPUT_EXCLUSIONS),
-    )
+    request = attrs.evolve(study.request("--steps", "8"), machine="cluster")
+    main_view.send.confirm(request, study.jobs(main_view).inputs(request))
     main_view.send.content.files.edit_cell(0, 0, "False")
 
 
 def _choice(main_view: ChoiceView, study: Study) -> None:
     jobs = study.jobs(main_view)
     main_view.runs.show(_records(study))
+    record = study.records.get(study.choose)
     main_view.choice.choose(
-        study.records.get(study.choose), jobs.provider("local"), jobs.always_retrieve
+        record, jobs.provider("local"), jobs.results_folder(record), jobs.always_retrieve
     )
 
 

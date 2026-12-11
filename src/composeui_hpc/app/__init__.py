@@ -18,7 +18,6 @@ from composeui_hpc.app.jobs import (
     check_connection,
     read_results,
     read_stored_runs,
-    results_folder,
     stream_log,
 )
 from composeui_hpc.app.records import (
@@ -47,6 +46,5 @@ __all__ = [
     "holds_machine",
     "read_results",
     "read_stored_runs",
-    "results_folder",
     "stream_log",
 ]
