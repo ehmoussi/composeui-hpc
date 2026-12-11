@@ -25,6 +25,7 @@ from composeui_hpc.runner.model import (
     RunRequest,
     RunState,
     TransferState,
+    attempt_name,
 )
 
 if TYPE_CHECKING:
@@ -251,6 +252,15 @@ class RunRecordTable(SqliteTable):
         rows = self.fetch(_Row, f"{_SELECT} WHERE runs.id = ? AND {_LAST}", (run_id,))
         if not rows:
             raise KeyError(run_id)
+        return _record(rows[0])
+
+    def attempt(self, run_id: str, number: int) -> RunRecord:
+        """Return the record of the run's attempt ``number``; raise ``KeyError`` without one."""
+        rows = self.fetch(
+            _Row, f"{_SELECT} WHERE runs.id = ? AND attempts.number = ?", (run_id, number)
+        )
+        if not rows:
+            raise KeyError(attempt_name(run_id, number))
         return _record(rows[0])
 
     def attempts(self, run_id: str) -> tuple[RunRecord, ...]:

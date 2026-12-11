@@ -183,14 +183,14 @@ def test_big_results_wait_for_the_user_s_choice_and_stay_until_all_are_retrieved
     log, result = _results(app, run_id).files
     destination = app.jobs.results_folder(app.records.get(run_id))
 
-    _outcome(app, app.jobs.retrieve(run_id, [log]))
+    _outcome(app, app.jobs.retrieve(app.records.get(run_id).attempt, [log]))
 
     assert app.records.get(run_id).transfer is TransferState.retrieved
     assert [path.name for path in destination.iterdir()] == ["log"]
     assert app.folder(run_id).exists()
     assert _results(app, run_id).retrieved_by("laptop") == {log.name}
 
-    _outcome(app, app.jobs.retrieve(run_id, [result]))
+    _outcome(app, app.jobs.retrieve(app.records.get(run_id).attempt, [result]))
 
     assert sorted(path.name for path in destination.iterdir()) == ["log", "result.json"]
     assert not app.folder(run_id).exists()
@@ -208,7 +208,10 @@ def test_results_whose_input_folder_is_gone_are_retrieved_into_another_folder(
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
 
-    _outcome(app, app.jobs.retrieve(run_id, _results(app, run_id).files, elsewhere))
+    _outcome(
+        app,
+        app.jobs.retrieve(app.records.get(run_id).attempt, _results(app, run_id).files, elsewhere),
+    )
 
     assert app.records.get(run_id).transfer is TransferState.retrieved
     assert sorted(path.name for path in elsewhere.iterdir()) == ["log", "result.json"]
@@ -223,7 +226,7 @@ def test_a_retrieval_that_the_machine_never_answers_fails_then_can_be_tried_agai
     files = _results(app, run_id).files
     monkeypatch.setenv("FAKE_SSH_FAIL", "refused")
 
-    _outcome(app, app.jobs.retrieve(run_id, files))
+    _outcome(app, app.jobs.retrieve(app.records.get(run_id).attempt, files))
 
     record = app.records.get(run_id)
     assert record.transfer is TransferState.failed
@@ -234,7 +237,7 @@ def test_a_retrieval_that_the_machine_never_answers_fails_then_can_be_tried_agai
     assert _events(app, run_id)[-3:] == ["waiting_to_retrieve", "retrieving", "failed"]
     monkeypatch.delenv("FAKE_SSH_FAIL")
 
-    _outcome(app, app.jobs.retrieve(run_id, files))
+    _outcome(app, app.jobs.retrieve(app.records.get(run_id).attempt, files))
 
     assert app.records.get(run_id).transfer is TransferState.retrieved
 
@@ -250,7 +253,7 @@ def test_a_retrieval_canceled_while_it_waits_to_try_again_stays_as_it_was(
     jobs = RunJobs(
         app.main_view, records, lambda: [app.machine], app.study.append, retry_delay=3600
     )
-    job = jobs.retrieve(run_id, files)
+    job = jobs.retrieve(app.records.get(run_id).attempt, files)
     assert job is not None
     errors: list[Exception] = []
     job.failed.connect(errors.append)
@@ -288,7 +291,7 @@ def test_a_run_another_computer_took_over_is_not_retrieved_here(
     _cut(app, first)
 
     app.jobs.follow([first])
-    _outcome(app, app.jobs.retrieve(second, _results(app, second).files))
+    _outcome(app, app.jobs.retrieve(app.records.get(second).attempt, _results(app, second).files))
 
     for run_id in (first, second):
         record = app.wait_for_transfer(run_id, TransferState.taken_over)
@@ -303,7 +306,7 @@ def test_a_run_folder_gone_before_its_retrieval_fails_it_with_why(app: App) -> N
     files = _results(app, run_id).files
     shutil.rmtree(app.folder(run_id))
 
-    _outcome(app, app.jobs.retrieve(run_id, files))
+    _outcome(app, app.jobs.retrieve(app.records.get(run_id).attempt, files))
 
     record = app.records.get(run_id)
     assert record.transfer is TransferState.failed
@@ -317,7 +320,7 @@ def test_a_run_whose_machine_left_the_list_fails_its_retrieval_with_why(app: App
     files = _results(app, run_id).files
     app.machine = attrs.evolve(app.machine, name="other")
 
-    _outcome(app, app.jobs.retrieve(run_id, files))
+    _outcome(app, app.jobs.retrieve(app.records.get(run_id).attempt, files))
 
     record = app.records.get(run_id)
     assert record.transfer is TransferState.failed
@@ -334,7 +337,7 @@ def test_a_folder_that_can_t_be_proven_ours_is_kept_after_its_retrieval(
     (app.folder(run_id) / "request.json").unlink()
 
     with caplog.at_level(logging.WARNING):
-        _outcome(app, app.jobs.retrieve(run_id, files))
+        _outcome(app, app.jobs.retrieve(app.records.get(run_id).attempt, files))
 
     assert app.records.get(run_id).transfer is TransferState.retrieved
     assert app.folder(run_id).exists()
@@ -361,15 +364,15 @@ def test_retrieve_refuses_a_run_that_goes_on_and_waits_for_its_own_retrieval(app
     going_on = app.run("--wait-for", f"../{GATE}")
     app.wait_for(going_on, ExecutionState.running)
     with pytest.raises(RequestRefusedError, match="can't be retrieved"):
-        app.jobs.retrieve(going_on, [])
+        app.jobs.retrieve(app.records.get(going_on).attempt, [])
     (app.folder(going_on) / GATE).touch()
     app.wait_for(going_on, ExecutionState.completed)
     app.wait_for_transfer(going_on, TransferState.retrieved)
     run_id = _ended(app, choose=True)
     files = _results(app, run_id).files
 
-    first = app.jobs.retrieve(run_id, files)
-    second = app.jobs.retrieve(run_id, files)
+    first = app.jobs.retrieve(app.records.get(run_id).attempt, files)
+    second = app.jobs.retrieve(app.records.get(run_id).attempt, files)
 
     assert second is None
     _outcome(app, first)
@@ -406,9 +409,9 @@ def test_big_transfers_to_one_machine_wait_for_each_other_in_order(
     first, second = _ended(app, choose=True), _ended(app, choose=True)
     entered, release = _held_retrievals(monkeypatch)
     try:
-        first_job = app.jobs.retrieve(first, _results(app, first).files)
+        first_job = app.jobs.retrieve(app.records.get(first).attempt, _results(app, first).files)
         assert entered.wait(DEADLINE_S)
-        second_job = app.jobs.retrieve(second, _results(app, second).files)
+        second_job = app.jobs.retrieve(app.records.get(second).attempt, _results(app, second).files)
         app.wait(lambda: app.records.get(second).transfer_reason is not None)
 
         record = app.records.get(second)
@@ -433,7 +436,7 @@ def test_a_copy_of_a_run_that_goes_on_lands_in_a_folder_of_its_own(app: App) -> 
     app.wait((app.folder(run_id) / "run" / "log").exists)
     files = _results(app, run_id).files
     with pytest.raises(RequestRefusedError, match="can't be retrieved"):
-        app.jobs.retrieve(run_id, files)
+        app.jobs.retrieve(app.records.get(run_id).attempt, files)
     copies: list[Path] = []
 
     job = app.jobs.copy(run_id, files)
@@ -500,9 +503,9 @@ def test_results_that_can_t_land_in_their_folder_say_why(app: App, tmp_path: Pat
     destination = app.jobs.results_folder(app.records.get(run_id))
     (destination / "log").mkdir(parents=True)
 
-    _outcome(app, app.jobs.retrieve(run_id, files, tmp_path / "nowhere"))
+    _outcome(app, app.jobs.retrieve(app.records.get(run_id).attempt, files, tmp_path / "nowhere"))
     missing = app.records.get(run_id)
-    _outcome(app, app.jobs.retrieve(run_id, files))
+    _outcome(app, app.jobs.retrieve(app.records.get(run_id).attempt, files))
     taken = app.records.get(run_id)
 
     assert missing.transfer is TransferState.destination_missing
@@ -529,7 +532,7 @@ def test_results_whose_move_into_place_fails_are_partly_retrieved(app: App) -> N
     locked.mkdir()
     locked.chmod(0o500)
     try:
-        _outcome(app, app.jobs.retrieve(run_id, files))
+        _outcome(app, app.jobs.retrieve(app.records.get(run_id).attempt, files))
     finally:
         locked.chmod(0o700)
 

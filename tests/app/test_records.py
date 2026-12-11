@@ -247,6 +247,10 @@ def _get(records: RunRecordTable) -> None:
     records.get("nowhere")
 
 
+def _attempt(records: RunRecordTable) -> None:
+    records.attempt("nowhere", 1)
+
+
 def _observe(records: RunRecordTable) -> None:
     records.observe(_run("nowhere")[1], RunState(ExecutionState.running, T0))
 
@@ -255,7 +259,9 @@ def _set_transfer(records: RunRecordTable) -> None:
     records.set_transfer(_run("nowhere")[1], TransferState.sent, T0)
 
 
-@pytest.mark.parametrize("write", [_get, _observe, _set_transfer], ids=["get", "observe", "set"])
+@pytest.mark.parametrize(
+    "write", [_get, _attempt, _observe, _set_transfer], ids=["get", "attempt", "observe", "set"]
+)
 def test_a_run_never_recorded_is_a_key_error(
     records: RunRecordTable,
     write: Callable[[RunRecordTable], None],

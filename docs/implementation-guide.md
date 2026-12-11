@@ -111,7 +111,7 @@ over the fake `ssh`.
 | 10 | `tests/sshd/` | End to end on a real `sshd`: caps, timeout, out of memory (done) |
 | 11 | `runner/providers/plain.py` | The stored runs are listed; a second app takes a run over and retrieves it (done) |
 | 12 | `app/records.py`, `app/jobs.py` | `RunRecords`, `RunJobs`: start, check, recovery on `loaded` (done) |
-| 13 | `app/views/` | The views of §14 in a small example app, with Cancel, the log streams and the retrieval (in progress: Retry remains) |
+| 13 | `app/views/` | The views of §14 in a small example app, with Cancel, the log streams, the retrieval and Retry (done) |
 | 14 | `examples/app.py` | The reference app: the fake solver, locally and over SSH, with the three hooks |
 
 Steps 1 to 11 need no ComposeUI. After step 8 the runner is usable from a script, by any app.
@@ -1186,7 +1186,7 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
 - Tests: `tests/app/test_choice_views.py` runs the selector on this computer, the fake `ssh`
   and a WSL machine, and the preview on the fake solver; `tests/app/test_views.py` owns the
   details.
-- Retry (in progress: `RunJobs.retry` done, the views remain): `can_retry(record)`, then
+- Retry (done): `can_retry(record)`, then
   `RunJobs.retry(run_id, resources, inputs)` in the `retrying` task. `next_attempt` gives the
   attempt its folder, `<run ID>.<number>`; only its resources change (§6). The records keep
   each attempt's states (`add_attempt`), and Open follows each attempt of a run.
@@ -1199,6 +1199,19 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   remove a later attempt whose results wait.
 - Tests: `tests/app/test_jobs.py` owns Retry, on this computer and over the fake `ssh`;
   `tests/app/test_machine_views.py` owns "Remove all retrieved" for a later attempt.
+- The views of Retry: `RunDetails.show(records)` takes a run's attempts, lists them from two,
+  and shows the one selected; Retry… emits `retry_clicked`, Retrieve… `retrieve_clicked` for the
+  attempt selected, and a selection `attempt_selected`, for its log. `RunTable` has the column
+  of the last attempt's number. `RetrieveDialog`, `RemoteFiles` and `RunJobs.retrieve` name the
+  `Attempt`, and `RunJobs.log(run_id, number)` reads an earlier attempt's log.
+- Pitfall: `RunTable`'s "Run" column is its source's `id_field`, the key of the selection: the
+  attempt's number goes in a column of its own, never in the ID's text.
+- Pitfall: `transfer_progress` emits a run's ID, and its row shows the last attempt: an earlier
+  attempt's bytes would show over the later one's state. Only the last attempt's are emitted.
+- Pitfall: Retry… stays enabled while the choice of the last attempt's files waits, though
+  `can_retry` refuses it: the app opens the choice first, then the resources.
+- Tests: `tests/app/test_views.py` owns the details of the attempts and Retry…;
+  `tests/app/test_jobs.py` an earlier attempt retrieved again and its log.
 - `ResourcesDialog` (done, in `app/views/resources.py`): the resources of a request, between
   the choice of a machine and the preview, after "Run again on…". `provider.check` checks each
   change; nothing runs on the machine. Retry reuses it.

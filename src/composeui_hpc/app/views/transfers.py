@@ -49,7 +49,7 @@ from composeui_hpc.app.jobs import (
     read_results,
 )
 from composeui_hpc.app.records import RunRecord
-from composeui_hpc.runner.model import Machine, RunRequest
+from composeui_hpc.runner.model import Attempt, Machine, RunRequest
 from composeui_hpc.runner.providers.base import RemoteCopyGoneError, RunResults
 from composeui_hpc.runner.transfers import FileList, ListedFile, RemoteFile
 
@@ -210,13 +210,13 @@ class RetrieveDialog(ContentDialogView[RetrieveChoice]):
 
     ``choose`` reads the files of the run that this computer hasn't retrieved yet, each
     ticked. The files that ``always`` matches, such as ``*.log``, stay ticked. "Retrieve"
-    emits ``retrieve_clicked`` with the run's ID, the files ticked, and the folder to retrieve
+    emits ``retrieve_clicked`` with the run's attempt, the files ticked, and the folder to retrieve
     into, ``None`` for the folder that ``choose`` got: the app calls ``RunJobs.retrieve``.
     """
 
     content: RetrieveChoice = Factory(RetrieveChoice)
-    retrieve_clicked: Signal[str, tuple[RemoteFile, ...], Optional[Path]] = Factory(
-        Signal[str, tuple[RemoteFile, ...], Optional[Path]]
+    retrieve_clicked: Signal[Attempt, tuple[RemoteFile, ...], Optional[Path]] = Factory(
+        Signal[Attempt, tuple[RemoteFile, ...], Optional[Path]]
     )
     #: the run whose files show, its default folder, and the files, a row each
     _record: Optional[RunRecord] = attrs.field(
@@ -284,7 +284,7 @@ class RetrieveDialog(ContentDialogView[RetrieveChoice]):
             return
         text = self.content.into.text.strip()
         into = None if text == str(self._into) else Path(text)
-        self.retrieve_clicked.emit(record.run.id, self.chosen(), into)
+        self.retrieve_clicked.emit(record.attempt, self.chosen(), into)
 
     def _show(self, results: RunResults) -> None:
         retrieved = results.retrieved_by(self._computer)
@@ -363,7 +363,7 @@ class RemoteFiles(VerticalView):
     Give it a run with ``read``: it reads the files in a job. The app does the work that its
     signals ask for:
 
-    - ``retrieve_clicked`` gives the run's ID and the files selected, once the run has ended:
+    - ``retrieve_clicked`` gives the run's attempt and the files selected, once it has ended:
       the app calls ``RunJobs.retrieve``.
     - ``copy_clicked`` gives them while the run goes on: the app calls ``RunJobs.copy``.
     - ``remove_copies_clicked`` gives the run's ID, once the user confirms: the app calls
@@ -376,8 +376,8 @@ class RemoteFiles(VerticalView):
     files: SourceTableView = child(SourceTableView, selection_mode=SelectionMode.MULTIPLE)
     buttons: RemoteFileButtons = Factory(RemoteFileButtons)
     confirm: DialogView = child(DialogView, kind=DialogKind.CONFIRM, is_destructive=True)
-    retrieve_clicked: Signal[str, tuple[RemoteFile, ...]] = Factory(
-        Signal[str, tuple[RemoteFile, ...]]
+    retrieve_clicked: Signal[Attempt, tuple[RemoteFile, ...]] = Factory(
+        Signal[Attempt, tuple[RemoteFile, ...]]
     )
     copy_clicked: Signal[str, tuple[RemoteFile, ...]] = Factory(Signal[str, tuple[RemoteFile, ...]])
     remove_copies_clicked: Signal[str] = Factory(Signal[str])
@@ -507,7 +507,7 @@ class RemoteFiles(VerticalView):
     def _retrieve(self) -> None:
         record, files = self._record, self.selected_files
         if record is not None and files and can_retrieve(record):
-            self.retrieve_clicked.emit(record.run.id, files)
+            self.retrieve_clicked.emit(record.attempt, files)
 
     def _copy(self) -> None:
         record, files = self._record, self.selected_files

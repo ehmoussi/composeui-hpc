@@ -58,6 +58,8 @@ class RunRow:
     """A run as its table shows it: each of its states in a column of its own (§6)."""
 
     id: str
+    #: the number of the run's last attempt, from 1
+    attempt: int
     machine: str
     environment: str
     cores: int
@@ -74,6 +76,7 @@ class RunRow:
         execution = record.execution
         return cls(
             id=record.run.id,
+            attempt=record.attempt.number,
             machine=request.machine,
             environment=request.environment,
             cores=cores_wanted(request.resources),
@@ -86,6 +89,7 @@ class RunRow:
 
 _HEADERS = {
     "id": T("Run"),
+    "attempt": T("Attempt"),
     "machine": T("Machine"),
     "environment": T("Environment"),
     "cores": T("Cores"),

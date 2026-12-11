@@ -1,4 +1,4 @@
-"""The details of one run: its request, its attempt, and each of its states apart.
+"""The details of one run: its request, its attempts, and each of their states apart.
 
 It shows what the app gives it and tells the app with its signals: the app holds the records
 and the ``RunJobs``, and cancels the run or starts it again (see "Structure an app" in
@@ -30,16 +30,18 @@ from composeui.core.view import (
 )
 from typing_extensions import override
 
-from composeui_hpc.app.jobs import can_cancel
+from composeui_hpc.app.jobs import can_cancel, can_retrieve, can_retry
 from composeui_hpc.app.records import RunRecord
 from composeui_hpc.app.views.runs import connection_label, execution_label, transfer_label
 from composeui_hpc.runner.bookings import cores_wanted
-from composeui_hpc.runner.model import RunRequest
+from composeui_hpc.runner.model import RunRequest, TransferState
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from composeui_hpc.runner.model import Resources
 
-__all__ = ["DetailRow", "RunDetails"]
+__all__ = ["AttemptRow", "DetailRow", "RunDetails"]
 
 _SECONDS_PER_MINUTE = 60
 _SECONDS_PER_HOUR = 3600
@@ -71,12 +73,50 @@ def duration_text(seconds: int) -> str:
     return " ".join(f"{value} {unit}" for value, unit in parts if value)
 
 
+def memory_text(resources: Resources) -> str:
+    """Return the memory of a run, such as "4096 MB" or "No limit"."""
+    if resources.memory_mb is None:
+        return T("No limit")
+    return T("{mb} MB").format(mb=resources.memory_mb)
+
+
+def time_limit_text(resources: Resources) -> str:
+    """Return the time limit of a run, such as "1 h 30 min" or "No limit"."""
+    if resources.time_limit_s is None:
+        return T("No limit")
+    return duration_text(resources.time_limit_s)
+
+
+@attrs.frozen
+class AttemptRow:
+    """One attempt of a run, as the details list them: its resources, and two of its states."""
+
+    number: int
+    cores: str
+    memory: str
+    time_limit: str
+    execution: str
+    transfer: str
+
+    @classmethod
+    def of(cls, record: RunRecord) -> AttemptRow:
+        """Return the row of the attempt of ``record``."""
+        resources = record.attempt.request.resources
+        return cls(
+            number=record.attempt.number,
+            cores=cores_text(resources),
+            memory=memory_text(resources),
+            time_limit=time_limit_text(resources),
+            execution=execution_label(record.execution),
+            transfer=transfer_label(record.transfer),
+        )
+
+
 def detail_rows(record: RunRecord) -> list[DetailRow]:
     """Return the facts of ``record``: the request, the attempt, then each state apart (§6)."""
     request = record.attempt.request
     resources = request.resources
     execution = record.execution
-    no_limit = T("No limit")
     rows = [
         DetailRow(T("Started by"), record.run.computer),
         DetailRow(T("Machine"), request.machine),
@@ -84,16 +124,8 @@ def detail_rows(record: RunRecord) -> list[DetailRow]:
         DetailRow(T("Command"), shlex.join((request.command.program, *request.command.arguments))),
         DetailRow(T("Input folder"), request.input_folder),
         DetailRow(T("Cores"), cores_text(resources)),
-        DetailRow(
-            T("Memory"),
-            no_limit
-            if resources.memory_mb is None
-            else T("{mb} MB").format(mb=resources.memory_mb),
-        ),
-        DetailRow(
-            T("Time limit"),
-            no_limit if resources.time_limit_s is None else duration_text(resources.time_limit_s),
-        ),
+        DetailRow(T("Memory"), memory_text(resources)),
+        DetailRow(T("Time limit"), time_limit_text(resources)),
         DetailRow(
             T("Attempt"),
             T("{number}, in {folder}").format(
@@ -125,27 +157,52 @@ def detail_rows(record: RunRecord) -> list[DetailRow]:
 
 @define_view
 class DetailButtons(HorizontalView):
-    """The actions on the run shown."""
+    """The actions on the run shown, and on its attempt selected."""
 
     align = Align.END
 
+    retrieve: ButtonView = child(ButtonView, text=T("Retrieve…"), is_enabled=False)
+    retry: ButtonView = child(ButtonView, text=T("Retry…"), is_enabled=False)
     run_again: ButtonView = child(ButtonView, text=T("Run again on…"), is_enabled=False)
     cancel: ButtonView = child(
         ButtonView, text=T("Cancel run"), variant=ButtonVariant.DANGER, is_enabled=False
     )
 
 
+_ATTEMPT_COLUMNS = [
+    Column("number", T("Attempt")),
+    Column("cores", T("Cores")),
+    Column("memory", T("Memory")),
+    Column("time_limit", T("Time limit")),
+    Column("execution", T("Execution")),
+    Column("transfer", T("Transfer")),
+]
+
+
 @define_view
 class RunDetails(VerticalView):
-    """The details of the run that the app gives: its request, its attempt and its states.
+    """The details of the run that the app gives: its request, its attempts and their states.
 
-    Give it the run selected with ``show``, again after each change of the records.
-    ``cancel_clicked`` gives the ID of the run to cancel: the app cancels it with
-    ``RunJobs``. ``run_again_clicked`` gives the run's request: the app opens
-    ``MachineSelector``, then starts a new run of the request on the machine chosen.
+    Give it the run selected's attempts with ``show``, again after each change of the records.
+    From two attempts, a table lists them, and the details are those of the attempt selected,
+    the last one first. The app does what the signals ask, with ``RunJobs``:
+
+    - ``cancel_clicked`` gives the ID of the run to cancel, its last attempt.
+    - ``run_again_clicked`` gives the last attempt's request: the app opens
+      ``MachineSelector``, then starts a new run of the request on the machine chosen.
+    - ``retry_clicked`` gives the ID of the run to try again: the app opens
+      ``RetrieveDialog`` first while the choice of the last attempt's files waits, then
+      ``ResourcesDialog``, then calls ``RunJobs.retry``.
+    - ``retrieve_clicked`` gives the record of the attempt selected, whose files to choose: the
+      app opens ``RetrieveDialog``.
+    - ``attempt_selected`` gives the record of the attempt that the user selects: the app
+      shows its log.
     """
 
     title: LabelView = child(LabelView, role=TextRole.SUBTITLE)
+    attempts: RecordTableView[AttemptRow] = Factory(
+        lambda: RecordTableView[AttemptRow](columns=_ATTEMPT_COLUMNS, is_visible=False)
+    )
     table: RecordTableView[DetailRow] = Factory(
         lambda: RecordTableView[DetailRow](
             columns=[Column("name", T("Detail")), Column("value", T("Value"))]
@@ -154,36 +211,93 @@ class RunDetails(VerticalView):
     buttons: DetailButtons = Factory(DetailButtons)
     cancel_clicked: Signal[str] = Factory(Signal[str])
     run_again_clicked: Signal[RunRequest] = Factory(Signal[RunRequest])
-    #: the run shown
-    _record: Optional[RunRecord] = attrs.field(
-        default=None, init=False, repr=False, eq=False, metadata={OMIT: True}
+    retry_clicked: Signal[str] = Factory(Signal[str])
+    retrieve_clicked: Signal[RunRecord] = Factory(Signal[RunRecord])
+    attempt_selected: Signal[RunRecord] = Factory(Signal[RunRecord])
+    #: the attempts of the run shown, by number, and the index of the one selected
+    _records: tuple[RunRecord, ...] = attrs.field(
+        default=(), init=False, repr=False, eq=False, metadata={OMIT: True}
     )
+    _selected: int = attrs.field(default=0, init=False, repr=False, eq=False, metadata={OMIT: True})
 
     @override
     def __attrs_post_init__(self) -> None:
-        """Connect the buttons."""
+        """Connect the buttons and the choice of an attempt."""
         super().__attrs_post_init__()
         self.buttons.cancel.clicked.connect(self._cancel)
         self.buttons.run_again.clicked.connect(self._run_again)
+        self.buttons.retry.clicked.connect(self._retry)
+        self.buttons.retrieve.clicked.connect(self._retrieve)
+        self.attempts.selection_changed.connect(self._select)
 
-    def show(self, record: Optional[RunRecord]) -> None:
-        """Show the details of ``record``, in place of those shown; ``None`` shows no run."""
-        self._record = record
-        if record is None:
+    @property
+    def selected(self) -> Optional[RunRecord]:
+        """Return the record of the attempt whose details show, or ``None`` without a run."""
+        return self._records[self._selected] if self._records else None
+
+    def show(self, records: Sequence[RunRecord]) -> None:
+        """Show the run of ``records``, its attempts by number; none shows no run.
+
+        The last attempt is selected first, and a later one that comes takes its place. An
+        earlier attempt that the user selected stays selected while it is there.
+        """
+        earlier = self._records and self._selected < len(self._records) - 1
+        number = self._records[self._selected].attempt.number if earlier else None
+        self._records = tuple(records)
+        numbers = [record.attempt.number for record in self._records]
+        self._selected = numbers.index(number) if number in numbers else len(numbers) - 1
+        self.attempts.records = [AttemptRow.of(record) for record in self._records]
+        self.attempts.is_visible = len(self._records) > 1
+        if self._records:
+            self.attempts.selected_rows = [self._selected]
+        self._show_selected()
+
+    def _show_selected(self) -> None:
+        selected = self.selected
+        last = self._records[-1] if self._records else None
+        if selected is None or last is None:
             self.title.text = ""
             self.table.records = []
         else:
-            self.title.text = T("Run {run}").format(run=record.run.id)
-            self.table.records = detail_rows(record)
-        self.buttons.run_again.is_enabled = record is not None
-        self.buttons.cancel.is_enabled = record is not None and can_cancel(record)
+            self.title.text = T("Run {run}").format(run=selected.run.id)
+            self.table.records = detail_rows(selected)
+        self.buttons.run_again.is_enabled = last is not None
+        self.buttons.cancel.is_enabled = last is not None and can_cancel(last)
+        self.buttons.retry.is_enabled = last is not None and _can_click_retry(last)
+        self.buttons.retrieve.is_enabled = selected is not None and can_retrieve(selected)
 
+    def _select(self, rows: list[int]) -> None:
+        if not rows or rows[0] == self._selected:
+            return
+        self._selected = rows[0]
+        self._show_selected()
+        selected = self.selected
+        if selected is not None:
+            self.attempt_selected.emit(selected)
+
+    # a click can come from a button shown before the run's last change, as on the web
     def _cancel(self) -> None:
-        # a click can come from a button shown before the run's last change, as on the web
-        record = self._record
-        if record is not None and can_cancel(record):
-            self.cancel_clicked.emit(record.run.id)
+        last = self._records[-1] if self._records else None
+        if last is not None and can_cancel(last):
+            self.cancel_clicked.emit(last.run.id)
 
     def _run_again(self) -> None:
-        if self._record is not None:
-            self.run_again_clicked.emit(self._record.run.request)
+        if self._records:
+            self.run_again_clicked.emit(self._records[-1].attempt.request)
+
+    def _retry(self) -> None:
+        last = self._records[-1] if self._records else None
+        if last is not None and _can_click_retry(last):
+            self.retry_clicked.emit(last.run.id)
+
+    def _retrieve(self) -> None:
+        selected = self.selected
+        if selected is not None and can_retrieve(selected):
+            self.retrieve_clicked.emit(selected)
+
+
+def _can_click_retry(record: RunRecord) -> bool:
+    """Return whether Retry acts on the run: it can be tried again, once its files are chosen."""
+    if record.transfer is TransferState.waiting_for_choice:
+        record = attrs.evolve(record, transfer=TransferState.retrieved)
+    return can_retry(record)
