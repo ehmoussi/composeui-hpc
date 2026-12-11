@@ -6,6 +6,7 @@ from composeui_hpc.app.views.connection import TestConnection
 from composeui_hpc.app.views.details import DetailRow, RunDetails
 from composeui_hpc.app.views.machines import MachineDialog, MachineRow, MachinesScreen, StoredRow
 from composeui_hpc.app.views.preview import SubmissionPreview
+from composeui_hpc.app.views.resources import ResourcesDialog
 from composeui_hpc.app.views.runs import RunLog, RunRow, RunTable
 from composeui_hpc.app.views.selector import EnvironmentRow, MachineSelector, ReachRow, is_tested
 from composeui_hpc.app.views.transfers import (
@@ -29,6 +30,7 @@ __all__ = [
     "ReachRow",
     "RemoteFileRow",
     "RemoteFiles",
+    "ResourcesDialog",
     "RetrieveDialog",
     "RunDetails",
     "RunLog",

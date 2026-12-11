@@ -13,8 +13,8 @@ failures (step 6), Test connection (step 7), sending and retrieving (step 8), th
 bookings (step 9), the `sshd` image (step 10), the stored runs and takeover (step 11), the run
 records and jobs of the app layer (step 12), the run table and the log with Cancel and the
 log streams, the Machines screen and Test connection, the retrieval and its views, the machine
-selector, the preview of a request and the details of a run (step 13, in progress: Retry
-remains), and their tests.
+selector, the resources and the preview of a request and the details of a run (step 13, in
+progress: Retry remains), and their tests.
 Most of the layout below is planned, not built.
 
 ## Setup
@@ -78,7 +78,7 @@ src/composeui_hpc/
     records.py     # RunRecords (built)
     jobs.py        # the ComposeUI jobs that drive the runner (built)
     views/         # the views (built: runs.py, machines.py, connection.py, transfers.py,
-                   # selector.py, preview.py, details.py)
+                   # selector.py, resources.py, preview.py, details.py)
   cli.py           # the `composeui-hpc` command
 examples/          # the reference app: a fake solver (built: solver.py), run locally and over SSH
 tests/             # unit, transport, provider contract (built: contract/), records and jobs

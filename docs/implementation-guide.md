@@ -111,7 +111,7 @@ over the fake `ssh`.
 | 10 | `tests/sshd/` | End to end on a real `sshd`: caps, timeout, out of memory (done) |
 | 11 | `runner/providers/plain.py` | The stored runs are listed; a second app takes a run over and retrieves it (done) |
 | 12 | `app/records.py`, `app/jobs.py` | `RunRecords`, `RunJobs`: start, check, recovery on `loaded` (done) |
-| 13 | `app/views/` | The views of §14 in a small example app, with Cancel, the log streams and the retrieval (in progress: `RunTable`, `RunLog`, Cancel and the log streams done) |
+| 13 | `app/views/` | The views of §14 in a small example app, with Cancel, the log streams and the retrieval (in progress: Retry remains) |
 | 14 | `examples/app.py` | The reference app: the fake solver, locally and over SSH, with the three hooks |
 
 Steps 1 to 11 need no ComposeUI. After step 8 the runner is usable from a script, by any app.
@@ -1179,6 +1179,15 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
 - Tests: `tests/app/test_choice_views.py` runs the selector on this computer, the fake `ssh`
   and a WSL machine, and the preview on the fake solver; `tests/app/test_views.py` owns the
   details.
+- `ResourcesDialog` (done, in `app/views/resources.py`): the resources of a request, between
+  the choice of a machine and the preview, after "Run again on…". `provider.check` checks each
+  change; nothing runs on the machine. Retry reuses it.
+- Pitfall: a Qt spin box that had a value puts it back when the user empties it. An empty field
+  can't then mean "no limit": the memory and the time limit are `ParsedInput` text fields,
+  read by `memory_value` and `duration_value`, and written back by `memory_text` and
+  `time_text`. A property test checks that each text shown reads back the same value.
+- Tests: `tests/app/test_choice_views.py` owns the dialog: the fields, each refusal, and the
+  texts of a memory and a time limit.
 - Each label, icon or action that depends on a state names every value of its enum, then calls
   `assert_never` (see step 1's pitfalls). A new state then fails mypy in each view, instead of
   showing a blank cell.

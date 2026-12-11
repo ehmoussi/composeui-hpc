@@ -13,7 +13,7 @@ These views are built: the run table, with Cancel and Retrieve…, the log of a 
 the choice of the results and the files of a run (see
 [Choose and see the results](#choose-and-see-the-results)), the Machines screen and Test
 connection (see [Manage the machines](#manage-the-machines)), the choice of a machine, the
-preview of a request and the details of a run (see
+resources of a request, the preview of a request and the details of a run (see
 [Choose where to run, and see a run](#choose-where-to-run-and-see-a-run)). Retry is not built
 yet.
 
@@ -266,14 +266,19 @@ The run table, with the log of the run selected, which goes on:
 
 ## Choose where to run, and see a run
 
-Three more views come before a run, or show one run. Put them in your main view, as
-`selector: MachineSelector`, `preview: SubmissionPreview` and `details: RunDetails`, then connect
-them:
+Four more views come before a run, or show one run. Put them in your main view, as
+`selector: MachineSelector`, `resources: ResourcesDialog`, `preview: SubmissionPreview` and
+`details: RunDetails`, then connect them:
 
 ```python
 import attrs
 
-from composeui_hpc.app.views import MachineSelector, RunDetails, SubmissionPreview
+from composeui_hpc.app.views import (
+    MachineSelector,
+    ResourcesDialog,
+    RunDetails,
+    SubmissionPreview,
+)
 
 
 waiting = []  # the request that waits for its machine
@@ -285,7 +290,8 @@ def choose_machine(request):
 
 
 def chosen(machine, environment):
-    run(attrs.evolve(waiting.pop(), machine=machine, environment=environment))
+    request = attrs.evolve(waiting.pop(), machine=machine, environment=environment)
+    main_view.resources.edit(request, jobs.provider(machine))
 
 
 def preview(request):
@@ -298,6 +304,7 @@ def show_details():
 
 
 main_view.selector.chosen.connect(chosen)
+main_view.resources.chosen.connect(preview)
 main_view.preview.run_clicked.connect(run)  # the function that starts a run, in the next section
 main_view.runs.table.selection_changed.connect(show_details)
 model.runs.records.changed.connect(show_details)
@@ -321,6 +328,17 @@ main_view.details.run_again_clicked.connect(choose_machine)
 | --- | --- | --- |
 | ![The choice of a machine on the web](../images/machine-selector-web.png) | ![The choice of a machine on Qt](../images/machine-selector-qt.png) | ![The choice of a machine on Textual](../images/machine-selector-textual.png) |
 
+- **`ResourcesDialog.edit(request, provider)` shows the resources of a request,** to change
+  them before it runs: its threads, its MPI ranks, its memory, such as `8 GB` or `512 MB`, and
+  its time limit, such as `2 h` or `1 h 30 min`. An empty memory or time limit sets no limit.
+  The machine checks each change: a run that it refuses, such as one that takes more cores
+  than it has, shows why, and can't continue. "Continue" emits `chosen` with the request and
+  its new resources.
+
+| Web | Qt | Textual |
+| --- | --- | --- |
+| ![The resources of a request on the web](../images/resources-dialog-web.png) | ![The resources of a request on Qt](../images/resources-dialog-qt.png) | ![The resources of a request on Textual](../images/resources-dialog-textual.png) |
+
 - **`SubmissionPreview.preview(request, provider)` shows the script that starts the run,**
   `run.sh` on a plain machine, as the provider's `script` writes it. Nothing is sent, and
   nothing runs on the machine. The run's ID and its folder are drawn again when the run starts:
@@ -339,7 +357,7 @@ main_view.details.run_again_clicked.connect(choose_machine)
   its reason, and the connection state. `show(None)` shows no run.
 - **Cancel is enabled only for a run that `can_cancel` accepts.** `cancel_clicked` gives the
   run's ID. **"Run again on…"** emits `run_again_clicked` with the run's request: choose a
-  machine, then start a new run. The first run doesn't change.
+  machine, change its resources, then start a new run. The first run doesn't change.
 - **The request state, `cancel_requested`, isn't recorded on your computer:** the details don't
   show it.
 

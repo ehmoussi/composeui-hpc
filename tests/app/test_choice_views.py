@@ -8,16 +8,19 @@ from __future__ import annotations
 
 import re
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional, Union
 
 import attrs
 import pytest
 from attrs import Factory
 from composeui.core.jobs import JobCanceledError
 from composeui.core.view import MainView, define_view
+from hypothesis import given
+from hypothesis import strategies as st
 
 from composeui_hpc.app import jobs as jobs_module
-from composeui_hpc.app.views import SubmissionPreview
+from composeui_hpc.app.views import ResourcesDialog, SubmissionPreview
+from composeui_hpc.app.views.resources import duration_value, memory_text, memory_value, time_text
 from composeui_hpc.app.views.selector import EnvironmentRow, MachineSelector, is_tested
 from composeui_hpc.runner.model import (
     ALL_CORES,
@@ -27,6 +30,7 @@ from composeui_hpc.runner.model import (
     Local,
     LocalPath,
     Machine,
+    Resources,
 )
 from tests.app.runs import DEADLINE_S, App, request
 
@@ -43,6 +47,7 @@ class ChoiceMainView(MainView):
 
     selector: MachineSelector = Factory(MachineSelector)
     preview: SubmissionPreview = Factory(SubmissionPreview)
+    resources: ResourcesDialog = Factory(ResourcesDialog)
 
 
 @pytest.fixture
@@ -286,3 +291,135 @@ def test_the_preview_of_a_request_that_the_machine_refuses_says_why_and_can_t_ru
     preview.accept()
     assert preview.log_view.log_message == "- The machine refuses this run."
     assert clicked == []
+
+
+def _resources(app: App) -> ResourcesDialog:
+    assert isinstance(app.main_view, ChoiceMainView)
+    return app.main_view.resources
+
+
+def test_the_resources_show_the_request_s_and_continue_gives_the_new_ones(
+    preview_app: App,
+) -> None:
+    """Each field shows the request's own; "Continue" gives the request with the new ones."""
+    dialog = _resources(preview_app)
+    chosen: list[RunRequest] = []
+    dialog.chosen.connect(chosen.append)
+    first = attrs.evolve(
+        request(), resources=Resources(threads=2, memory_mb=4096, time_limit_s=5430)
+    )
+    provider = preview_app.jobs.provider("server")
+
+    dialog.edit(first, provider)
+    form = dialog.content
+    assert form.notice.text == "On server, with dev."
+    assert [form.threads.value, form.ranks.value] == [2, 0]
+    assert [form.memory.text, form.time_limit.text] == ["4 GB", "1 h 30 min 30 s"]
+    form.memory.text = "8 GB"
+    form.time_limit.text = ""
+    dialog.accept()
+
+    assert chosen == [attrs.evolve(first, resources=Resources(threads=2, memory_mb=8192))]
+
+
+@pytest.mark.parametrize(
+    ("field", "text", "refusal"),
+    [
+        pytest.param("threads", None, "- Give the threads and the MPI ranks.", id="no-threads"),
+        pytest.param(
+            "threads", 0, "- These resources can't be: 'threads' must be >= 1: 0", id="0-threads"
+        ),
+        pytest.param(
+            "threads",
+            4,
+            "- This run can't start: The run takes 4 cores, and the machine server has 2. "
+            "Ask for fewer threads or ranks.",
+            id="more-than-the-machine",
+        ),
+        pytest.param("memory", "8 GiB", "- Write the memory as 8 GB or 512 MB.", id="memory"),
+        pytest.param(
+            "time_limit",
+            "2 hours",
+            "- Write the time limit as 2 h, 90 min or 1 h 30 min.",
+            id="time",
+        ),
+    ],
+)
+def test_resources_that_the_machine_refuses_say_why_and_can_t_continue(
+    preview_app: App, field: str, text: Union[int, str, None], refusal: str
+) -> None:
+    """Each change is checked, by the machine last: a refused run doesn't continue."""
+    preview_app.machine = attrs.evolve(preview_app.machine, kind=Local(cores=(0, 1)))
+    dialog = _resources(preview_app)
+    chosen: list[RunRequest] = []
+    dialog.chosen.connect(chosen.append)
+    dialog.edit(request(), preview_app.jobs.provider("server"))
+    form = dialog.content
+
+    if field == "threads":
+        assert not isinstance(text, str)
+        form.threads.value = text
+    else:
+        assert isinstance(text, str)
+        getattr(form, field).text = text
+    dialog.accept()
+
+    assert dialog.log_view.log_message == refusal
+    assert chosen == []
+
+
+@pytest.mark.parametrize(
+    ("text", "mb"),
+    [
+        ("512 MB", 512),
+        ("8gb", 8192),
+        (" 1.5 GB ", 1536),
+        ("0.5 MB", None),
+        ("0 GB", None),
+        ("8", None),
+        ("GB", None),
+        ("-1 GB", None),
+    ],
+)
+def test_a_memory_is_read_in_mb_or_gb(text: str, mb: Optional[int]) -> None:
+    """A whole number of MB from 1, in MB or GB; 1 GB is 1024 MB."""
+    if mb is None:
+        with pytest.raises(ValueError, match="Not a"):
+            memory_value(text)
+    else:
+        assert memory_value(text) == mb
+
+
+@pytest.mark.parametrize(
+    ("text", "seconds"),
+    [
+        ("2 h", 7200),
+        ("90min", 5400),
+        ("1 h 30 min 5 s", 5405),
+        ("0 s", None),
+        ("90", None),
+        ("2 hours", None),
+        ("1 h -5 min", None),
+    ],
+)
+def test_a_time_limit_is_read_in_hours_minutes_and_seconds(
+    text: str, seconds: Optional[int]
+) -> None:
+    """Each part has its unit; a time of 0 s sets no limit, and is refused."""
+    if seconds is None:
+        with pytest.raises(ValueError, match=r"Not a time|of 0 s"):
+            duration_value(text)
+    else:
+        assert duration_value(text) == seconds
+
+
+@given(st.integers(min_value=1, max_value=10**8))
+def test_a_memory_shown_reads_back_the_same(mb: int) -> None:
+    """The text that a field shows gives back its memory."""
+    assert memory_value(memory_text(mb)) == mb
+
+
+@given(st.integers(min_value=1, max_value=10**8))
+def test_a_time_limit_shown_reads_back_the_same(seconds: int) -> None:
+    """The text that a field shows gives back its time limit, to the second."""
+    assert duration_value(time_text(seconds)) == seconds
