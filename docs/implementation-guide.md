@@ -1050,6 +1050,13 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   the record **before** sending, in `waiting_to_send`. `observe` drops a state older than the
   stored one (§13), an unchanged one, and any state after an ended one. `unfinished(machine)`
   gives the checking job its runs.
+- Each attempt has its own states: a write names its `Attempt`, never a run ID alone, so that
+  the retrieval of a first attempt never writes over a second (§6). `get(run_id)` gives the
+  last attempt, `attempts(run_id)` each one, and `add_attempt` adds one to a recorded run
+  (`AttemptTakenError` for a number taken). The records' version 2 brings these states; its
+  migration gives each run's states to its first attempt, the only one before.
+- Pitfall: a migration runs in one transaction. `executescript` commits first: run each
+  statement with `execute`.
 - `add` refuses a run whose ID is already recorded (`RunIdTakenError`), and the app draws a new
   ID. The check of step 4 sees only one machine's workspace: two runs on two machines can still
   share an ID.

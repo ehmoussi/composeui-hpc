@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import datetime, timedelta, timezone
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Callable
 
+import attrs
 import pytest
 
-from composeui_hpc.app import RunIdTakenError, holds_machine
+from composeui_hpc.app import AttemptTakenError, RunIdTakenError, holds_machine
+from composeui_hpc.runner import serialization
 from composeui_hpc.runner.model import (
     Attempt,
     Command,
@@ -84,9 +87,9 @@ def test_an_observation_older_than_the_stored_one_is_dropped(records: RunRecordT
     run, attempt = _run("r1")
     records.add(run, attempt, T0)
     later = RunState(ExecutionState.running, (T0 + timedelta(hours=1)).astimezone(PARIS))
-    records.observe(run.id, later)
+    records.observe(attempt, later)
 
-    records.observe(run.id, RunState(ExecutionState.waiting_for_cores, T0 + timedelta(minutes=59)))
+    records.observe(attempt, RunState(ExecutionState.waiting_for_cores, T0 + timedelta(minutes=59)))
 
     assert records.get(run.id).execution == later
 
@@ -96,9 +99,9 @@ def test_an_ended_execution_state_is_final(records: RunRecordTable) -> None:
     run, attempt = _run("r1")
     records.add(run, attempt, T0)
     ended = RunState(ExecutionState.machine_stopped, T0, reason="the machine stopped")
-    records.observe(run.id, ended)
+    records.observe(attempt, ended)
 
-    records.observe(run.id, RunState(ExecutionState.running, T0 + timedelta(hours=1)))
+    records.observe(attempt, RunState(ExecutionState.running, T0 + timedelta(hours=1)))
 
     assert records.get(run.id).execution == ended
 
@@ -107,13 +110,13 @@ def test_an_unchanged_state_is_not_written_again(records: RunRecordTable) -> Non
     """Each check reads every run; only a change is written, and refreshes the views."""
     run, attempt = _run("r1")
     records.add(run, attempt, T0)
-    records.observe(run.id, RunState(ExecutionState.running, T0, native="running"))
-    records.set_connection(run.id, ConnectionState.lost, T0)
+    records.observe(attempt, RunState(ExecutionState.running, T0, native="running"))
+    records.set_connection(attempt, ConnectionState.lost, T0)
     changes = _count_changes(records)
 
-    records.observe(run.id, RunState(ExecutionState.running, T0 + timedelta(1), native="running"))
-    records.set_connection(run.id, ConnectionState.lost, T0 + timedelta(1))
-    records.set_transfer(run.id, TransferState.waiting_to_send, T0 + timedelta(1))
+    records.observe(attempt, RunState(ExecutionState.running, T0 + timedelta(1), native="running"))
+    records.set_connection(attempt, ConnectionState.lost, T0 + timedelta(1))
+    records.set_transfer(attempt, TransferState.waiting_to_send, T0 + timedelta(1))
 
     assert changes == []
     assert records.get(run.id).execution == RunState(ExecutionState.running, T0, native="running")
@@ -124,10 +127,10 @@ def test_a_lost_connection_leaves_the_execution_state(records: RunRecordTable) -
     run, attempt = _run("r1")
     records.add(run, attempt, T0)
     running = RunState(ExecutionState.running, T0)
-    records.observe(run.id, running)
+    records.observe(attempt, running)
 
-    records.set_connection(run.id, ConnectionState.lost, T0 + timedelta(minutes=5))
-    records.set_transfer(run.id, TransferState.sent, T0 + timedelta(minutes=5))
+    records.set_connection(attempt, ConnectionState.lost, T0 + timedelta(minutes=5))
+    records.set_transfer(attempt, TransferState.sent, T0 + timedelta(minutes=5))
 
     record = records.get(run.id)
     assert (record.connection, record.transfer, record.execution) == (
@@ -146,20 +149,21 @@ def test_a_machine_s_checking_job_reads_its_runs_that_go_on(records: RunRecordTa
         "d-running": ExecutionState.running,
         "e-completed": ExecutionState.completed,
     }
+    attempts: dict[str, Attempt] = {}
     for run_id, execution in observed.items():
-        run, attempt = _run(run_id)
-        records.add(run, attempt, T0)
+        run, attempts[run_id] = _run(run_id)
+        records.add(run, attempts[run_id], T0)
         if execution is not None:
-            records.observe(run_id, RunState(execution, T0))
+            records.observe(attempts[run_id], RunState(execution, T0))
     other, other_attempt = _run("f-cluster", machine="cluster")
     records.add(other, other_attempt, T0)
-    records.observe(other.id, RunState(ExecutionState.running, T0))
+    records.observe(other_attempt, RunState(ExecutionState.running, T0))
 
-    records.set_transfer("e-completed", TransferState.retrieved, T0)
+    records.set_transfer(attempts["e-completed"], TransferState.retrieved, T0)
     other_ended, other_ended_attempt = _run("g-cluster", machine="cluster")
     records.add(other_ended, other_ended_attempt, T0)
-    records.observe(other_ended.id, RunState(ExecutionState.completed, T0))
-    records.set_transfer(other_ended.id, TransferState.retrieved, T0)
+    records.observe(other_ended_attempt, RunState(ExecutionState.completed, T0))
+    records.set_transfer(other_ended_attempt, TransferState.retrieved, T0)
 
     found = records.unfinished("server")
 
@@ -203,8 +207,8 @@ def test_a_run_holds_its_machine_while_it_goes_on_or_isn_t_retrieved(
     run, attempt = _run("run-1")
     records.add(run, attempt, T0)
     if execution is not None:
-        records.observe(run.id, RunState(execution, T0))
-    records.set_transfer(run.id, transfer, T0)
+        records.observe(attempt, RunState(execution, T0))
+    records.set_transfer(attempt, transfer, T0)
 
     assert holds_machine(records.get(run.id)) is holds
     assert records.holding("server") == (("run-1",) if holds else ())
@@ -226,16 +230,16 @@ def test_a_retrieval_that_ends_never_writes_over_a_removal(records: RunRecordTab
     """
     run, attempt = _run("run-1")
     records.add(run, attempt, T0)
-    records.set_transfer(run.id, TransferState.retrieving, T0)
-    records.set_transfer(run.id, TransferState.removed, T0)
+    records.set_transfer(attempt, TransferState.retrieving, T0)
+    records.set_transfer(attempt, TransferState.removed, T0)
     changes = _count_changes(records)
 
-    records.set_transfer(run.id, TransferState.failed, T0, "gone", unless=[TransferState.removed])
+    records.set_transfer(attempt, TransferState.failed, T0, "gone", unless=[TransferState.removed])
 
     record = records.get(run.id)
     assert (record.transfer, record.transfer_reason) == (TransferState.removed, None)
     assert changes == []
-    records.set_transfer(run.id, TransferState.retrieved, T0, unless=[TransferState.failed])
+    records.set_transfer(attempt, TransferState.retrieved, T0, unless=[TransferState.failed])
     assert records.get(run.id).transfer is TransferState.retrieved
 
 
@@ -244,11 +248,11 @@ def _get(records: RunRecordTable) -> None:
 
 
 def _observe(records: RunRecordTable) -> None:
-    records.observe("nowhere", RunState(ExecutionState.running, T0))
+    records.observe(_run("nowhere")[1], RunState(ExecutionState.running, T0))
 
 
 def _set_transfer(records: RunRecordTable) -> None:
-    records.set_transfer("nowhere", TransferState.sent, T0)
+    records.set_transfer(_run("nowhere")[1], TransferState.sent, T0)
 
 
 @pytest.mark.parametrize("write", [_get, _observe, _set_transfer], ids=["get", "observe", "set"])
@@ -270,3 +274,99 @@ def test_a_time_without_a_timezone_is_refused(records: RunRecordTable) -> None:
 
     with pytest.raises(KeyError):
         records.get(run.id)
+
+
+def _second(attempt: Attempt) -> Attempt:
+    return attrs.evolve(attempt, number=2, folder=attempt.folder.with_name(f"{attempt.run_id}.2"))
+
+
+def test_each_attempt_of_a_run_keeps_its_own_states(records: RunRecordTable) -> None:
+    """A second attempt starts waiting to send; the first keeps its end and its retrieval."""
+    run, first = _run("r1")
+    records.add(run, first, T0)
+    out_of_memory = RunState(ExecutionState.out_of_memory, T0)
+    records.observe(first, out_of_memory)
+    second = _second(first)
+
+    records.add_attempt(second, T0 + timedelta(minutes=1))
+    records.observe(second, RunState(ExecutionState.running, T0 + timedelta(minutes=2)))
+    records.set_transfer(first, TransferState.retrieved, T0 + timedelta(minutes=3))
+
+    last = records.get(run.id)
+    assert (last.attempt, last.transfer) == (second, TransferState.waiting_to_send)
+    assert [record.attempt for record in records.attempts(run.id)] == [first, second]
+    earlier = records.attempts(run.id)[0]
+    assert (earlier.execution, earlier.transfer) == (out_of_memory, TransferState.retrieved)
+    assert [record.attempt for record in records.unfinished("server")] == [second]
+    assert [record.attempt for record in records.ended("server")] == [first]
+    # by the names of their folders, for "Remove all retrieved"
+    assert records.retrieved("server") == ("r1",)
+    assert records.holding("server") == ("r1",)
+
+
+def test_an_attempt_recorded_already_or_of_a_run_never_recorded_is_refused(
+    records: RunRecordTable,
+) -> None:
+    """No call makes up a run, nor writes over an attempt."""
+    run, first = _run("r1")
+    with pytest.raises(KeyError, match="r1"):
+        records.add_attempt(_second(first), T0)
+    records.add(run, first, T0)
+    records.add_attempt(_second(first), T0)
+
+    with pytest.raises(AttemptTakenError, match="attempt 2 of the run r1"):
+        records.add_attempt(_second(first), T0)
+    assert records.attempts("nowhere") == ()
+
+
+# the tables as the version 1 of the records made them, before the states of each attempt
+_VERSION_1 = """
+CREATE TABLE runs (id TEXT PRIMARY KEY, machine TEXT NOT NULL, computer TEXT NOT NULL,
+                   created_at TEXT NOT NULL, request TEXT NOT NULL);
+CREATE TABLE attempts (run_id TEXT NOT NULL REFERENCES runs (id) ON DELETE CASCADE,
+                       number INTEGER NOT NULL CHECK (number >= 1), request TEXT NOT NULL,
+                       folder TEXT NOT NULL, PRIMARY KEY (run_id, number));
+CREATE TABLE states (run_id TEXT PRIMARY KEY REFERENCES runs (id) ON DELETE CASCADE,
+                     transfer TEXT NOT NULL, transfer_reason TEXT, connection TEXT NOT NULL,
+                     execution TEXT, observed_at TEXT, native TEXT, reason TEXT,
+                     exit_code INTEGER,
+                     CHECK ((execution IS NULL) = (observed_at IS NULL)));
+CREATE TABLE events (id INTEGER PRIMARY KEY,
+                     run_id TEXT NOT NULL REFERENCES runs (id) ON DELETE CASCADE,
+                     at TEXT NOT NULL,
+                     kind TEXT NOT NULL CHECK (kind IN ('execution', 'transfer', 'connection')),
+                     value TEXT NOT NULL);
+CREATE INDEX runs_machine ON runs (machine);
+PRAGMA user_version = 1;
+"""
+
+
+def test_records_of_version_1_give_their_states_to_each_run_s_first_attempt(
+    new_records: Callable[[], RunRecordTable], tmp_path: Path
+) -> None:
+    """An app's records from before the states of each attempt open with nothing lost."""
+    run, attempt = _run("r1")
+    request = serialization.to_json(run.request)
+    db = sqlite3.connect(tmp_path / "runs.sqlite")
+    db.executescript(_VERSION_1)
+    with db:
+        db.execute(
+            "INSERT INTO runs VALUES (?, ?, ?, ?, ?)",
+            (run.id, "server", run.computer, T0.isoformat(), request),
+        )
+        db.execute("INSERT INTO attempts VALUES (?, 1, ?, ?)", (run.id, request, "/work/r1"))
+        db.execute(
+            "INSERT INTO states (run_id, transfer, connection, execution, observed_at, exit_code)"
+            " VALUES (?, 'retrieved', 'lost', 'failed', ?, 3)",
+            (run.id, T0.isoformat()),
+        )
+    db.close()
+
+    records = new_records()
+
+    record = records.get(run.id)
+    assert record.attempt == attempt
+    assert (record.transfer, record.connection) == (TransferState.retrieved, ConnectionState.lost)
+    assert record.execution == RunState(ExecutionState.failed, T0, exit_code=3)
+    records.add_attempt(_second(attempt), T0)
+    assert records.get(run.id).attempt.number == 2

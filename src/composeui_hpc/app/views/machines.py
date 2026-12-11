@@ -759,7 +759,7 @@ class MachinesScreen(VerticalView):
     _holding: dict[str, tuple[str, ...]] = attrs.field(
         factory=dict, init=False, repr=False, eq=False, metadata={OMIT: True}
     )
-    #: the IDs of the runs whose results this computer retrieved, by machine
+    #: the names of the attempts whose results this computer retrieved, by machine
     _retrieved: dict[str, frozenset[str]] = attrs.field(
         factory=dict, init=False, repr=False, eq=False, metadata={OMIT: True}
     )
@@ -823,11 +823,11 @@ class MachinesScreen(VerticalView):
         holding: Optional[Mapping[str, Sequence[str]]] = None,
         retrieved: Optional[Mapping[str, Sequence[str]]] = None,
     ) -> None:
-        """Show ``machines``, with the IDs of the runs that hold each one, and of those retrieved.
+        """Show ``machines``, with the runs that hold each one, and the attempts retrieved.
 
-        A machine with runs that go on or aren't retrieved (``holding``) can't be removed, and
-        its name, address and workspace can't change. "Remove all retrieved" removes the runs
-        that ``retrieved`` gives (``RunRecordTable.retrieved``).
+        A machine with runs that go on or aren't retrieved (``holding``, their IDs) can't be
+        removed, and its name, address and workspace can't change. "Remove all retrieved"
+        removes the attempts that ``retrieved`` names (``RunRecordTable.retrieved``).
         """
         self._machines = {machine.name: machine for machine in machines}
         self._holding = {name: tuple(runs) for name, runs in (holding or {}).items() if runs}
@@ -970,7 +970,7 @@ class MachinesScreen(VerticalView):
         return tuple(
             run
             for run in self._runs.values()
-            if run.attempt.run_id in retrieved and self._removable(run)
+            if run.attempt.name in retrieved and self._removable(run)
         )
 
     def _remove_runs(self) -> None:

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Callable, ClassVar, Optional
 
 import attrs
 from composeui.core.model import RefusedError
@@ -29,13 +29,20 @@ from composeui_hpc.runner.model import (
 
 if TYPE_CHECKING:
     import sqlite3
-    from collections.abc import Collection, Iterator, Sequence
+    from collections.abc import Collection, Iterator, Mapping, Sequence
 
-__all__ = ["RunIdTakenError", "RunRecord", "RunRecordTable", "RunRecords", "holds_machine"]
+__all__ = [
+    "AttemptTakenError",
+    "RunIdTakenError",
+    "RunRecord",
+    "RunRecordTable",
+    "RunRecords",
+    "holds_machine",
+]
 
 
 class RunIdTakenError(RefusedError):
-    """A run with this ID is recorded already: draw a new attempt, with a new ID."""
+    """A run with this ID is recorded already: draw a new run, with a new ID."""
 
     def __init__(self, run_id: str) -> None:
         """Keep the ID that is taken."""
@@ -43,9 +50,20 @@ class RunIdTakenError(RefusedError):
         self.run_id = run_id
 
 
+class AttemptTakenError(RefusedError):
+    """An attempt with this number is recorded already for its run."""
+
+    def __init__(self, attempt: Attempt) -> None:
+        """Keep the attempt whose number is taken."""
+        super().__init__(
+            f"The attempt {attempt.number} of the run {attempt.run_id} is recorded already."
+        )
+        self.attempt = attempt
+
+
 @attrs.frozen
 class RunRecord:
-    """What the app knows of a run: the run, its last attempt and its states, kept apart.
+    """What the app knows of one attempt of a run: the run, the attempt, and its states apart.
 
     ``execution`` is ``None`` until a provider has read the run's state once.
     ``transfer_reason`` says why the transfer is in its state, such as why it failed.
@@ -60,7 +78,7 @@ class RunRecord:
 
     @property
     def ref(self) -> RunRef:
-        """Return where the run's last attempt is on its machine."""
+        """Return where the attempt is on its machine."""
         return RunRef(machine=self.attempt.request.machine, folder=self.attempt.folder)
 
 
@@ -84,22 +102,64 @@ class _Row:
     exit_code: Optional[int]
 
 
+# each attempt of each run, with its states
 _SELECT = """
 SELECT runs.id, runs.computer, runs.request,
        attempts.number, attempts.request AS attempt_request, attempts.folder,
        states.transfer, states.transfer_reason, states.connection,
        states.execution, states.observed_at, states.native, states.reason, states.exit_code
 FROM runs
-JOIN states ON states.run_id = runs.id
 JOIN attempts ON attempts.run_id = runs.id
-    AND attempts.number = (SELECT MAX(number) FROM attempts WHERE run_id = runs.id)
+JOIN states ON states.run_id = attempts.run_id AND states.number = attempts.number
+"""
+# the last attempt of each run
+_LAST = (
+    "attempts.number = (SELECT MAX(last.number) FROM attempts AS last WHERE last.run_id = runs.id)"
+)
+
+_STATES = """
+CREATE TABLE states (
+    run_id TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    transfer TEXT NOT NULL,
+    transfer_reason TEXT,
+    connection TEXT NOT NULL,
+    execution TEXT,
+    observed_at TEXT,
+    native TEXT,
+    reason TEXT,
+    exit_code INTEGER,
+    PRIMARY KEY (run_id, number),
+    FOREIGN KEY (run_id, number) REFERENCES attempts (run_id, number) ON DELETE CASCADE,
+    -- an execution state is one observation: its state and its time, set together
+    CHECK ((execution IS NULL) = (observed_at IS NULL))
+);
 """
 
 
-class RunRecordTable(SqliteTable):
-    """The runs, their attempts, their states and the changes of their states."""
+def _attempt_states(db: sqlite3.Connection) -> None:
+    """Give each run's states to its attempt: before version 2, every run had one attempt."""
+    # one statement at a time: executescript would commit, and the migration is one transaction
+    db.execute("ALTER TABLE states RENAME TO states_1")
+    db.execute(_STATES)
+    db.execute(
+        """
+        INSERT INTO states (run_id, number, transfer, transfer_reason, connection, execution,
+                            observed_at, native, reason, exit_code)
+        SELECT run_id, 1, transfer, transfer_reason, connection, execution,
+               observed_at, native, reason, exit_code
+        FROM states_1
+        """
+    )
+    db.execute("DROP TABLE states_1")
+    db.execute("ALTER TABLE events ADD COLUMN number INTEGER NOT NULL DEFAULT 1")
 
-    create = """
+
+class RunRecordTable(SqliteTable):
+    """The runs, their attempts, the states of each attempt and the changes of these states."""
+
+    create = (
+        """
     CREATE TABLE runs (
         id TEXT PRIMARY KEY,
         machine TEXT NOT NULL,
@@ -114,28 +174,20 @@ class RunRecordTable(SqliteTable):
         folder TEXT NOT NULL,
         PRIMARY KEY (run_id, number)
     );
-    CREATE TABLE states (
-        run_id TEXT PRIMARY KEY REFERENCES runs (id) ON DELETE CASCADE,
-        transfer TEXT NOT NULL,
-        transfer_reason TEXT,
-        connection TEXT NOT NULL,
-        execution TEXT,
-        observed_at TEXT,
-        native TEXT,
-        reason TEXT,
-        exit_code INTEGER,
-        -- an execution state is one observation: its state and its time, set together
-        CHECK ((execution IS NULL) = (observed_at IS NULL))
-    );
+    """
+        + _STATES
+        + """
     CREATE TABLE events (
         id INTEGER PRIMARY KEY,
         run_id TEXT NOT NULL REFERENCES runs (id) ON DELETE CASCADE,
         at TEXT NOT NULL,
         kind TEXT NOT NULL CHECK (kind IN ('execution', 'transfer', 'connection')),
-        value TEXT NOT NULL
+        value TEXT NOT NULL,
+        number INTEGER NOT NULL DEFAULT 1
     );
     CREATE INDEX runs_machine ON runs (machine);
     """
+    )
 
     def add(self, run: Run, attempt: Attempt, at: datetime) -> None:
         """Record a new run and its first attempt, before anything is sent.
@@ -157,32 +209,45 @@ class RunRecordTable(SqliteTable):
                     serialization.to_json(run.request),
                 ),
             )
-            db.execute(
-                "INSERT INTO attempts (run_id, number, request, folder) VALUES (?, ?, ?, ?)",
-                (
-                    attempt.run_id,
-                    attempt.number,
-                    serialization.to_json(attempt.request),
-                    str(attempt.folder),
-                ),
-            )
-            db.execute(
-                "INSERT INTO states (run_id, transfer, connection) VALUES (?, ?, ?)",
-                (run.id, TransferState.waiting_to_send.value, ConnectionState.connected.value),
-            )
-            _event(db, run.id, at, "transfer", TransferState.waiting_to_send.value)
+            _insert_attempt(db, attempt, at)
+
+    def add_attempt(self, attempt: Attempt, at: datetime) -> None:
+        """Record another attempt of a recorded run, before anything of it is sent.
+
+        Raise ``KeyError`` when its run isn't recorded, and ``AttemptTakenError`` when an
+        attempt with its number is.
+        """
+        with self.connection() as db:
+            if db.execute("SELECT 1 FROM runs WHERE id = ?", (attempt.run_id,)).fetchone() is None:
+                raise KeyError(attempt.run_id)
+            taken = db.execute(
+                "SELECT 1 FROM attempts WHERE run_id = ? AND number = ?",
+                (attempt.run_id, attempt.number),
+            ).fetchone()
+            if taken is not None:
+                raise AttemptTakenError(attempt)
+            _insert_attempt(db, attempt, at)
 
     def get(self, run_id: str) -> RunRecord:
-        """Return the record of the run ``run_id``; raise ``KeyError`` if none is recorded."""
-        rows = self.fetch(_Row, f"{_SELECT} WHERE runs.id = ?", (run_id,))
+        """Return the record of the run's last attempt; raise ``KeyError`` if none is recorded."""
+        rows = self.fetch(_Row, f"{_SELECT} WHERE runs.id = ? AND {_LAST}", (run_id,))
         if not rows:
             raise KeyError(run_id)
         return _record(rows[0])
 
-    def unfinished(self, machine: str) -> tuple[RunRecord, ...]:
-        """Return the runs on ``machine`` whose execution goes on, for its checking job.
+    def attempts(self, run_id: str) -> tuple[RunRecord, ...]:
+        """Return the records of the run's attempts recorded here, by number.
 
-        A run is there once a provider has read its state, and until that state has ended.
+        Return none for a run that isn't recorded. A run taken over from another computer can
+        lack its first attempts.
+        """
+        rows = self.fetch(_Row, f"{_SELECT} WHERE runs.id = ? ORDER BY attempts.number", (run_id,))
+        return tuple(map(_record, rows))
+
+    def unfinished(self, machine: str) -> tuple[RunRecord, ...]:
+        """Return the attempts on ``machine`` whose execution goes on, for its checking job.
+
+        An attempt is there once a provider has read its state, and until that state has ended.
         """
         records = self._on(machine)
         return tuple(
@@ -192,7 +257,7 @@ class RunRecordTable(SqliteTable):
         )
 
     def ended(self, machine: str) -> tuple[RunRecord, ...]:
-        """Return the runs on ``machine`` whose execution has ended, in the order they were made."""
+        """Return the attempts on ``machine`` whose execution has ended, by run then number."""
         records = self._on(machine)
         return tuple(
             record
@@ -201,9 +266,12 @@ class RunRecordTable(SqliteTable):
         )
 
     def retrieved(self, machine: str) -> tuple[str, ...]:
-        """Return the IDs of the runs on ``machine`` whose results are retrieved, in order."""
+        """Return the names of the attempts on ``machine`` whose results are retrieved, in order.
+
+        An attempt's name is that of its folders, ``Attempt.name``: ``<run ID>``, ``<run ID>.2``.
+        """
         return tuple(
-            record.run.id
+            record.attempt.name
             for record in self._on(machine)
             if record.transfer is TransferState.retrieved
         )
@@ -215,22 +283,27 @@ class RunRecordTable(SqliteTable):
         machine's removal, and a change of its name, address, workspace or kind, wait for
         them (``check_change``).
         """
-        return tuple(record.run.id for record in self._on(machine) if holds_machine(record))
+        holding = (record.run.id for record in self._on(machine) if holds_machine(record))
+        return tuple(dict.fromkeys(holding))
 
     def _on(self, machine: str) -> Iterator[RunRecord]:
-        """Return the records of the runs on ``machine``, in the order they were made."""
-        rows = self.fetch(_Row, f"{_SELECT} WHERE runs.machine = ? ORDER BY runs.id", (machine,))
+        """Return the records of the attempts on ``machine``, in the order they were made."""
+        rows = self.fetch(
+            _Row,
+            f"{_SELECT} WHERE runs.machine = ? ORDER BY runs.id, attempts.number",
+            (machine,),
+        )
         return map(_record, rows)
 
-    def observe(self, run_id: str, state: RunState) -> None:
-        """Write the run's execution ``state``, read by a provider, if it is new.
+    def observe(self, attempt: Attempt, state: RunState) -> None:
+        """Write the attempt's execution ``state``, read by a provider, if it is new.
 
         An observation older than the stored one is dropped: a check that started before a
         cancel can answer after it. An ended state is final, and an unchanged one isn't
         written again.
         """
         with self.connection() as db:
-            stored = _stored(db, run_id)
+            stored = _stored(db, attempt)
             if stored is not None:
                 if state.observed_at < stored.observed_at or stored.execution.ended:
                     return
@@ -238,51 +311,52 @@ class RunRecordTable(SqliteTable):
                     return
             db.execute(
                 "UPDATE states SET execution = ?, observed_at = ?, native = ?, reason = ?,"
-                " exit_code = ? WHERE run_id = ?",
+                " exit_code = ? WHERE run_id = ? AND number = ?",
                 (
                     state.execution.value,
                     _time(state.observed_at),
                     state.native,
                     state.reason,
                     state.exit_code,
-                    run_id,
+                    attempt.run_id,
+                    attempt.number,
                 ),
             )
-            _event(db, run_id, state.observed_at, "execution", state.execution.value)
+            _event(db, attempt, state.observed_at, "execution", state.execution.value)
 
     def set_transfer(
         self,
-        run_id: str,
+        attempt: Attempt,
         state: TransferState,
         at: datetime,
         reason: Optional[str] = None,
         *,
         unless: Collection[TransferState] = (),
     ) -> None:
-        """Write the run's transfer ``state`` and its ``reason``, if they changed.
+        """Write the attempt's transfer ``state`` and its ``reason``, if they changed.
 
         Nothing is written while the stored state is one of ``unless``, read in the same
         transaction: a retrieval that ends never writes over a removal that came first.
         """
         skip = tuple(transfer.value for transfer in unless)
-        self._set(run_id, "transfer", at, skip, transfer=state.value, transfer_reason=reason)
+        self._set(attempt, "transfer", at, skip, transfer=state.value, transfer_reason=reason)
 
-    def set_connection(self, run_id: str, state: ConnectionState, at: datetime) -> None:
-        """Write whether the app reaches the run's machine, if it changed.
+    def set_connection(self, attempt: Attempt, state: ConnectionState, at: datetime) -> None:
+        """Write whether the app reaches the attempt's machine, if it changed.
 
-        It never changes the run's execution state: a dropped connection fails no run.
+        It never changes the attempt's execution state: a dropped connection fails no run.
         """
-        self._set(run_id, "connection", at, (), connection=state.value)
+        self._set(attempt, "connection", at, (), connection=state.value)
 
     def _set(
         self,
-        run_id: str,
+        attempt: Attempt,
         kind: str,
         at: datetime,
         unless: Sequence[str],
         **columns: Optional[str],
     ) -> None:
-        """Write ``columns`` of the run's states, and the event of ``kind``, if they are new.
+        """Write ``columns`` of the attempt's states, and the event of ``kind``, if they are new.
 
         Nothing is written while the stored value of ``kind`` is one of ``unless``.
         """
@@ -291,19 +365,20 @@ class RunRecordTable(SqliteTable):
         assignments = ", ".join(f"{name} = ?" for name in columns)
         values = tuple(columns.values())
         with self.connection() as db:
+            key = (attempt.run_id, attempt.number)
             row = db.execute(
-                f"SELECT {names} FROM states WHERE run_id = ?",  # noqa: S608 (see above)
-                (run_id,),
+                f"SELECT {names} FROM states WHERE run_id = ? AND number = ?",  # noqa: S608 (see above)
+                key,
             ).fetchone()
             if row is None:
-                raise KeyError(run_id)
+                raise KeyError(attempt.name)
             if tuple(row) == values or row[kind] in unless:
                 return
             db.execute(
-                f"UPDATE states SET {assignments} WHERE run_id = ?",  # noqa: S608 (see above)
-                (*values, run_id),
+                f"UPDATE states SET {assignments} WHERE run_id = ? AND number = ?",  # noqa: S608 (see above)
+                (*values, *key),
             )
-            _event(db, run_id, at, kind, str(columns[kind]))
+            _event(db, attempt, at, kind, str(columns[kind]))
 
 
 # one branch per state, so that mypy refuses a new state without its answer
@@ -348,6 +423,8 @@ class RunRecords(SqliteDatabase):
     """
 
     records = table(RunRecordTable)
+    schema_version: ClassVar[int] = 2
+    migrations: ClassVar[Mapping[int, Callable[[sqlite3.Connection], None]]] = {1: _attempt_states}
 
 
 def _time(at: datetime) -> str:
@@ -358,21 +435,45 @@ def _time(at: datetime) -> str:
     return at.isoformat()
 
 
-def _event(db: sqlite3.Connection, run_id: str, at: datetime, kind: str, value: str) -> None:
+def _insert_attempt(db: sqlite3.Connection, attempt: Attempt, at: datetime) -> None:
+    """Record ``attempt`` of a recorded run, waiting to be sent."""
     db.execute(
-        "INSERT INTO events (run_id, at, kind, value) VALUES (?, ?, ?, ?)",
-        (run_id, _time(at), kind, value),
+        "INSERT INTO attempts (run_id, number, request, folder) VALUES (?, ?, ?, ?)",
+        (
+            attempt.run_id,
+            attempt.number,
+            serialization.to_json(attempt.request),
+            str(attempt.folder),
+        ),
+    )
+    db.execute(
+        "INSERT INTO states (run_id, number, transfer, connection) VALUES (?, ?, ?, ?)",
+        (
+            attempt.run_id,
+            attempt.number,
+            TransferState.waiting_to_send.value,
+            ConnectionState.connected.value,
+        ),
+    )
+    _event(db, attempt, at, "transfer", TransferState.waiting_to_send.value)
+
+
+def _event(db: sqlite3.Connection, attempt: Attempt, at: datetime, kind: str, value: str) -> None:
+    db.execute(
+        "INSERT INTO events (run_id, number, at, kind, value) VALUES (?, ?, ?, ?, ?)",
+        (attempt.run_id, attempt.number, _time(at), kind, value),
     )
 
 
-def _stored(db: sqlite3.Connection, run_id: str) -> Optional[RunState]:
-    """Return the run's stored execution state; raise ``KeyError`` if no run is recorded."""
+def _stored(db: sqlite3.Connection, attempt: Attempt) -> Optional[RunState]:
+    """Return the attempt's stored execution state; raise ``KeyError`` if it isn't recorded."""
     row = db.execute(
-        "SELECT execution, observed_at, native, reason, exit_code FROM states WHERE run_id = ?",
-        (run_id,),
+        "SELECT execution, observed_at, native, reason, exit_code FROM states"
+        " WHERE run_id = ? AND number = ?",
+        (attempt.run_id, attempt.number),
     ).fetchone()
     if row is None:
-        raise KeyError(run_id)
+        raise KeyError(attempt.name)
     return _run_state(*row)
 
 

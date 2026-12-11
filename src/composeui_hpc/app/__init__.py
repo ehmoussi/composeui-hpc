@@ -26,6 +26,7 @@ from composeui_hpc.app.jobs import (
     stream_log,
 )
 from composeui_hpc.app.records import (
+    AttemptTakenError,
     RunIdTakenError,
     RunRecord,
     RunRecords,
@@ -34,6 +35,7 @@ from composeui_hpc.app.records import (
 )
 
 __all__ = [
+    "AttemptTakenError",
     "LogConnection",
     "LogEvent",
     "LogGone",

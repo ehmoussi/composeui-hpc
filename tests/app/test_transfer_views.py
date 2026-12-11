@@ -235,7 +235,8 @@ def test_a_choice_of_a_run_gone_says_why_and_a_closed_one_stops_reading(views: A
     run_id = _choose(views)
     dialog = _main(views).choice
     shutil.rmtree(views.folder(run_id))
-    views.records.set_transfer(run_id, TransferState.taken_over, datetime.now(timezone.utc))
+    attempt = views.records.get(run_id).attempt
+    views.records.set_transfer(attempt, TransferState.taken_over, datetime.now(timezone.utc))
 
     _open_choice(views, run_id)
     views.wait(lambda: not dialog.reading.is_running)

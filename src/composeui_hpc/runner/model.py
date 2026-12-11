@@ -217,6 +217,19 @@ class Attempt:
     request: RunRequest
     folder: PurePosixPath
 
+    @property
+    def name(self) -> str:
+        """Return the name of the attempt's folders: the run's ID, then ``.2`` from the second."""
+        return attempt_name(self.run_id, self.number)
+
+
+def attempt_name(run_id: str, number: int) -> str:
+    """Return the name of the folders of a run's attempt ``number``: ``<run ID>``, ``<run ID>.2``.
+
+    The first attempt's name is the run's ID. The others follow it in a listing of the folders.
+    """
+    return run_id if number == 1 else f"{run_id}.{number}"
+
 
 @attrs.frozen
 class RunRef:
