@@ -15,10 +15,12 @@ import pytest
 from attrs import Factory
 from composeui.core.view import MainView, TextRole, define_view
 
-from composeui_hpc.app.views import RunLog, RunTable
+from composeui_hpc.app.views import RunDetails, RunLog, RunTable
 from composeui_hpc.app.views.connection import result_role, step_label
+from composeui_hpc.app.views.details import DetailRow, duration_text
 from composeui_hpc.app.views.machines import kind_label
 from composeui_hpc.app.views.runs import connection_label, execution_label, transfer_label
+from composeui_hpc.app.views.selector import ssh_failure_label
 from composeui_hpc.runner.check import CheckFailed, CheckStep, CheckSucceeded, CheckWarning
 from composeui_hpc.runner.model import (
     ALL_CORES,
@@ -36,6 +38,7 @@ from composeui_hpc.runner.model import (
     RunState,
     TransferState,
 )
+from composeui_hpc.runner.transport.errors import SSHErrorKind
 from tests.app.runs import GATE, App
 
 if TYPE_CHECKING:
@@ -51,6 +54,13 @@ class RunsMainView(MainView):
 
     runs: RunTable = Factory(RunTable)
     log: RunLog = Factory(RunLog)
+
+
+@define_view
+class DetailsMainView(MainView):
+    """The details of a run, in a main view."""
+
+    details: RunDetails = Factory(RunDetails)
 
 
 def _record(
@@ -121,6 +131,7 @@ def test_each_state_of_a_run_shows_in_a_column_of_its_own(records: RunRecordTabl
         pytest.param(
             [step_label(CheckSucceeded(step, "", subject="dev")) for step in CheckStep], id="step"
         ),
+        pytest.param([ssh_failure_label(kind) for kind in SSHErrorKind], id="ssh_failure"),
         pytest.param(
             [
                 kind_label(kind)
@@ -312,3 +323,104 @@ def test_a_log_that_stopped_for_good_says_why(
     assert log.notice.text.startswith("The log stopped: ")
     assert "tail: broken" in log.notice.text
     (log_app.folder(run_id) / GATE).touch()
+
+
+def test_the_details_show_the_request_the_attempt_and_each_state_apart(
+    records: RunRecordTable,
+) -> None:
+    """A failed run shows its exit code beside its native state, and its transfer's reason."""
+    request = RunRequest(
+        machine="server",
+        environment="stable",
+        command=Command("python3", ("solver.py", "--name", "my case")),
+        input_folder=LocalPath("/home/me/study/case"),
+        resources=Resources(threads=4, memory_mb=4096, time_limit_s=5400),
+    )
+    attempt = Attempt(run_id="run-1", number=1, request=request, folder=PurePosixPath("/w/run-1"))
+    records.add(Run(id="run-1", request=request, computer="laptop"), attempt, T0)
+    records.observe(
+        "run-1", RunState(ExecutionState.failed, T0, native="ended", reason="exit 3", exit_code=3)
+    )
+    records.set_transfer("run-1", TransferState.failed, T0, reason="no space left")
+    records.set_connection("run-1", ConnectionState.lost, T0)
+    details = DetailsMainView().details
+
+    details.show(records.get("run-1"))
+
+    assert details.title.text == "Run run-1"
+    assert details.table.records == [
+        DetailRow("Started by", "laptop"),
+        DetailRow("Machine", "server"),
+        DetailRow("Environment", "stable"),
+        DetailRow("Command", "python3 solver.py --name 'my case'"),
+        DetailRow("Input folder", "/home/me/study/case"),
+        DetailRow("Cores", "4: 4 threads"),
+        DetailRow("Memory", "4096 MB"),
+        DetailRow("Time limit", "1 h 30 min"),
+        DetailRow("Attempt", "1, in /w/run-1"),
+        DetailRow("Execution", "Failed"),
+        DetailRow("Native state", "ended"),
+        DetailRow("Reason", "exit 3"),
+        DetailRow("Exit code", "3"),
+        DetailRow("Last seen", "2026-12-10 09:00:00"),
+        DetailRow("Transfer", "Transfer failed: no space left"),
+        DetailRow("Connection", "Connection lost"),
+    ]
+
+
+def test_the_details_of_a_run_being_sent_have_no_execution_state_yet(
+    records: RunRecordTable,
+) -> None:
+    """Before the machine is read, the run has no execution state, and can't be canceled."""
+    details = DetailsMainView().details
+
+    details.show(_record(records, "sending", TransferState.sending))
+
+    rows = {row.name: row.value for row in details.table.records}
+    assert rows["Cores"] == "6: 2 threads, 3 ranks"
+    assert rows["Memory"] == rows["Time limit"] == "No limit"
+    assert rows["Execution"] == "Not read on the machine yet"
+    assert "Exit code" not in rows
+    assert rows["Transfer"] == "Sending"
+    assert details.buttons.run_again.is_enabled
+    assert not details.buttons.cancel.is_enabled
+
+    details.show(None)
+
+    assert details.title.text == ""
+    assert details.table.records == []
+    assert not details.buttons.run_again.is_enabled
+
+
+def test_the_details_cancel_a_run_that_goes_on_and_run_its_request_again(
+    records: RunRecordTable,
+) -> None:
+    """Cancel gives the run's ID, "Run again on…" its request.
+
+    A click on a Cancel that a backend still shows enabled does nothing for an ended run.
+    """
+    details = DetailsMainView().details
+    canceled: list[str] = []
+    again: list[RunRequest] = []
+    details.cancel_clicked.connect(canceled.append)
+    details.run_again_clicked.connect(again.append)
+    running = _record(records, "running", execution=ExecutionState.running)
+    details.show(running)
+    assert details.buttons.cancel.is_enabled
+
+    details.buttons.cancel.clicked.emit()
+    details.buttons.run_again.clicked.emit()
+    details.show(_record(records, "ended", execution=ExecutionState.completed))
+    details.buttons.cancel.clicked.emit()
+
+    assert canceled == ["running"]
+    assert again == [running.run.request]
+    assert not details.buttons.cancel.is_enabled
+
+
+@pytest.mark.parametrize(
+    ("seconds", "text"), [(45, "45 s"), (3600, "1 h"), (3661, "1 h 1 min 1 s"), (120, "2 min")]
+)
+def test_a_time_limit_shows_in_hours_minutes_and_seconds(seconds: int, text: str) -> None:
+    """A unit at 0 is left out."""
+    assert duration_text(seconds) == text

@@ -1159,6 +1159,21 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   retrieved" on the Machines screen takes `RunRecordTable.retrieved`.
 - Tests: `tests/app/test_transfer_views.py` runs the dialogs and the files on the fake solver's
   runs; `tests/app/test_machine_views.py` owns "Remove all retrieved".
+- `MachineSelector`, `SubmissionPreview` (done, in `app/views/selector.py` and
+  `app/views/preview.py`) and `RunDetails` (done, in `app/views/details.py`). The selector runs
+  `check_reachable` in a task: `true` on each machine at once, each answer reported as it comes,
+  a `Reachable` or a `NotReachable`. The preview shows `provider.script(attempt)`, the text that
+  `send` writes. Retry comes in a slice of its own: it adds an attempt to a recorded run.
+- Pitfall: a task replaced by `start_latest` never reports again, but a task canceled still
+  reports its outcome. "Check again" replaces the check: no answer of the check before reaches
+  the table.
+- Pitfall: a dialog's buttons are `accept_text` and `reject_text`. A field that the view doesn't
+  have, such as `cancel_text`, raises nothing: it does nothing.
+- Pitfall: a canceled check waits for the answer that runs, up to `REACH_TIMEOUT_S`, to see
+  its cancel: `ssh` can't be stopped from the job. Its other checks end on their own.
+- Tests: `tests/app/test_choice_views.py` runs the selector on this computer, the fake `ssh`
+  and a WSL machine, and the preview on the fake solver; `tests/app/test_views.py` owns the
+  details.
 - Each label, icon or action that depends on a state names every value of its enum, then calls
   `assert_never` (see step 1's pitfalls). A new state then fails mypy in each view, instead of
   showing a blank cell.

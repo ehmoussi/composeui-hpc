@@ -19,9 +19,9 @@ ComposeUI HPC runs a computation in these places:
 > **Status:** early. The runner layer is built and tested: machines, transports, Test
 > connection, runs on a plain machine, sending and retrieving, and core bookings. On ComposeUI,
 > the app layer records the runs, starts them, follows them, also after Open, and cancels them.
-> It shows them in a table, and a run's log as it comes. Its Machines screen edits the machines,
-> tests them, and removes or takes over the runs stored on them. Its other views and the
-> `composeui-hpc` command are not built yet. The API can change in any release.
+> It shows them in a table, with a run's log and details, and chooses where a run goes. Its
+> Machines screen edits the machines, tests them, and removes or takes over the runs stored on
+> them. Retry and the `composeui-hpc` command are not built yet. The API can change in any release.
 
 ## Start here
 

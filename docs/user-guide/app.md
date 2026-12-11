@@ -12,8 +12,10 @@ These views are built: the run table, with Cancel and Retrieve…, the log of a 
 [Show the runs and their log](#show-the-runs-and-their-log)), the confirmation before a big send,
 the choice of the results and the files of a run (see
 [Choose and see the results](#choose-and-see-the-results)), the Machines screen and Test
-connection (see [Manage the machines](#manage-the-machines)). The machine selector, the details of
-a run and the preview of a request are not built yet.
+connection (see [Manage the machines](#manage-the-machines)), the choice of a machine, the
+preview of a request and the details of a run (see
+[Choose where to run, and see a run](#choose-where-to-run-and-see-a-run)). Retry is not built
+yet.
 
 ## Record the runs
 
@@ -252,6 +254,91 @@ The run table, with the log of the run selected, which goes on:
   While the stream reconnects, "Connection lost, reconnecting…" shows above the log. A stream
   that fails shows "The log stopped:" and the reason. `RunLog.stop()` stops the stream and keeps
   the text.
+
+## Choose where to run, and see a run
+
+Three more views come before a run, or show one run. Put them in your main view, as
+`selector: MachineSelector`, `preview: SubmissionPreview` and `details: RunDetails`, then connect
+them:
+
+```python
+import attrs
+
+from composeui_hpc.app.views import MachineSelector, RunDetails, SubmissionPreview
+
+
+waiting = []  # the request that waits for its machine
+
+
+def choose_machine(request):
+    waiting[:] = [request]
+    main_view.selector.choose(load_machines(machines_path, local), tested=("18.1.*",))
+
+
+def chosen(machine, environment):
+    run(attrs.evolve(waiting.pop(), machine=machine, environment=environment))
+
+
+def preview(request):
+    main_view.preview.preview(request, jobs.provider(request.machine))
+
+
+def show_details():
+    run_id = main_view.runs.selected_run
+    main_view.details.show(None if run_id is None else model.runs.records.get(run_id))
+
+
+main_view.selector.chosen.connect(chosen)
+main_view.preview.run_clicked.connect(run)  # the function that starts a run, in the next section
+main_view.runs.table.selection_changed.connect(show_details)
+model.runs.records.changed.connect(show_details)
+main_view.details.cancel_clicked.connect(cancel)
+main_view.details.run_again_clicked.connect(choose_machine)
+```
+
+- **`MachineSelector.choose(machines, tested)` opens the choice of a machine,** and runs `true`
+  on each machine at once, as Run does. Each machine shows "Checking…", then "Reachable", or
+  "Not reachable" with its reason. A machine that doesn't answer is grayed, and "Choose"
+  refuses it: "Check again" checks all the machines again. A machine still checked can be
+  chosen: Run checks it again. Closing the dialog stops the checks.
+- **The environments of the machine selected show their version,** such as `stable — 18.1.4`,
+  as Test connection read it. `tested` holds the versions that your app was tested with, as
+  patterns: `*` stands for any text. A version that no pattern matches shows "Not tested with
+  this app.", and can still be chosen. Without patterns, no version has a warning. A version
+  that Test connection never read says so.
+- **"Choose" emits `chosen`** with the names of the machine and the environment.
+
+| Web | Qt | Textual |
+| --- | --- | --- |
+| ![The choice of a machine on the web](../images/machine-selector-web.png) | ![The choice of a machine on Qt](../images/machine-selector-qt.png) | ![The choice of a machine on Textual](../images/machine-selector-textual.png) |
+
+- **`SubmissionPreview.preview(request, provider)` shows the script that starts the run,**
+  `run.sh` on a plain machine, as the provider's `script` writes it. Nothing is sent, and
+  nothing runs on the machine. The run's ID and its folder are drawn again when the run starts:
+  only they differ. The user reads, searches and copies the script. "Run" emits `run_clicked`
+  with the request. A request that the machine refuses, such as for an environment that it
+  lacks, shows why, and can't run.
+
+| Web | Qt | Textual |
+| --- | --- | --- |
+| ![The preview of a request on the web](../images/submission-preview-web.png) | ![The preview of a request on Qt](../images/submission-preview-qt.png) | ![The preview of a request on Textual](../images/submission-preview-textual.png) |
+
+- **`RunDetails.show(record)` shows the details of a run,** in place of those shown: who
+  started it, its machine and environment, its command, its input folder, its cores, memory and
+  time limit, its attempt and its folder. Then each state apart: the execution state, with the
+  native state, its reason, the exit code and the time it was read, the transfer state, with
+  its reason, and the connection state. `show(None)` shows no run.
+- **Cancel is enabled only for a run that `can_cancel` accepts.** `cancel_clicked` gives the
+  run's ID. **"Run again on…"** emits `run_again_clicked` with the run's request: choose a
+  machine, then start a new run. The first run doesn't change.
+- **The request state, `cancel_requested`, isn't recorded on your computer:** the details don't
+  show it.
+
+The details of a failed run:
+
+| Web | Qt | Textual |
+| --- | --- | --- |
+| ![The details of a run on the web](../images/run-details-web.png) | ![The details of a run on Qt](../images/run-details-qt.png) | ![The details of a run on Textual](../images/run-details-textual.png) |
 
 ## Choose and see the results
 

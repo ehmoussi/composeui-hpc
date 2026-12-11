@@ -501,8 +501,7 @@ class PlainProvider:
         folder, so that a retry starts again from the start. Once it returns, the run is
         ``sent``, and waits for ``launch``.
         """
-        self.check(attempt.request)
-        environment = self._environment(attempt.request.environment)
+        script = self.script(attempt)
         workspace = self.machine.workspace
         count = self._make_workspace()
         if self.machine.kind.cores is ALL_CORES:
@@ -510,7 +509,6 @@ class PlainProvider:
         if inputs is not None:
             check_free_space(self.transport, workspace, inputs.total, timeout=self.timeout)
         request_file = RequestFile(attempt=attempt, computer=self.computer)
-        script = run_script(request_file, environment, self.machine.tmpdir)
         create_run_folder(self.transport, request_file, script, timeout=self.timeout)
         folder = attempt.folder
         try:
@@ -520,6 +518,16 @@ class PlainProvider:
         except BaseException:
             self._remove_quietly(folder)
             raise
+
+    def script(self, attempt: Attempt) -> str:
+        """Return the ``run.sh`` that ``send`` writes for ``attempt``; nothing runs on the machine.
+
+        Raise ``RequestRefusedError`` or ``UnsupportedResourcesError`` as ``check`` does.
+        """
+        self.check(attempt.request)
+        environment = self._environment(attempt.request.environment)
+        request_file = RequestFile(attempt=attempt, computer=self.computer)
+        return run_script(request_file, environment, self.machine.tmpdir)
 
     def launch(self, attempt: Attempt) -> RunRef:
         """Book the run's cores, start ``run.sh`` detached, and wait until it writes ``pid``.
