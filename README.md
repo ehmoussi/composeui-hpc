@@ -17,7 +17,8 @@ the machines are built.
 > results. It shows them in a table, a run's details and log as it comes, and its files; it
 > asks before a big send or retrieval, and lets the user choose the machine and the resources.
 > Its Machines screen edits the machines, tests them, and removes or takes over the runs stored
-> on them. The reference app, WSL, SLURM and the `composeui-hpc` command are planned.
+> on them. The reference app, `examples/app.py`, runs the fake solver through all of it, on
+> your computer or over SSH. WSL, SLURM and the `composeui-hpc` command are planned.
 > The API can change in any release.
 
 ## Installation
@@ -63,7 +64,8 @@ the `main` branch. Its pages are also in the repository:
 - [The documentation's home page](docs/index.md): what ComposeUI HPC does and how it works.
 - [Getting started](docs/getting-started.md): install, and a first run.
 - [The user guide](docs/user-guide.md): machines, runs, transfers, Test connection.
-- [The examples guide](docs/examples-guide.md): the fake solver, and how to make it fail.
+- [The examples guide](docs/examples-guide.md): the reference app, the fake solver, and how to
+  make it fail.
 - [The technical guide](docs/technical-guide.md): the architecture, the tests and the checks.
 - [The roadmap](ROADMAP.md): the design and the plan.
 

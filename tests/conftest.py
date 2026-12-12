@@ -19,8 +19,11 @@ if TYPE_CHECKING:
 
     from composeui_hpc.runner.transport import Transport
 
-# the app layer's tests need ComposeUI, in the `ui` extra: without it, they are left out
-collect_ignore: list[str] = [] if importlib.util.find_spec("composeui") else ["app"]
+# the app layer's tests and the reference app's need ComposeUI, in the `ui` extra: without it,
+# they are left out
+collect_ignore: list[str] = (
+    [] if importlib.util.find_spec("composeui") else ["app", "sshd/test_example.py"]
+)
 
 FAKE_FOLDER = Path(__file__).resolve().parent / "fake"
 

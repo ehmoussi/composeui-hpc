@@ -21,12 +21,15 @@ ComposeUI HPC runs a computation in these places:
 > the app layer records the runs, starts them, follows them, also after Open, and cancels them.
 > It shows them in a table, with a run's log and details, and chooses where a run goes. Its
 > Machines screen edits the machines, tests them, and removes or takes over the runs stored on
-> them. Retry and the `composeui-hpc` command are not built yet. The API can change in any release.
+> them. It tries a run again with other resources. The `composeui-hpc` command is not built yet.
+> The API can change in any release.
 
 ## Start here
 
 [Getting started](getting-started.md) installs the library and runs a fake solver on your
 computer, then on a server over SSH. It takes about ten minutes.
+
+To see an app on ComposeUI do all of it, start [the reference app](examples-guide.md#the-reference-app).
 
 ## What you can do today
 
@@ -63,8 +66,8 @@ To use the library:
 - [Getting started](getting-started.md): install, and a first run.
 - The [user guide](user-guide.md): machines, runs, transfers, Test connection, and how runs
   work.
-- The [examples guide](examples-guide.md): the fake solver, and how to make it fail, last or
-  hang.
+- The [examples guide](examples-guide.md): the reference app, the fake solver, and how to make
+  it fail, last or hang.
 - The [API reference](api/index.md): each module of `composeui_hpc.runner`.
 
 To work on ComposeUI HPC:

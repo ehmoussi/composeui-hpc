@@ -272,3 +272,5 @@ server step by step, and says what to do at each failure.
 - [Send and retrieve](user-guide/transfers.md): exclusions, large inputs, safe retrieval.
 - Make the fake solver [fail, last or hang](examples-guide.md#make-a-run-fail-last-or-hang), to
   see what your app must handle.
+- Try [the reference app](examples-guide.md#the-reference-app): the same solver in a ComposeUI
+  app, with the run table, the log and the Machines screen.

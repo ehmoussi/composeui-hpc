@@ -14,8 +14,9 @@ bookings (step 9), the `sshd` image (step 10), the stored runs and takeover (ste
 records and jobs of the app layer (step 12), the run table and the log with Cancel and the
 log streams, the Machines screen and Test connection, the retrieval and its views, the machine
 selector, the resources and the preview of a request, the details of a run and Retry (step 13),
-and their tests.
-Most of the layout below is planned, not built.
+the reference app `examples/app.py` (step 14), and their tests.
+Some of the layout below is planned, not built: the worker module, the command line, WSL and
+SLURM.
 
 ## Setup
 
@@ -80,7 +81,7 @@ src/composeui_hpc/
     views/         # the views (built: runs.py, machines.py, connection.py, transfers.py,
                    # selector.py, resources.py, preview.py, details.py)
   cli.py           # the `composeui-hpc` command
-examples/          # the reference app: a fake solver (built: solver.py), run locally and over SSH
+examples/          # the reference app (built: app.py) and its fake solver (built: solver.py)
 tests/             # unit, transport, provider contract (built: contract/), records and jobs
                    # (built: app/), composeui, end to end (built: sshd/)
   fake/            # the fake ssh (built), later wsl.exe
