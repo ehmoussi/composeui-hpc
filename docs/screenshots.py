@@ -1,9 +1,10 @@
-"""Take the screenshots of the app layer's views, on each of ComposeUI's renderers.
+"""Take the screenshots of the app layer's views, in the reference app, on each renderer.
 
-The script first makes a study, as a user would: it runs the fake solver of ``examples/`` for
-real on this computer, through ``RunJobs``. One run is retrieved, one waits for the user's
-choice, one is partly retrieved, one failed, and one goes on. Then each scene shows the views
-on these runs, and its images go to ``docs/images/``, as ``<scene>-<renderer>.png``.
+The script first makes a study in the reference app, ``examples/app.py``, as a user would: it
+fills in the case, clicks Run…, and chooses this computer, where the fake solver runs for real.
+One run is retrieved, one failed and was tried again, one waits for the choice of its files,
+one is partly retrieved, and one goes on. Then each scene opens the study in the app, shows a
+page, a tab or a dialog, and its images go to ``docs/images/``, as ``<scene>-<renderer>.png``.
 
 Qt renders offscreen and grabs its window, or its dialog. Textual exports its screen as an SVG,
 and headless Chromium turns it into a PNG. Chromium also shows the web page. It needs the
@@ -18,85 +19,67 @@ import argparse
 import asyncio
 import contextlib
 import os
-import shutil
+import platform
+import signal
 import socket
 import sys
 import tempfile
 import threading
 import time
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, Callable, Optional, TypeVar
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 import attrs
-from attrs import Factory
-from typing_extensions import override
 
 ROOT = Path(__file__).resolve().parent.parent
 IMAGES = ROOT / "docs" / "images"
-SOLVER = ROOT / "examples" / "solver.py"
 #: the window's size on Qt and the page's on the web, in pixels
-WINDOW = (1200, 800)
+WINDOW = (1400, 860)
 #: the terminal's size on Textual, in columns and rows
-TERMINAL = (120, 40)
+TERMINAL = (160, 48)
 #: a dialog's size on Qt, in pixels
 DIALOG = (760, 460)
 RENDERERS = ("qt", "textual", "web")
 #: how long a scene may take to read what it shows
 DEADLINE_S = 60.0
-#: the file in a run folder that lets the run that goes on end
-GATE = "release"
-#: the computer that the app runs on: the runs' holder
+#: the computer that the app runs on, the runs' holder: never this computer's own name
 COMPUTER = "laptop"
 MB = 1024 * 1024
-T = TypeVar("T")
 
-# the machines' bookings and the study live in a folder of their own, never the user's
+# the app's folder, the machines' bookings and the study live in a folder of their own,
+# never the user's
 _HOME = Path(tempfile.mkdtemp(prefix="composeui-hpc-screenshots-"))
 if sys.platform != "win32":  # Playwright's browsers, in the user's cache, found by HOME
     _CACHE = Path.home() / ("Library/Caches" if sys.platform == "darwin" else ".cache")
     os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(_CACHE / "ms-playwright"))
 os.environ["HOME"] = str(_HOME)
+os.environ["COMPOSEUI_HPC_EXAMPLE_HOME"] = str(_HOME / "app")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+# the providers name this computer after its host: the images show a name of the docs' own
+platform.node = lambda: COMPUTER
+sys.path.insert(0, str(ROOT))  # the reference app, from the clone
 
 # imported once HOME is set: nothing of the user's is read
 import uvicorn  # noqa: E402
+from composeui.core.application import ModelApplication  # noqa: E402
 from composeui.core.registry import RendererType  # noqa: E402
-from composeui.core.sqlitemodel import DatabaseModel, shared  # noqa: E402
-from composeui.core.view import MainView, View, define_view  # noqa: E402
-from composeui.qtcore.qtapplication import QtApplication  # noqa: E402
-from composeui.textualcore.textualapplication import TextualApplication  # noqa: E402
-from composeui.webcore.webapplication import WebApplication  # noqa: E402
+from composeui.core.study import open_study, save_study  # noqa: E402
+from composeui.core.view import MainView, View  # noqa: E402
+from composeui.qtcore.qtapplication import QtModelApplication  # noqa: E402
+from composeui.textualcore.textualapplication import TextualModelApplication  # noqa: E402
+from composeui.webcore.webapplication import WebModelApplication  # noqa: E402
 from playwright.sync_api import Page, sync_playwright  # noqa: E402
 from qtpy.QtWidgets import QAbstractScrollArea, QApplication  # noqa: E402
 
-from composeui_hpc.app import RunJobs, RunRecords  # noqa: E402
-from composeui_hpc.app.views import (  # noqa: E402
-    MachineSelector,
-    MachinesScreen,
-    RemoteFiles,
-    ResourcesDialog,
-    RetrieveDialog,
-    RunDetails,
-    RunLog,
-    RunTable,
-    SendDialog,
-    SubmissionPreview,
-    TestConnection,
-)
-from composeui_hpc.runner.machines import load_machines, save_machines  # noqa: E402
+from composeui_hpc.runner.machines import save_machines  # noqa: E402
 from composeui_hpc.runner.model import (  # noqa: E402
-    ALL_CORES,
     SSH,
-    Command,
     Environment,
     ExecutionState,
-    Local,
-    LocalPath,
     Machine,
-    Resources,
-    RunRequest,
     TransferState,
 )
+from examples import app as example  # noqa: E402
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -104,89 +87,39 @@ if TYPE_CHECKING:
     from playwright.sync_api import Browser
     from starlette.applications import Starlette
 
-    from composeui_hpc.app import RunRecordTable
-    from composeui_hpc.runner.hooks import ExtraCheck
+    from composeui_hpc.app import RunRecord
     from composeui_hpc.runner.transfers import RemoteFile
 
 
 # ---------------------------------------------------------------------------------------------
-# The study: real runs of the fake solver
-
-
-class Hooks:
-    """The example's hooks: the fake solver's version, and no check of the app's own."""
-
-    def version_probe(self, environment: Environment) -> Optional[Command]:
-        """Return the fake solver's ``--version``."""
-        del environment
-        return Command(sys.executable, (str(SOLVER), "--version"))
-
-    def extra_checks(self, machine: Machine) -> Sequence[ExtraCheck]:
-        """Return no check."""
-        del machine
-        return ()
-
-
-class Records(DatabaseModel):
-    """The app's run records, in the study's folder."""
-
-    runs = shared(RunRecords, location=_HOME / "runs.sqlite")
+# The study: real runs of the fake solver, started from the app
 
 
 @attrs.define
 class Study:
-    """The runs of the scenes, made once, and the machines they ran on."""
+    """The study file that the scenes open, its runs, and the machines they ran on."""
 
-    model: Records
-    local: Machine
-    machines_path: Path
+    file: Path
     case: Path
+    cluster: Machine
     retrieved: str = ""
+    failed: str = ""
+    gone: str = ""
     choose: str = ""
     partly: str = ""
-    failed: str = ""
     going_on: str = ""
-    gone: str = ""
 
-    @property
-    def records(self) -> RunRecordTable:
-        """Return the run records; the model that holds them stays open with the study."""
-        return self.model.runs.records
+    def runs(self) -> list[str]:
+        """Return the runs of the run table, in the order they started."""
+        return [self.retrieved, self.failed, self.gone, self.choose, self.partly, self.going_on]
 
-    def machines(self) -> tuple[Machine, ...]:
-        """Return the machines as ``machines.json`` has them, after the local one."""
-        return load_machines(self.machines_path, self.local)
-
-    def jobs(self, main_view: MainView, every: float = 30.0) -> RunJobs:
-        """Return the ``RunJobs`` of a scene's main view, on this study's records."""
-        return RunJobs(
-            main_view,
-            self.records,
-            lambda: [self.local],
-            lambda _run_id: None,
-            computer=COMPUTER,
-            every=every,
-            always_retrieve=("*.json",),
-        )
-
-    def request(self, *solver_args: str) -> RunRequest:
-        """Return a request of the fake solver, on the case's inputs."""
-        return RunRequest(
-            machine="local",
-            environment="dev",
-            command=Command(sys.executable, (str(SOLVER), *solver_args)),
-            input_folder=LocalPath(str(self.case)),
-            resources=Resources(threads=2),
-        )
-
-    def folder(self, run_id: str) -> Path:
-        """Return the run's folder: the local machine is this computer."""
-        return Path(self.records.get(run_id).attempt.folder.as_posix())
-
-    def release(self) -> None:
-        """Let the run that goes on end."""
-        if self.going_on:
-            (self.folder(self.going_on) / GATE).touch()
+    def stop(self) -> None:
+        """End the run that goes on: its session, killed."""
+        if not self.going_on:
+            return
+        pid = _HOME / "app" / "workspace" / self.going_on / "pid"
+        with contextlib.suppress(OSError, ValueError):
+            os.killpg(int(pid.read_text().strip()), signal.SIGKILL)
 
 
 def _write(path: Path, size: int) -> None:
@@ -194,24 +127,18 @@ def _write(path: Path, size: int) -> None:
     path.write_bytes(os.urandom(size))
 
 
-def _fields(folder: Path) -> None:
-    """Write the fields that a solver writes beside its log, in the run's working folder."""
-    _write(folder / "run" / "fields" / "displacement.vtu", 3 * MB)
-    _write(folder / "run" / "fields" / "stress.vtu", 5 * MB)
+def _new_case() -> Path:
+    """Write the case's folder: a mesh and its materials."""
+    case = _HOME / "studies" / "plate"
+    _write(case / "mesh" / "plate.med", 12 * MB)
+    _write(case / "mesh" / "refined.med", 30 * MB)
+    _write(case / "materials.csv", 40_000)
+    return case
 
 
-def _new_study() -> Study:
-    """Write the machines and the study's input folder; no run yet."""
-    local = Machine(
-        name="local",
-        kind=Local(cores=ALL_CORES),
-        workspace=PurePosixPath((_HOME / "workspace").as_posix()),
-        tmpdir=PurePosixPath(_HOME.as_posix()),
-        environments=(Environment(name="dev", path=PurePosixPath(_HOME.as_posix())),),
-        remove_after_retrieval=False,
-    )
-    (_HOME / "workspace").mkdir(mode=0o700)  # private, as Test connection asks
-    cluster = Machine(
+def _cluster() -> Machine:
+    """Return a cluster over SSH that no one answers at: the machines' list has it."""
+    return Machine(
         name="cluster",
         kind=SSH(address="ada@cluster.example.org", cores=(0, 1, 2, 3, 4, 5, 6, 7)),
         workspace=PurePosixPath("/scratch/ada/composeui-hpc"),
@@ -219,358 +146,372 @@ def _new_study() -> Study:
         environments=(
             Environment(
                 name="stable",
-                path=PurePosixPath("/opt/solver/2.4"),
+                path=PurePosixPath("/opt/fake-solver/1.0"),
                 setup=("module load openmpi/4.1", "export OMP_NUM_THREADS=1"),
             ),
-            Environment(name="dev", path=PurePosixPath("/opt/solver/dev")),
+            Environment(name="dev", path=PurePosixPath("/opt/fake-solver/dev")),
         ),
     )
-    machines_path = _HOME / "config" / "machines.json"
-    machines_path.parent.mkdir()
-    save_machines(machines_path, local, [cluster])
-    case = _HOME / "studies" / "plate"
-    case.mkdir(parents=True)
-    (case / "case.json").write_text('{"steps": 4}\n')
-    _write(case / "mesh" / "plate.med", 12 * MB)
-    _write(case / "mesh" / "refined.med", 30 * MB)
-    _write(case / "materials.csv", 40_000)
-    return Study(Records(), local, machines_path, case)
 
 
-def _needed(value: Optional[T], what: str) -> T:
-    if value is None:
-        msg = f"The study couldn't be made: {what}"
-        raise RuntimeError(msg)
-    return value
+class Driver:
+    """The app of the study, as a user drives it: its form, its buttons and its dialogs."""
+
+    def __init__(self, main_view: example.ExampleMainView, model: example.Model) -> None:
+        """Drive the app of ``main_view``, wired to ``model``."""
+        self.main_view, self.model = main_view, model
+        app = main_view.app
+        if app is None:
+            msg = "The app isn't wired to its model"
+            raise RuntimeError(msg)
+        self.app = app
+
+    def wait(self, until: Callable[[], bool]) -> None:
+        """Hand the jobs' results to the main thread until ``until()`` is true."""
+        self.main_view.jobs.wait(DEADLINE_S, until=until)
+
+    def record(self, run_id: str) -> RunRecord:
+        """Return the run's record."""
+        return self.model.runs.records.get(run_id)
+
+    def transfer(self, run_id: str, *states: TransferState) -> None:
+        """Wait until the run's last attempt is in one of the transfer states ``states``."""
+        self.wait(lambda: self.record(run_id).transfer in states)
+
+    def folder(self, run_id: str) -> Path:
+        """Return the run's folder: the local machine is this computer."""
+        return Path(self.record(run_id).attempt.folder.as_posix())
+
+    def files(self, run_id: str) -> tuple[RemoteFile, ...]:
+        """Return the run's files on the machine."""
+        provider = self.app.jobs.provider("local")
+        return provider.results(self.record(run_id).ref).files
+
+    def fill(self, case: Optional[Path] = None, **settings: float) -> None:
+        """Fill in the case in the sidebar: its folder, and the solver's settings."""
+        form = self.main_view.case.form
+        if case is not None:
+            form.folder.text = str(case)
+        for name, value in settings.items():
+            getattr(form, name).value = value
+
+    def choose_local(self) -> None:
+        """Choose this computer in the machine selector."""
+        selector = self.main_view.selector
+        names = [machine.name for machine in self.app.machines()]
+        selector.content.machines.selected_rows = [names.index("local")]
+        selector.accept()
+
+    def run(self, **settings: float) -> str:
+        """Fill in the case, click Run…, accept each dialog, and return the run started."""
+        self.fill(**settings)
+        self.main_view.case.run.clicked.emit()
+        self.choose_local()
+        self.main_view.resources.accept()
+        self.main_view.preview.accept()
+        starting = self.app.jobs.starting
+        self.wait(lambda: not starting.is_running)
+        if starting.error is not None:
+            raise starting.error
+        if starting.result is None:
+            msg = "The run has no ID"
+            raise RuntimeError(msg)
+        return starting.result
+
+    def select(self, run_id: str, tab: int) -> None:
+        """Show the Runs page, select the run as a click does, and show its tab ``tab``."""
+        self.main_view.pages.navigate(example.RunsPage.route)
+        table = self.main_view.pages.runs.runs.table
+        table.selected_ids = [run_id]
+        table.selection_changed.emit([run_id])
+        self.main_view.pages.runs.tabs.current_index = tab
+
+    def close(self) -> None:
+        """Close the app: its jobs are canceled, its runs go on."""
+        for task in self.app.jobs.checks.values():
+            task.cancel()
+        self.main_view.jobs.cancel()
+        self.model.close()
+
+
+def _wait_for_choice(driver: Driver, study: Study) -> None:
+    """Make two runs whose results wait for the choice of their files, then retrieve a part."""
+    # their results are bigger than the machine's limit
+    home = _HOME / "app"
+    driver.app.local = attrs.evolve(driver.app.local, retrieve_choose_mb=1)
+    for name in ("choose", "partly"):
+        run_id = driver.run(steps=4, step_time=1.0)
+        # the fields are written while the run goes on: its results are whole once it ends
+        driver.wait((driver.folder(run_id) / "run" / "log").exists)
+        _write(driver.folder(run_id) / "run" / "fields" / "displacement.vtu", 3 * MB)
+        _write(driver.folder(run_id) / "run" / "fields" / "stress.vtu", 5 * MB)
+        setattr(study, name, run_id)
+        driver.transfer(run_id, TransferState.waiting_for_choice)
+    # Retrieve…, with the fields left out
+    driver.select(study.partly, 0)
+    driver.main_view.pages.runs.runs.buttons.retrieve.clicked.emit()
+    choice = driver.main_view.choice
+    driver.wait(lambda: not choice.reading.is_running)
+    rows = choice.content.files.records
+    for row, file in enumerate(rows):
+        if file.name.startswith("fields/"):
+            choice.content.files.edit_cell(row, 0, "False")
+    choice.accept()
+    driver.transfer(study.partly, TransferState.retrieved)
+    driver.app.local = example.local_machine(home)
 
 
 def make_study() -> Study:
-    """Run the fake solver on this computer until each run is in its scene's state."""
-    study = _new_study()
-    main_view = MainView()
-    jobs = study.jobs(main_view, every=0.2)
-
-    def wait(until: Callable[[], bool]) -> None:
-        main_view.jobs.wait(DEADLINE_S, until=until)
-
-    def run(*solver_args: str) -> str:
-        request = study.request(*solver_args)
-        if not jobs.run(request, jobs.inputs(request)):
-            msg = "Another start goes on"
-            raise RuntimeError(msg)
-        wait(lambda: not jobs.starting.is_running)
-        if jobs.starting.error is not None:
-            raise jobs.starting.error
-        return _needed(jobs.starting.result, "a run has no ID")
-
-    def transfer(run_id: str, *states: TransferState) -> None:
-        wait(lambda: study.records.get(run_id).transfer in states)
-
-    def files(run_id: str) -> tuple[RemoteFile, ...]:
-        return jobs.provider("local").results(study.records.get(run_id).ref).files
-
-    study.retrieved = run("--steps", "4")
-    transfer(study.retrieved, TransferState.retrieved)
-    study.failed = run("--steps", "2", "--exit-code", "3")
-    transfer(study.failed, TransferState.retrieved)
-    # tried again with a time limit: it fails again, as its command does
-    _retry(study, main_view, jobs, study.failed, Resources(threads=2, time_limit_s=3600))
-    transfer(study.failed, TransferState.retrieved)
-    # a run removed from the machine, whose log's copy is gone from this computer too
-    study.gone = run("--steps", "1")
-    transfer(study.gone, TransferState.retrieved)
-    shutil.rmtree(study.folder(study.gone))
-    (jobs.results_folder(study.records.get(study.gone)) / "log").unlink()
-    # the next runs' results are bigger than the machine's limit: they wait for the choice
-    study.local = attrs.evolve(study.local, retrieve_choose_mb=1)
-    for name in ("choose", "partly"):
-        # the fields are written while the run goes on: its results are whole once it ends
-        run_id = run("--steps", "4", "--wait-for", f"../{GATE}")
-        wait((study.folder(run_id) / "run" / "log").exists)
-        _fields(study.folder(run_id))
-        (study.folder(run_id) / GATE).touch()
-        setattr(study, name, run_id)
-        transfer(run_id, TransferState.waiting_for_choice)
-    small = [file for file in files(study.partly) if not str(file.name).startswith("fields/")]
-    _needed(
-        jobs.retrieve(study.records.get(study.partly).attempt, small), "the retrieval didn't start"
+    """Run the fake solver from the app until each run is in its scene's state, then save."""
+    home = _HOME / "app"
+    (home / "workspace").mkdir(parents=True, mode=0o700)  # private, as Test connection asks
+    cluster = _cluster()
+    save_machines(home / "machines.json", example.local_machine(home), [cluster])
+    study = Study(_HOME / f"plate{example.ExampleMainView.extension}", _new_case(), cluster)
+    example.CHECK_EVERY_S = 0.2  # the solver's runs are short: their ends come soon
+    application = ModelApplication(
+        build_main_view=example.ExampleMainView,
+        build_model=example.Model,
+        setup_model=example.connect,
     )
-    transfer(study.partly, TransferState.retrieved)
-    study.going_on = run("--steps", "50", "--wait-for", f"../{GATE}")
-    wait(lambda: _execution(study, study.going_on) is ExecutionState.running)
+    # saved with the study: each scene's app has it as the study opens
+    _quiet(application.main_view)
+    driver = Driver(application.main_view, application.model)
+    driver.fill(study.case)
+    study.retrieved = driver.run(steps=4, step_time=0.1)
+    driver.transfer(study.retrieved, TransferState.retrieved)
+    study.failed = driver.run(steps=2, step_time=0.1, exit_code=3)
+    driver.transfer(study.failed, TransferState.retrieved)
+    # Retry… in its details, with a time limit: it fails again, as its case does
+    driver.select(study.failed, 0)
+    driver.main_view.pages.runs.tabs.details.details.buttons.retry.clicked.emit()
+    driver.main_view.resources.content.time_limit.value = 3600
+    driver.main_view.resources.accept()
+    driver.wait(lambda: not driver.app.jobs.retrying.is_running)
+    driver.transfer(study.failed, TransferState.retrieved)
+    # a run removed from the machine after its retrieval, whose log's copy is gone too
+    study.gone = driver.run(steps=1, step_time=0.1, exit_code=0)
+    driver.transfer(study.gone, TransferState.retrieved)
+    (driver.app.jobs.results_folder(driver.record(study.gone)) / "log").unlink()
+    _wait_for_choice(driver, study)
+    study.going_on = driver.run(steps=3600, step_time=1.0)
+    driver.wait(
+        lambda: (
+            (execution := driver.record(study.going_on).execution) is not None
+            and execution.execution is ExecutionState.running
+        )
+    )
+    # Copy… in its files, while it goes on
     copies: list[Path] = []
-    copy = _needed(jobs.copy(study.going_on, files(study.going_on)), "the copy didn't start")
-    copy.finished.connect(copies.append)
-    wait(lambda: bool(copies))
-    for task in jobs.checks.values():
-        task.cancel()
-    main_view.jobs.wait(DEADLINE_S)
-    return study
-
-
-def _retry(
-    study: Study, main_view: MainView, jobs: RunJobs, run_id: str, resources: Resources
-) -> None:
-    """Start the run's next attempt with ``resources``, and wait for its start."""
-    request = study.records.get(run_id).run.request
-    if not jobs.retry(run_id, resources, jobs.inputs(request)):
-        msg = "Another retry goes on"
+    copy = driver.app.jobs.copy(study.going_on, driver.files(study.going_on))
+    if copy is None:
+        msg = "The copy didn't start"
         raise RuntimeError(msg)
-    main_view.jobs.wait(DEADLINE_S, until=lambda: not jobs.retrying.is_running)
-    if jobs.retrying.error is not None:
-        raise jobs.retrying.error
-
-
-def _execution(study: Study, run_id: str) -> Optional[ExecutionState]:
-    execution = study.records.get(run_id).execution
-    return None if execution is None else execution.execution
+    copy.finished.connect(copies.append)
+    driver.wait(lambda: bool(copies))
+    driver.fill(steps=8, step_time=0.5)  # the case as the user left it
+    save_study(driver.main_view, driver.model, study.file)
+    for task in driver.app.jobs.checks.values():
+        task.cancel()
+    driver.main_view.jobs.wait(DEADLINE_S)  # the jobs end before their records close
+    driver.close()
+    example.CHECK_EVERY_S = 5.0
+    return study
 
 
 # ---------------------------------------------------------------------------------------------
 # The scenes
 
 
-@define_view
-class RunsView(MainView):
-    """The runs of the study, and the log of the run that goes on."""
-
-    runs: RunTable = Factory(RunTable)
-    log: RunLog = Factory(RunLog)
-
-
-@define_view
-class FilesView(MainView):
-    """The files of a run on its machine."""
-
-    files: RemoteFiles = Factory(RemoteFiles)
-
-
-@define_view
-class SendView(MainView):
-    """The confirmation before a big send."""
-
-    runs: RunTable = Factory(RunTable)
-    send: SendDialog = Factory(SendDialog)
-
-
-@define_view
-class ChoiceView(MainView):
-    """The choice of the results to retrieve."""
-
-    runs: RunTable = Factory(RunTable)
-    choice: RetrieveDialog = Factory(RetrieveDialog)
-
-
-@define_view
-class DetailsView(MainView):
-    """The runs of the study, and the details of the run selected."""
-
-    runs: RunTable = Factory(RunTable)
-    details: RunDetails = Factory(RunDetails)
-
-
-@define_view
-class BeforeRunView(MainView):
-    """The choice of a machine, and the preview of a request, before a run."""
-
-    runs: RunTable = Factory(RunTable)
-    selector: MachineSelector = Factory(MachineSelector)
-    preview: SubmissionPreview = Factory(SubmissionPreview)
-    resources: ResourcesDialog = Factory(ResourcesDialog)
-
-
-@define_view
-class MachinesView(MainView):
-    """The Machines screen, and Test connection."""
-
-    machines: MachinesScreen = Factory(MachinesScreen)
-    connection: TestConnection = Factory(TestConnection)
-
-
 @attrs.frozen
 class Scene:
-    """A main view to build, set up on the study, and capture once ``ready`` says so."""
+    """The app's window, set up on the study once it is open, and captured once ``ready``."""
 
     name: str
-    build_main_view: Callable[[], MainView]
-    prepare: Callable[[Any, Study], None]
-    ready: Callable[[Any], bool] = lambda _main_view: True
+    prepare: Callable[[Driver, Study], None]
+    #: the page shown, by its route: the web opens it by its address
+    route: str = example.RunsPage.route
+    ready: Callable[[example.ExampleMainView], bool] = lambda _main_view: True
     #: the dialog that is the scene's image on Qt, in place of the window
-    dialog: Optional[Callable[[Any], View]] = None
+    dialog: Optional[Callable[[example.ExampleMainView], View]] = None
 
 
-def _records(study: Study) -> list[Any]:
-    run_ids = (study.retrieved, study.failed, study.choose, study.partly, study.going_on)
-    return [study.records.get(run_id) for run_id in run_ids]
+def _runs(driver: Driver, study: Study) -> None:
+    driver.select(study.going_on, 1)
 
 
-def _runs(main_view: RunsView, study: Study) -> None:
-    jobs = study.jobs(main_view)
-    main_view.runs.show(_records(study))
-    main_view.runs.table.select_at(4)
-    main_view.log.follow(jobs.log(study.going_on))
+def _log_gone(driver: Driver, study: Study) -> None:
+    driver.select(study.gone, 1)
 
 
-def _log_gone(main_view: RunsView, study: Study) -> None:
-    jobs = study.jobs(main_view)
-    main_view.runs.show([*_records(study), study.records.get(study.gone)])
-    main_view.runs.table.select_at(5)
-    main_view.log.follow(jobs.log(study.gone))
+def _details(driver: Driver, study: Study) -> None:
+    driver.select(study.failed, 0)
 
 
-def _files(main_view: FilesView, study: Study) -> None:
-    jobs = study.jobs(main_view)
-    record = study.records.get(study.partly)
-    main_view.files.read(record, jobs.provider("local"))
-    main_view.files.files.selected_ids = ["fields/displacement.vtu", "fields/stress.vtu"]
-    main_view.files.files.selection_changed.emit(main_view.files.files.selected_ids)
+def _files(driver: Driver, study: Study) -> None:
+    driver.select(study.partly, 2)
+    files = driver.main_view.pages.runs.tabs.files.files
+    files.files.selected_ids = ["fields/displacement.vtu", "fields/stress.vtu"]
+    files.files.selection_changed.emit(files.files.selected_ids)
 
 
-def _copies(main_view: FilesView, study: Study) -> None:
-    jobs = study.jobs(main_view)
-    record = study.records.get(study.going_on)
-    main_view.files.read(record, jobs.provider("local"), jobs.copies(study.going_on))
-    main_view.files.files.selected_ids = ["log", "result.json"]
-    main_view.files.files.selection_changed.emit(main_view.files.files.selected_ids)
+def _copies(driver: Driver, study: Study) -> None:
+    driver.select(study.going_on, 2)
+    files = driver.main_view.pages.runs.tabs.files.files
+    files.files.selected_ids = ["log"]
+    files.files.selection_changed.emit(files.files.selected_ids)
 
 
-def _send(main_view: SendView, study: Study) -> None:
-    main_view.runs.show(_records(study))
-    request = attrs.evolve(study.request("--steps", "8"), machine="cluster")
-    main_view.send.confirm(request, study.jobs(main_view).inputs(request))
-    main_view.send.content.files.edit_cell(0, 0, "False")
+def _send(driver: Driver, study: Study) -> None:
+    # Run… on the cluster: its limit asks before a big send. Its address answers no one, so
+    # the confirmation is opened as the app opens it
+    driver.fill(study.case, steps=8)
+    driver.main_view.case.run.clicked.emit()
+    driver.main_view.selector.reject()
+    request = driver.record(study.retrieved).run.request
+    request = attrs.evolve(request, machine="cluster", environment="stable")
+    driver.main_view.send.confirm(request, driver.app.jobs.inputs(request))
+    driver.main_view.send.content.files.edit_cell(0, 0, "False")
 
 
-def _choice(main_view: ChoiceView, study: Study) -> None:
-    jobs = study.jobs(main_view)
-    main_view.runs.show(_records(study))
-    record = study.records.get(study.choose)
-    main_view.choice.choose(
-        record, jobs.provider("local"), jobs.results_folder(record), jobs.always_retrieve
-    )
+def _choice(driver: Driver, study: Study) -> None:
+    driver.select(study.choose, 0)
+    driver.main_view.pages.runs.runs.buttons.retrieve.clicked.emit()
 
 
-def _details(main_view: DetailsView, study: Study) -> None:
-    main_view.runs.show(_records(study))
-    main_view.runs.table.select_at(1)
-    main_view.details.show(study.records.attempts(study.failed))
-
-
-def _selector(main_view: BeforeRunView, study: Study) -> None:
-    main_view.runs.show(_records(study))
-    # the versions that Test connection would read; the app was tested with 1.0 only. The
+def _selector(driver: Driver, study: Study) -> None:
+    driver.fill(study.case)
+    driver.main_view.case.run.clicked.emit()
+    # the versions that Test connection would read; the app was tested with 1.* only. The
     # cluster's name isn't found: it can't be chosen
-    folder = study.local.environments[0].path
+    local = next(machine for machine in driver.app.machines() if machine.name == "local")
+    folder = local.environments[0].path
     local = attrs.evolve(
-        study.local,
+        local,
         environments=(
-            Environment(name="stable", path=folder, version="1.0.2"),
-            Environment(name="dev", path=folder, version="1.1.0-beta"),
+            Environment(name="stable", path=folder, version="fake solver 1.0"),
+            Environment(name="dev", path=folder, version="fake solver 2.0-beta"),
             Environment(name="old", path=folder),
         ),
     )
-    main_view.selector.choose([local, *study.machines()[1:]], tested=("1.0.*",))
+    driver.main_view.selector.choose([local, study.cluster], example.TESTED)
 
 
-def _preview(main_view: BeforeRunView, study: Study) -> None:
-    main_view.runs.show(_records(study))
-    request = attrs.evolve(
-        study.request("--steps", "8"), resources=Resources(threads=2, time_limit_s=3600)
-    )
-    main_view.preview.preview(request, study.jobs(main_view).provider("local"))
+def _resources(driver: Driver, study: Study) -> None:
+    # Retry… on the failed run: the user gives it more memory
+    driver.select(study.failed, 0)
+    driver.main_view.pages.runs.tabs.details.details.buttons.retry.clicked.emit()
+    driver.main_view.resources.content.memory.value = 8192
 
 
-def _resources(main_view: BeforeRunView, study: Study) -> None:
-    main_view.runs.show(_records(study))
-    # the failed run again, with its resources: the user gives it more memory
-    request = attrs.evolve(
-        study.records.get(study.failed).run.request,
-        resources=Resources(threads=2, memory_mb=4096, time_limit_s=3600),
-    )
-    main_view.resources.edit(request, study.jobs(main_view).provider("local"))
-    main_view.resources.content.memory.value = 8192
+def _preview(driver: Driver, study: Study) -> None:
+    driver.fill(study.case, steps=8)
+    driver.main_view.case.run.clicked.emit()
+    driver.choose_local()
+    driver.main_view.resources.content.threads.value = 2
+    driver.main_view.resources.content.time_limit.value = 3600
+    driver.main_view.resources.accept()
 
 
-def _machines(main_view: MachinesView, study: Study) -> None:
-    jobs = study.jobs(main_view)
-    screen = main_view.machines
-    machines = study.machines()
-    screen.stored_runs_wanted.connect(lambda name: screen.read_stored(jobs.provider(name)))
-    screen.show(
-        machines,
-        {m.name: study.records.holding(m.name) for m in machines},
-        {m.name: study.records.retrieved(m.name) for m in machines},
-    )
+def _machines(driver: Driver, study: Study) -> None:
+    del study
+    driver.main_view.pages.navigate(example.MachinesPage.route)
+    screen = driver.app.machines_screen
     screen.machines.selected_ids = ["local"]
     screen.machines.selection_changed.emit(["local"])
 
 
-def _connection(main_view: MachinesView, study: Study) -> None:
-    _machines(main_view, study)
-    main_view.connection.start(study.local, Hooks())
+def _connection(driver: Driver, study: Study) -> None:
+    _machines(driver, study)
+    local = next(machine for machine in driver.app.machines() if machine.name == "local")
+    driver.app.test(local)
 
 
-def _machine_dialog(main_view: MachinesView, study: Study) -> None:
-    _machines(main_view, study)
+def _machine_dialog(driver: Driver, study: Study) -> None:
+    _machines(driver, study)
     # the dialog of Edit, on the cluster: no machine answers at its address, so its runs
     # aren't read
-    machines = study.machines()
-    cluster = next(machine for machine in machines if machine.name == "cluster")
-    main_view.machines.editor.edit(cluster, [m.name for m in machines], ())
+    names = [machine.name for machine in driver.app.machines()]
+    driver.app.machines_screen.editor.edit(study.cluster, names, ())
 
 
-def _machine_environments(main_view: MachinesView, study: Study) -> None:
-    _machine_dialog(main_view, study)
-    main_view.machines.editor.form.tabs.current_index = 1
+def _machine_environments(driver: Driver, study: Study) -> None:
+    _machine_dialog(driver, study)
+    driver.app.machines_screen.editor.form.tabs.current_index = 1
+
+
+def _files_read(v: example.ExampleMainView) -> bool:
+    return not v.pages.runs.tabs.files.files.reading.is_running
+
+
+def _machines_read(v: example.ExampleMainView) -> bool:
+    return not v.pages.machines.machines.reading.is_running
+
+
+MACHINES = example.MachinesPage.route
 
 
 def scenes() -> list[Scene]:
     """Return the scenes, in the order of the user guide."""
     return [
-        Scene("runs", RunsView, _runs, lambda v: "step" in v.log.console.text),
-        Scene("log-gone", RunsView, _log_gone, lambda v: v.log.notice.is_visible),
-        Scene("send-dialog", SendView, _send, dialog=lambda v: v.send),
+        Scene(
+            "runs",
+            _runs,
+            ready=lambda v: "step 8/" in v.pages.runs.tabs.log.log.console.text,
+        ),
+        Scene(
+            "log-gone",
+            _log_gone,
+            ready=lambda v: v.pages.runs.tabs.log.log.notice.is_visible,
+        ),
+        Scene("send-dialog", _send, dialog=lambda v: v.send),
         Scene(
             "retrieve-dialog",
-            ChoiceView,
             _choice,
-            lambda v: not v.choice.reading.is_running,
+            ready=lambda v: not v.choice.reading.is_running,
             dialog=lambda v: v.choice,
         ),
-        Scene("run-details", DetailsView, _details),
+        Scene("run-details", _details),
         Scene(
             "machine-selector",
-            BeforeRunView,
             _selector,
-            lambda v: not v.selector.checking.is_running,
+            ready=lambda v: not v.selector.checking.is_running,
             dialog=lambda v: v.selector,
         ),
-        Scene("submission-preview", BeforeRunView, _preview, dialog=lambda v: v.preview),
-        Scene("resources-dialog", BeforeRunView, _resources, dialog=lambda v: v.resources),
-        Scene("remote-files", FilesView, _files, lambda v: not v.files.reading.is_running),
-        Scene("copies", FilesView, _copies, lambda v: not v.files.reading.is_running),
-        Scene("machines", MachinesView, _machines, lambda v: not v.machines.reading.is_running),
+        Scene("submission-preview", _preview, dialog=lambda v: v.preview),
+        Scene("resources-dialog", _resources, dialog=lambda v: v.resources),
+        Scene("remote-files", _files, ready=_files_read),
+        Scene("copies", _copies, ready=_files_read),
+        Scene("machines", _machines, MACHINES, _machines_read),
         Scene(
             "test-connection",
-            MachinesView,
             _connection,
-            lambda v: not v.machines.reading.is_running and not v.connection.task.is_running,
+            MACHINES,
+            lambda v: _machines_read(v) and not v.pages.machines.connection.task.is_running,
         ),
         Scene(
             "machine-dialog",
-            MachinesView,
             _machine_dialog,
-            lambda v: not v.machines.reading.is_running,
-            dialog=lambda v: v.machines.editor,
+            MACHINES,
+            _machines_read,
+            dialog=lambda v: v.pages.machines.machines.editor,
         ),
         Scene(
             "machine-environments",
-            MachinesView,
             _machine_environments,
-            lambda v: not v.machines.reading.is_running,
-            dialog=lambda v: v.machines.editor,
+            MACHINES,
+            _machines_read,
+            dialog=lambda v: v.pages.machines.machines.editor,
         ),
     ]
+
+
+def _opened(main_view: Any, model: Any, scene: Scene, study: Study) -> Driver:  # noqa: ANN401 (the app's views and model, as a renderer's app types them)
+    """Open the study in the app, then set the scene up."""
+    driver = Driver(main_view, model)
+    open_study(driver.main_view, driver.model, study.file)
+    scene.prepare(driver, study)
+    return driver
 
 
 # ---------------------------------------------------------------------------------------------
@@ -601,14 +542,28 @@ def _wait_until(ready: Callable[[], bool], step: Callable[[], None]) -> None:
 _GROWTHS = 5
 
 
+#: the log's console scrolls by design: its lines grow as the run writes them
+_CONSOLE = ("QConsoleBox", "ComposeConsoleBox")
+
+
+def _in_console(widget: Any, parent: str) -> bool:  # noqa: ANN401 (a widget of either toolkit)
+    """Return whether ``widget`` is a log's console, or in one, by its ``parent`` attribute."""
+    while widget is not None:
+        if type(widget).__name__ in _CONSOLE:
+            return True
+        widget = getattr(widget, parent)
+        widget = widget() if callable(widget) else widget
+    return False
+
+
 def _qt_unscroll(target: Any, step: Callable[[], None]) -> None:  # noqa: ANN401 (a Qt widget)
-    """Make ``target`` taller by what its scroll areas hide, until none scrolls."""
+    """Make ``target`` taller by what its scroll areas hide, until none but a log scrolls."""
     for _ in range(_GROWTHS):
         hidden = max(
             (
                 area.verticalScrollBar().maximum()
                 for area in target.findChildren(QAbstractScrollArea)
-                if area.isVisible()
+                if area.isVisible() and not _in_console(area, "parentWidget")
             ),
             default=0,
         )
@@ -622,42 +577,46 @@ def _qt_unscroll(target: Any, step: Callable[[], None]) -> None:  # noqa: ANN401
 def qt_screenshot(scene: Scene, study: Study, path: Path) -> None:
     """Render ``scene`` on Qt, offscreen, and save its window, or its dialog."""
     qt_app = QApplication.instance() or QApplication(sys.argv[:1])
-    app = QtApplication(build_main_view=scene.build_main_view)
+    app = QtModelApplication(
+        build_main_view=example.ExampleMainView,
+        build_model=example.Model,
+        setup_model=example.connect,
+    )
     main_view = app.main_view
     _quiet(main_view)
     app.render(RendererType.QT)
     window = _renderer(main_view).qt_object
     window.resize(*WINDOW)
     window.show()
-    scene.prepare(main_view, study)
+    driver = _opened(main_view, app.model, scene, study)
 
     def step() -> None:
         qt_app.processEvents()
         time.sleep(0.05)
 
-    _wait_until(lambda: scene.ready(main_view), step)
+    _wait_until(lambda: scene.ready(driver.main_view), step)
     for _ in range(10):  # the layouts settle
         step()
     target = window
     if scene.dialog is not None:
         # a dialog opens at its smallest: the size of the web's, to show its rows
-        target = _renderer(scene.dialog(main_view)).qt_object
+        target = _renderer(scene.dialog(driver.main_view)).qt_object
         # sized once shown: Qt sizes a dialog to its content as it shows it
         for _ in range(10):
             step()
         target.resize(*DIALOG)
         for _ in range(10):
             step()
-        _qt_unscroll(target, step)
+    _qt_unscroll(target, step)
     try:
         if not target.grab().save(str(path)):
             msg = f"Could not save {path}"
             raise OSError(msg)
     finally:
+        driver.close()  # its jobs first: none answers a window gone
         if target is not window:
             target.close()
         window.close()
-    main_view.jobs.cancel()
 
 
 async def _textual_unscroll(textual_app: Any, pilot: Any) -> None:  # noqa: ANN401 (Textual's)
@@ -670,6 +629,7 @@ async def _textual_unscroll(textual_app: Any, pilot: Any) -> None:  # noqa: ANN4
                 int(widget.max_scroll_y)
                 for widget in (screen, *screen.query("*"))
                 if widget.show_vertical_scrollbar
+                and not _in_console(widget, "parent")
                 and all(node.display for node in widget.ancestors_with_self)
             ),
             default=0,
@@ -692,9 +652,14 @@ class TextualShot:
 
 def textual_svg(scene: Scene, study: Study) -> TextualShot:
     """Render ``scene`` on Textual, and return its screen as an SVG."""
-    app = TextualApplication(build_main_view=scene.build_main_view)
+    app = TextualModelApplication(
+        build_main_view=example.ExampleMainView,
+        build_model=example.Model,
+        setup_model=example.connect,
+    )
     main_view = app.main_view
     _quiet(main_view)
+    drivers: list[Driver] = []
 
     async def export() -> TextualShot:
         # rendered in the event loop: on Python 3.9, a widget's lock takes the running one
@@ -702,15 +667,15 @@ def textual_svg(scene: Scene, study: Study) -> TextualShot:
         textual_app = _renderer(main_view).app
         async with textual_app.run_test(size=TERMINAL) as pilot:
             textual_app.theme = "textual-light"
-            scene.prepare(main_view, study)
+            drivers.append(_opened(main_view, app.model, scene, study))
             deadline = time.monotonic() + DEADLINE_S
-            while not scene.ready(main_view):
+            while not scene.ready(drivers[0].main_view):
                 if time.monotonic() > deadline:
                     msg = f"{scene.name} wasn't ready after {DEADLINE_S} s"
                     raise TimeoutError(msg)
                 await pilot.pause(0.05)
             await pilot.pause(0.5)
-            if scene.dialog is not None:
+            if scene.dialog is not None:  # a page's tables grow with the terminal
                 await _textual_unscroll(textual_app, pilot)
             for widget in textual_app.screen.query("*"):
                 if widget.is_scrollable:
@@ -726,7 +691,8 @@ def textual_svg(scene: Scene, study: Study) -> TextualShot:
     try:
         return asyncio.run(export())
     finally:
-        main_view.jobs.cancel()
+        for driver in drivers:
+            driver.close()
 
 
 # where Rich's ``export_svg`` draws a cell: its size, and the terminal's corner in the SVG
@@ -766,16 +732,17 @@ def svg_to_png(browser: Browser, shot: TextualShot, path: Path) -> None:
     page.close()
 
 
-def _web_app(scene: Scene, study: Study, shown: list[MainView]) -> Starlette:
-    class SceneApp(WebApplication):  # type: ignore[type-arg]
-        @override
-        def setup_session(self, main_view: MainView) -> None:
-            super().setup_session(main_view)
-            _quiet(main_view)
-            scene.prepare(main_view, study)
-            shown.append(main_view)
+def _web_app(scene: Scene, study: Study, shown: list[Driver]) -> Starlette:
+    def setup(main_view: example.ExampleMainView, model: example.Model) -> None:
+        _quiet(main_view)
+        example.connect(main_view, model)
+        shown.append(_opened(main_view, model, scene, study))
 
-    return SceneApp(build_main_view=scene.build_main_view).create_starlette_app()
+    return WebModelApplication(
+        build_main_view=example.ExampleMainView,
+        build_model=example.Model,
+        setup_model=setup,
+    ).create_starlette_app()
 
 
 @contextlib.contextmanager
@@ -817,16 +784,17 @@ def _web_unscroll(page: Page) -> None:
 
 def web_screenshot(browser: Browser, scene: Scene, study: Study, path: Path) -> None:
     """Show ``scene``'s page in Chromium, and save it once the scene is ready."""
-    shown: list[MainView] = []
+    shown: list[Driver] = []
     with _serve(_web_app(scene, study, shown)) as url:
         context = browser.new_context(
             viewport={"width": WINDOW[0], "height": WINDOW[1]}, color_scheme="light"
         )
         page = context.new_page()
-        page.goto(url)
+        page.goto(f"{url}/{scene.route}")
         page.wait_for_load_state("load")  # a stream keeps the network busy
         _wait_until(
-            lambda: bool(shown) and scene.ready(shown[0]), lambda: page.wait_for_timeout(50)
+            lambda: bool(shown) and scene.ready(shown[0].main_view),
+            lambda: page.wait_for_timeout(50),
         )
         page.wait_for_timeout(1000)  # the page draws what the session sent
         if scene.dialog is None:
@@ -841,7 +809,8 @@ def web_screenshot(browser: Browser, scene: Scene, study: Study, path: Path) -> 
             # the dialog alone, without the page under it
             page.locator("dialog[open] > .modal-box").last.screenshot(path=str(path))
         context.close()
-        shown[0].jobs.cancel()
+        for driver in shown:
+            driver.close()
 
 
 def capture(chosen: Sequence[Scene], study: Study, renderer: Optional[str]) -> None:
@@ -888,7 +857,7 @@ def main() -> None:
     try:
         capture(chosen, study, args.renderer)
     finally:
-        study.release()
+        study.stop()
 
 
 if __name__ == "__main__":
