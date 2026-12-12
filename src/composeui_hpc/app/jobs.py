@@ -743,7 +743,8 @@ class RunJobs:
 
         Call it on the main thread. Return the job, or ``None`` while a retrieval of the
         attempt goes on. Raise ``RequestRefusedError`` for an attempt that ``can_retrieve``
-        refuses. The retrieval waits for the other transfers of its machine.
+        refuses. The attempt is ``waiting_to_retrieve`` once this returns, so that a choice
+        of files ends at once. The retrieval waits for the other transfers of its machine.
         """
         with self._transfers_lock:
             if attempt.name in self._retrieving:
@@ -1178,12 +1179,18 @@ class RunJobs:
     def _start_retrieval(
         self, record: RunRecord, files: Optional[tuple[RemoteFile, ...]], into: Optional[Path]
     ) -> Optional[Job[None, int]]:
-        """Start the job that retrieves the attempt, unless one does already."""
+        """Start the job that retrieves the attempt, unless one does already.
+
+        With ``files``, the user's choice, the attempt waits to be retrieved from now on: a
+        retry asked right after the choice finds it made, before the job's thread begins.
+        """
         name = record.attempt.name
         with self._transfers_lock:
             if name in self._retrieving:
                 return None
             self._retrieving.add(name)
+        if files is not None:
+            self._set_transfer(record.attempt, TransferState.waiting_to_retrieve)
         job = self._main_view.jobs.start(self._retrieve, record, files, into)
         job.progress.connect(lambda done: self._report(record.attempt, done))
         return job

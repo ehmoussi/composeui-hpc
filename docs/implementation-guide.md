@@ -1224,6 +1224,9 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   attempt's bytes would show over the later one's state. Only the last attempt's are emitted.
 - Pitfall: Retry… stays enabled while the choice of the last attempt's files waits, though
   `can_retry` refuses it: the app opens the choice first, then the resources.
+- Pitfall: `jobs.retrieve` recorded the user's choice only once its thread began. A Retry
+  confirmed before then found the run still `waiting_for_choice`, and was refused. The call
+  now records `waiting_to_retrieve` on the main thread, before the job starts.
 - Tests: `tests/app/test_views.py` owns the details of the attempts and Retry…;
   `tests/app/test_jobs.py` an earlier attempt retrieved again and its log.
 - `ResourcesDialog` (done, in `app/views/resources.py`): the resources of a request, between

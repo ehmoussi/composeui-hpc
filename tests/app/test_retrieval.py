@@ -21,7 +21,7 @@ from composeui.core.view import MainView
 
 from composeui_hpc.app import RunJobs
 from composeui_hpc.app import jobs as jobs_module
-from composeui_hpc.runner.model import ExecutionState, LocalPath, TransferState
+from composeui_hpc.runner.model import ExecutionState, LocalPath, Resources, TransferState
 from composeui_hpc.runner.providers import PlainProvider, RequestRefusedError
 from composeui_hpc.runner.transfers import build_file_list
 from tests.app.runs import DEADLINE_S, GATE, App, request
@@ -194,6 +194,45 @@ def test_big_results_wait_for_the_user_s_choice_and_stay_until_all_are_retrieved
 
     assert sorted(path.name for path in destination.iterdir()) == ["log", "result.json"]
     assert not app.folder(run_id).exists()
+
+
+def test_a_retry_right_after_the_choice_of_files_is_accepted(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The choice is recorded as it is made, not when the retrieval's thread begins.
+
+    Retry asks for the choice of files first, then the resources: the user can confirm them
+    before the retrieval's thread runs.
+    """
+    app.machine = attrs.evolve(app.machine, retrieve_choose_mb=0)
+    run_id = app.run("--steps", "1", "--exit-code", "3")
+    app.wait_for(run_id, ExecutionState.failed)
+    app.wait_for_transfer(run_id, TransferState.waiting_for_choice)
+    entered, release = threading.Event(), threading.Event()
+    provider = RunJobs.provider
+
+    def held(jobs: RunJobs, name: str) -> PlainProvider:
+        # the retrieval's thread asks for the provider first: it waits before it records
+        if threading.current_thread() is not threading.main_thread() and not entered.is_set():
+            entered.set()
+            assert release.wait(DEADLINE_S)
+        return provider(jobs, name)
+
+    monkeypatch.setattr(RunJobs, "provider", held)
+    try:
+        job = app.jobs.retrieve(app.records.get(run_id).attempt, _results(app, run_id).files)
+        assert entered.wait(DEADLINE_S)
+
+        assert app.records.get(run_id).transfer is TransferState.waiting_to_retrieve
+        assert app.jobs.retry(run_id, Resources())
+    finally:
+        release.set()
+    _outcome(app, job)
+    app.wait(lambda: not app.jobs.retrying.is_running)
+
+    first, second = app.records.attempts(run_id)
+    assert first.transfer is TransferState.retrieved
+    assert second.attempt.number == 2
 
 
 def test_results_whose_input_folder_is_gone_are_retrieved_into_another_folder(
