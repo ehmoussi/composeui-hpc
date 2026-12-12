@@ -112,7 +112,7 @@ over the fake `ssh`.
 | 11 | `runner/providers/plain.py` | The stored runs are listed; a second app takes a run over and retrieves it (done) |
 | 12 | `app/records.py`, `app/jobs.py` | `RunRecords`, `RunJobs`: start, check, recovery on `loaded` (done) |
 | 13 | `app/views/` | The views of §14 in a small example app, with Cancel, the log streams, the retrieval and Retry (done) |
-| 14 | `examples/app.py` | The reference app: the fake solver, locally and over SSH, with the three hooks |
+| 14 | `examples/app.py` | The reference app: the fake solver, locally and over SSH, with the three hooks (done) |
 
 Steps 1 to 11 need no ComposeUI. After step 8 the runner is usable from a script, by any app.
 
@@ -1241,6 +1241,32 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
 - Each label, icon or action that depends on a state names every value of its enum, then calls
   `assert_never` (see step 1's pitfalls). A new state then fails mypy in each view, instead of
   showing a blank cell.
+- The reference app (done, in `examples/app.py`): the views of §14 in one ComposeUI app, as
+  `docs/user-guide/app.md` wires them. A `SidebarView` holds the case and Run…; a `Router` has
+  a Runs page (`RunTable`, then `RunDetails`, `RunLog` and `RemoteFiles` in tabs) and a
+  Machines page. The model has `RunRecords` as a `shared` database, and the study's run IDs as
+  a `per_session` one: the study file holds them. `connect` is `run`'s `setup_model`: it
+  builds `ExampleApp`, which holds `RunJobs` and the views' signals.
+- The three hooks: the command is `fake-solver ../inputs/case.json`. The version probe is
+  `fake-solver --version`, and the app's check is `command -v fake-solver`, a check per
+  environment, whose help gives the `ssh` and `scp` commands that install it. The app installs
+  the solver itself in the local machine's environment, in its own folder.
+- Pitfall: the version probe ran before the app's checks, so a missing solver never showed the
+  app's help. Step 7's order changed (§8): see its pitfalls.
+- Pitfall: a machine whose runs are all retrieved can be removed, and its runs stay in the
+  table. Selecting one, Retry and Retrieve then meet a `RequestRefusedError`. Each slot that
+  acts on a run shows its refusal; Retry keeps its run only once its dialog is open.
+- Pitfall: a `shared` database's file is opened as the model is built, before `setup_model`.
+  At the first start, the app's folder doesn't exist yet: `records_file` makes it.
+- Pitfall: `open_study` emits `loaded` itself. A test that emits it again calls `follow` twice.
+- Pitfall: the CI installs `composeui` without its renderers. The tests of each backend load
+  them with `pytest.importorskip`, never with an import that a type checker reads, and skip
+  without them.
+- Tests: `tests/app/test_example.py` runs the app's case on this computer and over the fake
+  `ssh`: the results, Retry with other resources, a study opened again, a Retry refused, and
+  Test connection's help, each path of its commands quoted for the machine's shell. It also shows the app on Qt, Textual and the web, when their renderers are installed.
+  `tests/sshd/test_example.py` plays the points 1 to 4 of §18 through the app on the `sshd`
+  image. `tests/app/example.py` drives the app as a user does.
 
 ## 4. Working rhythm
 

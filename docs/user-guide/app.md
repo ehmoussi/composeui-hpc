@@ -8,6 +8,9 @@ it and finds it again after Open, in ComposeUI jobs. Install it with the `ui` ex
 pip install ".[ui]"
 ```
 
+The reference app, [`examples/app.py`](../../examples/app.py), does all the wiring of this
+page in one file: see [the examples guide](../examples-guide.md#the-reference-app).
+
 These views are built: the run table, with Cancel and Retrieve…, the log of a run (see
 [Show the runs and their log](#show-the-runs-and-their-log)), the confirmation before a big send,
 the choice of the results and the files of a run (see
@@ -620,6 +623,10 @@ main_view.connection.versions_found.connect(save_versions)  # with with_versions
   its message.
 - **Remove asks first.** `machine_removed` gives the machine's name. A refusal that your app
   shows with `screen.show_error` appears above the machines.
+- **The runs of a removed machine stay in the run table.** A machine whose runs are all
+  retrieved can be removed. Then `jobs.provider` and `jobs.log` refuse its runs with
+  `RequestRefusedError`, and so do Retry and Retrieve. Catch the refusal in each slot and show
+  it: an error that leaves a slot stops the slots after it.
 - **Export** gives a file, `<name>.json`, with `export_machine`'s text. The local machine can't
   be exported, edited or removed. Only an SSH machine can be edited in this version.
 - **Test connection stops at the first failure.** Each command of a help shows in a field: the
