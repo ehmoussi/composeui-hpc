@@ -2,7 +2,7 @@
 
 This page takes you from installation to a first run in about ten minutes. You run a small fake
 solver on your computer, follow its log, and get its results back. Then you send the same run
-to a Linux server over SSH.
+to a Linux server over SSH. Last, you try the reference app: the same solver in a ComposeUI app.
 
 ## Install
 
@@ -265,6 +265,164 @@ The server needs Linux, `sh`, and these tools: `tar`, `taskset`, `timeout`, `set
 If the run doesn't start, run [Test connection](user-guide/test-connection.md). It checks the
 server step by step, and says what to do at each failure.
 
+## Try the reference app
+
+The reference app, [`examples/app.py`](../examples/app.py), runs the same fake solver from a
+ComposeUI app. It shows every view of the app layer: the run table, the log, the details of a
+run, its files, and the Machines page. Its code is the wiring that
+[In a ComposeUI app](user-guide/app.md) describes, in one file: start from it for your own app.
+
+The images below show the app on the web. Qt and Textual show the same views.
+
+### 1. Start the app
+
+The app needs [uv](https://docs.astral.sh/uv/). From the clone of the repository, install the
+development dependencies and the renderers of ComposeUI, then start the app:
+
+```bash
+uv sync --group dev --group screenshots --all-extras
+uv run python examples/app.py
+```
+
+Open the address that the app prints. `--backend qt` shows the app in a window, and
+`--backend textual` in the terminal.
+
+The app has two pages, **Runs** and **Machines**. The sidebar holds the case. The machine
+`local` is your computer. It needs Linux, as a server does. The app installs the fake solver
+there as it starts: the environment `dev`.
+
+### 2. Describe the case
+
+1. Make an empty folder for the case, such as `tutorial/app-case`.
+2. In **Case folder**, choose this folder. The app sends it to the machine.
+3. Set **Steps** to 8 and **Seconds per step** to 0.5. Keep **Exit code** and
+   **Memory used (MB)** at 0.
+
+### 3. Start a run
+
+1. Click **Run…**. The app writes the settings into `case.json`, in the case folder.
+2. Select the machine `local` and its environment `dev`, then click **Choose**. A machine that
+   can't be reached is grayed out. An environment shows the version of the solver that Test
+   connection read, and a note when this app wasn't tested with it.
+
+   ![The choice of a machine and of its environment](images/machine-selector-web.png)
+
+3. Set the resources: threads, MPI ranks, a memory limit and a time limit. An empty limit means
+   no limit. Click **Continue**.
+
+   ![The resources of the run](images/resources-dialog-web.png)
+
+4. Read `run.sh`, the script that starts the run on the machine. Click **Run**.
+
+   ![The script that starts the run](images/submission-preview-web.png)
+
+### 4. Follow the run
+
+The run shows on the **Runs** page. Select it: the **Log** tab shows its log as it comes. The
+table shows the run's states apart: its **Execution**, the **Transfer** of its files, and the
+**Connection** to its machine. The app reads the states of a machine's runs every 5 s.
+
+![The run table, and the log of the run selected](images/runs-web.png)
+
+While the run goes on, the **Files** tab lists its files on the machine. Select a file, then
+click **Fetch a copy**. The app copies it into `results/<run ID>/copies/`, in a folder named
+after the time. A file that the run still writes can come incomplete.
+
+![The files of a run that goes on](images/copies-web.png)
+
+### 5. Get the results
+
+When the run ends, the app retrieves its results into `results/<run ID>/` of the case folder:
+`log` and `result.json`. A second attempt comes back into `results/<run ID>.2/`.
+
+Results bigger than the machine's `retrieve_choose_mb` (2048 MB by default) wait for your
+choice of their files: their **Transfer** shows "Choose the files". Click **Retrieve…**, untick
+the files to leave on the machine, then click **Retrieve**. The log and `result.json` always
+come back.
+
+![The choice of the files to retrieve](images/retrieve-dialog-web.png)
+
+### 6. Close the app while a run goes on
+
+1. Set **Steps** to 60, then start a run as in step 3.
+2. Save the study: **Save** on the web, **File > Save** on Qt. The study (`.hpcexample`) holds
+   the views' state and the IDs of its runs.
+3. Close the app while the run goes on: on the web, stop the command with Ctrl+C. The run
+   goes on without the app.
+4. Start the app again, then open the study.
+
+The app finds the run: still running, or ended. It then retrieves its results.
+
+### 7. Make a run fail, then try it again
+
+The solver's settings play the cases that an app must handle:
+
+- **An exit code other than 0** makes the run `failed`.
+- **A time limit shorter than the steps**, in the resources, makes the run `timeout`.
+- **More memory used than the memory limit** makes the run `failed`: the machine kills it.
+  This needs `systemd-run --user` on the machine. Without it, the run isn't capped.
+
+Set **Exit code** to 3, then start a run. Once it has failed, select it. The **Details** tab
+shows each attempt, and why the run ended.
+
+![The details of a run that failed twice](images/run-details-web.png)
+
+Click **Retry…**. Change its resources, such as the time limit, then click **Continue**. The
+run's next attempt starts on the same machine, with the case folder as it is now.
+**Run again on…** starts a new run from the same request, on the machine that you choose.
+
+### 8. Add a server
+
+On the **Machines** page, the table lists your machines. Below it, **Runs on** lists the run
+folders stored on the machine selected.
+
+![The Machines page](images/machines-web.png)
+
+1. Click **Add…**. In the **Connection** tab, fill in the server's name, its address, its
+   workspace and its temporary folder. The address is anything that `ssh` accepts, such as a
+   `Host` of your `~/.ssh/config`.
+
+   ![The connection of a machine](images/machine-dialog-web.png)
+
+2. In the **Environments** tab, add an environment, such as `fake` in `/opt/fake`. Its setup
+   lines run before the solver, such as `module load openmpi`.
+
+   ![The environments of a machine](images/machine-environments-web.png)
+
+3. Click **Save**, then **Test connection**.
+
+On a new server, the environment's folder doesn't exist yet. Test connection stops at the
+environment, and its help gives the command that makes it, such as `mkdir -p /opt/fake`. Run it
+on the server, then click **Test connection** again.
+
+The fake solver isn't on the server yet, so Test connection stops at the check
+`fake-solver in <environment>`. Its help gives the commands that install the solver from your
+computer, such as:
+
+```bash
+ssh alice@server 'mkdir -p /opt/fake/bin'
+scp examples/solver.py alice@server:/opt/fake/bin/fake-solver
+ssh alice@server 'chmod +x /opt/fake/bin/fake-solver'
+```
+
+Copy them into a terminal, then click **Test connection** again. The test reads the solver's
+version, `fake solver 1.0`, and the app saves it with the machine.
+
+![Test connection of the machine selected, each step passed](images/test-connection-web.png)
+
+The **Transfers** tab of a machine sets when the app asks you:
+
+- **Confirm a send above (MB):** above this size, the app asks before it sends the case folder.
+- **Choose the files to retrieve above (MB):** above this size, the results wait for your
+  choice.
+
+Set both to 0 on the server to see these dialogs with the small files of the fake solver.
+
+![The confirmation before a send](images/send-dialog-web.png)
+
+The app keeps its machines, its run records and the local workspace in a folder of its own:
+see [the reference app's files](examples-guide.md#its-files).
+
 ## Next steps
 
 - [Add your machines](user-guide/machines.md) and save them in `machines.json`.
@@ -272,5 +430,4 @@ server step by step, and says what to do at each failure.
 - [Send and retrieve](user-guide/transfers.md): exclusions, large inputs, safe retrieval.
 - Make the fake solver [fail, last or hang](examples-guide.md#make-a-run-fail-last-or-hang), to
   see what your app must handle.
-- Try [the reference app](examples-guide.md#the-reference-app): the same solver in a ComposeUI
-  app, with the run table, the log and the Machines screen.
+- Make [your own app](user-guide/app.md) on ComposeUI, from the reference app's wiring.

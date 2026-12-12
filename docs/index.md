@@ -29,7 +29,8 @@ ComposeUI HPC runs a computation in these places:
 [Getting started](getting-started.md) installs the library and runs a fake solver on your
 computer, then on a server over SSH. It takes about ten minutes.
 
-To see an app on ComposeUI do all of it, start [the reference app](examples-guide.md#the-reference-app).
+Then it takes you through [the reference app](getting-started.md#try-the-reference-app): the
+same solver in a ComposeUI app.
 
 ## What you can do today
 

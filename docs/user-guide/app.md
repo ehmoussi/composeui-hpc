@@ -9,7 +9,7 @@ pip install ".[ui]"
 ```
 
 The reference app, [`examples/app.py`](../../examples/app.py), does all the wiring of this
-page in one file: see [the examples guide](../examples-guide.md#the-reference-app).
+page in one file: [try it](../getting-started.md#try-the-reference-app).
 
 These views are built: the run table, with Cancel and Retrieve…, the log of a run (see
 [Show the runs and their log](#show-the-runs-and-their-log)), the confirmation before a big send,
