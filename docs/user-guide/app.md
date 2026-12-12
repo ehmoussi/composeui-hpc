@@ -183,7 +183,8 @@ checking task reads the end, after a cancel, and after Open.
 - **Big results wait for the user.** Above the machine's `retrieve_choose_mb`, nothing comes.
   The transfer state is `waiting_for_choice`, and the main view shows "The run … ended: choose
   the files to retrieve." Then call `jobs.retrieve(record.attempt, files)` with the files
-  chosen.
+  chosen. The run is `waiting_to_retrieve` once the call returns: a Retry asked right after
+  the choice is accepted.
 - **Each attempt of a run is retrieved apart,** into its own folder. `jobs.transfer_progress`
   gives the bytes of the run's last attempt only: its row shows that attempt.
 - **One big transfer per machine at a time.** The others are `waiting_to_retrieve`, and their
