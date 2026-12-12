@@ -242,7 +242,7 @@ def test_a_run_past_its_memory_cap_is_killed(provider: PlainProvider, tmp_path: 
     )
     if probe.returncode != 0:
         skip("systemd-run --user doesn't work on the machine: memory isn't capped")
-    command = Command("python3", ("-c", "import time; b = b'x' * (512 << 20); time.sleep(60)"))
+    command = _solver("--memory", "512", "--wait-for", f"../{GATE}")
     attempt = _attempt(provider, command, Resources(memory_mb=64))
     ref = _start(provider, attempt, tmp_path / "case")
 

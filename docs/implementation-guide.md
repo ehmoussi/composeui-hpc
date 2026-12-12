@@ -497,7 +497,8 @@ Done: `runner/providers/`, and the fake solver `examples/solver.py`.
     `-F` once `exit_code` exists, or when `boot_id` is of another boot.
 - `examples/solver.py`: the fake solver. It writes a log line per step, `result.json` in its
   working folder, and exits with a given code. `--wait-for <file>` holds it running until the
-  file appears; `--ignore-term` makes it ignore `TERM`.
+  file appears; `--ignore-term` makes it ignore `TERM`; `--memory <MB>` makes it hold that
+  memory, filled, past a memory cap.
 
 The states that the run folder's files give:
 
