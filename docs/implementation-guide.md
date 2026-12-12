@@ -659,8 +659,10 @@ Done: `runner/check.py` and `runner/hooks.py`.
      `/sys/devices/system/cpu/online`, and for each folder whether it can be made and written to,
      its free space and its mode. It makes the workspace, mode 700.
   4. `environment`, for each environment: its setup lines, a check that its folder exists, then
-     the app's version probe, with the environment's `bin` first on `PATH`.
-  5. `extra`: the app's checks, each in its environment when it names one.
+     the app's version probe, with the environment's `bin` first on `PATH`. The app's checks
+     that name the environment run after it. When the probe fails, they run first: the first
+     that fails is shown in place of the probe's failure.
+  5. `extra`: the app's other checks.
   6. `memory_cap`: `systemd-run --user --scope --quiet -- true`. A failure is a warning.
 - `runner/hooks.py` holds what the app gives: `CheckHooks`, a `Protocol` with
   `version_probe(environment) -> Optional[Command]` and `extra_checks(machine) ->
@@ -689,6 +691,13 @@ Pitfalls:
 - **The setup's output must not read as the version.** The setup lines run in a group whose
   standard output goes to the error output: the standard output is the probe's alone. The
   group starts with `:`, because `sh` refuses an empty group.
+- **A missing solver fails the probe first.** The probe ran before the app's checks, so an app
+  never showed its own help, such as the command that installs its solver: Test connection
+  stopped at "The version … couldn't be read". The app's checks of an environment now run when
+  its probe fails, after the folder's check: a missing folder still shows its own message, with
+  `mkdir -p <folder>` in its help. Test connection never makes that folder: it is the solver's,
+  and a mistyped path must show. A machine that passes runs one command per environment, as
+  before.
 - **A program that doesn't exist fails differently on each transport.** The machine's shell
   answers 127; `subprocess` raises `FileNotFoundError`. `LocalTransport.run` answers 127 too,
   or 126 for a program that can't run, as a shell does. Otherwise a local machine without

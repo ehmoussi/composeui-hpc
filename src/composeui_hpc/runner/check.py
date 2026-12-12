@@ -57,7 +57,10 @@ _KB_PER_GB = 1024 * 1024
 
 
 class CheckStep(enum.Enum):
-    """A step of Test connection, in the order they run."""
+    """A step of Test connection, in the order they run.
+
+    An app's check of an environment (``extra``) runs with that environment's step.
+    """
 
     ssh_client = "ssh_client"
     login = "login"
@@ -167,8 +170,8 @@ def check_machine(
 
     The steps stop at the first failure; a warning doesn't stop them. The last result is
     ``ready`` when every step passed. ``hooks`` gives the app's version probe and its own
-    checks. ``windows`` chooses the help for this computer's system. ``timeout`` bounds each
-    command.
+    checks: a check of an environment runs with that environment, before its probe fails.
+    ``windows`` chooses the help for this computer's system. ``timeout`` bounds each command.
     """
     try:
         if _uses_ssh(machine):
@@ -181,13 +184,20 @@ def check_machine(
         yield _check_folder(machine, facts, CheckStep.workspace, machine.workspace.as_posix())
         yield _check_folder(machine, facts, CheckStep.tmpdir, machine.tmpdir.as_posix())
         versions: list[tuple[str, Optional[str]]] = []
+        checks = list(hooks.extra_checks(machine)) if hooks is not None else []
         for environment in machine.environments:
+            # the app's checks of an environment come with it: they say what is missing
+            # better than a version probe that fails
+            own = [check for check in checks if check.environment == environment.name]
+            checks = [check for check in checks if check.environment != environment.name]
             result = _check_environment(
-                machine, transport, environment, hooks, timeout=timeout, windows=windows
+                machine, transport, environment, hooks, own, timeout=timeout, windows=windows
             )
             versions.append((environment.name, result.found))
             yield result
-        for check in hooks.extra_checks(machine) if hooks is not None else ():
+            for check in own:
+                yield _check_extra(machine, transport, check, timeout=timeout, windows=windows)
+        for check in checks:
             yield _check_extra(machine, transport, check, timeout=timeout, windows=windows)
         yield _check_memory_cap(machine, transport, timeout=timeout, windows=windows)
     except _Stop as stop:
@@ -424,10 +434,16 @@ def _check_environment(  # noqa: PLR0913 (the step's inputs)
     transport: Transport,
     environment: Environment,
     hooks: Optional[CheckHooks],
+    own: Sequence[ExtraCheck],
     *,
     timeout: float,
     windows: bool,
 ) -> CheckSucceeded:
+    """Check the environment's folder and setup, then read its version with the app's probe.
+
+    When the probe fails, the app's checks of the environment, ``own``, run first: the first
+    one that fails stops the test with its own help.
+    """
     probe = hooks.version_probe(environment) if hooks is not None else None
     command = [probe.program, *probe.arguments] if probe is not None else []
     step = CheckStep.environment
@@ -440,10 +456,20 @@ def _check_environment(  # noqa: PLR0913 (the step's inputs)
         windows=windows,
         subject=environment.name,
     )
+    help_lines: tuple[HelpLine, ...] = (
+        HelpLine("Check the environment's folder and setup lines, in the output below."),
+    )
     if completed.returncode == _EXIT_NO_FOLDER:
         message = f"The folder of the environment {environment.name}, {environment.path}, "
         message += f"doesn't exist on {machine.name}."
+        # the folder is the solver's, not ours: made only once the user saw that it is missing
+        help_lines = (
+            HelpLine(f"Correct the environment's folder, or make it on {machine.name}:"),
+            HelpLine(f"mkdir -p {shlex.quote(environment.path.as_posix())}", is_command=True),
+        )
     elif completed.returncode != 0:
+        for check in own:
+            _check_extra(machine, transport, check, timeout=timeout, windows=windows)
         message = f"The version of the environment {environment.name} couldn't be read."
     else:
         version = decode_output(completed.stdout).strip() or None
@@ -461,7 +487,7 @@ def _check_environment(  # noqa: PLR0913 (the step's inputs)
         CheckFailed(
             step,
             message,
-            (HelpLine("Check the environment's folder and setup lines, in the output below."),),
+            help_lines,
             subject=environment.name,
             output=_output(completed),
         )

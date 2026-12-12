@@ -410,8 +410,10 @@ Checks in order, stopping at the first failure:
 4. The cores in the list exist (`/sys/devices/system/cpu/online`). With `all`, their count.
 5. The workspace exists or can be made, can be written to, and its free space. Same for `tmpdir`.
    A workspace that other accounts can open is a warning.
-6. Each environment, after its setup: its folder, and the app's version probe.
-7. The app's extra checks.
+6. Each environment, after its setup: its folder, the app's extra checks of that environment,
+   and the app's version probe. A missing solver then fails the app's check, with the app's help,
+   not the probe with a generic one.
+7. The app's other extra checks.
 8. Whether `systemd-run --user --scope` works. If not, a warning: "Memory is not capped on this
    machine."
 
@@ -427,7 +429,7 @@ to do:
 | Changed host key | Ask the machine's administrator before removing the old key (`ssh-keygen -R <host>`) |
 | Name not found, timeout, connection lost | Check the name, the network or VPN, and `~/.ssh/config` |
 | Missing tool | Which tool, and that the machine's administrator must install it |
-| Missing environment | The path tried, the setup's output |
+| Missing environment | The path tried, the setup's output. A missing folder: `mkdir -p <folder>`, to run on the machine. Test connection never makes it: the folder is the solver's |
 
 Each command in the help has a copy button (ComposeUI request: clipboard). On the web, the help
 names the service account and shows its public key, for the administrator.

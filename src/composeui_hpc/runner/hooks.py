@@ -27,7 +27,9 @@ class ExtraCheck:
     """A check of the app, such as "the solver's program exists".
 
     It passes when ``command`` exits with 0. With ``environment``, the command runs after that
-    environment's setup, with its ``bin`` first on ``PATH``. ``help`` is shown when it fails.
+    environment's setup, with its ``bin`` first on ``PATH``, and Test connection runs it with
+    that environment: when the version probe fails, the check runs first, and its failure
+    shows its own help. ``help`` is shown when it fails.
     """
 
     name: str

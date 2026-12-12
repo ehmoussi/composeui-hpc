@@ -531,15 +531,49 @@ def test_an_environment_that_fails_shows_its_setup_s_output(
     probe: Optional[Command],
     message: str,
 ) -> None:
-    """The help points at the output: the setup's lines and the probe's error."""
+    """The help points at the output: the setup's lines and the probe's error.
+
+    An app's check of the environment that passes leaves the environment's failure shown.
+    """
     machine, transport = reach
     machine = _with_environment(machine, ("echo loading",), path)
+    checks = [ExtraCheck("solver in dev", Command("true"), environment="dev")]
 
-    results = _results(machine, transport, Hooks(probe))
+    results = _results(machine, transport, Hooks(probe, checks))
 
     assert _steps(results)[-1] == (CheckStep.environment, CheckFailed)
     assert results[-1].message == message
     assert "loading" in _failed(results[-1]).output
+
+
+def test_a_missing_environment_folder_s_help_makes_it(reach: tuple[Machine, Transport]) -> None:
+    """The help's command, run on the machine as given, makes the folder: the test then passes."""
+    machine, transport = reach
+    folder = machine.workspace.parent / "fake solver"  # a space: the command quotes it
+    machine = _with_environment(machine, (), folder)
+
+    failed = _failed(_results(machine, transport, Hooks(probe=None))[-1])
+    for command in _commands(failed):
+        assert transport.run(["sh", "-c", command], timeout=30).returncode == 0
+
+    assert failed.step is CheckStep.environment
+    assert _commands(failed) == [f"mkdir -p '{folder}'"]
+    assert _results(machine, transport, Hooks(probe=None))[-1].step is CheckStep.ready
+
+
+def test_an_app_check_of_an_environment_shows_its_help_before_the_probe_fails(
+    reach: tuple[Machine, Transport],
+) -> None:
+    """A solver missing from the environment fails the app's check, with the app's help."""
+    machine, transport = reach
+    help_lines = (HelpLine("Install the solver in the environment's bin."),)
+    missing = Command("sh", ("-c", "command -v fake-solver"))
+    checks = [ExtraCheck("solver in dev", missing, environment="dev", help=help_lines)]
+
+    results = _results(machine, transport, Hooks(Command("fake-solver", ("--version",)), checks))
+
+    assert _steps(results)[-1] == (CheckStep.extra, CheckFailed)
+    assert (results[-1].subject, _failed(results[-1]).help) == ("solver in dev", help_lines)
 
 
 def test_an_app_check_that_fails_shows_its_help(reach: tuple[Machine, Transport]) -> None:

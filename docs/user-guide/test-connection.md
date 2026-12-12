@@ -69,13 +69,17 @@ The steps run in this order:
 | `cores` | The machine's cores exist (`/sys/devices/system/cpu/online`). With `hpc.ALL_CORES`, their count |
 | `workspace` | The workspace exists or can be made, can be written to, and its free space. A workspace that other accounts can open is a warning |
 | `tmpdir` | The same for `tmpdir` |
-| `environment` | Each environment, after its setup lines: its folder, then the app's version probe |
+| `environment` | Each environment, after its setup lines: its folder, then the app's version probe. The app's checks of the environment come with it (see below) |
 | `extra` | Each of the app's own checks |
 | `memory_cap` | Whether `systemd-run --user --scope` works. If not, a warning: memory is not capped on this machine |
 | `ready` | The summary: the cores, and each environment with its version |
 
 The `system` step needs `python3` for the core bookings. Machines that run a Python solver have
 it anyway.
+
+When an environment's folder doesn't exist, the help shows the command that makes it on the
+machine, `mkdir -p <folder>`. Test connection doesn't make it: the folder is the solver's, and a
+mistyped path must show as one.
 
 The `memory_cap` warning shows the command that fixes it on most machines:
 `loginctl enable-linger`, which the machine's administrator runs.
@@ -116,8 +120,11 @@ class SolverHooks:
   or `None`. It runs after the environment's setup lines, with the environment's `bin` first on
   `PATH`. Its output, stripped, is the version. A probe that writes nothing fails the step.
 - **`extra_checks`** returns the app's own checks of a machine. An `ExtraCheck` passes when its
-  command exits with 0. With `environment`, the command runs in that environment. `help` is
-  shown when it fails.
+  command exits with 0. `help` is shown when it fails.
+- **A check with `environment` runs in that environment, and with it.** It runs after the
+  environment's step, before the next environment. When the version probe fails, the check runs
+  first: a solver that isn't installed fails the check, with your help, such as the command
+  that installs it. A missing environment folder still fails the `environment` step first.
 
 Without hooks, the `environment` step checks the environments' folders and setup lines only.
 
