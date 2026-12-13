@@ -111,7 +111,7 @@ app's folder layout.
 | Goes in the companion | Stays in the app | Example: Code_Aster Studio |
 | --- | --- | --- |
 | `Transport`: OpenSSH, WSL and local, error kinds and their help | The solver's command and its options | `run_aster`, `--wrkdir` |
-| A detached run: wrapper script, `pid`, `exit_code`, `state` | The solver's input files and their path mapping | The export file |
+| A detached run: wrapper script, `pid`, `exit_code`, `state`; where each input lands on the machine | The solver's input files, written with those paths | The export file |
 | Following a remote log from byte N, reconnecting | Checks of the inputs' content | The `.comm` absolute-path warning |
 | Caps: `timeout`, `systemd-run`, `taskset`, the MPI binding variables | The solver versions the app was tested with, and how to read one | `TESTED_VERSIONS` |
 | Core bookings under `flock` on the machine | Installing the solver | `install-solvers.sh` |
@@ -124,8 +124,10 @@ app's folder layout.
 
 An app plugs into the companion through three hooks:
 
-- **The command** to run, with its environment: `python3 solver.py case.json` in the companion's
-  example, `run_aster run/study.export` in Code_Aster Studio.
+- **The command** to run, with its environment and its files: `python3 solver.py case.json` in
+  the companion's example, `run_aster study.export` in Code_Aster Studio. The app's files of
+  each attempt, such as Code_Aster Studio's `study.export` with the paths of the inputs on the
+  machine, are written into the run's working folder before the launch (section 11).
 - **A version probe** for an environment: a command whose output is the solver's version.
 - **Extra checks** for Test connection, such as "the solver's program exists".
 
@@ -450,11 +452,12 @@ A provider starts, follows and cancels runs on a machine, through its transport:
 class Provider(Protocol):
     def check(self, request: RunRequest) -> None: ...
     def start(
-        self, attempt: Attempt, inputs: Optional[FileList] = None, progress=None
+        self, attempt: Attempt, inputs: Optional[FileList] = None, progress=None, files=None
     ) -> RunRef: ...  # sends, then launches
     def send(
-        self, attempt: Attempt, inputs: Optional[FileList] = None, progress=None
-    ) -> None: ...  # the folder and its inputs, not launched; a failure removes the folder
+        self, attempt: Attempt, inputs: Optional[FileList] = None, progress=None, files=None
+    ) -> None: ...  # the folder, its inputs and the app's files, not launched; a failure
+    #                 removes the folder
     def launch(self, attempt: Attempt) -> RunRef: ...  # a sent run, such as one that waited
     def states(self, refs: Sequence[RunRef]) -> dict[RunRef, RunState]: ...  # one call for all
     def cancel(self, ref: RunRef) -> None: ...
@@ -714,12 +717,43 @@ nothing proves that the companion made it, so the companion never removes it.
    - less free space in the workspace than the files refuses the run, with both sizes;
    - the app's own checks (Code_Aster Studio: absolute paths in `.comm` files).
 3. One tar stream through the transport, with a byte counter.
-4. The app's files (Code_Aster Studio: the export with remote paths), `run.sh` and `request.json`.
+4. The app's files (Code_Aster Studio: the export with the inputs' paths on the machine), into
+   `run/`, then `run.sh` and `request.json`.
 5. `state` becomes `sent`. The run then waits for its cores.
 
 - A dropped connection while sending: up to 3 retries from the start, with a growing delay, then
   the run is `failed` with the reason, and the remote folder is removed.
 - Cancelling while sending or waiting removes the remote folder.
+
+### The app's files and the inputs' paths
+
+An app can write files of its own for each attempt, such as a solver's case file that names
+the inputs. Their content depends on the attempt: its folder on the machine, its resources.
+
+- **The files** are given as bytes, by their path in the run's working folder `run/`:
+  `{"study.export": b"…", "commands/main.comm": b"…"}`. A path may hold folders. An absolute
+  path, a path with `..`, and `log`, the command's log, are refused before anything is sent.
+- **A script** passes them to `send` or `start`, as `files=`, once `new_attempt` has given the
+  attempt. **An app** gives `RunJobs` a function once, `run_files(attempt) -> files`. `RunJobs`
+  calls it in the job's thread, for each attempt, the first one and each retry, before the
+  send. So a retry gets files with its own folder and resources.
+- They are written into `run/` with the inputs, before `state` is `sent`, and sent again from
+  the start after a drop, like the inputs. As every file of `run/`, they come back with the
+  results: the app finds its case file beside the log.
+- **An input's path on the machine** comes from `machine_path(attempt, local_path)`: the path
+  on the machine of a file or folder under the input folder (`inputs/…`) or under an external
+  input (`external/<name>/…`). The app writes it into its files. The rule is the companion's:
+  an app that wrote `inputs/` itself would break if the rule changed.
+- `machine_path` answers `None` for a path that isn't sent: outside the input folder and the
+  external inputs, missing, or excluded. A path that it gives is always a path that the send
+  makes. So an app finds, before the run, that a file it names won't be there, such as a result
+  of an earlier run in the excluded `results/` folder. It can then add it to the external
+  inputs.
+- **One list of exclusions.** `machine_path` and the list of files read the same exclusions:
+  the default ones and the request's. `RunJobs` adds its results folder to the request's
+  exclusions before it records the run, so no exclusion lives outside the request.
+- `attempt.working_folder` is `run/` of the attempt's folder: where the command starts, and
+  where its outputs go.
 
 ### Retrieving
 
@@ -1146,6 +1180,25 @@ A cache per input folder on the machine, files stored by content hash. Before se
 lists sizes and hashes; the machine says which it already has; only the others are sent. The
 run's input folder is made of hard links into the cache. The cache is trimmed by age and by a
 size limit per machine.
+
+### Inputs from an earlier run
+
+A run that continues an earlier one, such as a code_aster continuation from its database or an
+OpenFOAM restart from its last time step, needs a file that the earlier run wrote. Today that
+file makes a round trip: it is retrieved to this computer, then sent again as an external
+input, tens of GB each way, while it was on the machine all along. The results folder isn't
+sent, so `machine_path` answers `None` for it, and the app adds it to the external inputs.
+
+Instead, an input could name a file of an earlier run on the same machine, such as
+`FromRun(ref, "glob.1")`. The machine copies it from one run folder to the other, without the
+network: a hard link on the same file system. To decide in its plan:
+
+- The earlier run's folder must still be there: a removal after the retrieval
+  (`remove_after_retrieval`) can't take it while a later run may need it.
+- Only the computer that holds the earlier run, on the same machine.
+- `machine_path` gives the path of such an input too.
+- The cache by content hash above covers part of it: it avoids sending a file again, not
+  retrieving it.
 
 ### SLURM
 
