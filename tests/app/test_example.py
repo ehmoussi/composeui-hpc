@@ -141,6 +141,24 @@ def test_a_case_runs_on_the_machine_chosen_and_its_results_come_back(
     assert app.model.study.runs.ids() == [run_id]
 
 
+@pytest.mark.parametrize("machine", ["server"], indirect=True)  # local is the first machine
+def test_run_again_on_opens_on_the_run_s_machine(
+    open_app: Callable[[], Example], machine: str
+) -> None:
+    """The machine selector of "Run again on…" has the run's machine selected, not the first."""
+    app = open_app()
+    run_id = app.run(machine, steps=1)
+    record = app.wait_for_transfer(run_id, TransferState.retrieved)
+    selector = app.main_view.selector
+    selector.content.machines.selected_rows = []
+
+    app.main_view.pages.runs.tabs.details.details.run_again_clicked.emit(record.run.request)
+
+    assert selector.is_visible
+    chosen = (selector.selected_machine, selector.selected_environment)
+    assert [None if part is None else part.name for part in chosen] == [machine, "dev"]
+
+
 def test_a_run_past_its_time_limit_is_tried_again_without_it(
     open_app: Callable[[], Example], machine: str
 ) -> None:

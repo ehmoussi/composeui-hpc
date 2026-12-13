@@ -22,6 +22,7 @@ from composeui_hpc.app import jobs as jobs_module
 from composeui_hpc.app.views import ResourcesDialog, SubmissionPreview
 from composeui_hpc.app.views.resources import duration_value, memory_text, memory_value, time_text
 from composeui_hpc.app.views.selector import EnvironmentRow, MachineSelector, is_tested
+from composeui_hpc.runner.machines import EnvironmentChoice, MachineChoice, choose_machine
 from composeui_hpc.runner.model import (
     ALL_CORES,
     SSH,
@@ -188,6 +189,63 @@ def test_each_environment_shows_its_version_and_a_warning_for_one_not_tested(
     selector.content.environments.selected_rows = [1]
     selector.accept()
     assert chosen == [("local", "dev")]
+
+
+@pytest.mark.parametrize(
+    ("choice", "expected"),
+    [
+        (MachineChoice("server", environment=EnvironmentChoice("stable")), ("server", "stable")),
+        # moved to another name on the same host, and the environment renamed: its version
+        (
+            MachineChoice("old name", "server", EnvironmentChoice("gone", "18.1.4")),
+            ("server", "stable"),
+        ),
+        # the machine without the environment: its first one
+        (MachineChoice("server", environment=EnvironmentChoice("gone")), ("server", "dev")),
+        (MachineChoice("server"), ("server", "dev")),
+        # a machine not in the list: the first one
+        (MachineChoice("cluster", "cluster.example.org"), ("local", "dev")),
+        (None, ("local", "dev")),
+    ],
+)
+def test_the_dialog_opens_on_the_study_s_choice_and_choose_keeps_it(
+    main_view: ChoiceMainView,
+    machines: tuple[Machine, ...],
+    choice: Optional[MachineChoice],
+    expected: tuple[str, str],
+) -> None:
+    """The study's machine and environment are selected: "Choose" without a click keeps them.
+
+    Without the choice among the machines, the first machine and environment are selected.
+    """
+    stable = attrs.evolve(DEV, name="stable", version="18.1.4")
+    shown = (machines[0], attrs.evolve(machines[1], environments=(DEV, stable)))
+    selector = main_view.selector
+    chosen: list[tuple[str, str]] = []
+    selector.chosen.connect(lambda machine, environment: chosen.append((machine, environment)))
+
+    selector.choose(shown, choice=choice)
+    selector.accept()
+    main_view.jobs.wait(DEADLINE_S, until=lambda: not selector.checking.is_running)
+
+    assert chosen == [expected]
+
+
+def test_a_refusal_is_forgotten_when_the_dialog_opens_again(
+    main_view: ChoiceMainView,
+) -> None:
+    """The choice selected as the dialog opens again is checked: "Choose" isn't blocked."""
+    local = _machine("local", Local(), DEV)
+    shown = (_machine("bare", Local()), local)
+    selector = main_view.selector
+    selector.choose(shown)
+    assert "bare has no environment" in _refusal(selector)
+    selector.reject()
+
+    selector.choose(shown, choice=choose_machine(local, DEV))
+
+    assert selector.can_accept
+    assert selector.log_view.log_message == ""
 
 
 @pytest.mark.parametrize(

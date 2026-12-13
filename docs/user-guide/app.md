@@ -343,7 +343,7 @@ Four more views come before a run, or show one run. Put them in your main view, 
 ```python
 import attrs
 
-from composeui_hpc import TransferState
+from composeui_hpc import EnvironmentChoice, MachineChoice, TransferState
 from composeui_hpc.app.views import (
     MachineSelector,
     ResourcesDialog,
@@ -357,7 +357,12 @@ waiting = []  # the request that waits for its machine
 
 def choose_machine(request):
     waiting[:] = [request]
-    main_view.selector.choose(load_machines(machines_path, local), tested=("18.1.*",))
+    choice = None  # "Run again on…": the run's machine and environment
+    if request.machine:
+        environment = EnvironmentChoice(request.environment)
+        choice = MachineChoice(request.machine, environment=environment)
+    machines = load_machines(machines_path, local)
+    main_view.selector.choose(machines, tested=("18.1.*",), choice=choice)
 
 
 def chosen(machine, environment):
@@ -415,16 +420,25 @@ main_view.details.retrieve_clicked.connect(choose)  # in the next section
 main_view.details.attempt_selected.connect(show_log)
 ```
 
-- **`MachineSelector.choose(machines, tested)` opens the choice of a machine,** and runs `true`
-  on each machine at once, as Run does. Each machine shows "Checking…", then "Reachable", or
-  "Not reachable" with its reason. A machine that doesn't answer is grayed, and "Choose"
-  refuses it: "Check again" checks all the machines again. A machine still checked can be
-  chosen: Run checks it again. Closing the dialog stops the checks.
+- **`MachineSelector.choose(machines, tested, choice)` opens the choice of a machine,** and
+  runs `true` on each machine at once, as Run does. Each machine shows "Checking…", then
+  "Reachable", or "Not reachable" with its reason. A machine that doesn't answer is grayed, and
+  "Choose" refuses it: "Check again" checks all the machines again. A machine still checked can
+  be chosen: Run checks it again. Closing the dialog stops the checks.
 - **The environments of the machine selected show their version,** such as `stable — 18.1.4`,
   as Test connection read it. `tested` holds the versions that your app was tested with, as
   patterns: `*` stands for any text. A version that no pattern matches shows "Not tested with
   this app.", and can still be chosen. Without patterns, no version has a warning. A version
   that Test connection never read says so.
+- **`choice` selects the study's machine and environment** as the dialog opens: the
+  `MachineChoice` that the study saved, or a run's for "Run again on…". See
+  [A study's choice of machine](machines.md#a-studys-choice-of-machine). The dialog finds it
+  as `match_choice` does: the machine by host, then by name, and the environment by name, then
+  by version. So "Choose" without a click keeps the study's choice when both are found.
+- **What it selects instead:** without `choice`, or when no machine matches, the first machine
+  and its first environment. When the machine matches but no environment does, the machine
+  and its first environment. A machine found by name on another host is selected without a
+  word: call `match_choice` first, and ask the user when its `host_differs` is true.
 - **"Choose" emits `chosen`** with the names of the machine and the environment.
 
 | Web | Qt | Textual |

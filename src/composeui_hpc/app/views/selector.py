@@ -34,12 +34,14 @@ from typing_extensions import assert_never, override
 
 from composeui_hpc.app.jobs import NotReachable, Reach, Reachable, check_reachable
 from composeui_hpc.app.views.machines import kind_label
+from composeui_hpc.runner.machines import match_choice
 from composeui_hpc.runner.model import Machine
 from composeui_hpc.runner.transport.errors import ConnectionFailedError, SSHErrorKind
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from composeui_hpc.runner import machines as saved
     from composeui_hpc.runner.model import Environment
 
 __all__ = ["EnvironmentRow", "MachineSelector", "ReachRow", "is_tested"]
@@ -215,17 +217,35 @@ class MachineSelector(ContentDialogView[MachineChoice]):
         machine, rows = self.selected_machine, self.content.environments.selected_rows
         return machine.environments[rows[0]] if machine is not None and rows else None
 
-    def choose(self, machines: Sequence[Machine], tested: Sequence[str] = ()) -> None:
-        """Open the dialog on ``machines``, the first one selected, and check them all.
+    def choose(
+        self,
+        machines: Sequence[Machine],
+        tested: Sequence[str] = (),
+        choice: Optional[saved.MachineChoice] = None,
+    ) -> None:
+        """Open the dialog on ``machines``, the study's ``choice`` selected, and check them all.
 
         ``tested`` holds the versions that the app was tested with, as patterns such as
-        ``18.1.*``.
+        ``18.1.*``. ``choice`` is found as ``match_choice`` finds it: by host, then by name,
+        and its environment by name, then by version. Without it, or when it isn't among
+        ``machines``, the first machine and its first environment are selected.
         """
         self._machines, self._tested = tuple(machines), tuple(tested)
         self.content.machines.selected_rows = []
         self._check()
-        self.content.machines.selected_rows = [0] if self._machines else []
-        self._show_environments()
+        found = None if choice is None else match_choice(choice, self._machines)
+        if found is None:
+            self.content.machines.selected_rows = [0] if self._machines else []
+            self._show_environments()
+        else:
+            self.content.machines.selected_rows = [self._machines.index(found.machine)]
+            self._show_environments()
+            if found.environment is not None:
+                environments = found.machine.environments
+                self.content.environments.selected_rows = [environments.index(found.environment)]
+        if self.has_failing_check:
+            # a refusal of the last opening, which a selection set here doesn't check again
+            self.validate()
         self.open()
 
     def _check(self) -> None:

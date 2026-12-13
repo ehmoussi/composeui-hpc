@@ -951,7 +951,8 @@ Compositions of ComposeUI's views, in `composeui_hpc.app.views`, behind the `ui`
   found, and shows those that changed.
 - **`MachineSelector`**: machines with their state (reachable, not reachable with the reason,
   checking), checked when the list opens; then the environments, `stable — 18.1.0`, with a
-  warning for a version the app wasn't tested with.
+  warning for a version the app wasn't tested with. It opens on the study's choice, found as
+  `match_choice` finds it, so that "Choose" without a click keeps it when it is found.
 - **`RunTable`**: a `SourceTableView` over the run records, filtered to the study's runs, with
   the number of its last attempt, the machine, the environment, the cores, the execution,
   transfer and connection states each in a column, and the time the state was last read. Cancel

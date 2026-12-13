@@ -70,6 +70,8 @@ from composeui_hpc.app.views import (
 )
 from composeui_hpc.runner.hooks import ExtraCheck, HelpLine
 from composeui_hpc.runner.machines import (
+    EnvironmentChoice,
+    MachineChoice,
     MachinesError,
     check_change,
     load_machines,
@@ -620,9 +622,17 @@ class ExampleApp:
         self.choose_machine(request)
 
     def choose_machine(self, request: RunRequest) -> None:
-        """Choose the machine of a new run: the case's, or a run's for "Run again on…"."""
+        """Choose the machine of a new run: the case's, or a run's for "Run again on…".
+
+        "Run again on…" opens on the run's machine and environment.
+        """
         self._waiting = request
-        self.main_view.selector.choose(self.machines(), TESTED)
+        choice = (
+            MachineChoice(request.machine, environment=EnvironmentChoice(request.environment))
+            if request.machine
+            else None
+        )
+        self.main_view.selector.choose(self.machines(), TESTED, choice)
 
     def chosen(self, machine: str, environment: str) -> None:
         """Edit the resources of the request on the machine chosen."""
