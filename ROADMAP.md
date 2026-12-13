@@ -189,7 +189,7 @@ Frozen `attrs` classes in the runner layer, serialized with `cattrs`, with no Co
 | `Environment` | Name, path, setup lines, the version read by the app's probe |
 | `Resources` | Cores (threads × ranks), memory, time; nodes, tasks and GPUs for schedulers |
 | `Command` | The program and its arguments as a list, never one shell string |
-| `RunRequest` | Machine, environment, command, resources, inputs, exclusions, parameters: frozen at Run |
+| `RunRequest` | Machine, environment, command, resources, inputs, exclusions, parameters, a label for the run's ID: frozen at Run |
 | `Run` | A stable ID, its request, the computer that started it |
 | `Attempt` | One start of a run: its number, its effective request, its remote folder, its provenance |
 | `RunRef` | Machine, remote folder, and for a scheduler its job ID and submission time |
@@ -200,6 +200,13 @@ with other resources if the user changes them.
 A retry with more memory adds an `Attempt`. Neither changes the first run.
 
 A `Resources` field that a provider ignores is refused when the request is checked, not dropped.
+
+**A run's ID** is the request's label, if the app gives one, then the UTC time and a random
+part: `beam-20261213-142501-3f9a2c7e`. The label lets a person find a study's runs in a
+workspace. The time sorts the runs of one label, and the random part keeps two runs of one
+second apart. The label holds letters, digits, `_`, `.` and `-`, at most 32 of them. The app
+gives a label, never a whole ID: an ID is a folder's name and a systemd unit's name, and must
+stay unique.
 
 ### Workloads
 
@@ -394,7 +401,8 @@ ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAli
 - **WSL:** `wsl.exe -d <distro> --exec sh -c '<command>'` instead of `ssh`. Tar streams go through
   its standard input and output. The workspace is inside WSL's own disk, not `/mnt/c/…`, which
   is much slower.
-- **Local:** `subprocess` on this computer, with no staging: the run starts in the app's folder.
+- **Local:** `subprocess` on this computer. Its runs are staged in its workspace, as on a remote
+  machine (section 13).
 
 ### Test connection
 
@@ -841,9 +849,24 @@ request: asking before the window closes).
 
 ### Local runs, detached
 
-With the local transport, a local run goes through `run.sh` like a remote one, without staging,
-so that it survives the app too. The caps apply locally. ComposeUI's "Programs that outlive the
-app" may then be unnecessary: an app that needs it uses the companion.
+With the local transport, a local run goes through `run.sh` like a remote one, so that it
+survives the app too. The caps apply locally. ComposeUI's "Programs that outlive the app" may
+then be unnecessary: an app that needs it uses the companion.
+
+A local run is staged as a remote one: its inputs are copied to the workspace, and its results
+retrieved. It costs a copy of the study on the same disk, and gives a lot back:
+
+- **The inputs are frozen at Run.** An edit of the study while the run waits or goes on
+  doesn't reach it.
+- **Two runs of one study never share a folder.** Each writes in its own run folder.
+- **One path for every machine.** A run on this computer behaves as on a server: the same
+  folders, the same command and the same states. An app tested locally works on a server.
+- **The rules stay simple.** The run folder is the companion's alone. Its removal never
+  touches the user's study, and a moved study is only a destination that is gone (section 11).
+
+A run in the study's own folder, without a copy, was weighed and left out. It needed a second
+layout of the run folder, a transfer state of its own, other removal and booking rules, and a
+command that started in another folder than on a server.
 
 ### Recovery rules
 
