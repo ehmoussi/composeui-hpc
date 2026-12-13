@@ -18,6 +18,10 @@ starts, follows and cancels runs through a transport.
 `hpc.transport_for(machine)` makes the transport that the machine's kind needs. A WSL machine
 raises `MachinesError`: this version can't reach it yet.
 
+Runs on the local machine need Linux, as on a server. On Windows, `check` refuses a request for
+the local machine with `RequestRefusedError`, before anything is made: run on a Linux machine
+over SSH.
+
 ```python
 import composeui_hpc as hpc
 

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import PurePosixPath
 
 import attrs
 import pytest
 
+from composeui_hpc.runner.check import CheckStep, check_machine
 from composeui_hpc.runner.model import (
     Command,
     Environment,
@@ -28,7 +30,9 @@ MACHINE = Machine(
     environments=(Environment(name="dev", path=PurePosixPath("/opt/solver")),),
 )
 NO_LIMITS = Resources()
-PROVIDER = PlainProvider(MACHINE, LocalTransport(), computer="laptop")
+# the request's own rules, the same on each system: on Windows, a local machine refuses each
+# request after them
+PROVIDER = PlainProvider(MACHINE, LocalTransport(), computer="laptop", windows=False)
 
 
 def _request(
@@ -70,7 +74,7 @@ def test_a_run_bigger_than_the_core_list_is_refused(
 ) -> None:
     """A run takes its threads for each rank: more cores than the list holds would wait forever."""
     provider = PlainProvider(
-        attrs.evolve(MACHINE, kind=Local(cores=(0, 1, 2, 3))), LocalTransport()
+        attrs.evolve(MACHINE, kind=Local(cores=(0, 1, 2, 3))), LocalTransport(), windows=False
     )
     request = _request(resources=Resources(threads, ranks))
 
@@ -85,3 +89,14 @@ def test_a_log_offset_counts_from_zero() -> None:
     """A negative offset is a caller's bug, not a position in the log."""
     with pytest.raises(ValueError, match="from 0"):
         PROVIDER.follow_log(RunRef("server", MACHINE.workspace / "run-1"), -1)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the default for an app on Windows")
+def test_on_windows_the_local_machine_refuses_its_runs_by_default() -> None:
+    """An app on Windows passes nothing: its local machine refuses, and its check fails."""
+    provider = PlainProvider(MACHINE, LocalTransport())
+
+    with pytest.raises(RequestRefusedError, match="Runs on this computer need Linux"):
+        provider.check(_request())
+    results = list(check_machine(MACHINE, LocalTransport()))
+    assert [result.step for result in results] == [CheckStep.system]

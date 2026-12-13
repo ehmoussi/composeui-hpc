@@ -13,6 +13,7 @@ import os
 import platform
 import re
 import shlex
+import sys
 import time
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Callable, Optional, Union
@@ -30,6 +31,7 @@ from composeui_hpc.runner.model import (
     ALL_CORES,
     Attempt,
     ExecutionState,
+    Local,
     Resources,
     RunRef,
     RunState,
@@ -387,7 +389,8 @@ class PlainProvider:
     ``computer`` names this computer in each run's ``request.json``. ``timeout`` bounds each
     command, and the wait for ``run.sh`` to start. ``cancel_grace`` is the time a canceled
     run gets to end after ``TERM``, before ``KILL``. ``clock`` gives the time of each
-    observation.
+    observation. ``windows`` says that this computer runs Windows, where the local machine
+    refuses its runs: they need Linux.
     """
 
     def __init__(  # noqa: PLR0913 (each setting is a keyword argument with a default)
@@ -399,21 +402,24 @@ class PlainProvider:
         timeout: float = 30,
         cancel_grace: float = CANCEL_GRACE_S,
         clock: Callable[[], datetime] = _now,
+        windows: bool = sys.platform == "win32",
     ) -> None:
-        """Run on ``machine`` through ``transport``."""
+        """Run on ``machine`` through ``transport``; ``windows`` says that this computer is."""
         self.machine = machine
         self.transport = transport
         self.computer = computer if computer is not None else platform.node()
         self.timeout = timeout
         self.cancel_grace = cancel_grace
         self._clock = clock
+        self._windows = windows
 
     def check(self, request: RunRequest) -> None:
         """Refuse a request that this machine can't run.
 
         It may be for another machine, need an environment the machine lacks, or take more cores
         than the machine's list holds. For a machine with ``ALL_CORES``, ``start`` counts the
-        cores on the machine, before it sends the inputs.
+        cores on the machine, before it sends the inputs. A run on this computer needs Linux:
+        on Windows, the local machine refuses every request.
         """
         if request.machine != self.machine.name:
             msg = f"The request is for the machine {request.machine}, not for {self.machine.name}."
@@ -423,6 +429,13 @@ class PlainProvider:
         cores = self.machine.kind.cores
         if cores is not ALL_CORES:
             self._check_cores(request, len(cores))
+        # last: the request's own errors say more, and are the same on each system
+        if self._windows and isinstance(self.machine.kind, Local):
+            msg = (
+                f"Runs on this computer need Linux, and {self.machine.name} is this computer, "
+                f"which runs Windows. Run on a Linux machine over SSH."
+            )
+            raise RequestRefusedError(msg)
 
     def _check_cores(self, request: RunRequest, count: int) -> None:
         """Refuse a request that takes more than the ``count`` cores of the machine."""

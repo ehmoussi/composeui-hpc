@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Callable, Optional, Union
 
 import attrs
 import pytest
+from typing_extensions import override
 
 from composeui_hpc.runner.check import (
     TOOLS,
@@ -33,7 +34,7 @@ from tests.conftest import remote_path
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from composeui_hpc.runner.transport import Transport
+    from composeui_hpc.runner.transport import Completed, Transport
 
 # A skip of the whole module, before the module reads /sys and calls os.geteuid.
 if sys.platform != "linux":
@@ -397,6 +398,38 @@ def test_a_machine_without_sh_can_t_be_checked(
 
     assert _steps(results)[-1] == (CheckStep.system, CheckFailed)
     assert "sh: not found" in _failed(results[-1]).output
+
+
+class _NoCommand(LocalTransport):
+    """A transport that fails the test on any command."""
+
+    @override
+    def run(
+        self, command: Sequence[str], *, timeout: float, stdin: Optional[bytes] = None
+    ) -> Completed:
+        msg = f"a command ran: {command}"
+        raise AssertionError(msg)
+
+
+def test_this_computer_on_windows_is_refused_before_any_command(
+    reach: tuple[Machine, Transport],
+) -> None:
+    """Runs here need Linux: on Windows, the local machine stops at the system's step.
+
+    A server reached from Windows goes on: the system checked is the server's.
+    """
+    machine, transport = reach
+
+    if isinstance(machine.kind, Local):
+        results = _results(machine, _NoCommand(), windows=True)
+        assert _steps(results) == [(CheckStep.system, CheckFailed)]
+        failed = _failed(results[-1])
+        assert failed.message == (
+            "Runs on this computer need Linux, and server is this computer, which runs Windows."
+        )
+        assert failed.help == (HelpLine("Run on a Linux machine over SSH."),)
+    else:
+        assert _results(machine, transport, windows=True)[-1].step is CheckStep.ready
 
 
 def test_cores_that_don_t_exist_are_named(reach: tuple[Machine, Transport]) -> None:

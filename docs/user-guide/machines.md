@@ -78,6 +78,19 @@ An `Environment` has:
 
 The paths of a machine are `PurePosixPath`, whatever system your computer runs.
 
+**The local machine's folders on Windows** keep their drive, with `/` between folders. Write a
+`Path` of your computer as `PurePosixPath(folder.as_posix())`, which gives
+`PurePosixPath("C:/Users/me/AppData/Local/my-app/workspace")`, and read it back with
+`Path(str(workspace))`. `machines.json` keeps this form.
+
+**Runs on your computer need Linux.** The local machine runs its commands with `sh`, `setsid`,
+`flock` and `taskset`, as a server does. On Windows, the local machine refuses each request
+with `RequestRefusedError`, and Test connection stops at its `system` step: run on a Linux
+machine over SSH instead. The local machine still shows in the lists, with its environments,
+and the machine selector shows it reachable: the refusal comes when the run's request is
+checked, in the resources dialog or at the start. The calls that don't check a request, such as
+`cores` or `stored_runs`, fail with the error of the missing command.
+
 ## Load and save `machines.json`
 
 The app names the file, for example in the user's configuration folder. The app gives the local

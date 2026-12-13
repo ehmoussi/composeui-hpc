@@ -1005,3 +1005,31 @@ def test_local_settings_written_by_hand_are_read(tmp_path: Path) -> None:
             ),
         ),
     )
+
+
+def test_windows_folders_of_the_local_machine_keep_their_drive(tmp_path: Path) -> None:
+    """On Windows, the app writes this computer's folders as ``PurePosixPath("C:/...")``.
+
+    They come back as written, and ``Path`` reads them back as this computer's folders.
+    """
+    path = tmp_path / "machines.json"
+    windows = attrs.evolve(
+        APP_LOCAL,
+        workspace=PurePosixPath("C:/Users/me/AppData/Local/my-app/workspace"),
+        tmpdir=PurePosixPath("C:/Users/me/AppData/Local/Temp"),
+        environments=(Environment(name="18.1", path=PurePosixPath("C:/solvers/18.1")),),
+    )
+    own = Environment(name="dev", path=PurePosixPath("D:/dev/install"))
+
+    def edit(local: Machine) -> Machine:
+        workspace = PurePosixPath("D:/data/workspace")
+        return attrs.evolve(local, workspace=workspace, environments=(*local.environments, own))
+
+    update_machines(path, windows, _edit_local(edit))
+    (local,) = load_machines(path, windows)
+
+    assert local.workspace == PurePosixPath("D:/data/workspace")
+    assert local.environments[-1] == own
+    if sys.platform == "win32":
+        assert Path(str(local.workspace)) == Path("D:\\data\\workspace")
+        assert Path(str(local.workspace)).is_absolute()

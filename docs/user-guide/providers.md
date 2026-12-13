@@ -84,6 +84,8 @@ also `systemd-run --user`. Nothing is installed there: no service, no daemon, no
 - **`cancel_grace`** is the time between `TERM` and `KILL` in a cancel (30 s by default).
 - **`clock`** gives the time of each observation and of each new run ID. By default, the UTC
   time now. A test gives a fixed time.
+- **`windows`** says that your computer runs Windows: by default, whether it does. Then a local
+  machine refuses each request in `check`, because its runs need Linux.
 
 ## SLURM, later
 

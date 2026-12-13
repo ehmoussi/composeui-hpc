@@ -171,7 +171,8 @@ def check_machine(
     The steps stop at the first failure; a warning doesn't stop them. The last result is
     ``ready`` when every step passed. ``hooks`` gives the app's version probe and its own
     checks: a check of an environment runs with that environment, before its probe fails.
-    ``windows`` chooses the help for this computer's system. ``timeout`` bounds each command.
+    ``windows`` chooses the help for this computer's system, and fails the local machine at
+    the ``system`` step: runs here need Linux. ``timeout`` bounds each command.
     """
     try:
         if _uses_ssh(machine):
@@ -283,6 +284,15 @@ def _login_again_verbose(
 def _probe(
     machine: Machine, transport: Transport, *, timeout: float, windows: bool
 ) -> dict[str, str]:
+    if windows and isinstance(machine.kind, Local):
+        raise _Stop(
+            CheckFailed(
+                CheckStep.system,
+                f"Runs on this computer need Linux, and {machine.name} is this computer, which "
+                f"runs Windows.",
+                (HelpLine("Run on a Linux machine over SSH."),),
+            )
+        )
     completed = _run(
         CheckStep.system,
         machine,

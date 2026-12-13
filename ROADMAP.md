@@ -432,7 +432,14 @@ ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAli
   its standard input and output. The workspace is inside WSL's own disk, not `/mnt/c/…`, which
   is much slower.
 - **Local:** `subprocess` on this computer. Its runs are staged in its workspace, as on a remote
-  machine (section 13).
+  machine (section 13). It runs the same POSIX commands, `sh`, `setsid`, `flock` and `taskset`,
+  so it needs Linux. On Windows, the provider refuses each request for the local machine and
+  Test connection stops at its system step, with a clear reason: runs go to a Linux machine over
+  SSH, or later to WSL (section 19). A provider of its own for Windows would be a stage of its
+  own.
+- **The local machine's paths on Windows** keep their drive: `PurePosixPath("C:/Users/...")`,
+  written from a `Path` with `as_posix()` and read back with `Path(str(path))`. No type of their
+  own: the form is one line, and only the local machine's lists use it on Windows.
 
 ### Test connection
 

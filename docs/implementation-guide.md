@@ -115,6 +115,7 @@ over the fake `ssh`.
 | 14 | `examples/app.py` | The reference app: the fake solver, locally and over SSH, with the three hooks (done) |
 | 15 | `runner/transfers.py`, `app/jobs.py` | The app's files in the run folder, and an input's path on the machine (done) |
 | 16 | `runner/machines.py`, `app/views/machines.py` | The local machine's settings: workspace, cores and environments (done) |
+| 17 | `runner/check.py`, `runner/providers/plain.py` | The local machine on Windows: its paths, and its runs refused (done) |
 
 Steps 1 to 11 need no ComposeUI. After step 8 the runner is usable from a script, by any app.
 
@@ -1354,6 +1355,30 @@ Tests: `tests/test_machines.py` owns the file: the settings and nothing else wri
 machine of a later start showing through, a setting changed back removed, the versions not
 saved, each refused change, and settings written by hand. `tests/app/test_machine_views.py`
 edits the local machine through the dialog, and refuses the removal of an app's environment.
+
+### Step 17: the local machine on Windows (§8)
+
+Done: a refusal in `PlainProvider.check` and in Test connection's probe, and the form of the
+local machine's paths on Windows, in the user guide.
+
+- `PlainProvider` takes `windows`, as `check_machine` does: by default, whether this computer
+  runs Windows. With it, `check` refuses every request for a `Local` machine with
+  `RequestRefusedError`, after the request's own checks. `send` reaches `check` through
+  `script()`, after `app_files`, and before any command: nothing is made.
+- `check_machine` stops a `Local` machine at the `system` step on Windows, before any command,
+  with a help line: run on a Linux machine over SSH.
+
+Pitfalls:
+
+- **`sh` is missing, and says so badly.** Without the refusal, a local run on Windows fails in
+  `create_run_folder` on `sh`, and Test connection asks "is it a Linux machine with sh?" about
+  the user's own computer.
+- **No path type.** `PurePosixPath(path.as_posix())` keeps the drive; `Path(str(p))` reads it
+  back. A class of its own would serve one app and one line.
+
+Tests: `tests/test_check.py` and `tests/contract/test_provider.py` run with `windows=True` on
+each kind: the local machine is refused, a server goes on. `tests/test_machines.py` keeps
+`C:/...` folders through `machines.json`, and reads them back with `Path` on Windows.
 
 ## 4. Working rhythm
 

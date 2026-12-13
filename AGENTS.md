@@ -15,7 +15,8 @@ records and jobs of the app layer (step 12), the run table and the log with Canc
 log streams, the Machines screen and Test connection, the retrieval and its views, the machine
 selector, the resources and the preview of a request, the details of a run and Retry (step 13),
 the reference app `examples/app.py` (step 14), the app's files in the run folder and the
-inputs' paths (step 15), the local machine's settings (step 16), and their tests.
+inputs' paths (step 15), the local machine's settings (step 16), the local machine on
+Windows (step 17), and their tests.
 Some of the layout below is planned, not built: the worker module, the command line, WSL and
 SLURM.
 

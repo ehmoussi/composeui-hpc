@@ -433,6 +433,24 @@ def test_a_refused_request_makes_no_run_folder(provider: PlainProvider) -> None:
     assert not _folder(RunRef("server", attempt.folder)).exists()
 
 
+def test_on_windows_only_this_computer_refuses_its_runs(provider: PlainProvider) -> None:
+    """Runs here need Linux: on Windows, a request for the local machine is refused, unsent.
+
+    A server reached from Windows takes it.
+    """
+    on_windows = PlainProvider(provider.machine, provider.transport, windows=True)
+    attempt = _attempt(provider)
+    folder = _folder(RunRef("server", attempt.folder))
+
+    if isinstance(provider.machine.kind, Local):
+        with pytest.raises(RequestRefusedError, match="Runs on this computer need Linux"):
+            on_windows.send(attempt)
+        assert not folder.exists()
+    else:
+        on_windows.send(attempt)
+        assert (folder / "run.sh").exists()
+
+
 def test_the_inputs_are_sent_and_the_results_retrieved(
     provider: PlainProvider, tmp_path: Path
 ) -> None:
