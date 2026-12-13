@@ -468,6 +468,60 @@ def test_the_inputs_are_sent_and_the_results_retrieved(
     assert "step 2/2" in (study / "log").read_text()
 
 
+def test_the_app_s_files_are_beside_the_command_and_come_back_with_the_results(
+    provider: PlainProvider, tmp_path: Path
+) -> None:
+    """The command reads the app's case file in its working folder, for the account only."""
+    files = {"case.json": b'{"steps": 2}', "settings/mesh.txt": b"fine"}
+    attempt = _attempt(provider, "case.json")
+    ref = provider.start(attempt, files=files)
+    _wait_for_state(provider, ref, ExecutionState.completed)
+    working = Path(attempt.working_folder.as_posix())
+
+    results = provider.results(ref)
+    provider.retrieve(ref, results.files, tmp_path)
+
+    assert stat.S_IMODE((working / "settings").stat().st_mode) == 0o700
+    assert stat.S_IMODE((working / "settings" / "mesh.txt").stat().st_mode) == 0o600
+    assert [file.name for file in results.files] == [
+        PurePosixPath("case.json"),
+        PurePosixPath("log"),
+        PurePosixPath("result.json"),
+        PurePosixPath("settings/mesh.txt"),
+    ]
+    assert (tmp_path / "settings" / "mesh.txt").read_bytes() == b"fine"
+    assert json.loads((tmp_path / "result.json").read_text())["steps"] == 2
+
+
+@pytest.mark.parametrize("provider", ["local"], indirect=True)
+@pytest.mark.parametrize(
+    "names",
+    [
+        ("",),
+        ("/etc/x",),
+        ("../x",),
+        ("a/../../x",),
+        ("log",),
+        ("log/x",),
+        ("log\0x",),
+        ("a\\b",),
+        ("a", "./a"),
+        ("a/b", "a"),
+    ],
+)
+def test_an_app_s_file_outside_the_working_folder_is_refused_before_the_send(
+    provider: PlainProvider, names: tuple[str, ...]
+) -> None:
+    """No path leaves ``run/`` or takes the log's place, and none is given twice.
+
+    Nor is a file the folder of another: ``tar`` would fail on the machine, after the folder.
+    """
+    with pytest.raises(ValueError, match="app's file"):
+        provider.send(_attempt(provider), files=dict.fromkeys(names, b""))
+
+    assert list(Path(provider.machine.workspace.as_posix()).iterdir()) == []
+
+
 def test_inputs_bigger_than_the_free_space_make_no_run_folder(
     provider: PlainProvider, tmp_path: Path
 ) -> None:

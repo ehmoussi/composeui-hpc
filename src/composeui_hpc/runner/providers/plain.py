@@ -55,6 +55,7 @@ from composeui_hpc.runner.runfolder import (
     RequestFile,
     Retrieval,
     RetrievedFile,
+    app_files,
     create_run_folder,
     run_script,
 )
@@ -76,7 +77,7 @@ from composeui_hpc.runner.transfers import retrieve as retrieve_files
 from composeui_hpc.runner.transport.errors import TransferError, TransportError, decode_output
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
     from pathlib import Path, PurePosixPath
 
     from composeui_hpc.runner.model import Environment, Machine, RunRequest
@@ -494,6 +495,7 @@ class PlainProvider:
         attempt: Attempt,
         inputs: Optional[FileList] = None,
         progress: Optional[Callable[[int], None]] = None,
+        files: Optional[Mapping[str, bytes]] = None,
     ) -> RunRef:
         """Send the attempt's run with ``send``, then ``launch`` it.
 
@@ -501,7 +503,7 @@ class PlainProvider:
         ``launch`` come after the inputs are sent: the run is then ``sent``. Call the two apart
         to tell them apart.
         """
-        self.send(attempt, inputs, progress)
+        self.send(attempt, inputs, progress, files)
         return self.launch(attempt)
 
     def send(
@@ -509,17 +511,23 @@ class PlainProvider:
         attempt: Attempt,
         inputs: Optional[FileList] = None,
         progress: Optional[Callable[[int], None]] = None,
+        files: Optional[Mapping[str, bytes]] = None,
     ) -> None:
         """Make the attempt's run folder and send its inputs, without launching the run.
 
-        The workspace is made if it is missing, for the account only. ``progress`` gets the
-        bytes of the inputs sent so far. Raise ``NotEnoughSpaceError`` when the workspace lacks
+        ``files`` are the app's files, by their path in the run's working folder
+        (``attempt.working_folder``), such as a case file that names the inputs with
+        ``machine_path``: they are written there with the folder. The workspace is made if it
+        is missing, for the account only. ``progress`` gets the bytes of the inputs sent so
+        far. Raise ``ValueError`` for an app's file whose path ``app_files`` refuses, before
+        anything runs on the machine. Raise ``NotEnoughSpaceError`` when the workspace lacks
         the space for the inputs, before the run folder is made. Raise ``RunFolderExistsError``
         when the folder exists: draw a new run ID and try again. Raise ``RequestRefusedError``
         when the run takes more cores than the machine has. A send that fails removes the
         folder, so that a retry starts again from the start. Once it returns, the run is
         ``sent``, and waits for ``launch``.
         """
+        checked = app_files(files or {})
         script = self.script(attempt)
         workspace = self.machine.workspace
         count = self._make_workspace()
@@ -528,7 +536,7 @@ class PlainProvider:
         if inputs is not None:
             check_free_space(self.transport, workspace, inputs.total, timeout=self.timeout)
         request_file = RequestFile(attempt=attempt, computer=self.computer)
-        create_run_folder(self.transport, request_file, script, timeout=self.timeout)
+        create_run_folder(self.transport, request_file, script, timeout=self.timeout, files=checked)
         folder = attempt.folder
         try:
             if inputs is not None:

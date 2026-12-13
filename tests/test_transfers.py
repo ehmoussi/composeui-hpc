@@ -15,9 +15,10 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Callable
 
 import pytest
-from hypothesis import example, given
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
+from composeui_hpc.runner.model import Attempt, Command, LocalPath, RunRequest
 from composeui_hpc.runner.transfers import (
     SMALL_TRANSFER_BYTES,
     DestinationMissingError,
@@ -31,6 +32,7 @@ from composeui_hpc.runner.transfers import (
     build_file_list,
     check_free_space,
     list_results,
+    machine_path,
     name_problem,
     next_transfers,
     retrieve,
@@ -157,6 +159,210 @@ def test_a_missing_input_folder_is_refused(tmp_path: Path) -> None:
     """The input folder was moved or removed since the request was made."""
     with pytest.raises(InputsError, match="input folder doesn't exist"):
         build_file_list(tmp_path / "gone")
+
+
+# ---------------------------------------------------------------------------------------------
+# An input's path on the machine
+
+
+@pytest.mark.parametrize(
+    ("local", "expected"),
+    [
+        ("case/case.json", "inputs/case.json"),
+        ("case/mesh/part 1.med", "inputs/mesh/part 1.med"),
+        ("case/mesh", "inputs/mesh"),
+        ("case", "inputs"),
+        ("case/mesh/../case.json", "inputs/case.json"),
+        ("shared/material.json", "external/material.json"),
+        ("library", "external/library"),
+        ("library/a.txt", "external/library/a.txt"),
+        # a continuation's database: in the excluded results, sent as an external input
+        ("case/results/old/resu.rmed", "external/resu.rmed"),
+        # left out by the send: the path doesn't exist on the machine
+        ("case/mesh/old/part.med", None),
+        ("case/mesh/old", None),
+        ("case/results/out.txt", None),
+        ("case/.git/HEAD", None),
+        ("case/empty", None),
+        ("library/.git/x", None),
+        ("case/missing.med", None),
+        ("outside.txt", None),
+        # above the inputs: the folders that hold the input folder or an external input
+        ("", None),
+        ("..", None),
+        ("shared", None),
+        ("case/results/old", None),
+    ],
+)
+def test_machine_path_gives_where_the_send_puts_an_input(
+    tmp_path: Path, local: str, expected: str | None
+) -> None:
+    """A file or a folder of the inputs has its path in the attempt's folder, as sent.
+
+    A path that the send leaves out has none: excluded, outside the inputs, or missing.
+    """
+    case = tmp_path / "case"
+    _write(
+        case,
+        {
+            "case.json": b"{}",
+            "mesh/part 1.med": b"x",
+            "mesh/old/part.med": b"old",
+            "results/out.txt": b"out",
+            "results/old/resu.rmed": b"db",
+            ".git/HEAD": b"ref",
+        },
+    )
+    (case / "empty").mkdir()
+    _write(tmp_path, {"shared/material.json": b"{}", "library/a.txt": b"", "library/.git/x": b""})
+    _write(tmp_path, {"outside.txt": b""})
+    folder = P("/scratch/runs/run-1")
+    attempt = Attempt(
+        run_id="run-1",
+        number=1,
+        request=RunRequest(
+            machine="server",
+            environment="dev",
+            command=Command("solver"),
+            input_folder=LocalPath(str(case)),
+            exclusions=("results/*", "mesh/old"),
+            external_inputs=(
+                LocalPath(str(tmp_path / "shared" / "material.json")),
+                LocalPath(str(tmp_path / "library")),
+                LocalPath(str(case / "results" / "old" / "resu.rmed")),
+            ),
+        ),
+        folder=folder,
+    )
+
+    path = machine_path(attempt, tmp_path.joinpath(*local.split("/")))
+
+    assert path == (None if expected is None else folder / expected)
+
+
+def _sent_attempt(case: Path, externals: tuple[Path, ...] = ()) -> Attempt:
+    request = RunRequest(
+        machine="server",
+        environment="dev",
+        command=Command("solver"),
+        input_folder=LocalPath(str(case)),
+        external_inputs=tuple(LocalPath(str(path)) for path in externals),
+    )
+    return Attempt(run_id="run-1", number=1, request=request, folder=P("/scratch/run-1"))
+
+
+def test_an_input_sent_twice_is_found_in_one_tree(tmp_path: Path) -> None:
+    """A folder of the input folder also sent as an external input: its files go with it."""
+    case = tmp_path / "case"
+    _write(case, {"mesh/part.med": b"x"})
+    attempt = _sent_attempt(case, (case / "mesh",))
+
+    folder = machine_path(attempt, case / "mesh")
+    file = machine_path(attempt, case / "mesh" / "part.med")
+
+    assert folder is not None
+    assert file == folder / "part.med"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows compares paths without their case")
+def test_an_input_written_in_another_case_is_found_on_windows(tmp_path: Path) -> None:
+    """Its path on the machine has the case of the file on disk, as the send names it."""
+    case = tmp_path / "Case"
+    _write(case, {"Mesh/Part.med": b"x"})
+    attempt = _sent_attempt(case)
+
+    assert machine_path(attempt, tmp_path / "case" / "mesh") == attempt.folder / "inputs/Mesh"
+    assert machine_path(attempt, tmp_path / "CASE" / "MESH" / "PART.MED") == (
+        attempt.folder / "inputs/Mesh/Part.med"
+    )
+
+
+_TREE = (
+    "study/case.json",
+    "study/mesh/part.med",
+    "study/mesh/old/part.med",
+    "study/results/run-0/resu.rmed",
+    "study/.git/HEAD",
+    "library/a.txt",
+    "library/sub/b.txt",
+    "material.json",
+)
+
+
+def _under(path: PurePosixPath, folder: PurePosixPath) -> bool:
+    return path == folder or folder in path.parents
+
+
+def _relative(path: PurePosixPath, folder: PurePosixPath) -> PurePosixPath:
+    return P() if path == folder else path.relative_to(folder)
+
+
+@settings(deadline=None)  # each example writes a tree of files
+@given(
+    exclusions=st.lists(
+        st.sampled_from(("results/*", "mesh/old", "*.med", "mesh", "case.json")),
+        unique=True,
+        max_size=3,
+    ),
+    externals=st.lists(
+        st.sampled_from(
+            ("library", "material.json", "study/results/run-0/resu.rmed", "study/mesh")
+        ),
+        unique=True,
+        max_size=3,
+    ),
+)
+@example(exclusions=["results/*"], externals=["study/results/run-0/resu.rmed"])
+@example(exclusions=[], externals=["material.json", "library"])
+def test_machine_path_maps_each_folder_to_the_copy_of_its_files(
+    exclusions: list[str], externals: list[str]
+) -> None:
+    """The files sent from under a path are the files on the machine under its machine path.
+
+    A file goes through its root: the input folder, or the external input that holds it. A
+    path has a machine path when a root holds it and sends a file from under it, and none
+    otherwise, such as above the roots.
+    """
+    with tempfile.TemporaryDirectory() as temporary:
+        top = Path(temporary)
+        _write(top, dict.fromkeys(_TREE, b""))
+        request = RunRequest(
+            machine="server",
+            environment="dev",
+            command=Command("solver"),
+            input_folder=LocalPath(str(top / "study")),
+            exclusions=tuple(exclusions),
+            external_inputs=tuple(LocalPath(str(top / name)) for name in externals),
+        )
+        attempt = Attempt(run_id="run-1", number=1, request=request, folder=P("/scratch/run-1"))
+        listed = build_file_list(
+            top / "study", request.exclusions, tuple(top / name for name in externals)
+        )
+        sent = [(P(file.path.relative_to(top).as_posix()), file.name) for file in listed.files]
+
+        def root_of(name: PurePosixPath) -> PurePosixPath:
+            # the documented mapping: inputs/ copies the input folder, external/<name> an input
+            if name.parts[0] == "inputs":
+                return P("study")
+            return P(next(external for external in externals if P(external).name == name.parts[1]))
+
+        candidates = {P(name) for name in _TREE} | {
+            parent for name in _TREE for parent in P(name).parents
+        }
+        for local in sorted(candidates):
+            path = machine_path(attempt, top.joinpath(*local.parts))
+
+            # what each root that holds the path sends from under it, relative to it
+            below: dict[PurePosixPath, set[PurePosixPath]] = {}
+            for source, name in sent:
+                if _under(source, local) and _under(local, root_of(name)):
+                    below.setdefault(root_of(name), set()).add(_relative(source, local))
+            if path is None:
+                assert below == {}, local
+                continue
+            name = path.relative_to(attempt.folder)
+            copied = {_relative(copy, name) for _, copy in sent if _under(copy, name)}
+            assert copied in below.values(), local
 
 
 # ---------------------------------------------------------------------------------------------

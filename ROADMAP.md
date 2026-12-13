@@ -731,8 +731,10 @@ An app can write files of its own for each attempt, such as a solver's case file
 the inputs. Their content depends on the attempt: its folder on the machine, its resources.
 
 - **The files** are given as bytes, by their path in the run's working folder `run/`:
-  `{"study.export": b"…", "commands/main.comm": b"…"}`. A path may hold folders. An absolute
-  path, a path with `..`, and `log`, the command's log, are refused before anything is sent.
+  `{"study.export": b"…", "commands/main.comm": b"…"}`. A path may hold folders. An empty or
+  absolute path, a path with `..`, a backslash or a NUL, `log` (the command's log) or a path
+  under it, two names of one path, and a file that is the folder of another are refused before
+  anything is sent.
 - **A script** passes them to `send` or `start`, as `files=`, once `new_attempt` has given the
   attempt. **An app** gives `RunJobs` a function once, `run_files(attempt) -> files`. `RunJobs`
   calls it in the job's thread, for each attempt, the first one and each retry, before the
@@ -745,10 +747,11 @@ the inputs. Their content depends on the attempt: its folder on the machine, its
   input (`external/<name>/…`). The app writes it into its files. The rule is the companion's:
   an app that wrote `inputs/` itself would break if the rule changed.
 - `machine_path` answers `None` for a path that isn't sent: outside the input folder and the
-  external inputs, missing, or excluded. A path that it gives is always a path that the send
-  makes. So an app finds, before the run, that a file it names won't be there, such as a result
-  of an earlier run in the excluded `results/` folder. It can then add it to the external
-  inputs.
+  external inputs, missing, or excluded, or above them. A path that it gives is a path that
+  the send makes, when the send gets the request's own list of files. A file left out of the
+  list alone, such as in the size dialog, keeps its path. So an app finds, before the run,
+  that a file it names won't be there, such as a result of an earlier run in the excluded
+  `results/` folder. It can then add it to the external inputs.
 - **One list of exclusions.** `machine_path` and the list of files read the same exclusions:
   the default ones and the request's. `RunJobs` adds its results folder to the request's
   exclusions before it records the run, so no exclusion lives outside the request.

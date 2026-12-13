@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, BinaryIO, Optional
 
 import attrs
 
+from composeui_hpc.runner.model import WORKING_FOLDER
 from composeui_hpc.runner.transport import LocalFile
 from composeui_hpc.runner.transport.base import relative_name
 from composeui_hpc.runner.transport.errors import decode_output
@@ -26,6 +27,7 @@ from composeui_hpc.runner.transport.errors import decode_output
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Sequence
 
+    from composeui_hpc.runner.model import Attempt
     from composeui_hpc.runner.transport import Transport
 
 INPUTS = PurePosixPath("inputs")
@@ -34,7 +36,7 @@ INPUTS = PurePosixPath("inputs")
 EXTERNAL = PurePosixPath("external")
 """The run folder's copy of the inputs from outside the input folder."""
 
-RESULTS = PurePosixPath("run")
+RESULTS = WORKING_FOLDER
 """The run folder's working folder: what the command wrote, and its log."""
 
 DEFAULT_EXCLUSIONS = (".git", "__pycache__", "*.pyc", ".*.swp", "*~", ".#*", ".DS_Store")
@@ -194,6 +196,44 @@ def build_file_list(
     if problems:
         raise InputsError(problems)
     return FileList(tuple(files[name] for name in sorted(files)))
+
+
+def machine_path(attempt: Attempt, local_path: str | os.PathLike[str]) -> Optional[PurePosixPath]:
+    """Return where a file or a folder of the inputs is on the machine, once ``attempt`` is sent.
+
+    The input folder's files are in ``inputs/`` of the attempt's folder, and the external
+    inputs in ``external/<name>/``, as ``build_file_list`` lists them with the request's
+    exclusions. Return ``None`` for a path that this list leaves out: outside the input folder
+    and the external inputs, above them, missing, excluded, or a folder without a file sent. A
+    file taken out of the list that is sent, but not out of the request, keeps its path. Raise
+    ``InputsError`` when the inputs can't be sent, as ``build_file_list`` does.
+    """
+    request = attempt.request
+    externals = tuple(Path(path) for path in request.external_inputs)
+    listed = build_file_list(Path(request.input_folder), request.exclusions, externals)
+    roots = {INPUTS: _comparable(Path(request.input_folder))} | {
+        EXTERNAL / external.name: _comparable(external) for external in externals
+    }
+    wanted = _comparable(Path(local_path))
+    for file in listed.files:
+        path = _comparable(file.path)
+        if path == wanted:
+            return attempt.folder / file.name
+        top = file.name.parts[0]
+        root = roots[INPUTS if top == INPUTS.name else EXTERNAL / file.name.parts[1]]
+        # a folder: at or below the file's root, never above it; its name as the list spells it
+        if wanted in path.parents and (wanted == root or root in wanted.parents):
+            depth = len(path.relative_to(wanted).parts)
+            return attempt.folder / file.name.parents[depth - 1]
+    return None
+
+
+def _comparable(path: Path) -> Path:
+    """Return ``path`` absolute and normalized, links kept: a link is sent under its own name.
+
+    Windows compares paths without their case.
+    """
+    return Path(os.path.normcase(os.path.normpath(path.absolute())))
 
 
 def _walk(

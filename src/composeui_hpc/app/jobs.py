@@ -56,7 +56,7 @@ from composeui_hpc.runner.transfers import (
 from composeui_hpc.runner.transport.errors import TransportError
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator, Sequence
+    from collections.abc import Iterable, Iterator, Mapping, Sequence
     from pathlib import PurePosixPath
 
     from composeui.core.jobs import Job, Task
@@ -595,8 +595,11 @@ class RunJobs:
     anything is sent. It is called in a job's thread: write to a ComposeUI database there,
     never to a view. ``always_retrieve`` holds patterns, such as ``*.log``, of the files that
     the choice before a retrieval always keeps, with the run's log. ``results`` names the
-    folder of the results in each run's input folder: it is never sent. Build it on the main
-    thread, once the main view is built.
+    folder of the results in each run's input folder: it is never sent, and ``run`` adds it to
+    the request's exclusions. ``run_files`` gives the app's files of an attempt, by their path
+    in its working folder, such as a case file that names the inputs with ``machine_path``.
+    It is called in a job's thread, for each attempt, before its send: read files or data that
+    the app kept, never a view. Build it on the main thread, once the main view is built.
 
     A run that ends is retrieved into ``results_folder``, one transfer at a time per machine.
     Above the machine's ``retrieve_choose_mb``, it waits for the user's choice instead
@@ -616,6 +619,7 @@ class RunJobs:
         results: str = RESULTS_FOLDER,
         clock: Callable[[], datetime] = _now,
         retry_delay: float = RETRIEVE_RETRY_DELAY_S,
+        run_files: Optional[Callable[[Attempt], Mapping[str, bytes]]] = None,
     ) -> None:
         """Start and follow runs with the jobs of ``main_view``, recorded in ``records``.
 
@@ -668,6 +672,7 @@ class RunJobs:
         # the bytes that each retrieval receives, for its progress
         self._expected: dict[str, int] = {}
         self._retry_delay = retry_delay
+        self._run_files = run_files
 
     def inputs(self, request: RunRequest) -> FileList:
         """Return the files to send for ``request``: ``build_file_list`` without the results.
@@ -677,18 +682,29 @@ class RunJobs:
         """
         return build_file_list(
             Path(request.input_folder),
-            (*request.exclusions, f"{glob.escape(self.results)}/*"),
+            self._excluding_results(request).exclusions,
             tuple(Path(path) for path in request.external_inputs),
         )
+
+    def _excluding_results(self, request: RunRequest) -> RunRequest:
+        """Return ``request`` with the input folder's ``results`` folder among its exclusions.
+
+        ``run`` records the run with it, so that ``machine_path`` leaves the results out too.
+        """
+        pattern = f"{glob.escape(self.results)}/*"
+        if pattern in request.exclusions:
+            return request
+        return attrs.evolve(request, exclusions=(*request.exclusions, pattern))
 
     def run(self, request: RunRequest, inputs: Optional[FileList] = None) -> bool:
         """Start a run of ``request`` with its ``inputs``; return False if a start goes on.
 
-        The files of ``inputs`` in the input folder's ``results`` folder are not sent.
+        The run is recorded with the ``results`` folder among its exclusions. The files of
+        ``inputs`` in the input folder's ``results`` folder are not sent.
         """
         if inputs is not None:
             inputs = FileList(tuple(file for file in inputs.files if not self._is_result(file)))
-        return self.starting.start(request, inputs)
+        return self.starting.start(self._excluding_results(request), inputs)
 
     def retry(self, run_id: str, resources: Resources, inputs: Optional[FileList] = None) -> bool:
         """Start the run's next attempt with ``resources`` and ``inputs``; on the main thread.
@@ -1008,12 +1024,17 @@ class RunJobs:
         attempt: Attempt,
         inputs: Optional[FileList],
     ) -> None:
-        """Send the run, again from the start after a dropped connection; mark it sent."""
+        """Send the run and its app's files, again from the start after a dropped connection."""
+        try:
+            files = None if self._run_files is None else self._run_files(attempt)
+        except Exception as error:
+            self._fail_send(attempt, error)
+            raise
         delay = SEND_RETRY_DELAY_S
         for retry in range(SEND_RETRIES + 1):
             self._records.set_transfer(attempt, TransferState.sending, self._clock())
             try:
-                provider.send(attempt, inputs, job.report_progress)
+                provider.send(attempt, inputs, job.report_progress, files)
             except TransportError as error:
                 if retry == SEND_RETRIES or not job.sleep(delay):
                     self._fail_send(attempt, error)

@@ -104,6 +104,7 @@ _EXPORTS = {
         "UnsafeArchiveError",
         "build_file_list",
         "list_results",
+        "machine_path",
         "next_transfers",
     ),
     "composeui_hpc.runner.transport": (
@@ -214,6 +215,7 @@ if TYPE_CHECKING:
         UnsafeArchiveError,
         build_file_list,
         list_results,
+        machine_path,
         next_transfers,
     )
     from composeui_hpc.runner.transport import (
@@ -314,6 +316,7 @@ __all__ = [
     "import_machine",
     "list_results",
     "load_machines",
+    "machine_path",
     "match_choice",
     "move_to_front",
     "new_run_id",

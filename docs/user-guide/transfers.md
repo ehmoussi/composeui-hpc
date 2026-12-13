@@ -56,6 +56,73 @@ ref = provider.start(attempt, inputs=inputs, progress=show_bytes_sent)
   The retries are the app's: the design plans up to 3, with a growing delay
   ([ROADMAP §11](../../ROADMAP.md#11-sending-and-retrieving)).
 
+## Write the app's files
+
+Some solvers read a case file that names their inputs, such as code_aster's export. Its
+content depends on the run: the paths of the inputs on the machine, the resources. Write it for
+each attempt, and give it to `send` or `start` as `files`:
+
+```python
+import json
+
+attempt = provider.new_attempt(request)
+mesh = hpc.machine_path(attempt, Path("/home/user/studies/plate/mesh.med"))
+case = {"mesh": str(mesh), "threads": attempt.request.resources.threads}
+ref = provider.start(
+    attempt,
+    inputs=hpc.build_file_list(Path(request.input_folder), request.exclusions),
+    files={"case.json": json.dumps(case).encode()},
+)
+```
+
+- **The files go to the run's working folder**, `attempt.working_folder`: the folder where the
+  command starts, beside its log. So the command names them by a relative path:
+  `hpc.Command("solver", ("case.json",))`. A path may hold folders, such as
+  `settings/mesh.txt`.
+- **Each file is bytes.** Encode a text with the encoding that the solver reads.
+- **A path that would leave the working folder is refused** with a `ValueError`, before
+  anything runs on the machine: an empty or absolute path, a path with `..`, a backslash or a
+  NUL, `log` (the command's log) or a path under it, two names of one path, and a file that is
+  the folder of another, such as `a` and `a/b`.
+- **They are written with the run folder**, for the account only, and sent again from the
+  start after a failed send, as the inputs are.
+- **They come back with the results,** as every file of the working folder: you find the case
+  file of each run beside its log.
+
+## Find an input on the machine
+
+`machine_path(attempt, local_path)` gives the path on the machine of a file or a folder of the
+inputs, once the attempt is sent:
+
+| On your computer | On the machine |
+| --- | --- |
+| `<input folder>/mesh/part.med` | `<run folder>/inputs/mesh/part.med` |
+| `<external input>`, a file | `<run folder>/external/<its name>` |
+| `<external input>/a.txt`, in a folder | `<run folder>/external/<folder's name>/a.txt` |
+
+It reads the request of the attempt: its input folder, exclusions and external inputs. Write
+its paths into the app's files, rather than `inputs/` yourself: the rule is the library's.
+
+**It returns `None` for a path that the send leaves out:** outside the input folder and the
+external inputs, missing, excluded, a folder that holds no file sent, or a folder above the
+inputs. So a missing input shows before the run, not when the solver can't open it.
+
+**It reads the request, not the list that you send.** Its paths are the paths that the send
+makes when the send gets the request's own list, as `build_file_list` gives it. A file that you
+take out of this list alone, such as in a size dialog, still has a path: put it in the
+request's `exclusions` instead.
+
+For example, `jobs.run` of the app layer leaves the folder of the results out of each run.
+A file of an earlier run's results has no path on the machine: to send it, add it to the
+request's `external_inputs`.
+
+**Write the path as the request writes its inputs.** A link is sent under its own name, so a
+path through another link to the same folder has no path on the machine. A folder sent twice,
+in the input folder and as an external input, is found where its files are: in `external/`.
+
+`machine_path` lists the inputs as `build_file_list` does, and raises `InputsError` in the
+same cases. Call it once per path, not once per file of a large folder.
+
 ## List the results
 
 When the run has ended, `list_results` lists the files that the command wrote in `run/`, with

@@ -222,6 +222,15 @@ class Attempt:
         """Return the name of the attempt's folders: the run's ID, then ``.2`` from the second."""
         return attempt_name(self.run_id, self.number)
 
+    @property
+    def working_folder(self) -> PurePosixPath:
+        """Return where the command starts on the machine, and writes its log and its outputs."""
+        return self.folder / WORKING_FOLDER
+
+
+WORKING_FOLDER = PurePosixPath("run")
+"""The run folder's working folder: where the command starts, and what it writes."""
+
 
 def attempt_name(run_id: str, number: int) -> str:
     """Return the name of the folders of a run's attempt ``number``: ``<run ID>``, ``<run ID>.2``.

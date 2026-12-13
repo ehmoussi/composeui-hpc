@@ -67,7 +67,30 @@ jobs.starting.failed.connect(show_error)  # the machine didn't answer, the send 
 exclusions and external inputs. It leaves out the folder of the results (see
 [Retrieve the results](#retrieve-the-results)): the results of a run never go back to the
 machine with the next run. `jobs.run` leaves this folder out of a list that you build yourself
-too.
+too, and records the run with this folder among its exclusions.
+
+**The app's files.** Give `RunJobs` a function that writes them for an attempt, such as a case
+file with the inputs' paths on the machine
+([Write the app's files](transfers.md#write-the-apps-files)):
+
+```python
+import json
+
+from composeui_hpc import Attempt, machine_path
+
+
+def run_files(attempt: Attempt) -> dict[str, bytes]:
+    mesh = machine_path(attempt, study_folder / "mesh.med")
+    return {"case.json": json.dumps({"mesh": str(mesh)}).encode()}
+
+
+jobs = RunJobs(main_view, model.runs.records, machines, add_to_study, run_files=run_files)
+```
+
+`RunJobs` calls it in the job's thread, before the send of each attempt: a run's first, and
+each retry. So each attempt gets files with its own folder and resources. It reads files or
+data that the app kept, never a view. An error in it fails the run before anything is sent,
+with the error as the reason.
 
 `jobs.run` starts the `jobs.starting` task, a ComposeUI `Task`: a second click does nothing. In
 the job's thread, the task does these steps:
@@ -76,10 +99,10 @@ the job's thread, the task does these steps:
    refuses the run: nothing is recorded.
 2. It records the run, then calls `add_to_study` with its ID. `add_to_study` writes to a
    ComposeUI database, never to a view.
-3. It sends the inputs. A dropped connection sends again from the start, up to 3 times, with a
-   growing wait. Before each try, it removes the folder that a drop left. Any other error, such
-   as too little free space, fails the run at once. A failed send removes the run folder, if the
-   machine still answers.
+3. It sends the inputs and the app's files. A dropped connection sends again from the start,
+   up to 3 times, with a growing wait. Before each try, it removes the folder that a drop left.
+   Any other error, such as too little free space, fails the run at once. A failed send removes
+   the run folder, if the machine still answers.
 4. It launches the run. A run whose cores aren't free is `waiting_for_cores`. A launch that
    fails leaves the run sent, not failed.
 

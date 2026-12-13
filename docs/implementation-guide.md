@@ -113,6 +113,7 @@ over the fake `ssh`.
 | 12 | `app/records.py`, `app/jobs.py` | `RunRecords`, `RunJobs`: start, check, recovery on `loaded` (done) |
 | 13 | `app/views/` | The views of §14 in a small example app, with Cancel, the log streams, the retrieval and Retry (done) |
 | 14 | `examples/app.py` | The reference app: the fake solver, locally and over SSH, with the three hooks (done) |
+| 15 | `runner/transfers.py`, `app/jobs.py` | The app's files in the run folder, and an input's path on the machine (done) |
 
 Steps 1 to 11 need no ComposeUI. After step 8 the runner is usable from a script, by any app.
 
@@ -1267,6 +1268,49 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   Test connection's help, each path of its commands quoted for the machine's shell. It also shows the app on Qt, Textual and the web, when their renderers are installed.
   `tests/sshd/test_example.py` plays the points 1 to 4 of §18 through the app on the `sshd`
   image. `tests/app/example.py` drives the app as a user does.
+
+### Step 15: the app's files and the inputs' paths (§11)
+
+Done: `machine_path` and `app_files` in the runner, `run_files` in `RunJobs`.
+
+- `send` and `start` take `files`, the app's files by their path in the run's working folder,
+  as bytes. `app_files` checks them before anything runs on the machine, and
+  `create_run_folder` writes them into `run/`, in the tar that makes the folder. So a send
+  tried again from the start writes them again.
+- `Attempt.working_folder` is the attempt's `run/`: where the command starts, and where the
+  app's files and the outputs are.
+- `machine_path(attempt, local_path)` lists the inputs with `build_file_list`, from the
+  attempt's request, and finds the path among them: a file by its own path, a folder by a file
+  under it. `None` when no file sent matches.
+- `RunJobs(run_files=...)` calls the function in `_send`, once per attempt, before the first
+  try: an error fails the send with its reason. `RunJobs.run` records the request with the
+  results folder among its exclusions, so `machine_path` leaves it out, as the send does.
+
+Pitfalls:
+
+- **One rule for the inputs' paths.** `machine_path` calls `build_file_list` rather than
+  reading the exclusions again: a second walk of the input folder would drift from the send,
+  with links, excluded folders and repeated external names. The price is a walk per call.
+- **The results folder was excluded outside the request.** `RunJobs.inputs` added it to the
+  list of files only, so `machine_path`, which reads the request, would have given a path to a
+  result that the send leaves out. The request holds it now.
+- **`run_files` runs in the job's thread.** It reads files, or data that the app kept on the
+  main thread, never a view.
+- **`log` is the command's log.** An app's file named `log`, or a folder `log/`, would take its
+  place, and `run.sh`'s redirection would fail: it is refused. So are `..` and absolute paths,
+  which leave `run/`, and backslashes: an app on Windows means folders by them, and the machine
+  would make one file of that name. A NUL ends the name in `tar`, so `log\0x` would be `log`.
+  A file that is the folder of another (`a`, `a/b`) would fail in `tar` on the machine, after
+  the folder is made: `app_files` refuses it first.
+- **A file and its folder in one tree.** A folder of the input folder can also be an external
+  input, and its files are then sent twice. `machine_path` takes the first listed file under
+  the path, for a file and for a folder alike, so both answers point into the same copy.
+
+Tests: `tests/test_transfers.py` owns `machine_path`: each kind of input and each reason for
+`None`. `tests/contract/test_provider.py` reads an app's file from the command, checks its
+mode, retrieves it with the results, and refuses each bad path with no folder made.
+`tests/app/test_jobs.py` gives each attempt, a retry's included, its own files and paths,
+fails a run whose files can't be made, and sends them again after a drop.
 
 ## 4. Working rhythm
 

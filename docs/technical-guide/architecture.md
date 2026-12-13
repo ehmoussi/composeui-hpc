@@ -45,8 +45,9 @@ the run records and the jobs; its views are planned.
 2. **`PlainProvider.start` checks the request** against the machine: its environment, its
    resources, its cores.
 3. **It makes the workspace if it is missing** (`mkdir -p`, `umask 077`), **checks the free
-   space**, then makes the run folder with one command: `mkdir`, then a tar of `request.json`
-   and `run.sh` on the command's standard input.
+   space**, then makes the run folder with one command: `mkdir`, then a tar of `request.json`,
+   `run.sh` and the app's files, if any, on the command's standard input. The app's files go
+   to `run/`, where the command starts.
 4. **It sends the inputs** in one tar stream, and writes `sent` to `state`.
 5. **`launch` books the cores** with the booking script, under `flock`. The script writes the
    folder's `cores` file.

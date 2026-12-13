@@ -12,7 +12,7 @@ from composeui_hpc.runner.serialization import UnreadableError
 from composeui_hpc.runner.transfers import RemoteFile
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Mapping, Sequence
     from pathlib import Path, PurePosixPath
 
     from composeui_hpc.runner.model import RunRequest
@@ -171,8 +171,9 @@ class Provider(Protocol):
         attempt: Attempt,
         inputs: Optional[FileList] = None,
         progress: Optional[Callable[[int], None]] = None,
+        files: Optional[Mapping[str, bytes]] = None,
     ) -> RunRef:
-        """Send ``inputs`` and start ``attempt``, detached from this process.
+        """Send ``inputs`` and the app's ``files``, and start ``attempt``, detached.
 
         It calls ``send``, then ``launch``. Return where to find the run. ``progress`` gets the
         bytes of the inputs sent so far. Raise ``WaitingForCoresError`` when the run is sent and
@@ -185,11 +186,13 @@ class Provider(Protocol):
         attempt: Attempt,
         inputs: Optional[FileList] = None,
         progress: Optional[Callable[[int], None]] = None,
+        files: Optional[Mapping[str, bytes]] = None,
     ) -> None:
         """Make the run's folder on the machine and send ``inputs``, without launching the run.
 
-        A send that fails removes the run folder it made, if the machine still answers. Once it
-        returns, the run is sent, and waits for ``launch``.
+        ``files`` are the app's files, by their path in the run's working folder, written there
+        with the folder. A send that fails removes the run folder it made, if the machine still
+        answers. Once it returns, the run is sent, and waits for ``launch``.
         """
         ...
 

@@ -7,6 +7,7 @@ main view that no toolkit shows: on this computer, or over the fake ``ssh``.
 from __future__ import annotations
 
 import itertools
+import json
 import os
 import shutil
 import sys
@@ -55,6 +56,7 @@ from composeui_hpc.runner.transfers import (
     ListedFile,
     NotEnoughSpaceError,
     build_file_list,
+    machine_path,
 )
 from composeui_hpc.runner.transport import (
     ConnectionFailedError,
@@ -172,7 +174,10 @@ exec {rm} "$@"
 def test_a_dropped_send_is_tried_again_from_the_start_and_the_run_starts(
     app: App, tmp_path: Path, on_path: Callable[[str, str], None], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The drop also cut the failed send's removal: the retry removes the folder first."""
+    """The drop also cut the failed send's removal: the retry removes the folder first.
+
+    The app's files are sent again with the inputs.
+    """
     marks = tmp_path / "marks"
     marks.mkdir()
     tar, rm = shutil.which("tar"), shutil.which("rm")
@@ -184,13 +189,22 @@ def test_a_dropped_send_is_tried_again_from_the_start_and_the_run_starts(
     case = tmp_path / "case"
     case.mkdir()
     (case / "case.json").write_text("{}")
+    app.jobs = RunJobs(
+        app.main_view,
+        app.records,
+        lambda: [app.machine],
+        app.study.append,
+        every=0.05,
+        run_files=lambda _attempt: {"app.json": b'{"steps": 2}'},
+    )
 
-    assert app.jobs.run(request(), build_file_list(case))
+    assert app.jobs.run(request("app.json"), build_file_list(case))
     app.wait(lambda: not app.jobs.starting.is_running)
 
     assert app.jobs.starting.error is None
     assert {path.name for path in marks.iterdir()} == {"tar", "rm"}  # both failed once
     app.wait_for(app.study[0], ExecutionState.completed)
+    assert "step 2/2" in (app.folder(app.study[0]) / "run" / "log").read_text()
 
 
 def test_a_send_refused_by_the_machine_is_failed_at_once(app: App, tmp_path: Path) -> None:
@@ -1037,6 +1051,80 @@ def test_a_retry_runs_the_same_run_again_with_new_resources_in_folders_of_its_ow
     sent = app.folder(run_id) / "inputs"
     assert sorted(path.name for path in sent.iterdir()) == ["case.json"]
     assert (sent / "case.json").read_text() == '{"fixed": true}'
+
+
+def test_each_attempt_is_sent_with_the_app_s_files_made_for_it(app: App) -> None:
+    """``run_files`` gets each attempt, the retry's included, and names its inputs' paths.
+
+    The results folder is among the recorded run's exclusions: ``machine_path`` leaves it out,
+    as the send does.
+    """
+    case = app.case
+    assert case is not None
+    (case / "mesh.med").write_bytes(b"mesh")
+    seen: list[Attempt] = []
+
+    def run_files(attempt: Attempt) -> dict[str, bytes]:
+        seen.append(attempt)
+        settings = {"steps": 1, "exit_code": 3 if attempt.number == 1 else 0}
+        paths = {
+            "working": str(attempt.working_folder),
+            "mesh": str(machine_path(attempt, case / "mesh.med")),
+            "earlier": str(machine_path(attempt, case / "results")),
+        }
+        return {
+            "case.json": json.dumps(settings).encode(),
+            "paths.json": json.dumps(paths).encode(),
+        }
+
+    app.jobs = RunJobs(
+        app.main_view,
+        app.records,
+        lambda: [app.machine],
+        app.study.append,
+        every=0.05,
+        run_files=run_files,
+    )
+    run_id = app.run("case.json", inputs=build_file_list(case))
+    first = app.wait_for_transfer(run_id, TransferState.retrieved)
+
+    _retried(app, run_id, Resources(threads=2), build_file_list(case))
+    second = app.wait_for_transfer(run_id, TransferState.retrieved)
+
+    assert seen == [first.attempt, second.attempt]
+    assert first.run.request.exclusions == ("results/*",)
+    assert first.execution is not None
+    assert second.execution is not None
+    assert (first.execution.exit_code, second.execution.exit_code) == (3, 0)
+    paths = json.loads((app.jobs.results_folder(second) / "paths.json").read_text())
+    assert paths == {
+        "working": str(second.attempt.folder / "run"),
+        "mesh": str(second.attempt.folder / "inputs" / "mesh.med"),
+        "earlier": "None",
+    }
+    assert Path(paths["mesh"]).read_bytes() == b"mesh"  # the fake machine shares this disk
+
+
+def test_a_run_whose_app_s_files_can_t_be_made_is_failed_before_its_send(app: App) -> None:
+    """The record says why, and nothing is made on the machine."""
+
+    def run_files(attempt: Attempt) -> dict[str, bytes]:
+        msg = f"The export of {attempt.run_id} can't be written."
+        raise OSError(msg)
+
+    app.jobs = RunJobs(
+        app.main_view, app.records, lambda: [app.machine], app.study.append, run_files=run_files
+    )
+
+    assert app.jobs.run(request())
+    app.wait(lambda: not app.jobs.starting.is_running)
+
+    assert isinstance(app.jobs.starting.error, OSError)
+    (run_id,) = app.study
+    record = app.records.get(run_id)
+    assert record.transfer is TransferState.failed
+    assert record.transfer_reason == f"The export of {run_id} can't be written."
+    assert _workspace(app) == []
 
 
 def test_a_retry_is_refused_for_a_run_that_goes_on_or_completed(app: App) -> None:

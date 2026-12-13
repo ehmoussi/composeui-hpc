@@ -16,14 +16,16 @@ import tarfile
 import time
 from datetime import datetime
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 
 import attrs
 
-from composeui_hpc.runner.model import Attempt
+from composeui_hpc.runner.model import WORKING_FOLDER, Attempt
 from composeui_hpc.runner.serialization import FORMAT_VERSION, to_versioned_json
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from composeui_hpc.runner.model import Environment
     from composeui_hpc.runner.transport import Transport
 
@@ -235,6 +237,41 @@ def run_script(
     return "\n".join(lines) + "\n"
 
 
+def app_files(files: Mapping[str, bytes]) -> dict[PurePosixPath, bytes]:
+    """Return the app's files of a run by their path in its working folder ``run/``.
+
+    Raise ``ValueError`` for a path that would leave ``run/`` or overwrite the run's log: an
+    empty or absolute path, one with ``..``, a backslash or a NUL, ``log`` or a path under it,
+    two names of one path, or a file that is the folder of another.
+    """
+    checked: dict[PurePosixPath, bytes] = {}
+    for name, data in files.items():
+        path = PurePosixPath(name)
+        if (
+            not path.parts
+            or path.is_absolute()
+            or ".." in path.parts
+            or "\\" in name
+            or "\0" in name
+            or path.parts[0] == LOG.name
+        ):
+            msg = (
+                f"An app's file must be a path in the run's working folder, other than its log "
+                f"{LOG}: {name!r}"
+            )
+            raise ValueError(msg)
+        if path in checked:
+            msg = f"Two of the app's files have the path {path}."
+            raise ValueError(msg)
+        checked[path] = data
+    for path in checked:
+        folder = next((parent for parent in path.parents if parent in checked), None)
+        if folder is not None:
+            msg = f"The app's file {folder} is also the folder of {path}."
+            raise ValueError(msg)
+    return checked
+
+
 # mkdir without -p fails when the folder exists: two runs with the same ID never share it.
 _CREATE = f"""umask 077
 if ! mkdir -- "$1"; then
@@ -246,26 +283,35 @@ mkdir -- "$1/run" && tar -x -f - -C "$1" || {{ rm -rf -- "$1"; exit 1; }}
 
 
 def create_run_folder(
-    transport: Transport, request_file: RequestFile, script: str, *, timeout: float
+    transport: Transport,
+    request_file: RequestFile,
+    script: str,
+    *,
+    timeout: float,
+    files: Optional[Mapping[PurePosixPath, bytes]] = None,
 ) -> None:
     """Make the attempt's run folder, with ``run/``, ``holder``, ``request.json`` and ``run.sh``.
 
-    The computer that starts the run holds it. The folder is readable by the account only.
-    Raise ``RunFolderExistsError`` when the folder exists, and ``RunFolderError`` when it can't
-    be made; a folder half made is removed.
+    ``files`` are the app's files, by their path in ``run/``, as ``app_files`` checks them. The
+    computer that starts the run holds it. The folder is readable by the account only. Raise
+    ``RunFolderExistsError`` when the folder exists, and ``RunFolderError`` when it can't be
+    made; a folder half made is removed.
     """
     folder = request_file.attempt.folder
     if not folder.is_absolute():
         msg = f"A run folder must be an absolute path: {folder}"
         raise ValueError(msg)
-    files = {
-        # before request.json: a run folder with a request.json has its holder
-        "holder": f"{request_file.computer}\n".encode(),
-        "request.json": (to_versioned_json(request_file) + "\n").encode(),
-        "run.sh": script.encode(),
-    }
+    members = {(WORKING_FOLDER / name).as_posix(): data for name, data in (files or {}).items()}
+    members.update(
+        {
+            # before request.json: a run folder with a request.json has its holder
+            "holder": f"{request_file.computer}\n".encode(),
+            "request.json": (to_versioned_json(request_file) + "\n").encode(),
+            "run.sh": script.encode(),
+        }
+    )
     completed = transport.run(
-        ["sh", "-c", _CREATE, "sh", str(folder)], timeout=timeout, stdin=_tar(files)
+        ["sh", "-c", _CREATE, "sh", str(folder)], timeout=timeout, stdin=_tar(members)
     )
     if completed.returncode == _EXIT_EXISTS:
         msg = f"The run folder exists already: {folder}"

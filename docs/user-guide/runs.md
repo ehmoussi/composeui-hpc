@@ -98,6 +98,10 @@ far. `start` returns once `run.sh` has written its `pid`: from then on, a cancel
 [A run, from start to end](../technical-guide/architecture.md#a-run-from-start-to-end) lists
 each step.
 
+**A case file for the run,** such as one that names the inputs' paths on the machine, goes in
+`files`: `provider.start(attempt, inputs=inputs, files={"case.json": data})`. The command finds
+it in its working folder. See [Write the app's files](transfers.md#write-the-apps-files).
+
 **The first run makes the workspace**, for the account only (mode 700). When it can't be made,
 such as when a file is in its place, `start` raises `ProviderError`, which names the workspace.
 
