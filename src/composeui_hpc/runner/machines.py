@@ -11,6 +11,7 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Literal, Optional, Union
 
 import attrs
+from cattrs.gen import make_dict_unstructure_fn
 from typing_extensions import assert_never
 
 from composeui_hpc.runner import serialization
@@ -71,8 +72,36 @@ class MachinesError(ValueError):
 
 
 @attrs.frozen
+class _LocalSettings:
+    """What the user changed of the local machine that the app gives: ``None`` keeps the app's.
+
+    ``environments`` are the user's own, and those of the app that the user edited.
+    """
+
+    workspace: Optional[PurePosixPath] = None
+    cores: Optional[Union[tuple[int, ...], AllCores]] = None
+    environments: tuple[Environment, ...] = ()
+
+
+@attrs.frozen
 class _MachinesFile:
     machines: tuple[Machine, ...] = ()
+    local: _LocalSettings = attrs.Factory(_LocalSettings)
+
+
+#: the format of machines.json with the local machine's settings: an older version leaves such
+#: a file alone, as a newer version's. A file without them keeps the format of the others.
+_LOCAL_FORMAT = serialization.FORMAT_VERSION + 1
+
+# A setting left to the app isn't written, and a file without them has no "local" key.
+serialization.CONVERTER.register_unstructure_hook(
+    _LocalSettings,
+    make_dict_unstructure_fn(_LocalSettings, serialization.CONVERTER, _cattrs_omit_if_default=True),
+)
+serialization.CONVERTER.register_unstructure_hook(
+    _MachinesFile,
+    make_dict_unstructure_fn(_MachinesFile, serialization.CONVERTER, _cattrs_omit_if_default=True),
+)
 
 
 def check_machines(machines: Iterable[Machine]) -> None:
@@ -135,9 +164,10 @@ def transport_for(machine: Machine) -> Transport:
 
 
 def _built_in(machine: Machine) -> bool:
-    """Return whether every app has the machine already: it is never saved, exported or imported.
+    """Return whether every app has the machine already: never saved whole, exported or imported.
 
-    A machine of any other kind is reached by its address.
+    The file keeps the user's settings of it apart. A machine of any other kind is reached by
+    its address.
     """
     kind = machine.kind
     if isinstance(kind, Local):
@@ -172,11 +202,13 @@ def _check_cores(machine: Machine) -> None:
 
 
 def load_machines(path: Path, local: Machine) -> tuple[Machine, ...]:
-    """Read the machines saved in ``path``, after ``local``, which is never saved.
+    """Read the machines saved in ``path``, after ``local`` with the user's settings of it.
 
-    A missing file gives ``local`` alone. Raise ``UnreadableError`` for a file that can't be
-    read, ``NewerFormatError`` for one written by a newer version, and ``MachinesError`` for
-    machines that break a rule, such as one named like ``local``.
+    ``local`` is the local machine as the app gives it, never saved whole. The file keeps only
+    what the user changed of it: its workspace, its cores, and environments, which win over the
+    app's of the same name. A missing file gives ``local`` alone. Raise ``UnreadableError`` for
+    a file that can't be read, ``NewerFormatError`` for one written by a newer version, and
+    ``MachinesError`` for machines that break a rule, such as one named like ``local``.
     """
     with contextlib.ExitStack() as stack:
         try:
@@ -187,28 +219,32 @@ def load_machines(path: Path, local: Machine) -> tuple[Machine, ...]:
             # A file the app can't write beside, such as an administrator's for a web app:
             # no app saves it, so it is read without the lock.
             pass
-        return _read(path, local)
+        return _machines(local, _read(path, local))
 
 
 def save_machines(path: Path, local: Machine, machines: Iterable[Machine]) -> None:
-    """Replace the machines of ``path`` with ``machines``, leaving out the local machine.
+    """Replace the machines of ``path`` with ``machines``.
 
-    To change some machines and keep another app's changes to the others, use
+    The local machine among ``machines`` is saved as what differs from ``local``, the app's:
+    see ``update_machines``. Without one, the file keeps its settings of the local machine,
+    unless it can't be read: then they are lost with it. To
+    change some machines and keep another app's changes to the others, use
     ``update_machines``. Raise ``MachinesError``, before writing, for machines that break a
     rule, also with ``local``, such as a remote machine named like it. Raise
     ``NewerFormatError`` for a file written by a newer version, which is left alone. A file
     that can't be read is replaced: a save is how to repair it.
     """
-    saved = _remote(machines)
-    check_machines((local, *saved))
+    machines = tuple(machines)
+    _split(local, machines, _LocalSettings())  # the rules, before the file is read
     path.parent.mkdir(parents=True, exist_ok=True)
     with _locked(path):
+        current = _MachinesFile()
         try:
-            _read(path, local)
+            current = _read(path, local)
         except (serialization.UnreadableError, MachinesError) as exc:
             if isinstance(exc, serialization.NewerFormatError):
                 raise
-        _write(path, saved)
+        _write(path, _split(local, machines, current.local))
 
 
 def update_machines(
@@ -220,52 +256,140 @@ def update_machines(
 
     ``change`` receives the machines as ``load_machines`` gives them and returns the new list.
     Two apps that change the file at once each apply their change to the other's result, so
-    neither erases the other's edit. Return the saved machines, after ``local``. Errors raised
-    by ``change``, or by the rules of ``check_machines``, leave the file as it was.
+    neither erases the other's edit. Return the saved machines, after the local one. Errors
+    raised by ``change``, or by the rules of ``check_machines``, leave the file as it was.
+
+    Of the local machine, only what differs from ``local``, the app's, is saved: its workspace,
+    its cores, and its environments that the app doesn't give or that the user edited. A
+    version alone, such as Test connection reads, isn't an edit. Raise ``MachinesError`` for
+    another change of the local machine, such as of its name, and for an environment of the app
+    that is removed: the app would give it again. Removing one that the user edited takes the
+    edit away, and the app's comes back.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     with _locked(path):
-        saved = _remote(change(_read(path, local)))
-        check_machines((local, *saved))
+        current = _read(path, local)
+        saved = _split(local, change(_machines(local, current)), current.local)
         _write(path, saved)
-    return (local, *saved)
+    return _machines(local, saved)
 
 
 def _remote(machines: Iterable[Machine]) -> tuple[Machine, ...]:
-    """Return the machines to save: all but the local machine, which the app always adds."""
+    """Return the machines saved whole: all but the local machine, which the app gives."""
     return tuple(machine for machine in machines if not _built_in(machine))
 
 
-def _read(path: Path, local: Machine) -> tuple[Machine, ...]:
+def _machines(local: Machine, file: _MachinesFile) -> tuple[Machine, ...]:
+    """Return the machines of ``file``, after ``local`` with the user's settings of it."""
+    settings = file.local
+    own = {environment.name: environment for environment in settings.environments}
+    environments = tuple(
+        own.pop(environment.name, environment) for environment in local.environments
+    )
+    merged = attrs.evolve(
+        local,
+        kind=local.kind
+        if settings.cores is None
+        else attrs.evolve(local.kind, cores=settings.cores),
+        workspace=local.workspace if settings.workspace is None else settings.workspace,
+        environments=environments + tuple(own.values()),
+    )
+    return (merged, *file.machines)
+
+
+def _split(local: Machine, machines: Iterable[Machine], settings: _LocalSettings) -> _MachinesFile:
+    """Return the file that saves ``machines``: the remote ones whole, the local one's changes.
+
+    Without a local machine among ``machines``, ``settings`` stay. Raise ``MachinesError`` for
+    machines that break a rule.
+    """
+    machines = tuple(machines)
+    edited = [machine for machine in machines if _built_in(machine)]
+    if len(edited) > 1:
+        msg = "Two local machines are given: there is one, the app's."
+        raise MachinesError(msg)
+    if edited:
+        check_machines(edited)
+        settings = _local_settings(local, edited[0], settings)
+    file = _MachinesFile(_remote(machines), settings)
+    check_machines(_machines(local, file))
+    return file
+
+
+_LOCAL_FIELDS = frozenset(("workspace", "cores", "environments"))
+
+
+def _local_settings(local: Machine, edited: Machine, saved: _LocalSettings) -> _LocalSettings:
+    """Return what ``edited`` changes of ``local``, the local machine that the app gives.
+
+    An environment of the app that the user edited, in ``saved``, may be removed: the app's
+    comes back.
+    """
+    changed = diff_machine(local, edited) - _LOCAL_FIELDS
+    if changed:
+        msg = (
+            f"Only the workspace, the cores and the environments of the local machine "
+            f"{local.name!r} can change, not its {', '.join(sorted(changed))}."
+        )
+        raise MachinesError(msg)
+    found = {environment.name: environment for environment in local.environments}
+    names = {environment.name for environment in edited.environments}
+    edits = {environment.name for environment in saved.environments}
+    removed = [name for name in found if name not in names and name not in edits]
+    if removed:
+        msg = (
+            f"The app gives the environments {', '.join(removed)} of the local machine "
+            f"{local.name!r}: they come back at its next start. Edit them instead."
+        )
+        raise MachinesError(msg)
+    return _LocalSettings(
+        workspace=None if edited.workspace == local.workspace else edited.workspace,
+        cores=None if edited.kind.cores == local.kind.cores else edited.kind.cores,
+        environments=tuple(
+            environment
+            for environment in edited.environments
+            if environment.name not in found
+            or attrs.evolve(environment, version=None)
+            != attrs.evolve(found[environment.name], version=None)
+        ),
+    )
+
+
+def _read(path: Path, local: Machine) -> _MachinesFile:
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
-        return (local,)
+        return _MachinesFile()
     except (OSError, UnicodeDecodeError) as exc:
         msg = f"{path}: {exc}"
         raise serialization.UnreadableError(msg) from exc
     try:
-        saved = serialization.from_versioned_json(text, _MachinesFile).machines
+        file = serialization.from_versioned_json(text, _MachinesFile, _LOCAL_FORMAT)
     except serialization.NewerFormatError:
         raise
     except serialization.UnreadableError as exc:
         msg = f"{path}: {exc}"
         raise serialization.UnreadableError(msg) from exc
-    if any(_built_in(machine) for machine in saved):
-        msg = f"{path}: a local machine is saved. Remove it: the local machine is always added."
+    if any(_built_in(machine) for machine in file.machines):
+        msg = (
+            f"{path}: a local machine is saved. Remove it: the local machine is always added, "
+            f'and "local" keeps its settings.'
+        )
         raise MachinesError(msg)
-    machines = (local, *saved)
     try:
-        check_machines(machines)
+        check_machines((attrs.evolve(local, environments=file.local.environments),))
+        check_machines(_machines(local, file))
     except MachinesError as exc:
         msg = f"{path}: {exc}"
         raise MachinesError(msg) from exc
-    return machines
+    return file
 
 
-def _write(path: Path, saved: tuple[Machine, ...]) -> None:
+def _write(path: Path, saved: _MachinesFile) -> None:
     # Written beside the file, then moved over it: a reader or a crash never sees half a file.
-    text = serialization.to_versioned_json(_MachinesFile(saved))
+    text = serialization.to_versioned_json(
+        saved, serialization.FORMAT_VERSION if saved.local == _LocalSettings() else _LOCAL_FORMAT
+    )
     temporary = path.with_name(f"{path.name}.tmp")
     with temporary.open("w", encoding="utf-8") as file:
         file.write(text)

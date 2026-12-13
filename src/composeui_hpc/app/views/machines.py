@@ -7,7 +7,7 @@ ComposeUI's guide).
 
 from __future__ import annotations
 
-from pathlib import PurePosixPath
+from pathlib import PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Callable, Optional, Union
 
 import attrs
@@ -102,11 +102,12 @@ def kind_label(kind: Union[Local, SSH, WSL]) -> str:
 def _editable(kind: Union[Local, SSH, WSL]) -> bool:
     """Return whether the screen edits a machine of ``kind``.
 
-    The app gives the local machine. This version can't reach a WSL machine yet.
+    The app gives the local machine: only its workspace, cores and environments are edited.
+    This version can't reach a WSL machine yet.
     """
-    if isinstance(kind, SSH):
+    if isinstance(kind, (SSH, Local)):
         return True
-    if isinstance(kind, (Local, WSL)):
+    if isinstance(kind, WSL):
         return False
     assert_never(kind)
 
@@ -219,6 +220,15 @@ _STORED_HEADERS = {
 
 # ---------------------------------------------------------------------------------------------
 # The machine's dialog
+
+
+def _is_folder(text: str, *, local: bool) -> bool:
+    """Return whether ``text`` is a full path: from ``/``, or on this computer from ``C:/``.
+
+    The local machine's folders are this computer's: on Windows, the app writes them with a
+    drive.
+    """
+    return text.startswith("/") or (local and PureWindowsPath(text).is_absolute())
 
 
 def _environment(name: str, path: str, setup: str, before: Optional[Environment]) -> Environment:
@@ -422,6 +432,10 @@ class MachineForm(FormView):
     """The settings of an SSH machine: how to reach it, its environments, its transfers."""
 
     tabs: MachineTabs = Factory(MachineTabs)
+    #: whether the form holds the local machine. Private: a renderer draws each public field
+    _local: bool = attrs.field(
+        default=False, init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
 
     @override
     def __attrs_post_init__(self) -> None:
@@ -429,8 +443,8 @@ class MachineForm(FormView):
         super().__attrs_post_init__()
         for row in (self.name, self.address, self.workspace):
             row.set_validator(_required(row), row.text_edited)
-        self.workspace.set_validator(_absolute(self.workspace), self.workspace.text_edited)
-        self.tmpdir.set_validator(_absolute(self.tmpdir), self.tmpdir.text_edited)
+        self.workspace.set_validator(self._absolute(self.workspace), self.workspace.text_edited)
+        self.tmpdir.set_validator(self._absolute(self.tmpdir), self.tmpdir.text_edited)
         self.cores.set_validator(self._check_cores, self.cores.text_edited)
         for number in (self.send_confirm_mb, self.retrieve_choose_mb, self.workspace_warn_gb):
             number.set_validator(_count(number), number.text_edited)
@@ -500,6 +514,7 @@ class MachineForm(FormView):
         self.remove_after_retrieval.is_checked = machine.remove_after_retrieval
         self.workspace_warn_gb.value = machine.workspace_warn_gb
         self.environments.fill(machine.environments)
+        self._local = isinstance(machine, Machine) and isinstance(machine.kind, Local)
         if isinstance(machine, SharedMachine):
             self.address.text = machine.address
             self.workspace.text = ""
@@ -527,6 +542,21 @@ class MachineForm(FormView):
             environments=self.environments.environments(),
         )
 
+    @property
+    def is_local(self) -> bool:
+        """Return whether the form holds the local machine, whose folders are this computer's."""
+        return self._local
+
+    def _absolute(self, row: LabelRowInputView) -> Callable[[], Optional[str]]:
+        def check() -> Optional[str]:
+            text = row.text.strip()
+            # a field that the dialog locks keeps the machine's value
+            if row.is_enabled and text and not _is_folder(text, local=self._local):
+                return T("A folder on the machine starts with /.")
+            return None
+
+        return check
+
     def _check_cores(self) -> Optional[str]:
         text = self.cores.text.strip()
         if text == _ALL:
@@ -540,17 +570,9 @@ class MachineForm(FormView):
 
 def _required(row: LabelRowInputView) -> Callable[[], Optional[str]]:
     def check() -> Optional[str]:
-        return T("Required.") if not row.text.strip() else None
-
-    return check
-
-
-def _absolute(row: LabelRowInputView) -> Callable[[], Optional[str]]:
-    def check() -> Optional[str]:
-        text = row.text.strip()
-        if text and not text.startswith("/"):
-            return T("A folder on the machine starts with /.")
-        return None
+        # a field that the dialog locks keeps the machine's value, such as the local one's
+        # empty address
+        return T("Required.") if row.is_enabled and not row.text.strip() else None
 
     return check
 
@@ -569,7 +591,8 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
     """The dialog that adds a machine, imports one, or edits one by the rules of its runs.
 
     While the machine has runs that hold it, its name, address and workspace can't change:
-    their fields are disabled, and the dialog's text names the runs.
+    their fields are disabled, and the dialog's text names the runs. Of the local machine, which
+    the app gives, only the workspace, the cores and the environments can change.
     """
 
     form: MachineForm = Factory(MachineForm)
@@ -611,15 +634,63 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
 
     def edit(self, machine: Machine, taken: Iterable[str], holding: Sequence[str]) -> None:
         """Open the dialog on ``machine``, whose runs ``holding`` lock the fields that find them."""
-        text = ""
+        texts = []
+        if isinstance(machine.kind, Local):
+            texts.append(
+                T(
+                    "The app gives this machine: only its workspace, its cores and its "
+                    "environments can change. Your environments are added to the app's, and "
+                    "win over one of the same name."
+                )
+            )
         if holding:
-            text = T(
-                "The name, the address and the workspace can't change while these runs go on "
-                "or aren't retrieved: {runs}."
-            ).format(runs=", ".join(holding))
-        self._open(T("Edit {name}").format(name=machine.name), text, machine, taken, machine)
+            texts.append(
+                T(
+                    "The name, the address and the workspace can't change while these runs go "
+                    "on or aren't retrieved: {runs}."
+                ).format(runs=", ".join(holding))
+            )
+        self._open(
+            T("Edit {name}").format(name=machine.name), " ".join(texts), machine, taken, machine
+        )
         for row in (self.form.name, self.form.address, self.form.workspace):
             row.is_enabled = not holding
+        if isinstance(machine.kind, Local):
+            for field in self._app_fields:
+                field.is_enabled = False
+
+    def machine(self) -> Machine:
+        """Return the machine of the fields, once the form's checks pass.
+
+        The local machine keeps all but its workspace, cores and environments.
+        """
+        machine = self.form.machine()
+        editing = self._editing
+        if editing is None or not isinstance(editing.kind, Local):
+            return machine
+        return attrs.evolve(
+            editing,
+            kind=Local(cores=machine.kind.cores),
+            workspace=machine.workspace,
+            environments=machine.environments,
+        )
+
+    @property
+    def _app_fields(
+        self,
+    ) -> tuple[Union[LabelRowInputView, LabelRowIntInputView, LabelRowCheckBoxView], ...]:
+        """Return the fields of the local machine that the app gives, which never change."""
+        form = self.form
+        return (
+            form.name,
+            form.address,
+            form.tmpdir,
+            form.compress,
+            form.send_confirm_mb,
+            form.retrieve_choose_mb,
+            form.remove_after_retrieval,
+            form.workspace_warn_gb,
+        )
 
     def _open(
         self,
@@ -631,8 +702,8 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
     ) -> None:
         self.title, self.text, self._editing = title, text, editing
         self._taken = tuple(name for name in taken if editing is None or name != editing.name)
-        for row in (self.form.name, self.form.address, self.form.workspace):
-            row.is_enabled = True
+        for field in (self.form.workspace, *self._app_fields):
+            field.is_enabled = True
         self.form.fill(filled)
         self.open()
 
@@ -650,7 +721,7 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
             if environment.name in names:
                 return T("Two environments are named {name}.").format(name=environment.name)
             names.add(environment.name)
-            if not environment.path.is_absolute():
+            if not _is_folder(environment.path.as_posix(), local=self.form.is_local):
                 return T("The folder of the environment {name} starts with /.").format(
                     name=environment.name
                 )
@@ -915,7 +986,7 @@ class MachinesScreen(VerticalView):
         editing = self.editor.editing
         with self.editor.refusing(T("{error}")):
             self.machine_saved.emit(
-                None if editing is None else editing.name, self.editor.form.machine()
+                None if editing is None else editing.name, self.editor.machine()
             )
         self.notice.is_visible = False
 

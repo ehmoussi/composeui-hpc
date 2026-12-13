@@ -6,7 +6,7 @@ import enum
 import json
 from datetime import datetime, timezone
 from pathlib import PurePosixPath
-from typing import Callable, Literal, NoReturn, TypeVar, Union, get_args, get_origin
+from typing import Callable, Literal, NoReturn, Optional, TypeVar, Union, get_args, get_origin
 
 import attrs
 import cattrs
@@ -14,7 +14,7 @@ from cattrs.cols import homogenous_tuple_structure_factory
 from cattrs.errors import AttributeValidationNote, ClassValidationError
 from cattrs.gen import make_dict_structure_fn, make_dict_unstructure_fn, override
 from cattrs.v import format_exception
-from typing_extensions import assert_never
+from typing_extensions import TypeAlias, assert_never
 
 from composeui_hpc.runner.cores import CoreListError, format_cores, parse_cores
 from composeui_hpc.runner.model import (
@@ -40,11 +40,11 @@ class UnreadableError(ValueError):
 class NewerFormatError(UnreadableError):
     """A file written by a newer version of the companion, in a format this version can't read."""
 
-    def __init__(self, version: int) -> None:
-        """Keep the file's format version for the app to show."""
+    def __init__(self, version: int, newest: int = FORMAT_VERSION) -> None:
+        """Keep the file's format version for the app to show; ``newest`` is the one read here."""
         super().__init__(
             f"Written by a newer version, in format {version}: this version reads format "
-            f"{FORMAT_VERSION}. Update the app to read it.",
+            f"{newest}. Update the app to read it.",
         )
         self.version = version
 
@@ -158,6 +158,23 @@ CONVERTER.register_unstructure_hook(PurePosixPath, str)
 CONVERTER.register_structure_hook(PurePosixPath, _structure_path)
 CONVERTER.register_unstructure_hook(datetime, _unstructure_datetime)
 CONVERTER.register_structure_hook(datetime, _structure_datetime)
+
+_OptionalCores: TypeAlias = Optional[Union[tuple[int, ...], AllCores]]
+"""Cores that a setting may leave to a default, such as the local machine's in machines.json."""
+
+
+def _structure_optional_cores(value: object, _: type) -> _OptionalCores:
+    return None if value is None else _structure_cores(value)
+
+
+def _unstructure_optional_cores(value: _OptionalCores) -> Optional[str]:
+    return None if value is None else _unstructure_cores(value)
+
+
+CONVERTER.register_structure_hook_func(lambda cls: cls == _OptionalCores, _structure_optional_cores)
+CONVERTER.register_unstructure_hook_func(
+    lambda cls: cls == _OptionalCores, _unstructure_optional_cores
+)
 
 
 def _identity(value: object, _: type) -> object:
@@ -298,18 +315,22 @@ def _structure(data: object, cls: type[T]) -> T:
         raise UnreadableError("; ".join(messages)) from exc
 
 
-def to_versioned_json(obj: object) -> str:
-    """Write a domain object as indented JSON text, with ``format_version`` as its first key."""
+def to_versioned_json(obj: object, version: int = FORMAT_VERSION) -> str:
+    """Write a domain object as indented JSON text, with ``format_version`` as its first key.
+
+    A file whose format grew writes a higher ``version`` only when it uses what is new, so
+    that an older version still reads the others.
+    """
     data = CONVERTER.unstructure(obj)
-    return json.dumps({"format_version": FORMAT_VERSION, **data}, indent=2)
+    return json.dumps({"format_version": version, **data}, indent=2)
 
 
-def from_versioned_json(text: str, cls: type[T]) -> T:
+def from_versioned_json(text: str, cls: type[T], newest: int = FORMAT_VERSION) -> T:
     """Read JSON text written by ``to_versioned_json`` as an instance of ``cls``.
 
-    The format version is checked before the rest, so a file from a newer version raises
-    ``NewerFormatError`` even when its other keys are unknown here. Other errors raise
-    ``UnreadableError``.
+    The format version is checked before the rest, so a file from a newer version than
+    ``newest`` raises ``NewerFormatError`` even when its other keys are unknown here. Other
+    errors raise ``UnreadableError``.
     """
     data = _load(text)
     if not isinstance(data, dict):
@@ -320,6 +341,6 @@ def from_versioned_json(text: str, cls: type[T]) -> T:
     if not isinstance(version, int) or isinstance(version, bool) or version < 1:
         msg = f"format_version must be a whole number from 1, not {version!r}"
         raise UnreadableError(msg)
-    if version > FORMAT_VERSION:
-        raise NewerFormatError(version)
+    if version > newest:
+        raise NewerFormatError(version, newest)
     return _structure(data, cls)

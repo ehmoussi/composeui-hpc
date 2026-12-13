@@ -775,9 +775,10 @@ class ExampleApp:
         self.main_view.pages.machines.connection.start(machine, self.hooks)
 
     def save_versions(self, name: str, versions: dict[str, str]) -> None:
-        """Save the versions that Test connection found; the local machine isn't saved."""
-        if name == self.local.name:
-            return
+        """Save the versions that Test connection found.
+
+        Of the local machine, only the versions of the user's own environments are saved.
+        """
         self._update(lambda ms: [with_versions(m, versions) if m.name == name else m for m in ms])
 
     def read_stored(self, name: str) -> None:

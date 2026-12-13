@@ -257,7 +257,7 @@ def test_a_machine_this_version_can_t_reach_says_so(machines_app: MachinesApp) -
 def test_the_actions_on_a_machine_follow_its_kind_and_its_runs(
     machines_app: MachinesApp, server: Machine, local: Machine
 ) -> None:
-    """The local machine is only tested; a machine with runs can't be removed."""
+    """The local machine is never exported or removed; a machine with runs can't be removed."""
     ubuntu = attrs.evolve(server, name="ubuntu", kind=WSL(address="Ubuntu", cores=ALL_CORES))
     screen = machines_app.screen
     screen.show([local, server, ubuntu], {"server": ["run-1"]})
@@ -273,7 +273,7 @@ def test_the_actions_on_a_machine_follow_its_kind_and_its_runs(
     screen.show([local, server, ubuntu])
 
     assert enabled == {
-        "local": (False, True, False, False),
+        "local": (True, True, False, False),
         "server": (True, True, True, False),
         "ubuntu": (False, True, True, True),
     }
@@ -425,6 +425,89 @@ def test_an_edited_environment_keeps_its_version_until_its_folder_changes(
         attrs.evolve(dev, setup=("module load solver",)),
         Environment(name="stable", path=PurePosixPath("/opt/stable-2")),
     )
+
+
+def test_the_local_machine_s_workspace_cores_and_environments_are_edited(
+    machines_app: MachinesApp, local: Machine, tmp_path: Path
+) -> None:
+    """The fields that the app gives are locked; the edit is saved over the app's machine.
+
+    An environment that the app gives can't be removed: the dialog stays open and says why.
+    """
+    found = Environment(name="18.1", path=PurePosixPath("/opt/18.1"))
+    machines_app.local = attrs.evolve(local, environments=(found,))
+    machines_app.show()
+    screen = machines_app.screen
+    _select(screen, "local")
+    screen.machine_buttons.edit.clicked.emit()
+    form = screen.editor.form
+    assert "only its workspace, its cores and its environments can change" in screen.editor.text
+    assert [row.is_enabled for row in (form.name, form.address, form.tmpdir, form.compress)] == [
+        False
+    ] * 4
+    assert form.workspace.is_enabled
+    workspace = remote_path(tmp_path / "data")
+    _fill(screen, workspace=workspace.as_posix(), cores="0")
+    environments = form.environments
+    environments.buttons.add.clicked.emit()
+    environments.table.edit_cell(1, 0, "dev")
+    environments.table.edit_cell(1, 1, "/home/user/dev")
+
+    screen.editor.accept()
+
+    assert not screen.editor.is_visible
+    dev = Environment(name="dev", path=PurePosixPath("/home/user/dev"))
+    assert machines_app.machines()[0] == attrs.evolve(
+        local, kind=Local(cores=(0,)), workspace=workspace, environments=(found, dev)
+    )
+
+    _select(screen, "local")
+    screen.machine_buttons.edit.clicked.emit()
+    _select_environment(environments, 0)
+    environments.buttons.remove.clicked.emit()
+    screen.editor.accept()
+
+    assert screen.editor.is_visible
+    assert "The app gives the environments 18.1" in screen.editor.log_view.log_message
+    assert machines_app.machines()[0].environments == (found, dev)
+    screen.editor.reject()
+
+    _select(screen, "server")
+    screen.machine_buttons.edit.clicked.emit()
+    assert form.name.is_enabled
+    assert form.tmpdir.is_enabled
+    assert screen.editor.text == ""
+
+
+def test_the_local_machine_s_folders_may_start_with_a_drive(
+    machines_app: MachinesApp, local: Machine
+) -> None:
+    """On Windows, the app writes this computer's folders as ``C:/...``; a server's start with /.
+
+    The locked temporary folder isn't checked: the app gives it.
+    """
+    windows = attrs.evolve(
+        local,
+        tmpdir=PurePosixPath("C:/Users/me/app/tmp"),
+        environments=(Environment(name="18.1", path=PurePosixPath("C:/solvers/18.1")),),
+    )
+    machines_app.local = windows
+    machines_app.show()
+    screen = machines_app.screen
+    _select(screen, "local")
+    screen.machine_buttons.edit.clicked.emit()
+    _fill(screen, workspace="D:/data/workspace")
+
+    screen.editor.accept()
+
+    assert not screen.editor.is_visible
+    assert machines_app.machines()[0].workspace == PurePosixPath("D:/data/workspace")
+    _select(screen, "server")
+    screen.machine_buttons.edit.clicked.emit()
+    _fill(screen, workspace="D:/data/workspace")
+    screen.editor.accept()
+    assert screen.editor.is_visible
+    assert screen.editor.form.workspace.log_message == "A folder on the machine starts with /."
 
 
 def test_once_every_environment_is_removed_none_is_selected(

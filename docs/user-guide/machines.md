@@ -80,8 +80,9 @@ The paths of a machine are `PurePosixPath`, whatever system your computer runs.
 
 ## Load and save `machines.json`
 
-The app names the file, for example in the user's configuration folder. The local machine is
-never saved: the app gives it to each call, and it comes first in the result.
+The app names the file, for example in the user's configuration folder. The app gives the local
+machine to each call, and it comes first in the result. The file keeps only what the user
+changed of it (see [The local machine's settings](#the-local-machines-settings)).
 
 ```python
 from pathlib import Path, PurePosixPath
@@ -121,11 +122,59 @@ can't write beside, such as an administrator's file for a web app, is read witho
 The file is written beside, then moved over the old one: a reader or a crash never sees half a
 file.
 
+### The local machine's settings
+
+The app builds the local machine at each start, with the environments that it finds, such as
+the solvers installed in its own folder. The user can change three of its settings, and the
+file keeps them:
+
+- **its workspace,** such as a folder on a data disk, where the local runs copy their inputs;
+- **its cores,** such as `0-7`;
+- **its environments:** the user's own, such as a solver built in the home folder, and those of
+  the app that the user edited. One of the user's wins over the app's of the same name.
+
+Edit the local machine as the others, in `update_machines`:
+
+```python
+def add_dev(current: tuple[hpc.Machine, ...]) -> list[hpc.Machine]:
+    dev = hpc.Environment(name="dev", path=PurePosixPath("/home/user/dev/install"))
+    return [
+        attrs.evolve(m, environments=(*m.environments, dev)) if m.name == local.name else m
+        for m in current
+    ]
+
+
+machines = hpc.update_machines(path, local, add_dev)
+```
+
+The file then holds `"local": {"environments": [{"name": "dev", ...}]}`, beside the remote
+machines.
+
+- **Only what differs from the app's local machine is saved.** A setting changed back to the
+  app's is removed from the file. The rest follows the app's local machine of the day: a solver
+  that the app finds later shows, and so does a new path of one that the user didn't edit.
+- **A version alone isn't a change.** The versions that Test connection reads are saved for the
+  user's environments, own or edited, not for the app's that the user didn't edit.
+- **`MachinesError` refuses any other change** of the local machine, such as of its name or
+  its temporary folder, and the removal of an environment that the app gives: the app would
+  give it again at its next start. Edit it instead. Removing one that the user edited removes
+  the edit: the app's comes back.
+- **A setting equal to the app's of the day is removed at the next save,** even if the app
+  gave another value when the user chose it.
+- **`save_machines` without the local machine keeps its settings,** unless the file can't be
+  read: a save repairs it, and its settings are lost. With the local machine, they are
+  replaced.
+- **The workspace is written as the app writes its paths:** a `PurePosixPath`, such as
+  `C:/data/workspace` on Windows. The Machines screen accepts a drive for the local machine's
+  folders only.
+- **A file with these settings is in format 2;** one without them stays in format 1. An older
+  version of ComposeUI HPC leaves a file in format 2 alone, as a newer version's.
+
 **The rules of the file.** `check_machines` refuses, with `MachinesError`:
 
 - two machines with the same name, or two environments of one machine with the same name;
 - cores that can't be written as a core list, such as none;
-- a saved machine of kind `local`, or a remote machine named like the local machine.
+- a machine of kind `local` in `"machines"`, or a remote machine named like the local machine.
 
 **Errors when reading.** `UnreadableError` says what is wrong in the file, and where. A
 remote machine without an address or without `"cores"`, or a local machine with an address,

@@ -285,7 +285,9 @@ A machine, in JSON:
 }
 ```
 
-- `kind` is `local`, `ssh` or `wsl`. `local` is always there. In Python, each kind is a class
+- `kind` is `local`, `ssh` or `wsl`. `local` is always there: the app gives it, with the
+  environments that it finds. The file keeps only what the user changed of it, under a key of
+  its own (see "The local machine's settings" below). In Python, each kind is a class
   that holds the fields of that kind (`hpc.SSH(address, cores)`), so a machine without the
   fields of its kind can't be written. In the file, these fields sit beside the others.
 - `address` is, for an `ssh` machine, anything `ssh` accepts, so a `Host` alias of
@@ -297,6 +299,32 @@ A machine, in JSON:
 - The app's version probe reads each environment's version when the machine is tested. Versions,
   `nproc` and the tools found are cached with the machine; a change at the next test is shown.
 - Environment names are unique per machine. Two environments may have the same version.
+
+**The local machine's settings.** The app builds the local machine at each start: its folders,
+and the environments that it finds, such as the solvers of its own folder or of variables. The
+user may change three settings of it, and `machines.json` keeps them under `"local"`:
+
+```json
+"local": {
+  "workspace": "/data/my-app/workspace",
+  "cores": "0-7",
+  "environments": [{"name": "dev", "path": "/home/user/dev/install"}]
+}
+```
+
+- The load applies them to the app's local machine. An environment of the user wins over the
+  app's of the same name; the others are added after the app's.
+- The save keeps only what differs from the app's local machine: a setting changed back is
+  removed, and the app's environments that the user didn't edit follow the app. A version
+  alone isn't an edit: Test connection's versions of the app's environments are not saved.
+- The removal of an environment that the app gives is refused: the app would give it again.
+  Removing one that the user edited removes the edit. The local machine's name, kind,
+  temporary folder and transfer settings stay the app's.
+- A study on a data disk is thus copied into a workspace on that disk, not into the home
+  folder.
+- A file with these settings is in format 2. An older version leaves it alone, as a newer
+  version's file. A file without them has no `"local"` key and stays in format 1, so an older
+  version still reads it.
 
 **Where machines are kept:**
 

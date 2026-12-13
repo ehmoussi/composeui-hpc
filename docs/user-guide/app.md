@@ -665,12 +665,18 @@ main_view.connection.versions_found.connect(save_versions)  # with with_versions
   `RequestRefusedError`, and so do Retry and Retrieve. Catch the refusal in each slot and show
   it: an error that leaves a slot stops the slots after it.
 - **Export** gives a file, `<name>.json`, with `export_machine`'s text. The local machine can't
-  be exported, edited or removed. Only an SSH machine can be edited in this version.
+  be exported or removed. A WSL machine can't be edited in this version.
+- **Edit on the local machine changes its workspace, cores and environments only.** The other
+  fields are locked, and the dialog says so. `machine_saved` gives the local machine edited:
+  `update_machines` saves what differs from the app's (see
+  [The local machine's settings](machines.md#the-local-machines-settings)). Its refusal of an
+  environment that the app gives keeps the dialog open, with its message. The local machine's
+  folders may start with a drive, such as `C:/`.
 - **Test connection stops at the first failure.** Each command of a help shows in a field: the
   user selects it and copies it. Stop ends the test once its step has ended. A successful test
   emits `versions_found` with the machine's name and the versions found. The view shows the
-  versions that changed since the last test: save them with `with_versions`. The local machine
-  is not in `machines.json`, so its versions are not saved.
+  versions that changed since the last test: save them with `with_versions`. Of the local
+  machine, only the versions of the user's environments, own or edited, are saved.
 
 The dialog of Edit, on its Connection tab and its Environments tab, and Test connection on the
 local machine:

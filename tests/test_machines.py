@@ -215,7 +215,7 @@ def test_a_file_edited_by_hand_that_breaks_a_rule_names_the_file(
 def test_a_file_from_a_newer_version_is_reported_as_such(tmp_path: Path) -> None:
     """A ``machines.json`` written by a newer version raises ``NewerFormatError``."""
     path = tmp_path / "machines.json"
-    path.write_text(json.dumps({"format_version": 2, "machines": []}), encoding="utf-8")
+    path.write_text(json.dumps({"format_version": 3, "machines": []}), encoding="utf-8")
 
     with pytest.raises(serialization.NewerFormatError):
         load_machines(path, LOCAL)
@@ -606,7 +606,7 @@ def test_an_update_from_another_process_waits_for_the_lock(tmp_path: Path) -> No
 def test_a_save_leaves_a_file_from_a_newer_version_alone(tmp_path: Path) -> None:
     """An older app doesn't replace a newer version's file and lose what it added."""
     path = tmp_path / "machines.json"
-    newer = json.dumps({"format_version": 2, "machines": [], "added_later": True})
+    newer = json.dumps({"format_version": 3, "machines": [], "added_later": True})
     path.write_text(newer, encoding="utf-8")
 
     with pytest.raises(serialization.NewerFormatError):
@@ -770,3 +770,238 @@ def test_the_versions_found_go_to_their_environments_only() -> None:
     updated = with_versions(machine, {"stable": "18.1", "gone": "1.0"})
 
     assert updated.environments == (attrs.evolve(stable, version="18.1"), dev)
+
+
+# ---------------------------------------------------------------------------------------------
+# The local machine's settings
+
+FOUND = Environment(name="18.1", path=PurePosixPath("/home/user/solvers/18.1"))
+"""An environment that the app finds at each start, such as in its folder of solvers."""
+APP_LOCAL = attrs.evolve(
+    LOCAL, environments=(FOUND, Environment(name="17.4", path=PurePosixPath("/opt/17.4")))
+)
+OWN = Environment(name="dev", path=PurePosixPath("/home/user/dev/install"))
+
+
+def _edit_local(change: Callable[[Machine], Machine]) -> Callable[..., list[Machine]]:
+    def edit(machines: tuple[Machine, ...]) -> list[Machine]:
+        return [change(m) if isinstance(m.kind, Local) else m for m in machines]
+
+    return edit
+
+
+def test_the_local_machine_keeps_what_the_user_changed_and_only_that(tmp_path: Path) -> None:
+    """Its workspace, cores and environments come back after the app's local machine.
+
+    The file holds only what differs from the app's: an environment the app gives and the user
+    didn't change stays the app's. A version alone, as Test connection reads it, isn't a change.
+    """
+    path = tmp_path / "machines.json"
+    moved = attrs.evolve(FOUND, path=PurePosixPath("/data/18.1"))
+
+    def change(local: Machine) -> Machine:
+        environments = (moved, attrs.evolve(APP_LOCAL.environments[1], version="17.4.1"), OWN)
+        return attrs.evolve(
+            local,
+            kind=Local(cores=(0, 1, 2, 3)),
+            workspace=PurePosixPath("/data/workspace"),
+            environments=environments,
+        )
+
+    saved = update_machines(path, APP_LOCAL, _edit_local(change))
+
+    text = path.read_text(encoding="utf-8")
+    assert json.loads(text) == {
+        "format_version": 2,
+        "local": {
+            "workspace": "/data/workspace",
+            "cores": "0-3",
+            "environments": [
+                {"name": "18.1", "path": "/data/18.1", "setup": [], "version": None},
+                {"name": "dev", "path": "/home/user/dev/install", "setup": [], "version": None},
+            ],
+        },
+    }
+    expected = attrs.evolve(
+        APP_LOCAL,
+        kind=Local(cores=(0, 1, 2, 3)),
+        workspace=PurePosixPath("/data/workspace"),
+        environments=(moved, APP_LOCAL.environments[1], OWN),
+    )
+    assert saved == (expected,)
+    assert load_machines(path, APP_LOCAL) == (expected,)
+    # an older version, which reads format 1, leaves the file alone
+    with pytest.raises(serialization.NewerFormatError, match="in format 2"):
+        serialization.from_versioned_json(text, Machine, newest=1)
+
+
+def test_removing_an_edited_environment_of_the_app_brings_the_app_s_back(
+    tmp_path: Path,
+) -> None:
+    """The user's edit goes; so does an edit that the app's environment came to match."""
+    path = tmp_path / "machines.json"
+    moved = attrs.evolve(FOUND, path=PurePosixPath("/data/18.1"))
+    other = APP_LOCAL.environments[1]
+
+    def edit(*environments: Environment) -> Callable[..., list[Machine]]:
+        return _edit_local(lambda m: attrs.evolve(m, environments=environments))
+
+    update_machines(path, APP_LOCAL, edit(moved, other, OWN))
+    update_machines(path, APP_LOCAL, edit(other, OWN))
+    assert load_machines(path, APP_LOCAL)[0].environments == (*APP_LOCAL.environments, OWN)
+    update_machines(path, APP_LOCAL, edit(moved, other, OWN))
+    app_moved = attrs.evolve(APP_LOCAL, environments=(moved, other))
+    update_machines(path, app_moved, _edit_local(lambda m: m))
+
+    assert load_machines(path, APP_LOCAL)[0].environments == (*APP_LOCAL.environments, OWN)
+
+
+def test_the_app_s_local_machine_shows_through_what_the_user_didn_t_change(
+    tmp_path: Path,
+) -> None:
+    """The app may give other environments, cores or workspace at a later start.
+
+    What the user changed still wins; the rest is the app's of the day. An environment that
+    the user edited stays, as the user's, when the app no longer gives it.
+    """
+    path = tmp_path / "machines.json"
+    moved = attrs.evolve(FOUND, path=PurePosixPath("/data/18.1"))
+    update_machines(
+        path,
+        APP_LOCAL,
+        _edit_local(lambda m: attrs.evolve(m, environments=(moved, m.environments[1]))),
+    )
+    later = attrs.evolve(
+        APP_LOCAL,
+        kind=Local(cores=(0, 1)),
+        workspace=PurePosixPath("/new/workspace"),
+        environments=(Environment(name="17.4", path=PurePosixPath("/usr/17.4")),),
+    )
+
+    assert load_machines(path, later) == (
+        attrs.evolve(later, environments=(*later.environments, moved)),
+    )
+
+
+def test_a_local_machine_like_the_app_s_writes_no_settings(tmp_path: Path) -> None:
+    """Changing a setting back to the app's removes it: an older version reads the file.
+
+    Saving the versions that Test connection found on the app's environments writes nothing.
+    """
+    path = tmp_path / "machines.json"
+    update_machines(
+        path, APP_LOCAL, _edit_local(lambda m: attrs.evolve(m, workspace=PurePosixPath("/x")))
+    )
+
+    update_machines(path, APP_LOCAL, _edit_local(lambda _: APP_LOCAL))
+    update_machines(path, APP_LOCAL, _edit_local(lambda m: with_versions(m, {"18.1": "18.1.0"})))
+
+    assert json.loads(path.read_text(encoding="utf-8")) == {"format_version": 1}
+    assert load_machines(path, APP_LOCAL) == (APP_LOCAL,)
+
+
+def test_a_save_without_the_local_machine_keeps_its_settings(tmp_path: Path) -> None:
+    """``save_machines`` replaces the remote machines; the local one's settings stay."""
+    path = tmp_path / "machines.json"
+    with_mine = attrs.evolve(APP_LOCAL, environments=(*APP_LOCAL.environments, OWN))
+    save_machines(path, APP_LOCAL, [with_mine, CALCUL])
+
+    save_machines(path, APP_LOCAL, [UBUNTU])
+
+    assert load_machines(path, APP_LOCAL) == (with_mine, UBUNTU)
+
+
+def _without_an_app_environment(local: Machine) -> Machine:
+    return attrs.evolve(local, environments=local.environments[1:])
+
+
+def _renamed(local: Machine) -> Machine:
+    return attrs.evolve(local, name="laptop")
+
+
+def _other_settings(local: Machine) -> Machine:
+    return attrs.evolve(local, tmpdir=PurePosixPath("/t"), compress=False)
+
+
+def _own_environment_twice(local: Machine) -> Machine:
+    return attrs.evolve(local, environments=(*local.environments, OWN, OWN))
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (
+            _without_an_app_environment,
+            r"The app gives the environments 18\.1 of the local machine 'local'",
+        ),
+        (_renamed, "not its name"),
+        (_other_settings, "not its compress, tmpdir"),
+        (_own_environment_twice, "two environments named 'dev'"),
+    ],
+    ids=["app-environment-removed", "renamed", "other-settings", "environment-twice"],
+)
+def test_a_change_of_the_local_machine_beyond_its_settings_is_refused(
+    tmp_path: Path, change: Callable[[Machine], Machine], message: str
+) -> None:
+    """Only the workspace, cores and environments change; the app's environments stay."""
+    path = tmp_path / "machines.json"
+
+    with pytest.raises(MachinesError, match=message):
+        update_machines(path, APP_LOCAL, _edit_local(change))
+    with pytest.raises(MachinesError, match=message):
+        save_machines(path, APP_LOCAL, [change(APP_LOCAL)])
+
+    assert not path.exists()
+
+
+def test_two_local_machines_are_refused(tmp_path: Path) -> None:
+    """There is one local machine: the app's."""
+    with pytest.raises(MachinesError, match="Two local machines"):
+        save_machines(tmp_path / "machines.json", APP_LOCAL, [APP_LOCAL, APP_LOCAL])
+
+
+@pytest.mark.parametrize(
+    ("local", "error", "message"),
+    [
+        ({"cores": "seven"}, serialization.UnreadableError, r"@ \$\.local\.cores"),
+        ({"cores": 3}, serialization.UnreadableError, r"core list .* not 3 @ \$\.local\.cores"),
+        ({"shell": "zsh"}, serialization.UnreadableError, "shell"),
+        (
+            {"environments": [{"name": "dev", "path": "/a"}, {"name": "dev", "path": "/b"}]},
+            MachinesError,
+            "two environments named 'dev'",
+        ),
+    ],
+    ids=["bad-cores", "cores-not-text", "unknown-setting", "environment-twice"],
+)
+def test_local_settings_edited_by_hand_that_break_a_rule_name_the_file(
+    tmp_path: Path, local: dict[str, Any], error: type[Exception], message: str
+) -> None:
+    """A wrong ``local`` key is refused, with the file's path and the setting."""
+    path = tmp_path / "machines.json"
+    path.write_text(json.dumps({"format_version": 1, "local": local}), encoding="utf-8")
+
+    with pytest.raises(error, match=message) as caught:
+        load_machines(path, APP_LOCAL)
+
+    assert str(path) in str(caught.value)
+
+
+def test_local_settings_written_by_hand_are_read(tmp_path: Path) -> None:
+    """All cores, a workspace and an environment, as a user writes them."""
+    path = tmp_path / "machines.json"
+    local = {"cores": "all", "workspace": "/w", "environments": [{"name": "dev", "path": "/d"}]}
+    path.write_text(json.dumps({"format_version": 1, "local": local}), encoding="utf-8")
+    app_local = attrs.evolve(APP_LOCAL, kind=Local(cores=(0, 1)))
+
+    assert load_machines(path, app_local) == (
+        attrs.evolve(
+            app_local,
+            kind=Local(),
+            workspace=PurePosixPath("/w"),
+            environments=(
+                *APP_LOCAL.environments,
+                Environment(name="dev", path=PurePosixPath("/d")),
+            ),
+        ),
+    )

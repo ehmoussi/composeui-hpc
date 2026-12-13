@@ -114,6 +114,7 @@ over the fake `ssh`.
 | 13 | `app/views/` | The views of §14 in a small example app, with Cancel, the log streams, the retrieval and Retry (done) |
 | 14 | `examples/app.py` | The reference app: the fake solver, locally and over SSH, with the three hooks (done) |
 | 15 | `runner/transfers.py`, `app/jobs.py` | The app's files in the run folder, and an input's path on the machine (done) |
+| 16 | `runner/machines.py`, `app/views/machines.py` | The local machine's settings: workspace, cores and environments (done) |
 
 Steps 1 to 11 need no ComposeUI. After step 8 the runner is usable from a script, by any app.
 
@@ -212,9 +213,10 @@ Done: `runner/cores.py` and `runner/machines.py`.
   never erase each other's edit; the app edits with `update_machines`. A file the app can't
   write beside is read without the lock. The save writes atomically: write
   `machines.json.tmp`, `fsync` it, then `Path.replace`. `local` is given by the app, which
-  names its folders: it is always added first and never saved. `machines.json` is a versioned
-  file, `{"format_version": 1, "machines": [...]}`: a save refuses to replace a newer version's
-  file, and replaces one that can't be read. `check_machines` refuses, with `MachinesError`,
+  names its folders: it is always added first and never saved whole (step 16 saves the user's
+  settings of it). `machines.json` is a versioned file, `{"format_version": 1, "machines":
+  [...]}` (step 16 adds `"local"`): a save refuses to replace a newer version's file, and
+  replaces one that can't be read. `check_machines` refuses, with `MachinesError`,
   two machines or two environments of one machine with the same name, and cores that can't be
   written and read back. A remote machine without an address or cores can't be written: its
   kind's class needs them, and a file that lacks them is unreadable. The save and the update
@@ -1311,6 +1313,47 @@ Tests: `tests/test_transfers.py` owns `machine_path`: each kind of input and eac
 mode, retrieves it with the results, and refuses each bad path with no folder made.
 `tests/app/test_jobs.py` gives each attempt, a retry's included, its own files and paths,
 fails a run whose files can't be made, and sends them again after a drop.
+
+### Step 16: the local machine's settings (§7)
+
+Done: `_LocalSettings` in `machines.json`, the Machines screen's Edit on the local machine.
+
+- `_MachinesFile` gets `local`, a `_LocalSettings`: an optional `workspace`, optional `cores`
+  and `environments`. `_machines(local, file)` applies them to the app's local machine;
+  `_split(local, machines, settings)` turns a list back into a file, through
+  `_local_settings(local, edited)`, which keeps what differs from the app's.
+- `load_machines`, `save_machines` and `update_machines` keep their signatures. `local` still
+  means the app's local machine; the result holds the merged one.
+- `MachineDialog.edit` locks the fields that the app gives, and `MachineDialog.machine()`
+  builds the local machine from the app's, with the fields edited.
+
+Pitfalls:
+
+- **A version is not an edit.** Test connection saves versions with `with_versions` and
+  `update_machines`. Compared with its version, an app's environment would then differ from
+  the app's, be saved as the user's, and freeze its path: a later path of the app would never
+  show. `_local_settings` compares without `version`.
+- **An older version must leave the file alone.** It refuses an unknown key as an unreadable
+  file, and its `save_machines` repairs such a file: the settings would be lost. A file with
+  settings is written in format 2 (`_LOCAL_FORMAT`), so an older version raises
+  `NewerFormatError` and leaves it. The unstructure hooks leave out the defaults, so a file
+  without settings has no `"local"` key, stays in format 1, and an older version still reads
+  it. An empty `"machines"` is left out too. An optional core list needs its own hooks
+  (`_OptionalCores`).
+- **A way back.** Removing an app's environment is refused, but removing one that the user
+  edited removes the edit: `_local_settings` reads the saved settings to tell them apart.
+- **This computer's paths.** On Windows, the app writes its folders with a drive, `C:/...`:
+  the dialog accepts a drive for the local machine (`_is_folder`), and doesn't check the
+  fields that it locks.
+- **One local machine.** `_split` refuses two, and runs `check_machines` on the local machine
+  edited before it merges: a merge by name would hide two environments of the same name.
+- **A locked field passes its check.** The local machine has no address; `_required` skips a
+  field that the dialog disables.
+
+Tests: `tests/test_machines.py` owns the file: the settings and nothing else written, the app's
+machine of a later start showing through, a setting changed back removed, the versions not
+saved, each refused change, and settings written by hand. `tests/app/test_machine_views.py`
+edits the local machine through the dialog, and refuses the removal of an app's environment.
 
 ## 4. Working rhythm
 

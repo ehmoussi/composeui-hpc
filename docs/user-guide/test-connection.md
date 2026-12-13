@@ -144,8 +144,9 @@ def change(machines):
 hpc.update_machines(path, local, change)
 ```
 
-A study saves the version with its choice. The local machine is not in `machines.json`: keep its
-versions in your app, if it needs them.
+A study saves the version with its choice. Of the local machine, `machines.json` keeps the
+versions of the user's environments only, own or edited: keep the versions of the app's in your
+app, if it needs them.
 
 ## SSH failures and their help
 
