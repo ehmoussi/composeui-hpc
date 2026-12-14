@@ -312,6 +312,68 @@ def test_a_run_waits_for_its_cores_and_starts_once_they_are_free(app: App) -> No
     app.wait_for(second, ExecutionState.completed)
 
 
+def test_a_run_started_next_is_launched_first_also_when_moved_during_a_read(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The round that frees the cores reads the line once it has written the states.
+
+    A run that doesn't wait for its cores can't start next.
+    """
+    app.machine = _with_cores(app.machine, (max(os.sched_getaffinity(0)),))
+    start = datetime.now(timezone.utc)
+    ticks = itertools.count()
+
+    def clock() -> datetime:  # a second a reading: the runs' IDs sort as they are made
+        return start + timedelta(seconds=next(ticks))
+
+    app.jobs = RunJobs(
+        app.main_view, app.records, lambda: [app.machine], app.study.append, every=0.05, clock=clock
+    )
+    first = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(first, ExecutionState.running)
+    runs = [first]
+    try:
+        second = app.run("--wait-for", f"../{GATE}")
+        third = app.run("--wait-for", f"../{GATE}")
+        runs += [second, third]
+        app.wait_for(second, ExecutionState.waiting_for_cores)
+        app.wait_for(third, ExecutionState.waiting_for_cores)
+        with pytest.raises(RequestRefusedError, match="doesn't wait for its cores"):
+            app.jobs.start_next(first)
+        with pytest.raises(KeyError):
+            app.jobs.start_next("never-recorded")
+        # the first run ends during a read of the states, and the user starts the third run next
+        # before that read returns: no round before it can find the first run's core free
+        states = PlainProvider.states
+        moved: list[None] = []
+
+        def read(provider: PlainProvider, refs: Sequence[RunRef]) -> dict[RunRef, RunState]:
+            if moved:
+                return states(provider, refs)
+            (app.folder(first) / GATE).touch()
+            deadline = time.monotonic() + DEADLINE_S
+            while (app.folder(first) / "state").read_text().strip() != "ended":
+                assert time.monotonic() < deadline, "the first run didn't end"
+                time.sleep(0.01)
+            found = states(provider, refs)
+            # from the checking job's thread: its record's write is all that it does
+            app.jobs.start_next(third)
+            moved.append(None)
+            return found
+
+        monkeypatch.setattr(PlainProvider, "states", read)
+
+        app.wait_for(third, ExecutionState.running)
+        waiting = app.records.get(second).execution
+        assert waiting is not None
+        assert waiting.execution is ExecutionState.waiting_for_cores
+    finally:
+        for run_id in runs:  # each held run ends, also when an assertion fails
+            (app.folder(run_id) / GATE).touch()
+    for run_id in runs:
+        app.wait_for(run_id, ExecutionState.completed)
+
+
 @pytest.mark.skipif(len(os.sched_getaffinity(0)) < 2, reason="needs two cores")
 def test_a_waiting_run_that_can_t_start_holds_no_other_back(app: App) -> None:
     """The run behind it starts once the cores are free; the check tells the other's error."""

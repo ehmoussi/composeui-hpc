@@ -117,6 +117,34 @@ for another reason, such as cores taken out of the machine, holds no other back:
 with its error after the others. The task stops once none of the machine's runs goes on, and
 this app sends none to the machine.
 
+**Start a waiting run next.** `jobs.start_next(run_id)` moves a run that waits for its cores to
+the front of its machine's line:
+
+```python
+from composeui_hpc.app import can_start_next
+
+if can_start_next(record):
+    jobs.start_next(record.run.id)
+    line = model.runs.records.waiting(record.run.request.machine)
+    place = [waiting.run.id for waiting in line].index(record.run.id) + 1
+```
+
+- **The last run moved comes first,** then the others moved before it, then the rest in the
+  order the runs were made. `records.waiting(machine)` gives the line in this order: the
+  checking task launches it in this order, once cores are free.
+- **A smaller run may still pass it,** when the cores free fit the smaller run only.
+- **The line is this computer's.** A run of another computer, or of another app, can take the
+  cores first. So can a run that this app sends just now: it tries its cores at once. A place
+  is not a promise.
+- **The order is recorded:** it holds after Open, and in each session of the app on this
+  computer. Another process sees it at its next read.
+- **Only a run that waits for its cores can start next:** `can_start_next(record)` says so.
+  `jobs.start_next` refuses the others with `RequestRefusedError`, and raises `KeyError` for a
+  run that isn't recorded.
+- **The records say what the last check read.** A run that a check has just launched still
+  waits there until the next check, up to `every` seconds later: it keeps its place in the line,
+  and a move of it does nothing.
+
 **A dropped connection changes the connection state only.** The runs show `lost`, with their
 last execution state. The task's next read comes later after each failure, and a read that works
 sets them `connected` again. A machine that can't be reached at all, such as one removed from

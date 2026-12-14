@@ -618,7 +618,9 @@ overlapping, across all their apps and computers:
   tries again when one of its runs ends, and every 30 s.
   - Each time cores free up, the waiting runs that fit start, in line order: a small run may pass
     a big one, so that cores aren't left idle. The queue shows how long each run has waited.
-  - "Start next" moves a waiting run to the front.
+  - "Start next" moves a waiting run to the front. The app's records keep the order: the last
+    run moved comes first, then the others moved, then the rest as they were made. The order
+    holds after Open, and is this computer's only.
   - Between two apps, the first to find free cores gets them.
   - A run bigger than all the machine's cores is refused at Run.
   - The run folder says it waits: it is `sent`, without a `launched` file. So the queue comes

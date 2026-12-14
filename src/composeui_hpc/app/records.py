@@ -156,6 +156,11 @@ def _attempt_states(db: sqlite3.Connection) -> None:
     db.execute("ALTER TABLE events ADD COLUMN number INTEGER NOT NULL DEFAULT 1")
 
 
+def _ahead(db: sqlite3.Connection) -> None:
+    """Give each attempt its place ahead in its machine's line, from version 4: none yet."""
+    db.execute("ALTER TABLE attempts ADD COLUMN ahead INTEGER")
+
+
 def _abandoned_state(_db: sqlite3.Connection) -> None:
     """Change nothing: version 3 adds the transfer state ``abandoned``.
 
@@ -180,6 +185,7 @@ class RunRecordTable(SqliteTable):
         number INTEGER NOT NULL CHECK (number >= 1),
         request TEXT NOT NULL,
         folder TEXT NOT NULL,
+        ahead INTEGER,
         PRIMARY KEY (run_id, number)
     );
     """
@@ -308,6 +314,47 @@ class RunRecordTable(SqliteTable):
             and record.transfer is not TransferState.abandoned
         )
 
+    def waiting(self, machine: str) -> tuple[RunRecord, ...]:
+        """Return the attempts on ``machine`` that wait for their cores, in their launch order.
+
+        The attempts moved ahead come first, the last moved first, then the others in the order
+        recorded here. ``RunJobs`` launches them in this order: a smaller run may still pass one
+        that doesn't fit. The line is this computer's: a run of another computer, or one that
+        this app sent just now, can take the cores first. A place is not a promise.
+        """
+        rows = self.fetch(
+            _Row,
+            f"{_SELECT} WHERE runs.machine = ? ORDER BY attempts.ahead IS NULL, "
+            "attempts.ahead DESC, runs.created_at, runs.id, attempts.number",
+            (machine,),
+        )
+        return tuple(record for record in map(_record, rows) if waits_for_cores(record))
+
+    def move_ahead(self, attempt: Attempt) -> bool:
+        """Move the attempt to the front of its machine's line; return whether it waits there.
+
+        Nothing is written for an attempt that doesn't wait for its cores, read in the same
+        statement: one that a launch or the user changed meanwhile stays as it is.
+        """
+        with self.connection() as db:
+            moved = db.execute(
+                """
+                UPDATE attempts SET ahead = (SELECT COALESCE(MAX(ahead), 0) + 1 FROM attempts)
+                WHERE run_id = ? AND number = ? AND EXISTS (
+                    SELECT 1 FROM states
+                    WHERE states.run_id = attempts.run_id AND states.number = attempts.number
+                    AND states.execution = ? AND states.transfer != ?
+                )
+                """,
+                (
+                    attempt.run_id,
+                    attempt.number,
+                    ExecutionState.waiting_for_cores.value,
+                    TransferState.abandoned.value,
+                ),
+            )
+            return moved.rowcount == 1
+
     def retrieved(self, machine: str) -> tuple[str, ...]:
         """Return the names of the attempts on ``machine`` whose results are retrieved, in order.
 
@@ -425,6 +472,34 @@ class RunRecordTable(SqliteTable):
             _event(db, attempt, at, kind, str(columns[kind]))
 
 
+def waits_for_cores(record: RunRecord) -> bool:
+    """Return whether the attempt of ``record`` waits for its app to launch it on its cores.
+
+    An attempt that the user abandoned doesn't: its app no longer launches it. The same rule is
+    in ``RunRecordTable.move_ahead``'s statement.
+    """
+    # one branch per state, so that mypy refuses a new state without its answer
+    if record.execution is None or record.transfer is TransferState.abandoned:
+        return False
+    execution = record.execution.execution
+    if execution is ExecutionState.waiting_for_cores:
+        return True
+    if (
+        execution is ExecutionState.submitting
+        or execution is ExecutionState.unknown
+        or execution is ExecutionState.pending
+        or execution is ExecutionState.running
+        or execution is ExecutionState.completed
+        or execution is ExecutionState.failed
+        or execution is ExecutionState.canceled
+        or execution is ExecutionState.timeout
+        or execution is ExecutionState.out_of_memory
+        or execution is ExecutionState.machine_stopped
+    ):
+        return False
+    assert_never(execution)
+
+
 # one branch per state, so that mypy refuses a new state without its answer
 def holds_machine(record: RunRecord) -> bool:
     """Return whether the run of ``record`` holds its machine: it goes on, or isn't retrieved.
@@ -470,10 +545,11 @@ class RunRecords(SqliteDatabase):
     """
 
     records = table(RunRecordTable)
-    schema_version: ClassVar[int] = 3
+    schema_version: ClassVar[int] = 4
     migrations: ClassVar[Mapping[int, Callable[[sqlite3.Connection], None]]] = {
         1: _attempt_states,
         2: _abandoned_state,
+        3: _ahead,
     }
 
 

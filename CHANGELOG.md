@@ -36,7 +36,8 @@ Runs on a Linux server over SSH and on your computer, detached, found again afte
 
 - **Run records and jobs:** start, follow, find again after Open, cancel, retry and retrieve.
   `transfer_ended` calls the app once an attempt's transfer has ended, such as to read its
-  results, and again at each Open.
+  results, and again at each Open. "Start next" moves a run waiting for its cores to the
+  front of its machine's line.
   Abandon a run whose machine never comes back, and follow it again if the machine does.
 - **Views:** the run table with the log and the files, a run's details and Retry, the Machines
   screen with Test connection, the choice of a machine and its resources, the preview of a

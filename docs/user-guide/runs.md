@@ -168,7 +168,7 @@ import composeui_hpc as hpc
 
 queue = (hpc.WaitingRun("run-a", cores=12), hpc.WaitingRun("run-b", cores=4))
 hpc.next_runs(queue, free=8)  # (WaitingRun("run-b", 4),): a small run passes a big one
-hpc.move_to_front(queue, "run-b")  # "Start next": run-b first
+hpc.move_to_front(queue, "run-b")  # run-b first
 ```
 
 - **A run bigger than all the machine's cores** is refused, so it never waits. `check` refuses

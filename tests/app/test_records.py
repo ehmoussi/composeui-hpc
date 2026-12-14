@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Callable
 import attrs
 import pytest
 
-from composeui_hpc.app import AttemptTakenError, RunIdTakenError, holds_machine
+from composeui_hpc.app import AttemptTakenError, RunIdTakenError, can_start_next, holds_machine
 from composeui_hpc.runner import serialization
 from composeui_hpc.runner.model import (
     Attempt,
@@ -238,6 +238,44 @@ def test_a_machine_s_runs_come_in_the_order_they_were_made_whatever_their_labels
 
     assert [record.run.id[0] for record in records.ended("server")] == ["z", "a"]
     assert records.holding("server") == ("z-20261210-090000-00000000", "a-20261210-090100-11111111")
+
+
+def test_a_machine_s_line_puts_the_runs_moved_ahead_first_the_last_moved_first(
+    records: RunRecordTable,
+) -> None:
+    """Then the others as they were made. A run that doesn't wait for its cores isn't moved.
+
+    Such as one running, one abandoned, or one of another machine's line.
+    """
+    attempts: dict[str, Attempt] = {}
+    for minutes, (run_id, machine, execution) in enumerate(
+        [
+            ("a", "server", ExecutionState.waiting_for_cores),
+            ("b", "server", ExecutionState.waiting_for_cores),
+            ("c", "server", ExecutionState.waiting_for_cores),
+            ("d", "server", ExecutionState.running),
+            ("e", "server", ExecutionState.waiting_for_cores),
+            ("f", "cluster", ExecutionState.waiting_for_cores),
+        ]
+    ):
+        run, attempt = _run(run_id, machine)
+        records.add(run, attempt, T0 + timedelta(minutes=minutes))
+        records.observe(attempt, RunState(execution, T0))
+        attempts[run_id] = attempt
+    records.set_transfer(attempts["e"], TransferState.abandoned, T0)
+    changes = _count_changes(records)
+
+    assert records.move_ahead(attempts["c"])
+    assert records.move_ahead(attempts["b"])
+    assert not records.move_ahead(attempts["d"])
+    assert not records.move_ahead(attempts["e"])
+
+    assert [record.run.id for record in records.waiting("server")] == ["b", "c", "a"]
+    assert [can_start_next(records.get(run_id)) for run_id in "ade"] == [True, False, False]
+    assert [record.run.id for record in records.waiting("cluster")] == ["f"]
+    assert len(changes) == 2  # a refused move writes nothing
+    assert records.move_ahead(attempts["c"])
+    assert [record.run.id for record in records.waiting("server")] == ["c", "b", "a"]
 
 
 def test_a_machine_is_held_by_its_own_runs_only(records: RunRecordTable) -> None:

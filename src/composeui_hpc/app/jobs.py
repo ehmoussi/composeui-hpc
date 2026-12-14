@@ -20,7 +20,12 @@ from composeui.core.signal import Signal
 from composeui.core.view import LogType, T
 from typing_extensions import assert_never
 
-from composeui_hpc.app.records import AttemptTakenError, RunIdTakenError, holds_machine
+from composeui_hpc.app.records import (
+    AttemptTakenError,
+    RunIdTakenError,
+    holds_machine,
+    waits_for_cores,
+)
 from composeui_hpc.runner.bookings import BookingError
 from composeui_hpc.runner.check import check_machine
 from composeui_hpc.runner.machines import MachinesError, transport_for
@@ -155,24 +160,12 @@ def _launch_cut(transfer: TransferState) -> bool:
     assert_never(transfer)
 
 
-def _waits(execution: ExecutionState) -> bool:
-    """Return whether a run in ``execution`` waits for its app to launch it."""
-    if execution is ExecutionState.waiting_for_cores:
-        return True
-    if (
-        execution is ExecutionState.submitting
-        or execution is ExecutionState.unknown
-        or execution is ExecutionState.pending
-        or execution is ExecutionState.running
-        or execution is ExecutionState.completed
-        or execution is ExecutionState.failed
-        or execution is ExecutionState.canceled
-        or execution is ExecutionState.timeout
-        or execution is ExecutionState.out_of_memory
-        or execution is ExecutionState.machine_stopped
-    ):
-        return False
-    assert_never(execution)
+def can_start_next(record: RunRecord) -> bool:
+    """Return whether the run of ``record`` can move to the front of its machine's line.
+
+    It waits for its cores (``waiting_for_cores``), and the user didn't abandon it.
+    """
+    return waits_for_cores(record)
 
 
 def can_cancel(record: RunRecord) -> bool:
@@ -978,6 +971,20 @@ class RunJobs:
             retrieved=self.results_folder(record) / LOG,
         )
 
+    def start_next(self, run_id: str) -> None:
+        """Move the run's last attempt to the front of its machine's line; on the main thread.
+
+        Its machine's check launches it first once cores free up: a smaller run may still pass
+        it. The place is recorded: it holds after Open, and for each session. Raise
+        ``KeyError`` for a run that isn't recorded, and ``RequestRefusedError`` for a run whose
+        record doesn't say that it waits for its cores (``can_start_next``). A run that a check
+        has just launched still says so until the next check reads it: its move does nothing.
+        """
+        record = self._records.get(run_id)
+        if not self._records.move_ahead(record.attempt):
+            msg = f"The run {run_id} can't start next: it doesn't wait for its cores."
+            raise RequestRefusedError(msg)
+
     def follow(self, run_ids: Iterable[str]) -> None:
         """Follow the study's runs again, such as after Open: call it on the main thread.
 
@@ -1243,19 +1250,22 @@ class RunJobs:
             for record in going_on:
                 self._records.set_connection(record.attempt, ConnectionState.lost, self._clock())
             raise
-        waiting: list[RunRecord] = []
+        waits: set[str] = set()  # read waiting now: a run launched last round is read running
         for record in going_on:
             self._records.set_connection(record.attempt, ConnectionState.connected, self._clock())
             state = states.get(record.ref)
             if state is not None:
                 self._records.observe(record.attempt, state)
-                if _waits(state.execution):
-                    waiting.append(record)
-        # in the order the runs were made: a small one may pass. A run that can't start for
+                if state.execution is ExecutionState.waiting_for_cores:
+                    waits.add(record.attempt.name)
+        # the line is read again once the states are written: a run moved ahead during the read
+        # keeps its place. In the line's order: a small one may pass. A run that can't start for
         # another reason holds no other back; the first such error fails the round, after them.
         # A run that the user abandoned since the read stays as it is
         errors = [
-            _try_launch(provider, record.attempt) for record in waiting if self._follows(record)
+            _try_launch(provider, record.attempt)
+            for record in self._records.waiting(machine)
+            if record.attempt.name in waits and self._follows(record)
         ]
         error = next((error for error in errors if error is not None), None)
         if error is not None:
