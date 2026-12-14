@@ -281,7 +281,8 @@ Pitfalls:
   `--` before the target, not after it: a target that starts with `-` is then never an option.
 - **The `ControlPath` length limit.** A Unix socket's path is limited to 104 bytes on macOS
   and 108 on Linux; `ssh` fails with "ControlPath too long" past it. `control_folder()` uses
-  `$XDG_RUNTIME_DIR/chpc`, or `/tmp/chpc-<uid>` when that is too long, and `%C` (a hash). It
+  `$XDG_RUNTIME_DIR/chpc`, or `/tmp/chpc-<uid>` when that is too long or the runtime folder is
+  gone (WSL can end the account's session and remove it), and `%C` (a hash). It
   refuses a folder that isn't the account's or not mode 700. Windows has no `ControlMaster`.
 - **`ControlPersist` didn't block `subprocess.run`.** The first `ssh` starts the master in
   the background, and a master that kept the error output open would make the caller wait

@@ -157,11 +157,11 @@ def test_a_folder_that_others_can_open_is_refused(control_root: Path) -> None:
         control_folder()
 
 
-@pytest.mark.parametrize("runtime", [None, "/run/user/" + "x" * 80])
+@pytest.mark.parametrize("runtime", [None, "/run/user/" + "x" * 80, "/nonexistent-runtime-dir"])
 def test_without_a_short_runtime_folder_tmp_is_used(
     monkeypatch: pytest.MonkeyPatch, runtime: str | None
 ) -> None:
-    """A socket's path is limited to 104 bytes: a long runtime folder is not used."""
+    """A socket's path is limited to 104 bytes, and a runtime folder that is gone isn't used."""
     if runtime is None:
         monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
     else:

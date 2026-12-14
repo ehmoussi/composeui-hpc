@@ -35,12 +35,14 @@ def control_folder() -> Optional[Path]:
 
     ``None`` on Windows, whose OpenSSH has no ``ControlMaster``. A Unix socket's path is
     limited to about 104 bytes: the folder is short, and ``%C`` names each socket by a hash.
+    The folder is in ``XDG_RUNTIME_DIR`` when it exists and is short enough, else in ``/tmp``.
     Raise ``TransportError`` when the folder exists but isn't private to this account.
     """
     if sys.platform == "win32":  # pragma: no cover (the Windows run of the tests covers it)
         return None
     runtime = os.environ.get("XDG_RUNTIME_DIR")
-    folder = Path(runtime, "chpc") if runtime else None
+    # a runtime folder that is gone, such as after WSL ends the account's session, isn't used
+    folder = Path(runtime, "chpc") if runtime and Path(runtime).is_dir() else None
     if folder is None or len(os.fsencode(folder)) + len("/") + _HASH_LENGTH >= _SOCKET_PATH_LIMIT:
         # /tmp, not the temporary folder, which is too long on macOS; checked private below
         folder = Path(f"/tmp/chpc-{os.getuid()}")  # noqa: S108

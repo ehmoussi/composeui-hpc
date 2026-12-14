@@ -155,7 +155,8 @@ when `compress` is on. The command is one line, each argument quoted with `shlex
 
 **Shared connections.** On Linux and macOS, the commands of a machine share one connection
 (`ControlMaster=auto`, `ControlPersist=60`). The sockets are in `$XDG_RUNTIME_DIR/chpc`, or in
-`/tmp/chpc-<uid>` when that path is too long for a socket. The folder must belong to the account
+`/tmp/chpc-<uid>` when that path is too long for a socket, or when `$XDG_RUNTIME_DIR` doesn't
+exist. The folder must belong to the account
 and have mode 700: otherwise `SSHTransport` raises `TransportError` and runs nothing, as another
 account could use the open connections. Windows' OpenSSH has no `ControlMaster`: there each
 command opens its own connection, slower but working.
