@@ -15,7 +15,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Callable
 
 import pytest
-from hypothesis import example, given, settings
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from composeui_hpc.runner.model import Attempt, Command, LocalPath, RunRequest
@@ -297,7 +297,6 @@ def _relative(path: PurePosixPath, folder: PurePosixPath) -> PurePosixPath:
     return P() if path == folder else path.relative_to(folder)
 
 
-@settings(deadline=None)  # each example writes a tree of files
 @given(
     exclusions=st.lists(
         st.sampled_from(("results/*", "mesh/old", "*.med", "mesh", "case.json")),

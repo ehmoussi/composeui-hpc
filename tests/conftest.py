@@ -11,6 +11,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 import pytest
+from hypothesis import settings
 
 from composeui_hpc.runner.transport import LocalTransport, SSHTransport
 
@@ -24,6 +25,11 @@ if TYPE_CHECKING:
 collect_ignore: list[str] = (
     [] if importlib.util.find_spec("composeui") else ["app", "sshd/test_example.py"]
 )
+
+# A property test checks a rule, not a time: on a runner slowed by an antivirus or by parallel
+# workers, one slow example fails a deadline once, and its replay passes.
+settings.register_profile("composeui-hpc", deadline=None)
+settings.load_profile("composeui-hpc")
 
 FAKE_FOLDER = Path(__file__).resolve().parent / "fake"
 

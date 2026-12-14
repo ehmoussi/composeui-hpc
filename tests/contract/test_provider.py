@@ -1294,9 +1294,7 @@ _FILE_TEXT = st.text(alphabet="0123\t\n -folderuningsmt", max_size=16)
 # without the states command's own line breaks, these would speak for the run before
 @example(exit_code="\n0\tmissing\nx", state="ended")
 @example(exit_code="0", state="\n0\tmissing\nx")
-@settings(
-    max_examples=30, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture]
-)
+@settings(max_examples=30, suppress_health_check=[HealthCheck.function_scoped_fixture])
 def test_a_damaged_run_folder_never_changes_another_run_s_state(
     provider: PlainProvider, exit_code: str, state: str
 ) -> None:
@@ -1480,9 +1478,7 @@ def _request_text(provider: PlainProvider, name: str, content: str) -> str:
 @given(folders=st.dictionaries(_FOLDER_NAMES, _CONTENTS, min_size=1, max_size=4))
 @example(folders={"a\nb": "nul", "b": "run"})
 @example(folders={"-a": "run", "a b": "newer", "'$a": "broken"})
-@settings(
-    max_examples=25, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture]
-)
+@settings(max_examples=25, suppress_health_check=[HealthCheck.function_scoped_fixture])
 def test_stored_runs_lists_each_folder_whatever_its_name_and_files(
     provider: PlainProvider, folders: dict[str, str]
 ) -> None:

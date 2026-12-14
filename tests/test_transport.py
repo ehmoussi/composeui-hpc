@@ -33,9 +33,7 @@ _ARGUMENT = st.text(st.characters(exclude_categories=["Cs"], exclude_characters=
 
 @given(arguments=st.lists(_ARGUMENT, max_size=4))
 @example(arguments=["a b", "it's", '"quoted"', "$HOME", "`id`", "*", "", "-n", "x\ny", "\\"])
-@settings(
-    max_examples=40, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture]
-)
+@settings(max_examples=40, suppress_health_check=[HealthCheck.function_scoped_fixture])
 def test_each_argument_reaches_the_command_unchanged(
     transport: Transport, arguments: list[str]
 ) -> None:
