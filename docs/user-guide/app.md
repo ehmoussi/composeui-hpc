@@ -107,6 +107,9 @@ the job's thread, the task does these steps:
 4. It launches the run. A run whose cores aren't free is `waiting_for_cores`. A launch that
    fails leaves the run sent, not failed.
 
+`jobs.run(request)` without a list sends no input file: give it `jobs.inputs(request)`, or the
+list that the user confirmed.
+
 `jobs.starting.progress_reported` gives the bytes sent so far. `jobs.starting.finished` gives the
 run's ID.
 

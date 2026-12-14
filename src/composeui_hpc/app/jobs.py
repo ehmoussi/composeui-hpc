@@ -761,8 +761,10 @@ class RunJobs:
     def run(self, request: RunRequest, inputs: Optional[FileList] = None) -> bool:
         """Start a run of ``request`` with its ``inputs``; return False if a start goes on.
 
-        The run is recorded with the ``results`` folder among its exclusions. The files of
-        ``inputs`` in the input folder's ``results`` folder are not sent.
+        ``inputs`` is the list of files to send, such as ``inputs(request)`` gives it: without
+        it, no input file is sent. The run is recorded with the ``results`` folder among its
+        exclusions. The files of ``inputs`` in the input folder's ``results`` folder are not
+        sent.
         """
         if inputs is not None:
             inputs = FileList(tuple(file for file in inputs.files if not self._is_result(file)))
