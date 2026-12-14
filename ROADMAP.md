@@ -954,6 +954,7 @@ command that started in another folder than on a server.
 | The app stopped between the send and the launch | On Open, execution `unknown`; the checking job reads the folder, and launches the run when its cores are free |
 | The launch fails after the send, such as a booking that can't be read | The run stays `sent`, not `failed`; the checking job reads it, and its error says why |
 | The connection drops while following | The log says "Connection lost, reconnecting…"; the stream restarts from byte N, every 30 s at most, until the run ends; the execution state stays. The run's connection state is the checking job's |
+| The machine of a running run leaves the list of machines, or can't be reached from this computer | Connection `lost`, the execution state stays; the checking job reads the run again once the machine is back |
 | The log stream fails while the machine answers and the run goes on | 3 tries in a row with nothing new, then the stream stops, with its errors; the run goes on |
 | The process is gone without `exit_code` | `machine_stopped`: "the machine stopped during the run" |
 | `sbatch` gave no answer | `unknown`. Look for the job by its name and the run's folder before any retry. Not found: the user decides |

@@ -118,7 +118,10 @@ this app sends none to the machine.
 
 **A dropped connection changes the connection state only.** The runs show `lost`, with their
 last execution state. The task's next read comes later after each failure, and a read that works
-sets them `connected` again.
+sets them `connected` again. A machine that can't be reached at all, such as one removed from
+the list of machines during a run, shows the same way: its runs that go on come back once it
+is back. A run that ended meanwhile has its retrieval `failed`, with the reason, until the
+user retrieves it again.
 
 ### Try a run again
 

@@ -550,7 +550,8 @@ class ExampleApp:
 
     def show_log(self, record: RunRecord) -> None:
         """Show the log of an attempt that the user selected in the details."""
-        self.runs_page.tabs.log.log.follow(self.jobs.log(record.run.id, record.attempt.number))
+        with self.refusals_shown():
+            self.runs_page.tabs.log.log.follow(self.jobs.log(record.run.id, record.attempt.number))
 
     def read_files(self, run_id: str) -> None:
         """Read the files of the run on its machine."""

@@ -33,6 +33,7 @@ from composeui_hpc.app.jobs import (
 from composeui_hpc.runner.bookings import BOOKINGS_FOLDER, BookingError
 from composeui_hpc.runner.model import (
     SSH,
+    WSL,
     Attempt,
     ConnectionState,
     ExecutionState,
@@ -363,6 +364,37 @@ def test_a_launch_that_can_t_book_leaves_the_run_sent_for_the_checking_job(
     assert record.transfer is TransferState.sent
     assert record.execution is not None
     assert record.execution.execution is ExecutionState.waiting_for_cores
+
+
+def _renamed(machine: Machine) -> Machine:
+    """Take the machine out of the list, as a removal outside the app."""
+    return attrs.evolve(machine, name="renamed")
+
+
+def _out_of_reach(machine: Machine) -> Machine:
+    """Make a machine that this computer can't reach, as the local machine on Windows."""
+    return attrs.evolve(machine, kind=WSL(address="ubuntu", cores=(0,)))
+
+
+@pytest.mark.parametrize("change", [_renamed, _out_of_reach])
+def test_a_machine_that_can_t_be_reached_during_a_run_is_a_lost_connection(
+    app: App, change: Callable[[Machine], Machine]
+) -> None:
+    """A machine out of the list or out of reach can't be read: its runs show it, unchanged."""
+    run_id = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(run_id, ExecutionState.running)
+    machine = app.machine
+
+    app.machine = change(machine)
+    app.wait(lambda: app.records.get(run_id).connection is ConnectionState.lost)
+    lost = app.records.get(run_id).execution
+    app.machine = machine
+    app.wait(lambda: app.records.get(run_id).connection is ConnectionState.connected)
+
+    assert lost is not None
+    assert lost.execution is ExecutionState.running
+    (app.folder(run_id) / GATE).touch()
+    app.wait_for(run_id, ExecutionState.completed)
 
 
 @pytest.mark.parametrize("machine", ["ssh"], indirect=True)

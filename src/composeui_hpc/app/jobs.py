@@ -1085,15 +1085,16 @@ class RunJobs:
     def _read_states(self, _job: Job[int, None], machine: str) -> int:
         """Read the states of the machine's runs that go on, and launch the waiting ones.
 
-        Return how many runs go on. A failed read changes the connection state only.
+        Return how many runs go on. A failed read changes the connection state only, also when
+        the machine can't be reached at all, such as one removed from the list of machines.
         """
-        provider = self.provider(machine)
         going_on = self._records.unfinished(machine)
         if not going_on:
             return 0
         try:
+            provider = self.provider(machine)
             states = provider.states([record.ref for record in going_on])
-        except (ProviderError, TransportError):
+        except (ProviderError, TransportError, RequestRefusedError, MachinesError):
             for record in going_on:
                 self._records.set_connection(record.attempt, ConnectionState.lost, self._clock())
             raise

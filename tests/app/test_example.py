@@ -212,7 +212,10 @@ def test_a_study_opened_again_finds_its_run_and_retrieves_it(
 def test_a_retry_refused_is_shown_and_forgotten(
     open_app: Callable[[], Example], home: Path, fake_ssh: Path
 ) -> None:
-    """A run's machine removed since it ended: Retry says so, and leaves no retry waiting."""
+    """A run's machine removed since it ended: Retry says so, and leaves no retry waiting.
+
+    The log of an attempt selected in the details says so too.
+    """
     (fake_ssh / "workspace").mkdir()
     save_machines(home / "machines.json", example.local_machine(home), [_server(fake_ssh)])
     example.install_solver(fake_ssh / "opt" / "solver")
@@ -228,6 +231,9 @@ def test_a_retry_refused_is_shown_and_forgotten(
     assert message == "The machine server is no longer in the list of machines."
     assert not app.main_view.resources.is_visible
     assert app.app.retrying is None
+    app.main_view.notification.message = ""
+    app.main_view.pages.runs.tabs.details.details.attempt_selected.emit(app.app.record(run_id))
+    assert app.main_view.notification.message == message
 
 
 @pytest.mark.parametrize("machine", ["server"], indirect=True)
