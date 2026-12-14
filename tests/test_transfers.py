@@ -273,6 +273,7 @@ def test_external_inputs_of_one_name_go_to_their_own_places(tmp_path: Path) -> N
     assert machine_path(attempt, third) == P("/scratch/run-1/external.3/base")
 
 
+@posix_only  # Windows reads link/.. as the folder that holds the link, as the text says
 @needs_links
 def test_an_external_input_through_a_link_and_dot_dot_is_its_own_input(tmp_path: Path) -> None:
     """run-1/link/../base, with link to run-2/base, is run-2's base: it isn't taken for run-1's."""
