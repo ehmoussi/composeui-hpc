@@ -7,8 +7,8 @@ follows the run, can close, and finds the run again later.
 It is made for [ComposeUI](https://github.com/ehmoussi/composeui) apps, but **you don't need
 ComposeUI to use it.** Its runner layer depends only on `attrs` and `cattrs`: any Python app,
 script or command line can use it. ComposeUI comes in only with the app layer: the run records,
-the jobs that start, follow and cancel the runs, the run table, the log, the Machines screen and
-Test connection are built. The other views are not yet.
+the jobs that start, follow, cancel, retry and retrieve the runs, and the views of the runs and
+the machines are built.
 
 ComposeUI HPC runs a computation in these places:
 
@@ -16,13 +16,14 @@ ComposeUI HPC runs a computation in these places:
 - **Your computer**, detached, so that the run outlives the app.
 - **WSL**, and later **a cluster's scheduler** such as SLURM: these are planned, not built.
 
-> **Status:** early. The runner layer is built and tested: machines, transports, Test
-> connection, runs on a plain machine, sending and retrieving, and core bookings. On ComposeUI,
-> the app layer records the runs, starts them, follows them, also after Open, and cancels them.
-> It shows them in a table, with a run's log and details, and chooses where a run goes. Its
-> Machines screen edits the machines, tests them, and removes or takes over the runs stored on
-> them. It tries a run again with other resources. The `composeui-hpc` command is not built yet.
-> The API can change in any release.
+> **Status:** early. No version is released yet; [the changelog](../CHANGELOG.md) lists the
+> changes that users see. The runner layer is built and tested: machines, transports, Test
+> connection, runs on a plain machine, sending and retrieving, core bookings, and the stored
+> runs of a machine. On ComposeUI, the app layer records the runs, starts them, follows them,
+> also after Open, cancels them, tries them again with other resources, and retrieves their
+> results. Its views show the runs, their log, details and files, and the machines. The
+> reference app, `examples/app.py`, runs a fake solver through all of it. WSL, SLURM and the
+> `composeui-hpc` command are planned. The API can change in any release.
 
 ## Start here
 
@@ -76,6 +77,7 @@ To work on ComposeUI HPC:
 - The [technical guide](technical-guide.md) explains the architecture, the tests, and the
   checks.
 - The [roadmap](../ROADMAP.md) holds the design and the plan.
+- The [changelog](../CHANGELOG.md) lists the changes that users see.
 - The [implementation guide](implementation-guide.md) gives the build order, step by step.
 
 ```{toctree}

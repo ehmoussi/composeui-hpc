@@ -22,9 +22,6 @@ dependencies = [
 [project.optional-dependencies]
 ui = ["composeui @ git+https://github.com/ehmoussi/composeui.git@main"]
 
-[project.scripts]
-composeui-hpc = "composeui_hpc.cli:main"
-
 [dependency-groups]
 dev = [
     "hypothesis>=6.141.1",

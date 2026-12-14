@@ -7,13 +7,16 @@ to a Linux server over SSH. Last, you try the reference app: the same solver in 
 ## Install
 
 ComposeUI HPC needs Python 3.9 or newer. It is not on PyPI yet: install it from a clone of the
-repository.
+repository, which this page uses for the fake solver of `examples/`.
 
 ```bash
 git clone https://github.com/ehmoussi/composeui-hpc
 cd composeui-hpc
 pip install .            # the runner layer: attrs and cattrs only
 ```
+
+In your own app, depend on the GitHub repository instead:
+`composeui-hpc @ git+https://github.com/ehmoussi/composeui-hpc.git`.
 
 You don't need [ComposeUI](https://github.com/ehmoussi/composeui): this page, like the whole runner layer, works in any
 Python program.

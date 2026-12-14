@@ -19,17 +19,22 @@ the machines are built.
 > Its Machines screen edits the machines, tests them, and removes or takes over the runs stored
 > on them. The reference app, `examples/app.py`, runs the fake solver through all of it, on
 > your computer or over SSH. WSL, SLURM and the `composeui-hpc` command are planned.
+> [The changelog](CHANGELOG.md) lists the changes that users see.
 > The API can change in any release.
 
 ## Installation
 
-ComposeUI HPC needs Python 3.9 or newer. It is not on PyPI yet: install it from a clone of the
-repository.
+ComposeUI HPC needs Python 3.9 or newer. It is not on PyPI yet: install it from GitHub,
+or from a clone of the repository.
 
 ```bash
-pip install .            # the runner layer: attrs and cattrs only
-pip install ".[ui]"      # with ComposeUI, for the app layer
+pip install "composeui-hpc @ git+https://github.com/ehmoussi/composeui-hpc.git"
+pip install "composeui-hpc[ui] @ git+https://github.com/ehmoussi/composeui-hpc.git"
+pip install .            # from a clone: the runner layer, attrs and cattrs only
+pip install ".[ui]"      # from a clone, with ComposeUI, for the app layer
 ```
+
+The `ui` extra installs ComposeUI from its `main` branch.
 
 On the machine that runs the computations, ComposeUI HPC installs nothing. The machine needs
 Linux, `sh` and these tools: `tar`, `taskset`, `timeout`, `setsid`, `nohup`, `flock`, `tail`,

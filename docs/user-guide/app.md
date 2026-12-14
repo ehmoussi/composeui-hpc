@@ -5,7 +5,8 @@ does the work of [Run and follow](runs.md) for you. It records each run, then st
 it and finds it again after Open, in ComposeUI jobs. Install it with the `ui` extra:
 
 ```bash
-pip install ".[ui]"
+pip install ".[ui]"      # from a clone
+pip install "composeui-hpc[ui] @ git+https://github.com/ehmoussi/composeui-hpc.git"  # from GitHub
 ```
 
 The reference app, [`examples/app.py`](../../examples/app.py), does all the wiring of this
