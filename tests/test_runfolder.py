@@ -13,6 +13,7 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
+import attrs
 import pytest
 
 from composeui_hpc.runner.model import (
@@ -25,13 +26,14 @@ from composeui_hpc.runner.model import (
 )
 from composeui_hpc.runner.runfolder import (
     EXIT_NO_RUN_FOLDER,
+    REQUEST_FORMAT,
     RequestFile,
     RunFolderError,
     RunFolderExistsError,
     create_run_folder,
     run_script,
 )
-from composeui_hpc.runner.serialization import from_versioned_json
+from composeui_hpc.runner.serialization import NewerFormatError, from_versioned_json
 from composeui_hpc.runner.transport import LocalTransport
 from tests.conftest import posix_only, remote_path
 
@@ -177,6 +179,35 @@ def test_a_run_id_unfit_for_a_unit_name_is_refused_with_a_memory_limit() -> None
 
     with pytest.raises(ValueError, match="my run"):
         run_script(request_file, DEV, TMPDIR)
+
+
+@posix_only  # the folder is made by sh
+def test_request_json_is_written_in_the_oldest_format_that_holds_its_request(
+    tmp_path: Path,
+) -> None:
+    """Without a label, format 1 as before: an older version reads it. With one, format 2.
+
+    An older version, which reads format 1 only, then says the run is a newer version's.
+    """
+    plain = _request_file(remote_path(tmp_path / "plain"), SOLVER)
+    request = attrs.evolve(plain.attempt.request, label="beam")
+    labelled = RequestFile(
+        attempt=attrs.evolve(plain.attempt, request=request, folder=remote_path(tmp_path / "b")),
+        computer="laptop",
+    )
+
+    texts: list[str] = []
+    for request_file in (plain, labelled):
+        create_run_folder(LocalTransport(), request_file, "", timeout=30)
+        texts.append((Path(request_file.attempt.folder.as_posix()) / "request.json").read_text())
+
+    assert texts[0].startswith('{\n  "format_version": 1,\n')
+    assert '"label"' not in texts[0]
+    assert from_versioned_json(texts[0], RequestFile) == plain
+    assert texts[1].startswith('{\n  "format_version": 2,\n')
+    assert from_versioned_json(texts[1], RequestFile, REQUEST_FORMAT) == labelled
+    with pytest.raises(NewerFormatError, match="in format 2"):
+        from_versioned_json(texts[1], RequestFile)
 
 
 def test_request_json_is_read_from_its_stored_form() -> None:

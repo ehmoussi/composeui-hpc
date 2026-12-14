@@ -40,9 +40,9 @@ A request names its machine and its environment by name. A retry, such as with m
 adds an `Attempt` with the next number, and leaves the earlier attempts as they are. "Run again
 on…" makes a new run from an old run's request.
 
-`new_run_id` gives a run ID such as `20261128-142501-3f9a2c7e`: the UTC time, then random hex.
-The IDs sort in the order of their times, and two runs started in the same second get different
-IDs.
+`new_run_id` gives a run ID such as `plate-20261128-142501-3f9a2c7e`: the request's label, if
+it has one, then the UTC time and random hex. The IDs of one label sort in the order of their
+times, and two runs started in the same second get different IDs.
 
 ## The run folder is the authority
 

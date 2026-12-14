@@ -18,6 +18,7 @@ Runs on a Linux server over SSH and on your computer, detached, found again afte
   classified, with its help.
 - **Test connection** checks a machine step by step, with the app's version probe and checks,
   and tells what to fix.
+- **A label starts a run's ID,** such as the study's name: `plate-20261213-142501-3f9a2c7e`.
 - **Runs on a plain machine:** a run folder with `run.sh`, detached with `setsid`, pinned to its
   cores, with caps on time and memory. States, a live log, cancel, retry with other resources.
 - **Core bookings** under `flock`, shared by the apps of one account: two runs never get the

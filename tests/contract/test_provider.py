@@ -339,6 +339,8 @@ def test_a_new_attempt_is_the_first_of_a_new_run_in_the_workspace(
     assert first.run_id.startswith(f"{OBSERVED_AT:%Y%m%d-%H%M%S}-")
     assert first.folder == provider.machine.workspace / first.run_id
     assert second.run_id != first.run_id
+    labelled = provider.new_attempt(attrs.evolve(request, label="beam"))
+    assert labelled.run_id.startswith(f"beam-{OBSERVED_AT:%Y%m%d-%H%M%S}-")
 
 
 @pytest.mark.parametrize(
@@ -1386,9 +1388,9 @@ def test_stored_runs_reads_each_run_folder_of_the_workspace(provider: PlainProvi
     ("files", "error", "message", "readable"),
     [
         (
-            {"request.json": '{"format_version": 2, "a key of version 2": 1}'},
+            {"request.json": '{"format_version": 3, "a key of version 3": 1}'},
             NewerFormatError,
-            "Written by a newer version, in format 2",
+            "Written by a newer version, in format 3",
             False,
         ),
         ({"request.json": None}, UnreadableError, "The folder has no request.json", False),
@@ -1471,7 +1473,7 @@ def _request_text(provider: PlainProvider, name: str, content: str) -> str:
     return {
         "broken": '{"format',
         "nul": '{"format_version": 1\0}',
-        "newer": '{"format_version": 2}',
+        "newer": '{"format_version": 3}',
     }[content]
 
 
@@ -1598,6 +1600,27 @@ def test_a_run_taken_over_is_retrieved_by_its_new_holder_alone(
         provider.retrieve(ref, files, laptop_study)
 
 
+def test_a_labelled_run_in_format_2_is_listed_taken_over_and_removed(
+    provider: PlainProvider,
+) -> None:
+    """Its ``request.json`` is in format 2: each reader, and each check on the machine, takes it.
+
+    An older version's check would let it write ``holder`` on a run that it can't read.
+    """
+    attempt = provider.new_attempt(attrs.evolve(_attempt(provider).request, label="beam"))
+    ref = provider.start(attempt)
+    _wait_for_state(provider, ref, ExecutionState.completed)
+    desktop = _other(provider, "desktop")
+
+    stored = desktop.stored_runs()
+    assert stored.unreadable == ()
+    assert [run.attempt for run in stored.runs] == [attempt]
+    assert desktop.take_over(ref) == attempt
+    desktop.remove(ref)
+
+    assert not _folder(ref).exists()
+
+
 def test_the_last_takeover_wins_and_the_other_learns_it_from_the_folder(
     provider: PlainProvider, tmp_path: Path
 ) -> None:
@@ -1720,9 +1743,9 @@ def test_a_connection_dropped_under_the_lock_leaves_it_free(
 @pytest.mark.parametrize(
     ("request_json", "error", "message"),
     [
-        ('{"format_version": 2}', NewerFormatError, "in format 2"),
+        ('{"format_version": 3}', NewerFormatError, "in format 3"),
         (None, UnreadableError, "request.json: not valid JSON"),
-        ("REWRITTEN", UnreadableError, "isn't written as format 1 is"),
+        ("REWRITTEN", UnreadableError, "isn't written as format 1 or 2 is"),
     ],
     ids=["a newer version's run", "no request.json", "request.json written by hand"],
 )
@@ -1939,7 +1962,7 @@ def test_a_run_folder_is_removed_only_when_nothing_is_lost(
     elif case == "no request.json":
         (folder / "request.json").unlink()
     elif case == "newer request.json":
-        (folder / "request.json").write_text('{\n  "format_version": 2,\n  "a": 1\n}\n')
+        (folder / "request.json").write_text('{\n  "format_version": 3,\n  "a": 1\n}\n')
     error, message = _KEPT[case]
 
     with pytest.raises(error, match=message) as raised:

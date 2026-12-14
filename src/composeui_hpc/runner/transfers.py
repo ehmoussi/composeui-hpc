@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, BinaryIO, Optional
 
 import attrs
 
-from composeui_hpc.runner.model import WORKING_FOLDER
+from composeui_hpc.runner.model import WINDOWS_DEVICES, WORKING_FOLDER
 from composeui_hpc.runner.transport import LocalFile
 from composeui_hpc.runner.transport.base import relative_name
 from composeui_hpc.runner.transport.errors import decode_output
@@ -49,10 +49,6 @@ _BYTES_PER_KB = 1024
 _GB = 1024**3
 # names that Windows refuses: these characters, a reserved device name, a trailing dot or space
 _WINDOWS_CHARACTERS = re.compile(r'[<>:"|?*\\\x00-\x1f]')
-_WINDOWS_DEVICES = frozenset(
-    ["CON", "PRN", "AUX", "NUL"]
-    + [f"{name}{digit}" for name in ("COM", "LPT") for digit in "123456789"]
-)
 
 
 class InputsError(ValueError):
@@ -359,7 +355,7 @@ def name_problem(name: PurePosixPath, *, windows: bool = sys.platform == "win32"
     for part in name.parts:
         if _WINDOWS_CHARACTERS.search(part):
             return f'Windows refuses the characters <>:"|?*\\ in a name: {name}'
-        if part.split(".")[0].upper() in _WINDOWS_DEVICES:
+        if part.split(".")[0].upper() in WINDOWS_DEVICES:
             return f"Windows keeps the name {part.split('.')[0]} for a device: {name}"
         if part.endswith((".", " ")):
             return f"Windows refuses a name that ends with a dot or a space: {name}"

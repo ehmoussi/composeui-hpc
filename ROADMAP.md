@@ -206,9 +206,13 @@ A `Resources` field that a provider ignores is refused when the request is check
 **A run's ID** is the request's label, if the app gives one, then the UTC time and a random
 part: `beam-20261213-142501-3f9a2c7e`. The label lets a person find a study's runs in a
 workspace. The time sorts the runs of one label, and the random part keeps two runs of one
-second apart. The label holds letters, digits, `_`, `.` and `-`, at most 32 of them. The app
-gives a label, never a whole ID: an ID is a folder's name and a systemd unit's name, and must
-stay unique.
+second apart. The label holds letters, digits, `_`, `.` and `-`, from a letter or a digit, at
+most 32 of them: a leading `-` reads as an option, and a leading `.` hides the folder. Its
+part before the first `.` can't be a name that Windows keeps for a device, such as `con` in
+`con.study`: Windows refuses a folder named `con.study-…`, where the results come back. The app gives a label, never a whole ID: an ID is a folder's
+name and a systemd unit's name, and must stay unique. The run records order runs by the time
+this computer recorded them, not by ID: a run taken over comes after those made before. A request with a label is written in `request.json`'s format 2; one
+without, in format 1, which an older version reads.
 
 ### Workloads
 

@@ -52,6 +52,7 @@ request = hpc.RunRequest(
     input_folder=hpc.LocalPath("/home/user/studies/plate"),
     resources=hpc.Resources(threads=4, ranks=0, memory_mb=8000, time_limit_s=3600),
     exclusions=("results/*",),
+    label="plate",
 )
 ```
 
@@ -65,6 +66,11 @@ request = hpc.RunRequest(
   where you open the files.
 - **`exclusions`** are patterns of files in the input folder that are not sent: see
   [List the inputs](transfers.md#list-the-inputs).
+- **`label`**, such as the study's name, starts the run's ID: `plate-20261213-142501-3f9a2c7e`.
+  You find the study's runs by it in the workspace and in `results/`. It holds letters, digits,
+  `_`, `.` and `-`, from a letter or a digit, at most 32 of them. Its part before the first `.`
+  can't be a name that Windows keeps for a device, such as `con` in `con.study`. `RunRequest` refuses another label with `ValueError`. Without a
+  label, the ID starts with the time.
 
 `provider.check(request)` refuses a request that the machine can't run, before anything happens
 on the machine:

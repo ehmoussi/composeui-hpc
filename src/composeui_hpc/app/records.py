@@ -6,7 +6,7 @@ the same run twice. The run folder on the machine stays the authority: the recor
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Callable, ClassVar, Optional
 
@@ -320,7 +320,7 @@ class RunRecordTable(SqliteTable):
         )
 
     def holding(self, machine: str) -> tuple[str, ...]:
-        """Return the IDs of the runs that hold ``machine`` as it is, in the order they were made.
+        """Return the IDs of the runs that hold ``machine`` as it is, in the order recorded here.
 
         These runs go on, wait, or aren't completely retrieved (``holds_machine``): the
         machine's removal, and a change of its name, address, workspace or kind, wait for
@@ -330,10 +330,11 @@ class RunRecordTable(SqliteTable):
         return tuple(dict.fromkeys(holding))
 
     def _on(self, machine: str) -> Iterator[RunRecord]:
-        """Return the records of the attempts on ``machine``, in the order they were made."""
+        """Return the records of the attempts on ``machine``, in the order recorded here."""
         rows = self.fetch(
             _Row,
-            f"{_SELECT} WHERE runs.machine = ? ORDER BY runs.id, attempts.number",
+            # by time first: a run's ID starts with its label, which sorts its own way
+            f"{_SELECT} WHERE runs.machine = ? ORDER BY runs.created_at, runs.id, attempts.number",
             (machine,),
         )
         return map(_record, rows)
@@ -477,11 +478,14 @@ class RunRecords(SqliteDatabase):
 
 
 def _time(at: datetime) -> str:
-    """Return ``at`` as stored: ISO 8601 text with its timezone, refused without one."""
+    """Return ``at`` as stored: ISO 8601 text in UTC, refused without a timezone.
+
+    In one zone, the texts sort as the times do: the runs are ordered by their text.
+    """
     if at.tzinfo is None:
         msg = f"A recorded time needs a timezone: {at.isoformat()}"
         raise ValueError(msg)
-    return at.isoformat()
+    return at.astimezone(timezone.utc).isoformat()
 
 
 def _insert_attempt(db: sqlite3.Connection, attempt: Attempt, at: datetime) -> None:

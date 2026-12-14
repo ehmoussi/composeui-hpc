@@ -47,6 +47,12 @@ EXIT_CANCELED_BEFORE_START = 143
 It is the code of a command ended by ``TERM``, as when the cancel reaches the command.
 """
 
+REQUEST_FORMAT = FORMAT_VERSION + 1
+"""The newest format of ``request.json``: 2 adds the request's ``label``.
+
+A request that leaves the new fields unset is written in format 1, which an older version reads.
+"""
+
 _EXIT_EXISTS = 3  # the exit code of the creation command when the folder exists
 _UNIT_NAME = re.compile(r"[A-Za-z0-9_.-]+")
 
@@ -71,6 +77,13 @@ class RequestFile:
 
     attempt: Attempt
     computer: str
+
+
+def request_format(request_file: RequestFile) -> int:
+    """Return the format to write ``request_file`` in: the oldest that holds what it uses."""
+    if request_file.attempt.request.label is not None:
+        return REQUEST_FORMAT
+    return FORMAT_VERSION
 
 
 @attrs.frozen
@@ -306,7 +319,9 @@ def create_run_folder(
         {
             # before request.json: a run folder with a request.json has its holder
             "holder": f"{request_file.computer}\n".encode(),
-            "request.json": (to_versioned_json(request_file) + "\n").encode(),
+            "request.json": (
+                to_versioned_json(request_file, request_format(request_file)) + "\n"
+            ).encode(),
             "run.sh": script.encode(),
         }
     )

@@ -53,6 +53,7 @@ from composeui_hpc.runner.providers.base import (
 )
 from composeui_hpc.runner.runfolder import (
     EXIT_NO_RUN_FOLDER,
+    REQUEST_FORMAT,
     FolderState,
     RequestFile,
     Retrieval,
@@ -251,6 +252,10 @@ for d in "$1"/*; do
   done
 done
 """
+# the formats of request.json that this version reads, as grep -E matches them: "1|2"
+_FORMAT_CHOICE = "|".join(map(str, range(FORMAT_VERSION, REQUEST_FORMAT + 1)))
+# the formats of request.json that this version reads, as a message names them: "1 or 2"
+_FORMATS = " or ".join(map(str, range(FORMAT_VERSION, REQUEST_FORMAT + 1)))
 _STORED_FIELDS = 4  # the name, then request.json, holder and retrieved
 
 
@@ -311,7 +316,8 @@ _TAKE_OVER = f"""umask 077
 d=$1
 [ -d "$d" ] || exit {_GONE}
 cat -- "$d/request.json" || exit {_NOT_THIS_FORMAT}
-grep -qx '  "format_version": {FORMAT_VERSION},' "$d/request.json" || exit {_NOT_THIS_FORMAT}
+grep -qxE '  "format_version": ({_FORMAT_CHOICE}),' "$d/request.json" ||
+  exit {_NOT_THIS_FORMAT}
 printf '%s\\n' "$2" > "$d/holder.tmp" && mv -f "$d/holder.tmp" "$d/holder"
 """
 
@@ -328,8 +334,8 @@ _REMOVE = (
     _ALIVE
     + f"""d=$1; me=$2
 [ -d "$d" ] || exit 0
-grep -qx '  "format_version": {FORMAT_VERSION},' "$d/request.json" 2>/dev/null ||
-  exit {_NOT_THIS_FORMAT}
+grep -qxE '  "format_version": ({_FORMAT_CHOICE}),' "$d/request.json" \
+  2>/dev/null || exit {_NOT_THIS_FORMAT}
 holder=$(cat "$d/holder" 2>/dev/null)
 [ "$holder" = "$me" ] || {{ printf '%s\\n' "$holder" >&2; exit {_HELD_ELSEWHERE}; }}
 if [ ! -e "$d/exit_code" ]; then
@@ -478,9 +484,10 @@ class PlainProvider:
     def new_attempt(self, request: RunRequest) -> Attempt:
         """Return the first attempt of a new run of ``request``, with its folder in the workspace.
 
-        The run ID comes from the provider's clock. Nothing is made on the machine.
+        The run ID is the request's label, then the provider's clock. Nothing is made on the
+        machine.
         """
-        run_id = new_run_id(self._clock())
+        run_id = new_run_id(self._clock(), request.label)
         return Attempt(
             run_id=run_id,
             number=1,
@@ -715,7 +722,7 @@ class PlainProvider:
         if taken.returncode == _NOT_THIS_FORMAT:
             # left as it is: say why, a newer version's run first
             try:
-                from_versioned_json(text, RequestFile)
+                from_versioned_json(text, RequestFile, REQUEST_FORMAT)
             except UnreadableError as error:
                 if isinstance(error, NewerFormatError):
                     raise
@@ -723,13 +730,13 @@ class PlainProvider:
                 raise UnreadableError(msg) from error
             msg = (
                 f"The run in {folder} can't be taken over: its request.json isn't written as "
-                f"format {FORMAT_VERSION} is."
+                f"format {_FORMATS} is."
             )
             raise UnreadableError(msg)
         if taken.returncode != 0:
             msg = f"The run in {folder} couldn't be taken over: {decode_output(taken.stderr)}"
             raise ProviderError(msg)
-        return from_versioned_json(text, RequestFile).attempt
+        return from_versioned_json(text, RequestFile, REQUEST_FORMAT).attempt
 
     def retrieve(
         self,
@@ -851,7 +858,7 @@ class PlainProvider:
         if removed.returncode == _NOT_THIS_FORMAT:
             msg = (
                 f"The folder {folder} is left as it is: its request.json is missing, or not in "
-                f"format {FORMAT_VERSION}, so nothing proves that ComposeUI HPC made it."
+                f"format {_FORMATS}, so nothing proves that ComposeUI HPC made it."
             )
             raise UnreadableError(msg)
         if removed.returncode == _GOES_ON:
@@ -1005,7 +1012,9 @@ def _request_file(request: bytes) -> Union[RequestFile, UnreadableError]:
             "The folder has no request.json: ComposeUI HPC didn't make it, or its creation was cut."
         )
     try:
-        return from_versioned_json(request[1:].decode(errors="replace"), RequestFile)
+        return from_versioned_json(
+            request[1:].decode(errors="replace"), RequestFile, REQUEST_FORMAT
+        )
     except NewerFormatError as error:
         return error
     except UnreadableError as error:

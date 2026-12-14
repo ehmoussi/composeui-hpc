@@ -981,6 +981,11 @@ Done: `PlainProvider.stored_runs`, `take_over`, `retrieve` and `remove`.
   `lock`: it prints `request.json`, checks its format version line, and writes `holder`.
   Python reads the attempt from the output. A newer version's run raises `NewerFormatError`,
   and a folder without a valid `request.json` raises `UnreadableError`: `holder` stays.
+- **The format line must accept every format this version reads** (`REQUEST_FORMAT`, 2 since
+  the label). The shell checks of take over and remove are the guard: an older version whose
+  check passed would write `holder` on a run it then can't read. So `request.json` is written
+  in the oldest format that holds its request (`request_format`), and an unset new field is
+  left out of the JSON.
 - `PlainProvider.retrieve(ref, files, destination, *, progress)` calls `transfers.retrieve`
   with a `wrapper`: the remote `tar` runs under the lock, after a check that `holder` names
   this computer. `Transport.receive_tar` and `transfers.retrieve` take the `wrapper`, a command

@@ -1,4 +1,7 @@
-"""Run IDs sort by start time, and resources a machine can't apply are refused, not dropped."""
+"""Run IDs start with their label, then sort by start time; unfit labels and resources are refused.
+
+Resources that a machine can't apply are refused, not dropped.
+"""
 
 from __future__ import annotations
 
@@ -12,8 +15,11 @@ from composeui_hpc.runner.model import (
     SSH,
     WSL,
     AllCores,
+    Command,
     Local,
+    LocalPath,
     Resources,
+    RunRequest,
     UnsupportedResourcesError,
     new_run_id,
 )
@@ -28,6 +34,48 @@ def test_a_run_id_starts_with_the_utc_time() -> None:
     run_id = new_run_id(datetime(2026, 11, 28, 15, 25, 1, tzinfo=paris_winter))
 
     assert re.fullmatch(r"20261128-142501-[0-9a-f]{8}", run_id)
+
+
+def test_a_label_starts_the_run_id() -> None:
+    """The app's label, such as the study's name, then the time and the random part."""
+    assert re.fullmatch(r"beam\.v2-20261128-142501-[0-9a-f]{8}", new_run_id(STARTED, "beam.v2"))
+
+
+@pytest.mark.parametrize("label", ["beam", "Beam_2.v-3", "a" * 32, "9"])
+def test_a_label_of_letters_digits_and_marks_is_kept(label: str) -> None:
+    """Letters, digits, ``_``, ``.`` and ``-``, from a letter or a digit, at most 32."""
+    assert _request(label).label == label
+
+
+@pytest.mark.parametrize(
+    ("label", "message"),
+    [
+        ("", "from a letter or a digit"),
+        ("-a", "from a letter or a digit"),  # read as an option in a command
+        (".a", "from a letter or a digit"),  # a hidden folder
+        ("a b", "letters, digits"),
+        ("a/b", "letters, digits"),
+        ("a\n", "letters, digits"),
+        ("a" * 33, "at most 32"),
+        ("CON", "Windows keeps the name CON"),
+        ("con.study", "Windows keeps the name con"),
+        ("lpt1.x", "Windows keeps the name lpt1"),
+    ],
+)
+def test_a_label_unfit_for_a_folder_s_name_is_refused(label: str, message: str) -> None:
+    """The run's ID names its folder and its systemd unit, on Linux and on Windows."""
+    with pytest.raises(ValueError, match=message):
+        _request(label)
+
+
+def _request(label: str) -> RunRequest:
+    return RunRequest(
+        machine="server",
+        environment="dev",
+        command=Command("python3"),
+        input_folder=LocalPath("/home/me/case"),
+        label=label,
+    )
 
 
 def test_a_later_run_id_sorts_after_an_earlier_one() -> None:

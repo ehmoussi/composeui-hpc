@@ -25,6 +25,7 @@ from composeui_hpc.runner.model import (
     Local,
     Machine,
     MachineKind,
+    RunRequest,
 )
 
 T = TypeVar("T")
@@ -284,6 +285,12 @@ def _unstructure_machine(machine: Machine) -> dict[str, object]:
 # machines.json keeps cores in taskset syntax, which is easier to edit by hand than a list.
 CONVERTER.register_structure_hook(Machine, _structure_machine)
 CONVERTER.register_unstructure_hook(Machine, _unstructure_machine)
+# A request that leaves the fields of a later format unset is written as format 1 wrote it, so
+# that an older version reads it.
+CONVERTER.register_unstructure_hook(
+    RunRequest,
+    make_dict_unstructure_fn(RunRequest, CONVERTER, label=override(omit_if_default=True)),
+)
 
 
 def to_json(obj: object) -> str:

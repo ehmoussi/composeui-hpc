@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import enum
+import re
 import secrets
 from datetime import datetime, timezone
 from pathlib import PurePosixPath
@@ -178,13 +179,40 @@ class Command:
     arguments: tuple[str, ...] = ()
 
 
+WINDOWS_DEVICES = frozenset(
+    ["CON", "PRN", "AUX", "NUL"]
+    + [f"{name}{digit}" for name in ("COM", "LPT") for digit in "123456789"]
+)
+"""The names that Windows keeps for devices: no file or folder can have them, with any suffix."""
+
+_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}")
+
+
+def _check_label(_instance: object, _attribute: object, label: Optional[str]) -> None:
+    """Refuse a label that can't start a run's ID: the ID names a folder and a systemd unit."""
+    if label is None:
+        return
+    if _LABEL.fullmatch(label) is None:
+        msg = (
+            "A run's label holds letters, digits, _, . and -, from a letter or a digit, at "
+            f"most 32 of them: {label!r}"
+        )
+        raise ValueError(msg)
+    device = label.split(".")[0]
+    if device.upper() in WINDOWS_DEVICES:
+        msg = f"Windows keeps the name {device} for a device: a run's label can't be {label!r}"
+        raise ValueError(msg)
+
+
 @attrs.frozen
 class RunRequest:
     """What to run, where and with what: frozen when the user clicks Run.
 
     ``machine`` and ``environment`` are names. ``input_folder`` and ``external_inputs`` are
     paths on the computer that started the run. ``exclusions`` are patterns of files in the
-    input folder that are not sent.
+    input folder that are not sent. ``label``, such as the study's name, starts the run's ID,
+    so that a person finds the study's runs in a workspace: letters, digits, ``_``, ``.`` and
+    ``-``, from a letter or a digit, at most 32 of them.
     """
 
     machine: str
@@ -194,6 +222,7 @@ class RunRequest:
     resources: Resources = Resources()
     external_inputs: tuple[LocalPath, ...] = ()
     exclusions: tuple[str, ...] = ()
+    label: Optional[str] = attrs.field(default=None, validator=_check_label)
 
 
 @attrs.frozen
@@ -341,13 +370,15 @@ class RunState:
     exit_code: Optional[int] = None
 
 
-def new_run_id(now: datetime) -> str:
-    """Return a new run ID, such as ``20261128-142501-3f9a2c7e``: the UTC time, then random hex.
+def new_run_id(now: datetime, label: Optional[str] = None) -> str:
+    """Return a new run ID, such as ``beam-20261128-142501-3f9a2c7e``: label, UTC time, random hex.
 
-    IDs sort in the order of their times and read well in a listing of the workspace. The
-    random part keeps two runs started in the same second apart.
+    Without ``label``, the ID starts with the time: ``20261128-142501-3f9a2c7e``. The IDs of
+    one label sort in the order of their times, and read well in a listing of the workspace.
+    The random part keeps two runs started in the same second apart.
     """
     if now.tzinfo is None:
         msg = f"A run ID needs a time with a timezone: {now.isoformat()}"
         raise ValueError(msg)
-    return f"{now.astimezone(timezone.utc):%Y%m%d-%H%M%S}-{secrets.token_hex(4)}"
+    stamp = f"{now.astimezone(timezone.utc):%Y%m%d-%H%M%S}-{secrets.token_hex(4)}"
+    return stamp if label is None else f"{label}-{stamp}"

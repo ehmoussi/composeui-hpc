@@ -728,7 +728,7 @@ local machine:
 The screen asks for the runs when a machine is selected, with `stored_runs_wanted`. Give it the
 machine's provider; it reads the runs in a job. Another machine selected cancels the read.
 
-- **One table shows the run folders, sorted by name,** so by date. A folder that can't be read,
+- **One table shows the run folders, sorted by name:** by label, then by date. A folder that can't be read,
   such as one from a newer version, has its reason in the "Problem" column.
 - **Remove** acts on runs that this computer holds and that have ended. It asks first, then
   emits `remove_runs_clicked`. `jobs.remove(runs)` removes them in a job. A run that the machine

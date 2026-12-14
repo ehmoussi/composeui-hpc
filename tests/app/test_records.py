@@ -227,6 +227,19 @@ def test_a_run_holds_its_machine_while_it_goes_on_or_isn_t_retrieved(
     assert records.holding("server") == (("run-1",) if holds else ())
 
 
+def test_a_machine_s_runs_come_in_the_order_they_were_made_whatever_their_labels(
+    records: RunRecordTable,
+) -> None:
+    """A run's ID starts with its label: ``z-…`` made first still comes first."""
+    for run_id, minutes in [("z-20261210-090000-00000000", 0), ("a-20261210-090100-11111111", 1)]:
+        run, attempt = _run(run_id)
+        records.add(run, attempt, T0 + timedelta(minutes=minutes))
+        records.observe(attempt, RunState(ExecutionState.completed, T0))
+
+    assert [record.run.id[0] for record in records.ended("server")] == ["z", "a"]
+    assert records.holding("server") == ("z-20261210-090000-00000000", "a-20261210-090100-11111111")
+
+
 def test_a_machine_is_held_by_its_own_runs_only(records: RunRecordTable) -> None:
     """The runs of another machine don't hold it; its own come in the order they were made."""
     for run_id, machine in [("b", "server"), ("c", "cluster"), ("a", "server")]:
