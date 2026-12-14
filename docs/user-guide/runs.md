@@ -168,7 +168,9 @@ The free cores can change as soon as the answer comes: another of your apps can 
 
 A smaller run that fits in the cores free may start before a bigger one that waits. The app
 layer launches each machine's waiting runs in the order of its line, and "Start next" moves a
-run to its front: see [Start and follow](app.md#start-and-follow).
+run to its front: see [Start and follow](app.md#start-and-follow). A run behind a waiting one
+takes only the cores that were free when the run ahead was refused: cores freed later go to
+the run ahead.
 
 - **A run bigger than all the machine's cores** is refused, so it never waits. `check` refuses
   it for a core list. With `hpc.ALL_CORES`, `start` refuses it before it sends the inputs, as it

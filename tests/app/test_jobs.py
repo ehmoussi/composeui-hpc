@@ -56,6 +56,7 @@ from composeui_hpc.runner.providers import (
     RemoteCopyGoneError,
     RequestRefusedError,
     StoredRun,
+    WaitingForCoresError,
 )
 from composeui_hpc.runner.runfolder import RequestFile, create_run_folder, run_script
 from composeui_hpc.runner.transfers import (
@@ -418,6 +419,133 @@ def test_a_run_started_next_is_launched_first_also_when_moved_during_a_read(
 
         app.wait_for(third, ExecutionState.running)
         waiting = app.records.get(second).execution
+        assert waiting is not None
+        assert waiting.execution is ExecutionState.waiting_for_cores
+    finally:
+        for run_id in runs:  # each held run ends, also when an assertion fails
+            (app.folder(run_id) / GATE).touch()
+    for run_id in runs:
+        app.wait_for(run_id, ExecutionState.completed)
+
+
+def _end(app: App, run_id: str) -> None:
+    """End a held run, and wait until its ``exit_code`` is written: its cores are then free."""
+    (app.folder(run_id) / GATE).touch()
+    deadline = time.monotonic() + DEADLINE_S
+    while not (app.folder(run_id) / "exit_code").exists():
+        assert time.monotonic() < deadline, f"{run_id} didn't end"
+        time.sleep(0.01)
+
+
+def test_cores_freed_during_a_round_go_to_the_run_ahead_not_to_one_behind(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run started next waits; the run ahead of it in the line ends: the other still waits.
+
+    The round that found the run ahead waiting doesn't give the freed core to the run behind
+    it: the next round launches the run ahead.
+    """
+    app.machine = _with_cores(app.machine, (max(os.sched_getaffinity(0)),))
+    start = datetime.now(timezone.utc)
+    ticks = itertools.count()
+
+    def clock() -> datetime:  # a second a reading: the runs' IDs sort as they are made
+        return start + timedelta(seconds=next(ticks))
+
+    app.jobs = RunJobs(
+        app.main_view, app.records, lambda: [app.machine], app.study.append, every=0.05, clock=clock
+    )
+    first = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(first, ExecutionState.running)
+    runs = [first]
+    try:
+        second = app.run("--wait-for", f"../{GATE}")
+        third = app.run("--wait-for", f"../{GATE}")
+        runs += [second, third]
+        app.wait_for(second, ExecutionState.waiting_for_cores)
+        app.wait_for(third, ExecutionState.waiting_for_cores)
+        app.jobs.start_next(third)
+        # the first run ends once a round has found the third waiting, before it tries the second
+        launch = PlainProvider.launch
+        ended: list[None] = []
+
+        def launched(provider: PlainProvider, attempt: Attempt) -> RunRef:
+            try:
+                return launch(provider, attempt)
+            except WaitingForCoresError:
+                if attempt.run_id == third and not ended:
+                    _end(app, first)
+                    ended.append(None)
+                raise
+
+        monkeypatch.setattr(PlainProvider, "launch", launched)
+
+        app.wait_for(third, ExecutionState.running)
+        assert ended
+        waiting = app.records.get(second).execution
+        assert waiting is not None
+        assert waiting.execution is ExecutionState.waiting_for_cores
+    finally:
+        for run_id in runs:  # each held run ends, also when an assertion fails
+            (app.folder(run_id) / GATE).touch()
+    for run_id in runs:
+        app.wait_for(run_id, ExecutionState.completed)
+
+
+@pytest.mark.skipif(len(os.sched_getaffinity(0)) < 2, reason="needs two cores")
+def test_a_small_run_that_passes_a_waiting_one_uses_up_the_cores_free_at_its_wait(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run behind it doesn't take the core of a run that ends later in the same round."""
+    app.machine = _with_cores(app.machine, tuple(sorted(os.sched_getaffinity(0))[-2:]))
+    start = datetime.now(timezone.utc)
+    ticks = itertools.count()
+
+    def clock() -> datetime:  # a second a reading: the runs' IDs sort as they are made
+        return start + timedelta(seconds=next(ticks))
+
+    app.jobs = RunJobs(
+        app.main_view, app.records, lambda: [app.machine], app.study.append, every=0.05, clock=clock
+    )
+    held = [app.run("--wait-for", f"../{GATE}") for _ in range(2)]
+    for run_id in held:
+        app.wait_for(run_id, ExecutionState.running)
+    runs = list(held)
+    try:
+        big = app.run("--wait-for", f"../{GATE}", threads=2)
+        small = app.run("--wait-for", f"../{GATE}")
+        last = app.run("--wait-for", f"../{GATE}")
+        runs += [big, small, last]
+        for run_id in (big, small, last):
+            app.wait_for(run_id, ExecutionState.waiting_for_cores)
+        # a round is counted by its read. The second held run ends once small is launched
+        states, launch = PlainProvider.states, PlainProvider.launch
+        rounds: list[None] = []
+        ended_in: list[int] = []
+        last_tried_in: list[int] = []
+
+        def read(provider: PlainProvider, refs: Sequence[RunRef]) -> dict[RunRef, RunState]:
+            rounds.append(None)
+            return states(provider, refs)
+
+        def launched(provider: PlainProvider, attempt: Attempt) -> RunRef:
+            if attempt.run_id == last:
+                last_tried_in.append(len(rounds))
+            ref = launch(provider, attempt)
+            if attempt.run_id == small and not ended_in:
+                _end(app, held[1])
+                ended_in.append(len(rounds))
+            return ref
+
+        monkeypatch.setattr(PlainProvider, "states", read)
+        monkeypatch.setattr(PlainProvider, "launch", launched)
+        # one core frees up: big waits for two, and small takes it
+        (app.folder(held[0]) / GATE).touch()
+
+        app.wait_for(last, ExecutionState.running)
+        assert ended_in
+        assert ended_in[0] not in last_tried_in
+        waiting = app.records.get(big).execution
         assert waiting is not None
         assert waiting.execution is ExecutionState.waiting_for_cores
     finally:

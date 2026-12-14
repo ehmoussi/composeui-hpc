@@ -26,7 +26,7 @@ from composeui_hpc.app.records import (
     holds_machine,
     waits_for_cores,
 )
-from composeui_hpc.runner.bookings import BookingError
+from composeui_hpc.runner.bookings import BookingError, cores_wanted
 from composeui_hpc.runner.check import check_machine
 from composeui_hpc.runner.machines import MachinesError, transport_for
 from composeui_hpc.runner.model import (
@@ -435,15 +435,38 @@ def read_stored_runs(job: Job[StoredRuns, None], provider: PlainProvider) -> Sto
         job.raise_if_canceled()
 
 
-def _try_launch(provider: PlainProvider, attempt: Attempt) -> Optional[Exception]:
-    """Launch a waiting run; return why it can't start, or ``None`` when it starts or waits."""
+def _try_launch(
+    provider: PlainProvider, attempt: Attempt
+) -> Union[WaitingForCoresError, ProviderError, BookingError, None]:
+    """Launch a waiting run; return why it can't start or waits, or ``None`` when it starts."""
     try:
         provider.launch(attempt)
-    except WaitingForCoresError:
-        return None
-    except (ProviderError, BookingError) as error:
+    except (WaitingForCoresError, ProviderError, BookingError) as error:
         return error
     return None
+
+
+def _launch_line(provider: PlainProvider, line: Sequence[Attempt]) -> Optional[Exception]:
+    """Launch the waiting runs in the line's order; return the first error that isn't a wait.
+
+    Once a run waits, a run behind it is tried only when it fits in the cores that were free
+    then, less those of the runs launched since: cores freed later go to the run ahead, at the
+    next round. A run that can't start for another reason holds no other back.
+    """
+    room: Optional[int] = None  # the cores that the runs behind a waiting one may take
+    errors: list[Exception] = []
+    for attempt in line:
+        wanted = cores_wanted(attempt.request.resources)
+        if room is not None and wanted > room:
+            continue
+        error = _try_launch(provider, attempt)
+        if isinstance(error, WaitingForCoresError):
+            room = error.free if room is None else min(room, error.free)
+        elif error is not None:
+            errors.append(error)
+        elif room is not None:
+            room -= wanted
+    return next(iter(errors), None)
 
 
 def _interrupted(transfer: TransferState) -> bool:
@@ -1265,15 +1288,16 @@ class RunJobs:
                 if state.execution is ExecutionState.waiting_for_cores:
                     waits.add(record.attempt.name)
         # the line is read again once the states are written: a run moved ahead during the read
-        # keeps its place. In the line's order: a small one may pass. A run that can't start for
-        # another reason holds no other back; the first such error fails the round, after them.
-        # A run that the user abandoned since the read stays as it is
-        errors = [
-            _try_launch(provider, record.attempt)
-            for record in self._records.waiting(machine)
-            if record.attempt.name in waits and self._follows(record)
-        ]
-        error = next((error for error in errors if error is not None), None)
+        # keeps its place. The first error that isn't a wait fails the round, after the
+        # launches. A run that the user abandoned since the read stays as it is
+        error = _launch_line(
+            provider,
+            [
+                record.attempt
+                for record in self._records.waiting(machine)
+                if record.attempt.name in waits and self._follows(record)
+            ],
+        )
         if error is not None:
             raise error
         return len(going_on)

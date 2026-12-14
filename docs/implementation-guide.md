@@ -852,6 +852,10 @@ Done: `runner/bookings.py`, `runner/bookings_remote.py`, and the bookings in `Pl
   counts its cores in another way.
 - The queue of waiting runs belongs to the app layer: each launch tries to book, so a small
   run may pass a big one. "Start next" and the line's order are in the records (step 12).
+- **Each launch books on its own.** A run that ends between two launches of one check frees
+  its cores: without a limit, the run behind would take them from the run ahead. Once a run
+  waits, a run behind it is tried only if it fits in the cores free at that wait
+  (`WaitingForCoresError.free`), less those launched since.
 - The fake solver prints the cores it may run on, from `os.sched_getaffinity`.
 - Left for later: the 30 s retry of the waiting runs and the queue's order across Open belong
   to the records and jobs of step 12.
