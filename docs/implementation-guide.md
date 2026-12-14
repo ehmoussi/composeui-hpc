@@ -564,7 +564,8 @@ Pitfalls:
   step 12. Until then, the cancel leaves `cancel_requested`, and a later launch's `run.sh`
   reads it before the command starts.
 - **A container without an init** never reaps the processes of an ended run: `pgrep -s` then
-  finds zombies until the grace ends. Run the `sshd` image of step 10 with `--init`.
+  finds zombies until the grace ends. The `sshd` image of step 10 runs systemd, which reaps
+  them.
 - **`137` without a cancel** is the memory cap, or the time limit's `KILL`: the code alone
   doesn't tell which. It is `failed` for now; step 10 reads the scope's result.
 
@@ -904,12 +905,16 @@ holds one, and removes a folder that can't be marked `sent`.
 Done: `tests/sshd/`.
 
 - `tests/sshd/Dockerfile`: Debian, `openssh-server`, `procps`, `util-linux`, `coreutils`,
-  `tar`, `python3` and `openmpi-bin`. The build argument `BASE` picks another system:
+  `tar`, `python3` and `openmpi-bin`, with systemd, `dbus-user-session` and `libpam-systemd`:
+  systemd starts `sshd`, and each login gets the user's systemd, so `systemd-run --user` caps a
+  run's memory as on a server. The build argument `BASE` picks another system:
   `COMPOSEUI_HPC_SSHD_BASE=ubuntu:26.04` runs the tests on Ubuntu 26.04, with uutils'
   coreutils and Open MPI 5. The CI runs both. Its entry point installs the tests' key for `user`
-  (`AUTHORIZED_KEY`), makes the host keys, and runs `sshd`.
+  (`AUTHORIZED_KEY`), makes the host keys, and starts systemd.
 - `tests/sshd/conftest.py`: the session fixture `sshd_config` builds the image, starts it with
-  `--init` on a free port of `127.0.0.1`, and writes an `ssh` config file with a generated key
+  `--privileged`, a private cgroup namespace and a `tmpfs` on `/run` and `/run/lock`, as
+  systemd needs, on a
+  free port of `127.0.0.1`, and writes an `ssh` config file with a generated key
   and a throwaway `known_hosts`. `COMPOSEUI_HPC_SSHD_CONFIG` names another config file instead,
   whose `Host composeui-hpc-sshd` reaches a machine of the tester's. Without Docker or that
   variable, the tests are skipped.
@@ -921,15 +926,24 @@ Done: `tests/sshd/`.
   - two threads run on the two booked cores, with `OMP_NUM_THREADS=2`;
   - each of two MPI ranks runs on the run's cores;
   - a run past its time limit is `timeout`, with 124;
-  - a run past its memory cap ends with 137, where `systemd-run --user` works;
+  - a run past its memory cap ends with 137. The image must cap it: the test fails there
+    without `systemd-run --user`, and skips only on a machine of `COMPOSEUI_HPC_SSHD_CONFIG`;
   - `TMPDIR` is the machine's `tmpdir`;
   - a second app, on another connection, follows the run and cancels it.
-- Left for later: the image's `systemd` variant, for `--user` scopes. Without it, the memory
-  test is skipped in the image, and `tests/test_runfolder.py` checks the cap on the computer
-  that runs the tests, where `systemd-run --user` works.
+- `tests/test_runfolder.py` also checks the cap on the computer that runs the tests, where
+  `systemd-run --user` works.
 
 Pitfalls:
 
+- **systemd in a container** needs `--privileged`, its own cgroup namespace and a `tmpfs` on
+  `/run` and `/run/lock`. A privileged container shares the computer's kernel, and systemd
+  would write its settings: `systemd-sysctl` changed the host's `kernel.core_pattern` and
+  `vm.max_map_count` until the image masked it, with `systemd-binfmt`, `systemd-modules-load`
+  and udev. `STOPSIGNAL SIGRTMIN+3` stops it for `docker stop`; the fixture's `rm --force`
+  kills it. `systemd-run --user` also needs the user's
+  systemd: the image keeps it running (`/var/lib/systemd/linger/user`), and logins reach it
+  through `libpam-systemd`. `KillUserProcesses=no`, systemd's default, keeps a run after its
+  login ends.
 - **`MemoryMax` alone doesn't kill a run where the machine has swap.** The run goes on in the
   swap, slowed down, until its time limit. `run.sh` adds `-p MemorySwapMax=0`, so that a run
   past its cap is killed (§9).

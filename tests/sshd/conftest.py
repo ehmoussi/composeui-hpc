@@ -3,6 +3,8 @@
 ``COMPOSEUI_HPC_SSHD_CONFIG`` names an ``ssh`` config file whose ``Host composeui-hpc-sshd``
 reaches a Linux machine: the tests then run there. Otherwise they start the image of this
 folder with Docker, and log in with a key they generate. Without either, they are skipped.
+The image runs systemd, so its container is privileged: it listens on ``127.0.0.1`` only, and
+takes only the key's login, as an unprivileged user.
 ``COMPOSEUI_HPC_SSHD_BASE`` names the image's system, such as ``ubuntu:26.04``: Debian by default.
 
 The tests' ``ssh`` reads only that config file: never the tester's ``~/.ssh/config``, keys or
@@ -116,7 +118,12 @@ def sshd_config(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
         "run",
         "--detach",
         "--rm",
-        "--init",  # reaps the processes of the runs that ended (implementation guide, step 5)
+        # systemd as on a server: it reaps the processes of the runs that ended (implementation
+        # guide, step 5), and gives each login the user's systemd, which caps a run's memory
+        "--privileged",
+        "--cgroupns=private",
+        "--tmpfs=/run",
+        "--tmpfs=/run/lock",
         "--publish",
         "127.0.0.1::22",
         "--env",

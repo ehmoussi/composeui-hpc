@@ -7,6 +7,7 @@ fake ``ssh``.
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 import time
@@ -235,13 +236,20 @@ def test_a_run_past_its_time_limit_is_ended_by_timeout(
 
 
 def test_a_run_past_its_memory_cap_is_killed(provider: PlainProvider, tmp_path: Path) -> None:
-    """``systemd-run``'s ``MemoryMax`` kills the run: exit code 137, without a cancel."""
+    """``systemd-run``'s ``MemoryMax`` kills the run: exit code 137, without a cancel.
+
+    The image runs systemd, so the cap must work there. A machine of the tester's own, named
+    by ``COMPOSEUI_HPC_SSHD_CONFIG``, may lack it: the test skips there, and says why.
+    """
     assert isinstance(provider.transport, SSHTransport)
     probe = provider.transport.run(
         ["systemd-run", "--user", "--scope", "--quiet", "--", "true"], timeout=DEADLINE_S
     )
     if probe.returncode != 0:
-        skip("systemd-run --user doesn't work on the machine: memory isn't capped")
+        reason = "systemd-run --user doesn't work on the machine: memory isn't capped"
+        if os.environ.get("COMPOSEUI_HPC_SSHD_CONFIG", ""):
+            skip(reason)
+        raise AssertionError(reason)
     command = _solver("--memory", "512", "--wait-for", f"../{GATE}")
     attempt = _attempt(provider, command, Resources(memory_mb=64))
     ref = _start(provider, attempt, tmp_path / "case")
