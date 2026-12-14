@@ -726,9 +726,10 @@ transports.
 
 Done: `runner/transfers.py`, and the inputs in `PlainProvider.start`.
 
-- `build_file_list(root, exclusions, external_inputs) -> FileList` lists the files to send,
-  sorted by name, with their sizes. The input folder goes to `inputs/`, each external input to
-  `external/<name>`; an external folder keeps its tree. `FileList.total` and
+- `build_file_list(root, exclusions, external_inputs, paths) -> FileList` lists the files to
+  send, sorted by name, with their sizes. The input folder goes to `inputs/`, or only its
+  `paths`; each external input to `external/<name>`, and the n-th of one name to
+  `external.<n>/<name>`; an external folder keeps its tree. `FileList.total` and
   `FileList.biggest(count)` serve the dialog of §11.
 - **The exclusions** are `fnmatch` patterns on POSIX relative paths. A pattern without `/`
   matches a file's or a folder's name at any depth (`__pycache__`, `*.pyc`). A pattern with `/`

@@ -34,7 +34,10 @@ INPUTS = PurePosixPath("inputs")
 """The run folder's copy of the input folder."""
 
 EXTERNAL = PurePosixPath("external")
-"""The run folder's copy of the inputs from outside the input folder."""
+"""The run folder's copy of the inputs from outside the input folder.
+
+The next inputs of a name already there go beside it, to ``external.2/``, ``external.3/``.
+"""
 
 RESULTS = WORKING_FOLDER
 """The run folder's working folder: what the command wrote, and its log."""
@@ -168,7 +171,9 @@ def build_file_list(
     """List the files to send: the input folder, minus the exclusions, plus the external inputs.
 
     The input folder's files go to ``inputs/``, the external inputs to ``external/``, by name;
-    an external folder keeps its tree. With ``paths``, relative to the input folder, only these
+    an external folder keeps its tree. The second external input of a name goes to
+    ``external.2/<name>``, the third to ``external.3/<name>``; one path given twice is one input.
+    With ``paths``, relative to the input folder, only these
     files and folders of it are listed, at the same place under ``inputs/``: the rest of the
     folder isn't read. A link that leads inside its folder is sent as the file it leads to; a
     link out of the folder, a broken link, a missing input and a path that an exclusion leaves
@@ -184,17 +189,14 @@ def build_file_list(
     else:
         for path in paths.paths:
             _add_named(root, path, (*DEFAULT_EXCLUSIONS, *exclusions), files, problems)
-    names: set[str] = set()
-    for external in external_inputs:
-        if external.name in names:
-            problems.append(f"{external}: another external input has the same name")
-            continue
-        names.add(external.name)
-        if external.is_dir():
-            _walk(external, EXTERNAL / external.name, DEFAULT_EXCLUSIONS, files, problems)
+    for external, place in _external_places(external_inputs).items():
+        if external.name in {"", ".."}:
+            # its place would be external/.. or external/: out of its own folder on the machine
+            problems.append(f"{external}: an external input ends with its own name, not .. or /")
+        elif external.is_dir():
+            _walk(external, place, DEFAULT_EXCLUSIONS, files, problems)
         elif external.is_file():
-            name = EXTERNAL / external.name
-            files[name] = ListedFile(external, name, external.stat().st_size)
+            files[place] = ListedFile(external, place, external.stat().st_size)
         else:
             problems.append(f"{external}: the input doesn't exist")
     if problems:
@@ -205,12 +207,13 @@ def build_file_list(
 def machine_path(attempt: Attempt, local_path: str | os.PathLike[str]) -> Optional[PurePosixPath]:
     """Return where a file or a folder of the inputs is on the machine, once ``attempt`` is sent.
 
-    The input folder's files are in ``inputs/`` of the attempt's folder, and the external
-    inputs in ``external/<name>/``, as ``build_file_list`` lists them with the request's
-    exclusions. Return ``None`` for a path that this list leaves out: outside the input folder
-    and the external inputs, above them, missing, excluded, or a folder without a file sent. A
-    file taken out of the list that is sent, but not out of the request, keeps its path. Raise
-    ``InputsError`` when the inputs can't be sent, as ``build_file_list`` does.
+    The input folder's files are in ``inputs/`` of the attempt's folder, and the external inputs
+    in ``external/<name>/``, or ``external.<n>/<name>/`` for the n-th of a name, as
+    ``build_file_list`` lists them with the request's exclusions. Return ``None`` for a path
+    that this list leaves out: outside the input folder and the external inputs, above them,
+    missing, excluded, or a folder without a file sent. A file taken out of the list that is
+    sent, but not out of the request, keeps its path. Raise ``InputsError`` when the inputs
+    can't be sent, as ``build_file_list`` does.
     """
     request = attempt.request
     externals = tuple(Path(path) for path in request.external_inputs)
@@ -218,7 +221,7 @@ def machine_path(attempt: Attempt, local_path: str | os.PathLike[str]) -> Option
         Path(request.input_folder), request.exclusions, externals, request.input_paths
     )
     roots = {INPUTS: _comparable(Path(request.input_folder))} | {
-        EXTERNAL / external.name: _comparable(external) for external in externals
+        place: _comparable(external) for external, place in _external_places(externals).items()
     }
     wanted = _comparable(Path(local_path))
     for file in listed.files:
@@ -226,12 +229,31 @@ def machine_path(attempt: Attempt, local_path: str | os.PathLike[str]) -> Option
         if path == wanted:
             return attempt.folder / file.name
         top = file.name.parts[0]
-        root = roots[INPUTS if top == INPUTS.name else EXTERNAL / file.name.parts[1]]
+        root = roots[INPUTS if top == INPUTS.name else PurePosixPath(*file.name.parts[:2])]
         # a folder: at or below the file's root, never above it; its name as the list spells it
         if wanted in path.parents and (wanted == root or root in wanted.parents):
             depth = len(path.relative_to(wanted).parts)
             return attempt.folder / file.name.parents[depth - 1]
     return None
+
+
+def _external_places(externals: Sequence[Path]) -> dict[Path, PurePosixPath]:
+    """Return the place in the run folder of each external input, by its path.
+
+    The first of a name goes to ``external/<name>``, the next to ``external.2/<name>``, and so
+    on. A path given twice, written the same way, is one input: ``a/link/../b`` may be another
+    folder than ``a/b``, and goes to its own place.
+    """
+    places: dict[Path, PurePosixPath] = {}
+    count: dict[str, int] = {}
+    for external in externals:
+        if external in places:
+            continue
+        count[external.name] = count.get(external.name, 0) + 1
+        number = count[external.name]
+        top = EXTERNAL if number == 1 else EXTERNAL.with_name(f"{EXTERNAL.name}.{number}")
+        places[external] = top / external.name
+    return places
 
 
 def _comparable(path: Path) -> Path:

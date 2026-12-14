@@ -133,29 +133,22 @@ def test_links_inside_the_folder_are_sent_as_their_files(tmp_path: Path) -> None
 
 @needs_links
 def test_inputs_that_can_t_be_sent_are_all_named(tmp_path: Path) -> None:
-    """A link out of the folder, a broken link and a missing input are refused together."""
+    """A link out of the folder, a broken link, a missing input and one named .. are refused."""
     case = tmp_path / "case"
     _write(case, {"case.json": b"{}"})
-    _write(tmp_path, {"secret.txt": b"no", "a/same.txt": b"", "b/same.txt": b""})
+    _write(tmp_path, {"secret.txt": b"no"})
     (case / "secret").symlink_to(tmp_path / "secret.txt")
     (case / "broken").symlink_to(case / "nothing")
 
     with pytest.raises(InputsError) as raised:
-        build_file_list(
-            case,
-            external_inputs=(
-                tmp_path / "missing.json",
-                tmp_path / "a" / "same.txt",
-                tmp_path / "b" / "same.txt",
-            ),
-        )
+        build_file_list(case, external_inputs=(tmp_path / "missing.json", case / "mesh" / ".."))
 
     problems = raised.value.problems
     assert len(problems) == 4
+    assert any("its own name" in problem for problem in problems)
     assert any("secret" in problem and "out of its folder" in problem for problem in problems)
     assert any("broken" in problem and "to nothing" in problem for problem in problems)
     assert any("missing.json" in problem for problem in problems)
-    assert any("same name" in problem for problem in problems)
 
 
 def test_a_missing_input_folder_is_refused(tmp_path: Path) -> None:
@@ -252,6 +245,52 @@ def _sent_attempt(case: Path, externals: tuple[Path, ...] = ()) -> Attempt:
         external_inputs=tuple(LocalPath(str(path)) for path in externals),
     )
     return Attempt(run_id="run-1", number=1, request=request, folder=P("/scratch/run-1"))
+
+
+def test_external_inputs_of_one_name_go_to_their_own_places(tmp_path: Path) -> None:
+    """Such as the databases of two earlier runs, both named base; one path twice is one input."""
+    first = tmp_path / "results" / "run-1" / "base"
+    second = tmp_path / "results" / "run-2" / "base"
+    third = tmp_path / "other" / "base"
+    _write(first, {"glob.1": b"1"})
+    _write(second, {"glob.1": b"22"})
+    _write(third, {"glob.1": b"333"})
+    case = tmp_path / "case"
+    _write(case, {"export": b"e"})
+    externals = (first, second, first, third)
+
+    files = build_file_list(case, external_inputs=externals)
+    attempt = _sent_attempt(case, externals)
+
+    assert [(file.name, file.size) for file in files.files] == [
+        (P("external/base/glob.1"), 1),
+        (P("external.2/base/glob.1"), 2),
+        (P("external.3/base/glob.1"), 3),
+        (P("inputs/export"), 1),
+    ]
+    assert machine_path(attempt, first) == P("/scratch/run-1/external/base")
+    assert machine_path(attempt, second / "glob.1") == P("/scratch/run-1/external.2/base/glob.1")
+    assert machine_path(attempt, third) == P("/scratch/run-1/external.3/base")
+
+
+@needs_links
+def test_an_external_input_through_a_link_and_dot_dot_is_its_own_input(tmp_path: Path) -> None:
+    """run-1/link/../base, with link to run-2/base, is run-2's base: it isn't taken for run-1's."""
+    first = tmp_path / "run-1" / "base"
+    _write(first, {"glob.1": b"1"})
+    _write(tmp_path, {"run-2/base/glob.1": b"22"})
+    (tmp_path / "run-1" / "link").symlink_to(tmp_path / "run-2" / "base")
+    case = tmp_path / "case"
+    case.mkdir()
+
+    through = tmp_path / "run-1" / "link" / ".." / "base"
+
+    files = build_file_list(case, external_inputs=(first, through))
+
+    assert [(file.name, file.size) for file in files.files] == [
+        (P("external/base/glob.1"), 1),
+        (P("external.2/base/glob.1"), 2),
+    ]
 
 
 def test_an_input_sent_twice_is_found_in_one_tree(tmp_path: Path) -> None:

@@ -25,7 +25,12 @@ for file in inputs.biggest(5):
 ```
 
 - **The input folder's files go to `inputs/`**, and the external inputs to `external/`, by
-  name. An external folder keeps its tree. Two external inputs with the same name are refused.
+  name. An external folder keeps its tree.
+- **The next external inputs of one name go beside it:** the second `base` to
+  `external.2/base`, the third to `external.3/base`, in the order of the request. One path
+  given twice, written the same way, is one input. An external input whose path ends with
+  `..` or `/` is refused. Ask `machine_path` where each one is, rather than writing the place
+  yourself.
 - **The default exclusions always apply** (`DEFAULT_EXCLUSIONS`): `.git`, `__pycache__`,
   `*.pyc`, `.*.swp`, `*~`, `.#*` and `.DS_Store`.
 - **A pattern without `/` matches a name at any depth**, such as `__pycache__` or `*.pyc`. A
@@ -129,6 +134,7 @@ inputs, once the attempt is sent:
 | `<input folder>/mesh/part.med` | `<run folder>/inputs/mesh/part.med` |
 | `<external input>`, a file | `<run folder>/external/<its name>` |
 | `<external input>/a.txt`, in a folder | `<run folder>/external/<folder's name>/a.txt` |
+| The second external input of a name | `<run folder>/external.2/<its name>` |
 
 It reads the request of the attempt: its input folder, exclusions and external inputs. Write
 its paths into the app's files, rather than `inputs/` yourself: the rule is the library's.
@@ -148,7 +154,8 @@ request's `external_inputs`.
 
 **Write the path as the request writes its inputs.** A link is sent under its own name, so a
 path through another link to the same folder has no path on the machine. A folder sent twice,
-in the input folder and as an external input, is found where its files are: in `external/`.
+in the input folder and as an external input, is found where its files are: in `external/`,
+or `external.<n>/`.
 
 `machine_path` lists the inputs as `build_file_list` does, and raises `InputsError` in the
 same cases. Call it once per path, not once per file of a large folder. With `input_paths`, it

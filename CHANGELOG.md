@@ -18,6 +18,8 @@ Runs on a Linux server over SSH and on your computer, detached, found again afte
   classified, with its help.
 - **Test connection** checks a machine step by step, with the app's version probe and checks,
   and tells what to fix.
+- **External inputs of one name,** such as the databases of two earlier runs, are sent: the
+  second goes to `external.2/<name>`. They were refused.
 - **Named inputs:** a request can name the files and folders of its input folder to send,
   instead of the whole folder. The rest of the folder isn't read.
 - **A label starts a run's ID,** such as the study's name: `plate-20261213-142501-3f9a2c7e`.

@@ -797,7 +797,8 @@ the inputs. Their content depends on the attempt: its folder on the machine, its
   results: the app finds its case file beside the log.
 - **An input's path on the machine** comes from `machine_path(attempt, local_path)`: the path
   on the machine of a file or folder under the input folder (`inputs/…`) or under an external
-  input (`external/<name>/…`). The app writes it into its files. The rule is the companion's:
+  input (`external/<name>/…`, or `external.<n>/<name>/…` for the n-th external input of
+  one name, such as two earlier runs' `base`). The app writes it into its files. The rule is the companion's:
   an app that wrote `inputs/` itself would break if the rule changed.
 - `machine_path` answers `None` for a path that isn't sent: outside the input folder and the
   external inputs, missing, or excluded, or above them. A path that it gives is a path that

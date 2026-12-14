@@ -57,7 +57,7 @@ request = hpc.RunRequest(
 ```
 
 - **The command runs in the run folder's `run/`.** The inputs are in `../inputs/`, and the
-  external inputs in `../external/`.
+  external inputs in `../external/`, or `../external.2/` for the second of a name.
 - **`Resources`** has `threads` (from 1), `ranks` (from 0, for a program without MPI),
   `memory_mb` and `time_limit_s`. `None` sets no limit. See
   [Caps on time, memory and cores](#caps-on-time-memory-and-cores).
