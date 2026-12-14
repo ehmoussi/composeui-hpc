@@ -30,6 +30,7 @@ Runs on a Linux server over SSH and on your computer, detached, found again afte
 #### The app layer, on ComposeUI
 
 - **Run records and jobs:** start, follow, find again after Open, cancel, retry and retrieve.
+  Abandon a run whose machine never comes back, and follow it again if the machine does.
 - **Views:** the run table with the log and the files, a run's details and Retry, the Machines
   screen with Test connection, the choice of a machine and its resources, the preview of a
   request, and the confirmation of a big send or retrieval with the choice of its files.

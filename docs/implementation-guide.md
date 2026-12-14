@@ -1105,7 +1105,12 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   removed; a run cut between the send and the launch gets `unknown`, which the check reads.
 - `RunJobs.cancel(run_id)` (done): a job that calls `provider.cancel`, then reads the run's state
   and records it. One cancel per run at a time: a second returns `None`. `can_cancel(record)`
-  refuses a run being sent (no execution state yet) and an ended run.
+  refuses a run being sent (no execution state yet), an ended run and an abandoned one.
+- `RunJobs.abandon(run_id)` and `RunJobs.follow_again(run_id)` (done): the transfer state
+  `abandoned` (§6, §13), for a run whose machine never comes back. `unfinished`, `ended` and
+  `holds_machine` leave it out, so mypy's `assert_never` doesn't see every decision: the
+  checking round also reads the record again before it launches a waiting run. The records'
+  `schema_version` 3 changes no table: an older app then refuses records it can't read.
 - `RunJobs.log(run_id)` and `stream_log` (done): the run's `LogStream`, and the function of the
   job that streams it with `Job.run_process`. It reports `LogText` and `LogConnection` values.
   After each stop, it reads the run's state: an ended run ends the stream; a state read that

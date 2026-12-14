@@ -132,7 +132,7 @@ def execution_label(state: Optional[RunState]) -> str:  # noqa: C901, PLR0911
 
 
 # one branch per state, so that mypy refuses a new state without its text
-def transfer_label(transfer: TransferState) -> str:  # noqa: C901, PLR0911
+def transfer_label(transfer: TransferState) -> str:  # noqa: C901, PLR0911, PLR0912
     """Return the text of a transfer state."""
     if transfer is TransferState.waiting_to_send:
         return T("Waiting to send")
@@ -158,6 +158,8 @@ def transfer_label(transfer: TransferState) -> str:  # noqa: C901, PLR0911
         return T("Taken over")
     if transfer is TransferState.removed:
         return T("Removed")
+    if transfer is TransferState.abandoned:
+        return T("Abandoned")
     assert_never(transfer)
 
 

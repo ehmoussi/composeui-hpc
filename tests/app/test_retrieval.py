@@ -579,3 +579,25 @@ def test_results_whose_move_into_place_fails_are_partly_retrieved(app: App) -> N
     assert record.transfer is TransferState.partly_retrieved
     assert record.transfer_reason is not None
     assert "fields/u.vtu" in record.transfer_reason
+
+
+def test_a_run_retrieved_here_can_t_be_abandoned_and_another_session_s_abandon_stays(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session refuses while it retrieves the run; another session abandons it.
+
+    The retrieval's end then leaves the run abandoned: the records are shared.
+    """
+    run_id = _ended(app, choose=True)
+    entered, release = _held_retrievals(monkeypatch)
+    try:
+        job = app.jobs.retrieve(app.records.get(run_id).attempt, _results(app, run_id).files)
+        assert entered.wait(DEADLINE_S)
+        with pytest.raises(RequestRefusedError, match="while it is sent or retrieved"):
+            app.jobs.abandon(run_id)
+        App(app.records, app.machine, app.main_view).jobs.abandon(run_id)
+    finally:
+        release.set()
+    _outcome(app, job)
+
+    assert app.records.get(run_id).transfer is TransferState.abandoned

@@ -124,6 +124,28 @@ the list of machines during a run, shows the same way: its runs that go on come 
 is back. A run that ended meanwhile has its retrieval `failed`, with the reason, until the
 user retrieves it again.
 
+**A machine that never comes back holds its runs until the user abandons them.** Such a run
+can't be canceled or retrieved, and the machine can't be removed while a run holds it.
+`jobs.abandon(run_id)` stops following the run: each attempt that holds the machine
+(`can_abandon`) gets the transfer state `abandoned`.
+
+- **Nothing is done on the machine.** The run and its folder stay there. The execution state
+  stays the last one read, such as `running`: abandoning a run never fails it.
+- **An abandoned run is left alone,** also after Open: a check that reads its machine after the
+  abandon doesn't check, launch or retrieve it, and it can't be canceled. It no longer holds
+  its machine.
+- **`jobs.abandon` refuses a run that its `RunJobs` sends or retrieves now,** and a run that
+  holds nothing, with `RequestRefusedError`. Another session of the app has its own `RunJobs`:
+  its send or retrieval of the run goes on, and leaves the run abandoned.
+- **`jobs.follow_again(run_id)` follows it again in a job,** once the machine answers. The job
+  reads the folders of the run's abandoned attempts first. An attempt that your computer still
+  holds is `sent` again, then checked to its end and retrieved. One that another computer took
+  over meanwhile is `taken_over`. One whose send was cut ends as Open ends it: `failed`, and its
+  folder removed. The job fails, and the run stays `abandoned`, when the machine isn't in the
+  list, doesn't answer, or no longer has a folder.
+- **A run of another study can hold the machine too.** Its ID shows in the refusal of the
+  machine's removal; abandon it from that study.
+
 ### Try a run again
 
 A run that ended without success, such as `out_of_memory`, can run again as the same run: its
@@ -482,7 +504,10 @@ main_view.details.attempt_selected.connect(show_log)
   takes its place. An earlier attempt that the user selects stays selected, and
   `attempt_selected` gives its record: show its log.
 - **Cancel is enabled only for a run that `can_cancel` accepts.** `cancel_clicked` gives the
-  run's ID. **"Run again on…"** emits `run_again_clicked` with the request of the run's last
+  run's ID. **"Abandon run…"** is enabled while an attempt holds its machine
+  (`can_abandon`): it asks the user first, then `abandon_clicked` gives the run's ID. **"Follow
+  again"** is enabled for a run abandoned (`can_follow_again`): `follow_again_clicked` gives its
+  ID. **"Run again on…"** emits `run_again_clicked` with the request of the run's last
   attempt: choose a machine, change its resources, then start a new run. The first run doesn't
   change.
 - **"Retry…" is enabled for a run that `can_retry` accepts,** and for one whose choice of files
@@ -604,7 +629,8 @@ def show_machines() -> None:
 ```
 
 `RunRecordTable.holding(name)` returns the IDs of the machine's runs that go on, wait, or
-aren't completely retrieved. `holds_machine(record)` tells it for one record.
+aren't completely retrieved, unless the user abandoned them. `holds_machine(record)` tells it
+for one record.
 `RunRecordTable.retrieved(name)` returns the names of the machine's attempts whose results are
 retrieved: their folders' names, `Attempt.name`, such as `<run ID>` or `<run ID>.2`.
 

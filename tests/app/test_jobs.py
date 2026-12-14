@@ -48,6 +48,7 @@ from composeui_hpc.runner.model import (
 from composeui_hpc.runner.providers import (
     PlainProvider,
     ProviderError,
+    RemoteCopyGoneError,
     RequestRefusedError,
     StoredRun,
 )
@@ -1299,3 +1300,245 @@ def test_an_attempt_whose_send_failed_is_tried_again(
         TransferState.failed,
         TransferState.retrieved,
     ]
+
+
+def test_an_abandoned_run_lets_its_machine_go_and_is_followed_again_once_it_answers(
+    app: App,
+) -> None:
+    """The machine left the list: the run is lost, and holds the machine until abandoned.
+
+    Abandoned, it keeps its last state, isn't checked nor canceled, and its folder stays.
+    Followed again, it is checked to its end, then retrieved.
+    """
+    run_id = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(run_id, ExecutionState.running)
+    machine = app.machine
+    app.machine = _renamed(machine)
+    app.wait(lambda: app.records.get(run_id).connection is ConnectionState.lost)
+    assert app.records.holding("server") == (run_id,)
+
+    app.jobs.abandon(run_id)
+
+    record = app.records.get(run_id)
+    assert record.transfer is TransferState.abandoned
+    assert record.execution is not None
+    assert record.execution.execution is ExecutionState.running
+    assert app.records.holding("server") == ()
+    with pytest.raises(RequestRefusedError, match="can't be canceled"):
+        app.jobs.cancel(run_id)
+    with pytest.raises(RequestRefusedError, match="no longer holds its machine"):
+        app.jobs.abandon(run_id)
+    app.wait(lambda: "server" not in app.jobs.checks)
+    assert app.folder(run_id).exists()
+
+    app.machine = machine
+    assert _outcome(app, app.jobs.follow_again(run_id)) == run_id
+
+    assert app.records.get(run_id).transfer is TransferState.sent
+    assert "server" in app.jobs.checks
+    (app.folder(run_id) / GATE).touch()
+    app.wait_for(run_id, ExecutionState.completed)
+    app.wait_for_transfer(run_id, TransferState.retrieved)
+
+
+def test_a_run_is_abandoned_with_each_attempt_that_holds_its_machine(app: App) -> None:
+    """An earlier attempt whose results aren't all here holds the machine too."""
+    _record(app, "two", TransferState.partly_retrieved)
+    first = _attempt(app, "two")
+    app.records.observe(first, RunState(ExecutionState.failed, _T0))
+    second = attrs.evolve(first, number=2, folder=first.folder.with_name("two.2"))
+    app.records.add_attempt(second, _T0)
+    app.records.set_transfer(second, TransferState.sent, _T0)
+    app.records.observe(second, RunState(ExecutionState.running, _T0))
+
+    app.jobs.abandon("two")
+
+    states = [record.transfer for record in app.records.attempts("two")]
+    assert states == [TransferState.abandoned, TransferState.abandoned]
+    assert app.records.holding("server") == ()
+
+
+def test_a_run_that_holds_nothing_or_isn_t_abandoned_is_refused(app: App) -> None:
+    """Abandon wants a run that holds its machine, Follow again one abandoned."""
+    run_id = app.run("--steps", "1")
+    app.wait_for_transfer(run_id, TransferState.retrieved)
+
+    with pytest.raises(RequestRefusedError, match="no longer holds its machine"):
+        app.jobs.abandon(run_id)
+    with pytest.raises(RequestRefusedError, match="isn't abandoned"):
+        app.jobs.follow_again(run_id)
+    with pytest.raises(KeyError):
+        app.jobs.abandon("nowhere")
+    with pytest.raises(KeyError):
+        app.jobs.follow_again("nowhere")
+
+
+def test_a_run_can_t_be_abandoned_while_this_app_sends_it(app: App) -> None:
+    """Its send ends first: the send's own writes would follow the run again."""
+    entered, release = threading.Event(), threading.Event()
+
+    def held_study(run_id: str) -> None:
+        app.study.append(run_id)
+        entered.set()
+        assert release.wait(DEADLINE_S)
+
+    app.jobs = RunJobs(app.main_view, app.records, lambda: [app.machine], held_study, every=0.05)
+    assert app.jobs.run(request())
+    assert entered.wait(DEADLINE_S)
+    try:
+        with pytest.raises(RequestRefusedError, match="while it is sent or retrieved"):
+            app.jobs.abandon(app.study[0])
+    finally:
+        release.set()
+
+    app.wait_for(app.study[0], ExecutionState.completed)
+    assert app.records.get(app.study[0]).transfer is not TransferState.abandoned
+
+
+def _abandoned(app: App, run_id: str, execution: ExecutionState) -> None:
+    """Record a run, its folder made, that the user abandoned in ``execution``."""
+    _record(app, run_id, TransferState.sent)
+    app.records.observe(_attempt(app, run_id), RunState(execution, _T0))
+    app.jobs.abandon(run_id)
+
+
+def test_open_neither_checks_nor_retrieves_an_abandoned_run(app: App) -> None:
+    """The user stopped following it: it stays as it was."""
+    _abandoned(app, "running", ExecutionState.running)
+    _abandoned(app, "ended", ExecutionState.completed)
+
+    app.jobs.follow(["running", "ended"])
+    app.main_view.jobs.wait(DEADLINE_S)
+
+    assert app.jobs.checks == {}
+    assert [app.records.get(run_id).transfer for run_id in ("running", "ended")] == [
+        TransferState.abandoned,
+        TransferState.abandoned,
+    ]
+
+
+def test_a_run_abandoned_between_the_read_and_the_launch_isn_t_launched(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The round that read the run waiting leaves it as it is, once the user abandoned it."""
+    app.machine = _with_cores(app.machine, (max(os.sched_getaffinity(0)),))
+    first = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(first, ExecutionState.running)
+    second = app.run()
+    app.wait_for(second, ExecutionState.waiting_for_cores)
+    read, launch = PlainProvider.states, PlainProvider.launch
+    abandoned = threading.Event()
+    tried_after: list[str] = []
+
+    def abandoned_after_read(provider: PlainProvider, refs: Sequence[RunRef]) -> Any:  # noqa: ANN401 (the provider's own result)
+        states = read(provider, refs)
+        if not abandoned.is_set():
+            # the user abandons the waiting run between this round's read and its launch
+            app.records.set_transfer(
+                _attempt_of(app, second), TransferState.abandoned, datetime.now(timezone.utc)
+            )
+            abandoned.set()
+        return states
+
+    def tried(provider: PlainProvider, attempt: Attempt) -> None:
+        if abandoned.is_set():
+            tried_after.append(attempt.run_id)
+        launch(provider, attempt)
+
+    monkeypatch.setattr(PlainProvider, "states", abandoned_after_read)
+    monkeypatch.setattr(PlainProvider, "launch", tried)
+    app.wait(abandoned.is_set)
+    (app.folder(first) / GATE).touch()
+    app.wait_for(first, ExecutionState.completed)
+    app.wait(lambda: "server" not in app.jobs.checks)
+
+    assert second not in tried_after
+    assert app.records.get(second).transfer is TransferState.abandoned
+    assert not (app.folder(second) / "pid").exists()
+
+
+def _attempt_of(app: App, run_id: str) -> Attempt:
+    return app.records.get(run_id).attempt
+
+
+def test_a_run_taken_over_while_abandoned_isn_t_followed_again(
+    app: App, other_records: RunRecordTable
+) -> None:
+    """Another computer holds it now: it is ``taken_over`` here."""
+    run_id = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(run_id, ExecutionState.running)
+    app.jobs.abandon(run_id)
+    elsewhere = App(other_records, app.machine, computer="desktop")
+    assert _outcome(elsewhere, elsewhere.jobs.take_over(_stored(app)[run_id])) == run_id
+
+    assert _outcome(app, app.jobs.follow_again(run_id)) == run_id
+
+    assert app.records.get(run_id).transfer is TransferState.taken_over
+    (app.folder(run_id) / GATE).touch()
+    for task in elsewhere.jobs.checks.values():
+        task.cancel()
+    elsewhere.main_view.jobs.wait(DEADLINE_S)
+
+
+def test_a_run_whose_folder_is_gone_stays_abandoned(app: App) -> None:
+    """Follow again fails with why: nothing of the run is left to follow."""
+    _abandoned(app, "gone", ExecutionState.running)
+    shutil.rmtree(app.folder("gone"))
+
+    outcome = _outcome(app, app.jobs.follow_again("gone"))
+
+    assert isinstance(outcome, RemoteCopyGoneError)
+    assert app.records.get("gone").transfer is TransferState.abandoned
+
+
+def test_a_cut_send_abandoned_then_followed_again_ends_as_open_ends_it(app: App) -> None:
+    """Its run.sh never started: it is ``failed``, and its folder removed."""
+    _record(app, "cut", TransferState.sending)
+    app.jobs.abandon("cut")
+    assert app.records.holding("server") == ()
+
+    assert _outcome(app, app.jobs.follow_again("cut")) == "cut"
+
+    record = app.records.get("cut")
+    assert record.transfer is TransferState.failed
+    assert record.transfer_reason == "The app stopped while it sent the run."
+    assert _workspace(app) == []
+
+
+def test_a_run_followed_again_with_one_folder_gone_stays_abandoned_whole(app: App) -> None:
+    """Each folder is read before any state is written: no attempt is followed alone."""
+    _abandoned(app, "two", ExecutionState.failed)
+    first = _attempt(app, "two")
+    second = attrs.evolve(first, number=2, folder=first.folder.with_name("two.2"))
+    app.records.add_attempt(second, _T0)
+    app.records.set_transfer(second, TransferState.abandoned, _T0)
+    app.records.observe(second, RunState(ExecutionState.running, _T0))
+
+    outcome = _outcome(app, app.jobs.follow_again("two"))
+
+    assert isinstance(outcome, RemoteCopyGoneError)
+    states = [record.transfer for record in app.records.attempts("two")]
+    assert states == [TransferState.abandoned, TransferState.abandoned]
+
+
+def test_a_run_abandoned_in_another_session_during_its_send_stays_abandoned(app: App) -> None:
+    """That session's ``RunJobs`` doesn't send it: the send's writes leave it as it is."""
+    entered, release = threading.Event(), threading.Event()
+
+    def held_study(run_id: str) -> None:
+        app.study.append(run_id)
+        entered.set()
+        assert release.wait(DEADLINE_S)
+
+    app.jobs = RunJobs(app.main_view, app.records, lambda: [app.machine], held_study, every=0.05)
+    assert app.jobs.run(request())
+    assert entered.wait(DEADLINE_S)
+    other_session = App(app.records, app.machine, app.main_view)
+    try:
+        other_session.jobs.abandon(app.study[0])
+    finally:
+        release.set()
+    starting = app.jobs.starting
+    app.wait(lambda: not starting.is_running)
+
+    assert app.records.get(app.study[0]).transfer is TransferState.abandoned

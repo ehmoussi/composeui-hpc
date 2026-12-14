@@ -498,6 +498,8 @@ class ExampleApp:
         jobs.retrying.failed.connect(self.error)
         details = page.tabs.details.details
         details.cancel_clicked.connect(self.cancel)
+        details.abandon_clicked.connect(self.abandon)
+        details.follow_again_clicked.connect(self.follow_again)
         details.run_again_clicked.connect(self.choose_machine)
         details.retry_clicked.connect(self.retry)
         details.retrieve_clicked.connect(self.choose)
@@ -586,6 +588,16 @@ class ExampleApp:
         """Cancel a run; a cancel of the run that goes on already does nothing."""
         with self.refusals_shown():
             self._on_failure(self.jobs.cancel(run_id))
+
+    def abandon(self, run_id: str) -> None:
+        """Stop following a run, such as one whose machine no longer answers."""
+        with self.refusals_shown():
+            self.jobs.abandon(run_id)
+
+    def follow_again(self, run_id: str) -> None:
+        """Follow an abandoned run again, once its machine answers."""
+        with self.refusals_shown():
+            self._on_failure(self.jobs.follow_again(run_id))
 
     # -- before a run: the machine, the resources, the script, the send ----------------------
 

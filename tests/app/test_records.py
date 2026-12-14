@@ -160,6 +160,15 @@ def test_a_machine_s_checking_job_reads_its_runs_that_go_on(records: RunRecordTa
     records.observe(other_attempt, RunState(ExecutionState.running, T0))
 
     records.set_transfer(attempts["e-completed"], TransferState.retrieved, T0)
+    # abandoned by the user, as they were: neither read again nor retrieved
+    for run_id, execution in [
+        ("h-abandoned", ExecutionState.running),
+        ("i-abandoned", ExecutionState.completed),
+    ]:
+        run, attempts[run_id] = _run(run_id)
+        records.add(run, attempts[run_id], T0)
+        records.observe(attempts[run_id], RunState(execution, T0))
+        records.set_transfer(attempts[run_id], TransferState.abandoned, T0)
     other_ended, other_ended_attempt = _run("g-cluster", machine="cluster")
     records.add(other_ended, other_ended_attempt, T0)
     records.observe(other_ended_attempt, RunState(ExecutionState.completed, T0))
@@ -193,6 +202,10 @@ _HOLD = [
     (TransferState.retrieved, ExecutionState.completed, False),
     (TransferState.removed, ExecutionState.canceled, False),
     (TransferState.taken_over, ExecutionState.completed, False),
+    # the user abandoned it, whatever its last state: this computer let the machine go
+    (TransferState.abandoned, ExecutionState.running, False),
+    (TransferState.abandoned, ExecutionState.completed, False),
+    (TransferState.abandoned, None, False),  # a cut send
 ]
 
 

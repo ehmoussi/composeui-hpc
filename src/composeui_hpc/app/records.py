@@ -156,6 +156,13 @@ def _attempt_states(db: sqlite3.Connection) -> None:
     db.execute("ALTER TABLE events ADD COLUMN number INTEGER NOT NULL DEFAULT 1")
 
 
+def _abandoned_state(_db: sqlite3.Connection) -> None:
+    """Change nothing: version 3 adds the transfer state ``abandoned``.
+
+    Its number alone makes an older app refuse records that hold a state it can't read.
+    """
+
+
 class RunRecordTable(SqliteTable):
     """The runs, their attempts, the states of each attempt and the changes of these states."""
 
@@ -275,22 +282,30 @@ class RunRecordTable(SqliteTable):
     def unfinished(self, machine: str) -> tuple[RunRecord, ...]:
         """Return the attempts on ``machine`` whose execution goes on, for its checking job.
 
-        An attempt is there once a provider has read its state, and until that state has ended.
+        An attempt is there once a provider has read its state, and until that state has ended
+        or the user abandons it.
         """
         records = self._on(machine)
         return tuple(
             record
             for record in records
-            if record.execution is not None and not record.execution.execution.ended
+            if record.execution is not None
+            and not record.execution.execution.ended
+            and record.transfer is not TransferState.abandoned
         )
 
     def ended(self, machine: str) -> tuple[RunRecord, ...]:
-        """Return the attempts on ``machine`` whose execution has ended, by run then number."""
+        """Return the attempts on ``machine`` whose execution has ended, by run then number.
+
+        An attempt that the user abandoned isn't there: nothing of it is retrieved.
+        """
         records = self._on(machine)
         return tuple(
             record
             for record in records
-            if record.execution is not None and record.execution.execution.ended
+            if record.execution is not None
+            and record.execution.execution.ended
+            and record.transfer is not TransferState.abandoned
         )
 
     def retrieved(self, machine: str) -> tuple[str, ...]:
@@ -414,12 +429,15 @@ def holds_machine(record: RunRecord) -> bool:
     """Return whether the run of ``record`` holds its machine: it goes on, or isn't retrieved.
 
     A run whose send failed never started. A run retrieved, removed from the machine, or taken
-    over by another computer leaves nothing that this computer still needs there.
+    over by another computer leaves nothing that this computer still needs there. Nor does a
+    run that the user abandoned, whatever its last state: this computer let its machine go.
     """
+    transfer = record.transfer
+    if transfer is TransferState.abandoned:
+        return False
     execution = record.execution
     if execution is not None and not execution.execution.ended:
         return True
-    transfer = record.transfer
     if transfer is TransferState.waiting_to_send or transfer is TransferState.sending:
         return True  # the send goes on
     if (
@@ -451,8 +469,11 @@ class RunRecords(SqliteDatabase):
     """
 
     records = table(RunRecordTable)
-    schema_version: ClassVar[int] = 2
-    migrations: ClassVar[Mapping[int, Callable[[sqlite3.Connection], None]]] = {1: _attempt_states}
+    schema_version: ClassVar[int] = 3
+    migrations: ClassVar[Mapping[int, Callable[[sqlite3.Connection], None]]] = {
+        1: _attempt_states,
+        2: _abandoned_state,
+    }
 
 
 def _time(at: datetime) -> str:

@@ -229,7 +229,7 @@ lost its connection. So a run has four states, each with its own values:
 | State | Values |
 | --- | --- |
 | Execution | `waiting_for_cores`, `submitting`, `unknown`, `pending`, `running`, `completed`, `failed`, `canceled`, `timeout`, `out_of_memory`, `machine_stopped` |
-| Transfer | `waiting_to_send`, `sending`, `sent`, `waiting_for_choice`, `waiting_to_retrieve`, `retrieving`, `retrieved`, `partly_retrieved`, `failed`, `destination_missing`, `taken_over`, `removed` |
+| Transfer | `waiting_to_send`, `sending`, `sent`, `waiting_for_choice`, `waiting_to_retrieve`, `retrieving`, `retrieved`, `partly_retrieved`, `failed`, `destination_missing`, `taken_over`, `removed`, `abandoned` |
 | Connection | `connected`, `reconnecting`, `lost` |
 | Request | none, `cancel_requested` |
 
@@ -244,6 +244,11 @@ lost its connection. So a run has four states, each with its own values:
   computer doesn't, and it is no failure.
 - `removed`: the user removed the run folder from the machine, from the Machines screen. Nothing
   is left to retrieve.
+- `abandoned`: the user stopped following the run, such as one whose machine no longer answers.
+  Its execution state stays the last one read, never `failed`: nobody knows how the run ended.
+  Nothing is done on the machine, where its folder stays. The run no longer holds its machine,
+  which the user can then remove or change. "Follow again" reads the folder once the machine
+  answers: the run is followed to its end, or `taken_over` if another computer holds it now.
 - Schedulers also requeue, suspend and preempt jobs: the provider maps these to `pending` or
   `running`, and keeps the native state.
 - Each transfer shows its bytes: "Sending: 120 / 450 MB".
@@ -955,6 +960,7 @@ command that started in another folder than on a server.
 | The launch fails after the send, such as a booking that can't be read | The run stays `sent`, not `failed`; the checking job reads it, and its error says why |
 | The connection drops while following | The log says "Connection lost, reconnecting…"; the stream restarts from byte N, every 30 s at most, until the run ends; the execution state stays. The run's connection state is the checking job's |
 | The machine of a running run leaves the list of machines, or can't be reached from this computer | Connection `lost`, the execution state stays; the checking job reads the run again once the machine is back |
+| The machine never comes back | The user abandons the run: transfer `abandoned`, the last execution state stays, and the machine is free to remove. A check that reads the machine after the abandon doesn't check, launch or retrieve it, also after Open, and it can't be canceled. Refused while the session's `RunJobs` sends or retrieves it; another session's send or retrieval leaves it abandoned. "Follow again" reads every folder first: a folder gone or a machine that doesn't answer leaves the run abandoned, and a cut send ends as Open ends it |
 | The log stream fails while the machine answers and the run goes on | 3 tries in a row with nothing new, then the stream stops, with its errors; the run goes on |
 | The process is gone without `exit_code` | `machine_stopped`: "the machine stopped during the run" |
 | `sbatch` gave no answer | `unknown`. Look for the job by its name and the run's folder before any retry. Not found: the user decides |

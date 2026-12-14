@@ -20,7 +20,7 @@ from composeui.core.signal import Signal
 from composeui.core.view import LogType, T
 from typing_extensions import assert_never
 
-from composeui_hpc.app.records import AttemptTakenError, RunIdTakenError
+from composeui_hpc.app.records import AttemptTakenError, RunIdTakenError, holds_machine
 from composeui_hpc.runner.bookings import BookingError
 from composeui_hpc.runner.check import check_machine
 from composeui_hpc.runner.machines import MachinesError, transport_for
@@ -79,8 +79,10 @@ __all__ = [
     "Reachable",
     "RunJobs",
     "always_retrieved",
+    "can_abandon",
     "can_cancel",
     "can_copy",
+    "can_follow_again",
     "can_retrieve",
     "check_connection",
     "check_reachable",
@@ -96,6 +98,8 @@ _T = TypeVar("_T")
 SEND_RETRIES = 3
 #: seconds before the first retry of a send; each retry waits twice as long as the one before
 SEND_RETRY_DELAY_S = 2.0
+#: a send leaves alone a run that the user abandoned meanwhile, such as in another session
+_LEFT = (TransferState.abandoned,)
 #: how many new run IDs a start draws when the one it drew is recorded already
 _NEW_IDS = 3
 #: seconds before a log stream that stopped starts again; each try in a row waits twice as
@@ -145,6 +149,7 @@ def _launch_cut(transfer: TransferState) -> bool:
         or transfer is TransferState.destination_missing
         or transfer is TransferState.taken_over
         or transfer is TransferState.removed
+        or transfer is TransferState.abandoned
     ):
         return False
     assert_never(transfer)
@@ -173,9 +178,31 @@ def _waits(execution: ExecutionState) -> bool:
 def can_cancel(record: RunRecord) -> bool:
     """Return whether the run of ``record`` can be canceled: it is sent and hasn't ended.
 
-    A run being sent can't: its send ends first.
+    A run being sent can't: its send ends first. Nor can a run that the user abandoned.
     """
-    return record.execution is not None and not record.execution.execution.ended
+    return (
+        record.execution is not None
+        and not record.execution.execution.ended
+        and record.transfer is not TransferState.abandoned
+    )
+
+
+def _other_than(transfer: TransferState) -> tuple[TransferState, ...]:
+    """Return the transfer states but ``transfer``: a write that expects it skips the others."""
+    return tuple(state for state in TransferState if state is not transfer)
+
+
+def can_abandon(record: RunRecord) -> bool:
+    """Return whether the user can abandon the attempt of ``record``: it holds its machine.
+
+    Such as a run whose machine no longer answers: it goes on, or its results aren't all here.
+    """
+    return holds_machine(record)
+
+
+def can_follow_again(record: RunRecord) -> bool:
+    """Return whether the user can follow the attempt of ``record`` again: they abandoned it."""
+    return record.transfer is TransferState.abandoned
 
 
 @attrs.frozen
@@ -441,6 +468,7 @@ def _interrupted(transfer: TransferState) -> bool:
         or transfer is TransferState.destination_missing
         or transfer is TransferState.taken_over
         or transfer is TransferState.removed
+        or transfer is TransferState.abandoned
     ):
         return False
     assert_never(transfer)
@@ -468,6 +496,7 @@ def _retrieves(transfer: TransferState) -> bool:
         or transfer is TransferState.destination_missing
         or transfer is TransferState.taken_over
         or transfer is TransferState.removed
+        or transfer is TransferState.abandoned
     ):
         return False
     assert_never(transfer)
@@ -497,6 +526,7 @@ def can_retrieve(record: RunRecord) -> bool:
         or transfer is TransferState.retrieving
         or transfer is TransferState.taken_over
         or transfer is TransferState.removed
+        or transfer is TransferState.abandoned
     ):
         return False
     assert_never(transfer)
@@ -530,6 +560,7 @@ def can_retry(record: RunRecord) -> bool:
         or transfer is TransferState.sending
         or transfer is TransferState.waiting_for_choice
         or transfer is TransferState.taken_over
+        or transfer is TransferState.abandoned
     ):
         return False
     assert_never(transfer)
@@ -717,7 +748,7 @@ class RunJobs:
         if not can_retry(self._records.get(run_id)):
             msg = (
                 f"The run {run_id} can't be tried again: it goes on, it completed, another "
-                "computer holds it, or the choice of its files waits."
+                "computer holds it, it is abandoned, or the choice of its files waits."
             )
             raise RequestRefusedError(msg)
         if inputs is not None:
@@ -750,6 +781,63 @@ class RunJobs:
         job = self._main_view.jobs.start(self._cancel, record)
         machine = record.run.request.machine
         job.finished.connect(lambda _: self._retrieve_ended(machine))
+        return job
+
+    def abandon(self, run_id: str) -> None:
+        """Stop following the run here, and let its machine go; on the main thread.
+
+        Each attempt that holds its machine (``can_abandon``) gets the transfer state
+        ``abandoned``. Its execution state stays the last one read, and nothing is done on the
+        machine: the run and its folder stay there. ``follow_again`` follows it again. Raise
+        ``KeyError`` for a run that isn't recorded, and ``RequestRefusedError`` when no
+        attempt holds the machine, or while this ``RunJobs`` sends or retrieves one of them.
+        Another session of the app, with its own ``RunJobs``, can still send or retrieve it:
+        its writes then leave the run abandoned.
+        """
+        self._records.get(run_id)
+        attempts = [record for record in self._records.attempts(run_id) if can_abandon(record)]
+        if not attempts:
+            msg = f"The run {run_id} can't be abandoned: it no longer holds its machine."
+            raise RequestRefusedError(msg)
+        names = {record.attempt.name for record in attempts}
+        with self._sending_lock, self._transfers_lock:
+            if names & (set(self._sending) | self._retrieving):
+                msg = (
+                    f"The run {run_id} can't be abandoned while it is sent or retrieved: "
+                    "wait for the end of its transfer."
+                )
+                raise RequestRefusedError(msg)
+            for record in attempts:
+                # a state written since the read, such as removed by a job, stays
+                self._records.set_transfer(
+                    record.attempt,
+                    TransferState.abandoned,
+                    self._clock(),
+                    unless=_other_than(record.transfer),
+                )
+
+    def follow_again(self, run_id: str) -> Job[str, None]:
+        """Follow the abandoned attempts of the run again in a job; on the main thread.
+
+        The job reads each one's folder on the machine first. An attempt that this computer
+        still holds is ``sent`` again: its machine's checking task reads its state, and
+        retrieves it once it has ended. One that another computer took over meanwhile is
+        ``taken_over``. One whose send was cut is ended as Open ends it: ``failed``, and its
+        folder removed. The job's result is the run's ID. It fails, and the run stays
+        abandoned, when the machine is no longer in the list, doesn't answer, or no longer has
+        a folder. Raise
+        ``KeyError`` for a run that isn't recorded, and ``RequestRefusedError`` for a run
+        with no attempt abandoned.
+        """
+        self._records.get(run_id)
+        attempts = tuple(
+            record for record in self._records.attempts(run_id) if can_follow_again(record)
+        )
+        if not attempts:
+            msg = f"The run {run_id} can't be followed again: it isn't abandoned."
+            raise RequestRefusedError(msg)
+        job = self._main_view.jobs.start(self._follow_again, run_id, attempts)
+        job.finished.connect(self._started)
         return job
 
     def retrieve(
@@ -886,7 +974,7 @@ class RunJobs:
         for machine in sorted(ended):
             self._retrieve_ended(machine)
         if interrupted:
-            self._main_view.jobs.start(self._abandon, tuple(interrupted))
+            self._main_view.jobs.start(self._end_cut_sends, tuple(interrupted))
 
     def _recorded(self, run_ids: Iterable[str]) -> Iterator[RunRecord]:
         """Return the records of each attempt of ``run_ids`` recorded here.
@@ -1033,7 +1121,7 @@ class RunJobs:
             raise
         delay = SEND_RETRY_DELAY_S
         for retry in range(SEND_RETRIES + 1):
-            self._records.set_transfer(attempt, TransferState.sending, self._clock())
+            self._records.set_transfer(attempt, TransferState.sending, self._clock(), unless=_LEFT)
             try:
                 provider.send(attempt, inputs, job.report_progress, files)
             except TransportError as error:
@@ -1050,10 +1138,12 @@ class RunJobs:
                 raise
             else:
                 break
-        self._records.set_transfer(attempt, TransferState.sent, self._clock())
+        self._records.set_transfer(attempt, TransferState.sent, self._clock(), unless=_LEFT)
 
     def _fail_send(self, attempt: Attempt, error: Exception) -> None:
-        self._records.set_transfer(attempt, TransferState.failed, self._clock(), reason=str(error))
+        self._records.set_transfer(
+            attempt, TransferState.failed, self._clock(), reason=str(error), unless=_LEFT
+        )
 
     def _started(self, run_id: str) -> None:
         """Check the machine of a run that has just started, on the main thread."""
@@ -1107,12 +1197,57 @@ class RunJobs:
                 if _waits(state.execution):
                     waiting.append(record)
         # in the order the runs were made: a small one may pass. A run that can't start for
-        # another reason holds no other back; the first such error fails the round, after them
-        errors = [_try_launch(provider, record.attempt) for record in waiting]
+        # another reason holds no other back; the first such error fails the round, after them.
+        # A run that the user abandoned since the read stays as it is
+        errors = [
+            _try_launch(provider, record.attempt) for record in waiting if self._follows(record)
+        ]
         error = next((error for error in errors if error is not None), None)
         if error is not None:
             raise error
         return len(going_on)
+
+    def _follows(self, record: RunRecord) -> bool:
+        """Return whether this app still follows the attempt of ``record``, as recorded now."""
+        attempt = record.attempt
+        now = self._records.attempt(attempt.run_id, attempt.number)
+        return now.transfer is not TransferState.abandoned
+
+    def _follow_again(self, _job: Job[str, None], run_id: str, records: Sequence[RunRecord]) -> str:
+        """Follow the abandoned attempts again, once their folders are read; in a job's thread."""
+        provider = self.provider(records[0].run.request.machine)
+        # every folder is read before anything is written: a failure leaves the run abandoned.
+        # The folder is the authority: it is still there, and says which computer holds it. A
+        # cut send may have no folder yet, nor a holder: Open's ending reads it
+        holders = [
+            None if record.execution is None else provider.results(record.ref).holder
+            for record in records
+        ]
+        cut: list[RunRecord] = []
+        for record, holder in zip(records, holders):
+            # an attempt that is no longer abandoned, such as removed meanwhile, stays
+            unless = _other_than(TransferState.abandoned)
+            if record.execution is None:
+                # its send was cut, and run.sh never started: end it as Open does
+                self._records.set_transfer(
+                    record.attempt, TransferState.sending, self._clock(), unless=unless
+                )
+                cut.append(attrs.evolve(record, transfer=TransferState.sending))
+            elif holder != provider.computer:
+                error = RunTakenOverError(record.ref, holder or "")
+                self._records.set_transfer(
+                    record.attempt,
+                    TransferState.taken_over,
+                    self._clock(),
+                    reason=str(error),
+                    unless=unless,
+                )
+            else:
+                self._records.set_transfer(
+                    record.attempt, TransferState.sent, self._clock(), unless=unless
+                )
+        self._end_cut(cut)
+        return run_id
 
     def _cancel(self, _job: Job[None, None], record: RunRecord) -> None:
         """Cancel a run, then record the state it ended in; in a job's thread."""
@@ -1179,8 +1314,12 @@ class RunJobs:
         self._add_to_study(run_id)
         return run_id
 
-    def _abandon(self, _job: Job[None, None], interrupted: Sequence[RunRecord]) -> None:
+    def _end_cut_sends(self, _job: Job[None, None], interrupted: Sequence[RunRecord]) -> None:
         """Mark failed the runs whose send the app's stop cut, and remove their folders."""
+        self._end_cut(interrupted)
+
+    def _end_cut(self, interrupted: Sequence[RunRecord]) -> None:
+        """Mark failed the runs whose send was cut, and remove their folders; in a job's thread."""
         for record in interrupted:
             reason = "The app stopped while it sent the run."
             try:
@@ -1190,7 +1329,10 @@ class RunJobs:
             except (ProviderError, UnreadableError, RequestRefusedError, MachinesError) as error:
                 reason = f"{reason} Its folder on the machine is kept: {error}"
             self._records.set_transfer(
-                record.attempt, TransferState.failed, self._clock(), reason=reason
+                record.attempt,
+                TransferState.failed,
+                self._clock(),
+                reason=reason,
             )
 
     def _retrieve_ended(self, machine: str) -> None:
@@ -1406,13 +1548,13 @@ class RunJobs:
     def _set_transfer(
         self, attempt: Attempt, state: TransferState, reason: Union[Exception, str, None] = None
     ) -> None:
-        """Write a retrieval's state, unless the user removed the run folder meanwhile."""
+        """Write a retrieval's state, unless the user removed or abandoned the run meanwhile."""
         self._records.set_transfer(
             attempt,
             state,
             self._clock(),
             reason=None if reason is None else str(reason),
-            unless=(TransferState.removed,),
+            unless=(TransferState.removed, TransferState.abandoned),
         )
 
 

@@ -19,6 +19,8 @@ from composeui.core.view import (
     ButtonVariant,
     ButtonView,
     Column,
+    DialogKind,
+    DialogView,
     HorizontalView,
     LabelView,
     RecordTableView,
@@ -30,7 +32,13 @@ from composeui.core.view import (
 )
 from typing_extensions import override
 
-from composeui_hpc.app.jobs import can_cancel, can_retrieve, can_retry
+from composeui_hpc.app.jobs import (
+    can_abandon,
+    can_cancel,
+    can_follow_again,
+    can_retrieve,
+    can_retry,
+)
 from composeui_hpc.app.records import RunRecord
 from composeui_hpc.app.views.runs import connection_label, execution_label, transfer_label
 from composeui_hpc.runner.bookings import cores_wanted
@@ -164,6 +172,10 @@ class DetailButtons(HorizontalView):
     retrieve: ButtonView = child(ButtonView, text=T("Retrieve…"), is_enabled=False)
     retry: ButtonView = child(ButtonView, text=T("Retry…"), is_enabled=False)
     run_again: ButtonView = child(ButtonView, text=T("Run again on…"), is_enabled=False)
+    follow_again: ButtonView = child(ButtonView, text=T("Follow again"), is_enabled=False)
+    abandon: ButtonView = child(
+        ButtonView, text=T("Abandon run…"), variant=ButtonVariant.DANGER, is_enabled=False
+    )
     cancel: ButtonView = child(
         ButtonView, text=T("Cancel run"), variant=ButtonVariant.DANGER, is_enabled=False
     )
@@ -194,6 +206,10 @@ class RunDetails(VerticalView):
     - ``retry_clicked`` gives the ID of the run to try again: the app opens
       ``RetrieveDialog`` first while the choice of the last attempt's files waits, then
       ``ResourcesDialog``, then calls ``RunJobs.retry``.
+    - ``abandon_clicked`` gives the ID of the run to abandon, such as one whose machine no
+      longer answers, once the user confirms: the app calls ``RunJobs.abandon``.
+    - ``follow_again_clicked`` gives the ID of an abandoned run to follow again: the app calls
+      ``RunJobs.follow_again``.
     - ``retrieve_clicked`` gives the record of the attempt selected, whose files to choose: the
       app opens ``RetrieveDialog``.
     - ``attempt_selected`` gives the record of the attempt that the user selects: the app
@@ -210,7 +226,10 @@ class RunDetails(VerticalView):
         )
     )
     buttons: DetailButtons = Factory(DetailButtons)
+    confirm: DialogView = child(DialogView, kind=DialogKind.CONFIRM, is_destructive=True)
     cancel_clicked: Signal[str] = Factory(Signal[str])
+    abandon_clicked: Signal[str] = Factory(Signal[str])
+    follow_again_clicked: Signal[str] = Factory(Signal[str])
     run_again_clicked: Signal[RunRequest] = Factory(Signal[RunRequest])
     retry_clicked: Signal[str] = Factory(Signal[str])
     retrieve_clicked: Signal[RunRecord] = Factory(Signal[RunRecord])
@@ -226,6 +245,8 @@ class RunDetails(VerticalView):
         """Connect the buttons and the choice of an attempt."""
         super().__attrs_post_init__()
         self.buttons.cancel.clicked.connect(self._cancel)
+        self.buttons.abandon.clicked.connect(self._abandon)
+        self.buttons.follow_again.clicked.connect(self._follow_again)
         self.buttons.run_again.clicked.connect(self._run_again)
         self.buttons.retry.clicked.connect(self._retry)
         self.buttons.retrieve.clicked.connect(self._retrieve)
@@ -267,6 +288,8 @@ class RunDetails(VerticalView):
             self.table.records = detail_rows(selected)
         self.buttons.run_again.is_enabled = last is not None
         self.buttons.cancel.is_enabled = last is not None and can_cancel(last)
+        self.buttons.abandon.is_enabled = any(map(can_abandon, self._records))
+        self.buttons.follow_again.is_enabled = any(map(can_follow_again, self._records))
         self.buttons.retry.is_enabled = last is not None and _can_click_retry(last)
         self.buttons.retrieve.is_enabled = selected is not None and can_retrieve(selected)
 
@@ -284,6 +307,23 @@ class RunDetails(VerticalView):
         last = self._records[-1] if self._records else None
         if last is not None and can_cancel(last):
             self.cancel_clicked.emit(last.run.id)
+
+    def _abandon(self) -> None:
+        if not any(map(can_abandon, self._records)):
+            return
+        run_id = self._records[-1].run.id
+        self.confirm.title = T("Abandon the run {run}?").format(run=run_id)
+        self.confirm.text = T(
+            "This computer stops following it, and lets its machine go. Nothing is done on the "
+            "machine: the run and its folder stay there. Follow it again once the machine "
+            "answers."
+        )
+        self.confirm.accept_text = T("Abandon run")
+        self.confirm.ask(lambda: self.abandon_clicked.emit(run_id))
+
+    def _follow_again(self) -> None:
+        if any(map(can_follow_again, self._records)):
+            self.follow_again_clicked.emit(self._records[-1].run.id)
 
     def _run_again(self) -> None:
         if self._records:

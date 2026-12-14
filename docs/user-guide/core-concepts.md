@@ -60,7 +60,7 @@ lost its connection. So a run has four states, each with its own values:
 | State | Enum | Values |
 | --- | --- | --- |
 | Execution | `ExecutionState` | `waiting_for_cores`, `submitting`, `unknown`, `pending`, `running`, `completed`, `failed`, `canceled`, `timeout`, `out_of_memory`, `machine_stopped` |
-| Transfer | `TransferState` | `waiting_to_send`, `sending`, `sent`, `waiting_to_retrieve`, `retrieving`, `retrieved`, `partly_retrieved`, `failed`, `destination_missing`, `taken_over` |
+| Transfer | `TransferState` | `waiting_to_send`, `sending`, `sent`, `waiting_for_choice`, `waiting_to_retrieve`, `retrieving`, `retrieved`, `partly_retrieved`, `failed`, `destination_missing`, `taken_over`, `removed`, `abandoned` |
 | Connection | `ConnectionState` | `connected`, `reconnecting`, `lost` |
 | Request | none yet | none, `cancel_requested` |
 
@@ -74,6 +74,8 @@ lost its connection. So a run has four states, each with its own values:
   a reboot.
 - **`taken_over`:** another computer took the run over, and retrieves it. Your computer
   doesn't: it is no failure.
+- **`abandoned`:** the user stopped following the run, such as one whose machine no longer
+  answers. Its execution state stays the last one read, and its folder stays on the machine.
 - **The native state stays readable.** `RunState.native` holds what the provider read, such as
   the folder's `state` file, beside the normalized `execution`.
 

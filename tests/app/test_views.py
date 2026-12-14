@@ -446,6 +446,45 @@ def test_the_details_cancel_a_run_that_goes_on_and_run_its_request_again(
     assert not details.buttons.cancel.is_enabled
 
 
+def test_the_details_abandon_a_run_once_the_user_confirms_and_follow_it_again(
+    records: RunRecordTable,
+) -> None:
+    """Abandon asks first, as it lets the machine go; Follow again comes for a run abandoned.
+
+    Each holds while the run is in the state that allows it: a click that a backend still
+    shows enabled does nothing.
+    """
+    details = DetailsMainView().details
+    abandoned: list[str] = []
+    followed: list[str] = []
+    details.abandon_clicked.connect(abandoned.append)
+    details.follow_again_clicked.connect(followed.append)
+    details.show([_record(records, "lost", execution=ExecutionState.running)])
+    assert (details.buttons.abandon.is_enabled, details.buttons.follow_again.is_enabled) == (
+        True,
+        False,
+    )
+    details.buttons.follow_again.clicked.emit()
+
+    details.buttons.abandon.clicked.emit()
+    assert details.confirm.is_visible
+    assert details.confirm.title == "Abandon the run lost?"
+    assert abandoned == []
+    details.confirm.accept()
+    assert abandoned == ["lost"]
+
+    details.show([_record(records, "away", TransferState.abandoned, ExecutionState.running)])
+    assert (details.buttons.abandon.is_enabled, details.buttons.follow_again.is_enabled) == (
+        False,
+        True,
+    )
+    details.buttons.abandon.clicked.emit()
+    details.buttons.follow_again.clicked.emit()
+
+    assert not details.confirm.is_visible
+    assert (abandoned, followed) == (["lost"], ["away"])
+
+
 def _tried_again(
     records: RunRecordTable,
     first: RunRecord,
