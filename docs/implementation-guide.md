@@ -1263,12 +1263,11 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
 - Pitfall: a `shared` database's file is opened as the model is built, before `setup_model`.
   At the first start, the app's folder doesn't exist yet: `records_file` makes it.
 - Pitfall: `open_study` emits `loaded` itself. A test that emits it again calls `follow` twice.
-- Pitfall: the CI installs `composeui` without its renderers. The tests of each backend load
-  them with `pytest.importorskip`, never with an import that a type checker reads, and skip
-  without them.
 - Tests: `tests/app/test_example.py` runs the app's case on this computer and over the fake
   `ssh`: the results, Retry with other resources, a study opened again, a Retry refused, and
-  Test connection's help, each path of its commands quoted for the machine's shell. It also shows the app on Qt, Textual and the web, when their renderers are installed.
+  Test connection's help, each path of its commands quoted for the machine's shell. No test
+  draws the app on a backend: ComposeUI tests its backends, and `make screenshots` draws each
+  view on Qt, Textual and the web.
   `tests/sshd/test_example.py` plays the points 1 to 4 of §18 through the app on the `sshd`
   image. `tests/app/example.py` drives the app as a user does.
 

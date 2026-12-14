@@ -1008,7 +1008,9 @@ Compositions of ComposeUI's views, in `composeui_hpc.app.views`, behind the `ui`
   "Run again on…" and the choice of a machine, and for Retry.
 - **`SubmissionPreview`**: `run.sh` or the `sbatch` script before it is sent.
 
-They are checked on Qt, Textual and the web, as ComposeUI's own views are.
+They are built from ComposeUI's views only. ComposeUI draws them on Qt, Textual and the web, and
+each backend is ComposeUI's: ComposeUI HPC tests their behavior without a backend. A view
+that a backend draws wrong is a report to ComposeUI's maintainer (section 2).
 
 - **No plugin system is needed for them.** Each one is a component, as in ComposeUI's "Structure
   an app": a subclass of an existing view, with child views and signals of its own. The app
@@ -1066,7 +1068,7 @@ from the first version:
 | Transport | The fake `ssh` and `wsl.exe`: each error kind, a locked key, a drop after N bytes, timeouts |
 | Provider contract | Start, states, cancel, take over: the same tests on each provider |
 | Records | Migrations, recovery after a restart, writes from two threads, uncertain submissions |
-| ComposeUI | Updates on the main thread, New and Open, closing the app, the UI staying responsive, on Qt, Textual and the web |
+| ComposeUI | Updates on the main thread, New and Open, closing the app, the UI staying responsive, without a backend: ComposeUI tests its backends |
 | End to end | A real `sshd`, a real run, its caps; later a real SLURM |
 
 - **The fake `ssh`:** a script put first on `PATH`. It ignores the target and the options, and
@@ -1101,7 +1103,7 @@ from the first version:
 - Each provider passes the contract tests, and its docs list what it doesn't support.
 - The runner layer imports and runs without ComposeUI.
 - Each extra installs and imports alone.
-- The views work on Qt, Textual and the web.
+- The views use only ComposeUI's views, which ComposeUI draws on Qt, Textual and the web.
 - A provider is called stable only after tests on real machines.
 
 ## 17. Packaging
@@ -1192,7 +1194,7 @@ machine over SSH and on this computer:
 - The example app: a fake solver run locally and over SSH, with the three hooks. It can be made
   to fail, run long or use too much memory.
 
-**Done when**, against the `sshd` image and on each backend:
+**Done when**, against the `sshd` image:
 
 1. The user adds a machine; Test connection tells exactly what to fix for each failure kind.
 2. A run is sent, pinned to its cores, followed live, and can be cancelled.
@@ -1369,7 +1371,7 @@ first. The use cases (section 3) check each step's API; they don't decide it alo
 3. Once a remote run works from a script, the first use cases try it: Code_Aster Studio's
    runner uses the runner layer, through the three hooks. What they find changes the API before
    it is called stable.
-4. The app layer: `RunRecords`, the jobs and the views, in the example app, on the three backends.
+4. The app layer: `RunRecords`, the jobs and the views, in the example app.
 5. Move the checking loops to ComposeUI's "Repeating jobs" and "Services of the app" when they
    land.
 6. The stages of section 19, one at a time: WSL and the cache, then SLURM. Each one starts when a

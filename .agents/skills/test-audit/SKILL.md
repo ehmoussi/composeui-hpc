@@ -92,8 +92,10 @@ it on each.
 - **Bookings**: real processes and the real `flock` script, never threads in one
   interpreter standing in for two apps.
 - **Records and the app layer** (`app/`): records and recovery are unit tested
-  on a temporary folder; views follow ComposeUI's own rules (a real rendered
-  widget per backend, `qtbot`, Textual's pilot, the Starlette `TestClient`).
+  on a temporary folder; views are tested without a backend, through their
+  view objects. Drawing on Qt, Textual or the web is ComposeUI's, which tests
+  its backends: a test here that needs a backend is skipped in the CI, so it
+  protects nothing.
 - **End to end** (`tests/sshd/`, marked `sshd`): only what needs a real machine:
   the caps (`taskset` cores per process, `systemd-run` memory, `timeout`),
   `TMPDIR`, a second app instance taking a run over. Do not repeat a contract

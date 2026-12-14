@@ -42,7 +42,4 @@ Runs on a Linux server over SSH and on your computer, detached, found again afte
 - The memory cap needs `systemd-run --user` on the machine.
 - The `ui` extra installs ComposeUI from its `main` branch: a later install
   can get another ComposeUI.
-- The views' behavior is tested without a backend. Each of ComposeUI's backends, Qt, Textual
-  and web, has a test that draws the reference app; it runs only with that backend installed,
-  and the CI installs none.
 - WSL, SLURM and the `composeui-hpc` command are planned, not built.

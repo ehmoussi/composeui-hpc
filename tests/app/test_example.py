@@ -7,20 +7,14 @@ computer, or over the fake ``ssh``.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import shlex
-import socket
 import subprocess
 import sys
-import threading
-import time
-import urllib.request
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Callable
 
 import pytest
-from composeui.core.registry import RendererType
 from composeui.core.study import open_study, save_study
 
 from composeui_hpc.runner.check import CheckFailed, CheckStep, CheckSucceeded
@@ -35,7 +29,6 @@ from composeui_hpc.runner.model import (
 )
 from examples import app as example
 from tests.app.example import Example
-from tests.app.runs import DEADLINE_S
 from tests.conftest import remote_path
 
 if TYPE_CHECKING:
@@ -296,114 +289,3 @@ def test_the_install_commands_reach_the_machine_s_shell_quoted() -> None:
     assert shlex.split(" ".join(mkdir[2:])) == ["mkdir", "-p", "/opt/fake solver's/bin"]
     assert shlex.split(" ".join(chmod[2:])) == ["chmod", "+x", solver]
     assert scp == ["scp", str(example.SOLVER), f"alice@server:{solver}"]
-
-
-# ---------------------------------------------------------------------------------------------
-# On each backend: the views render, and Run opens the choice of a machine
-
-
-def _drawn(view: example.ExampleMainView) -> Any:  # noqa: ANN401 (each backend's own, untyped)
-    """Return what the backend drew the main view with: Qt's window, or Textual's app."""
-    return view.renderer
-
-
-def test_on_qt_run_opens_the_choice_of_a_machine(
-    home: Path, case: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Qt renders the app's views; a click on Run opens the machine selector."""
-    del home  # requested for its environment only
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    widgets = pytest.importorskip("PySide6.QtWidgets")
-    qt = pytest.importorskip("composeui.qtcore.qtapplication")
-
-    qt_app = widgets.QApplication.instance() or widgets.QApplication([])
-    application = qt.QtModelApplication(
-        build_main_view=example.ExampleMainView,
-        build_model=example.Model,
-        setup_model=example.connect,
-    )
-    main_view = application.main_view
-    assert isinstance(main_view, example.ExampleMainView)
-    main_view.case.form.folder.text = str(case)
-    application.render(RendererType.QT)
-    window = _drawn(main_view).qt_object
-    window.show()
-    try:
-        buttons = window.findChildren(widgets.QPushButton)
-        button = next(b for b in buttons if b.text() == "Run…")
-        button.click()
-        qt_app.processEvents()
-
-        assert main_view.selector.is_visible
-    finally:
-        window.close()
-        main_view.jobs.cancel()
-        application.model.close()
-
-
-def test_on_textual_run_opens_the_choice_of_a_machine(home: Path, case: Path) -> None:
-    """Textual renders the app's views; a click on Run opens the machine selector."""
-    del home  # requested for its environment only
-    textual_widgets = pytest.importorskip("textual.widgets")
-    textual = pytest.importorskip("composeui.textualcore.textualapplication")
-
-    application = textual.TextualModelApplication(
-        build_main_view=example.ExampleMainView,
-        build_model=example.Model,
-        setup_model=example.connect,
-    )
-    main_view = application.main_view
-    assert isinstance(main_view, example.ExampleMainView)
-    main_view.case.form.folder.text = str(case)
-
-    async def click_run() -> bool:
-        # rendered in the event loop: on Python 3.9, a widget's lock takes the running one
-        application.render(RendererType.TEXTUAL)
-        textual_app = _drawn(main_view).app
-        async with textual_app.run_test(size=(160, 50)) as pilot:
-            buttons = textual_app.screen.query(textual_widgets.Button)
-            button = next(b for b in buttons if str(b.label) == "Run…")
-            await pilot.click(button)
-            await pilot.pause()
-            return main_view.selector.is_visible
-
-    try:
-        assert asyncio.run(click_run())
-    finally:
-        main_view.jobs.cancel()
-        application.model.close()
-
-
-def test_on_the_web_the_page_shows_the_case_and_its_run_button(home: Path) -> None:
-    """The web serves the app's page, with the case's form and Run, in a session of its own."""
-    del home  # requested for its environment only
-    uvicorn = pytest.importorskip("uvicorn")
-    web = pytest.importorskip("composeui.webcore.webapplication")
-
-    application = web.WebModelApplication(
-        build_main_view=example.ExampleMainView,
-        build_model=example.Model,
-        setup_model=example.connect,
-    )
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    config = uvicorn.Config(
-        application.create_starlette_app(), host="127.0.0.1", port=port, log_level="error"
-    )
-    server = uvicorn.Server(config)
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    try:
-        deadline = time.monotonic() + DEADLINE_S
-        while not server.started:
-            assert time.monotonic() < deadline, "the web server didn't start"
-            time.sleep(0.01)
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=DEADLINE_S) as page:
-            html = page.read().decode()
-    finally:
-        server.should_exit = True
-        thread.join()
-
-    assert "Case folder" in html
-    assert "Run…" in html
