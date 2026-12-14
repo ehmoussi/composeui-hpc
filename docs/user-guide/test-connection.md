@@ -66,7 +66,7 @@ The steps run in this order:
 | --- | --- |
 | `ssh_client` | The `ssh` command exists on your computer. `ssh` machines only |
 | `login` | The login works, with no prompt. `ssh` machines only |
-| `system` | The machine runs Linux, and has the tools of `TOOLS`. On Windows, the local machine fails here, before any command: runs on your computer need Linux. The tools: `tar`, `taskset`, `timeout`, `setsid`, `nohup`, `flock`, `tail`, `pgrep`, `pkill`, `python3`. `tail` needs `-F` and `--pid`, `timeout` needs `--kill-after`: GNU's and uutils' have them |
+| `system` | The machine runs Linux, and has the tools of `TOOLS`. On Windows, `check_machine` fails the local machine here, before any command: runs on your computer need Linux. An app that reaches it through `transport_for` gets `MachinesError` instead, and the test doesn't start. The tools: `tar`, `taskset`, `timeout`, `setsid`, `nohup`, `flock`, `tail`, `pgrep`, `pkill`, `python3`. `tail` needs `-F` and `--pid`, `timeout` needs `--kill-after`: GNU's and uutils' have them |
 | `cores` | The machine's cores exist (`/sys/devices/system/cpu/online`). With `hpc.ALL_CORES`, their count |
 | `workspace` | The workspace exists or can be made, can be written to, and its free space. A workspace that other accounts can open is a warning |
 | `tmpdir` | The same for `tmpdir` |

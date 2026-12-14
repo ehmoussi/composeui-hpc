@@ -435,8 +435,9 @@ ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAli
   is much slower.
 - **Local:** `subprocess` on this computer. Its runs are staged in its workspace, as on a remote
   machine (section 13). It runs the same POSIX commands, `sh`, `setsid`, `flock` and `taskset`,
-  so it needs Linux. On Windows, the provider refuses each request for the local machine and
-  Test connection stops at its system step, with a clear reason: runs go to a Linux machine over
+  so it needs Linux. On Windows, `transport_for` refuses the local machine, as it refuses WSL
+  today, so the views show it not reachable, with a clear reason. A provider and Test
+  connection on a local transport made by hand refuse it too. Runs go to a Linux machine over
   SSH, or later to WSL (section 19). A provider of its own for Windows would be a stage of its
   own.
 - **The local machine's paths on Windows** keep their drive: `PurePosixPath("C:/Users/...")`,

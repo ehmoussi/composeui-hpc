@@ -703,14 +703,28 @@ def test_each_kind_of_machine_gets_its_transport() -> None:
 
     WSL has no transport yet: it is refused with the machine's name, not reached by another.
     """
-    local = transport_for(LOCAL)
-    ssh = transport_for(attrs.evolve(CALCUL, compress=False))
+    local = transport_for(LOCAL, windows=False)
+    ssh = transport_for(attrs.evolve(CALCUL, compress=False), windows=True)
 
     assert isinstance(local, LocalTransport)
     assert isinstance(ssh, SSHTransport)
     assert (ssh.target, ssh.compress) == ("user@server.example.org", False)
     with pytest.raises(MachinesError, match="'ubuntu' is a WSL machine"):
         transport_for(UBUNTU)
+
+
+def test_on_windows_this_computer_has_no_transport() -> None:
+    """Runs here need Linux: on Windows, the local machine is refused, by default too.
+
+    The app's views then show why, as for a machine that can't be reached.
+    """
+    with pytest.raises(MachinesError, match="Runs on this computer need Linux, and local is"):
+        transport_for(LOCAL, windows=True)
+    if sys.platform == "win32":
+        with pytest.raises(MachinesError, match="need Linux"):
+            transport_for(LOCAL)
+    else:
+        assert isinstance(transport_for(LOCAL), LocalTransport)
 
 
 # ---------------------------------------------------------------------------------------------

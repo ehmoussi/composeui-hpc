@@ -162,15 +162,22 @@ def _locked(path: Path) -> Iterator[None]:
         os.close(fd)
 
 
-def transport_for(machine: Machine) -> Transport:
+def transport_for(machine: Machine, *, windows: bool = sys.platform == "win32") -> Transport:
     """Return the transport that reaches ``machine`` from this computer, as its kind says.
 
     A local machine runs its commands here, and an ``ssh`` one through the system's ``ssh``, with
     the machine's ``compress``. Raise ``MachinesError`` for a WSL machine: this version can't
-    reach it yet.
+    reach it yet. Raise it also for the local machine when ``windows`` says that this computer
+    runs Windows: runs here need Linux.
     """
     kind = machine.kind
     if isinstance(kind, Local):
+        if windows:
+            msg = (
+                f"Runs on this computer need Linux, and {machine.name} is this computer, which "
+                f"runs Windows. Run on a Linux machine over SSH."
+            )
+            raise MachinesError(msg)
         return LocalTransport()
     if isinstance(kind, SSH):
         return SSHTransport(kind.address, compress=machine.compress)

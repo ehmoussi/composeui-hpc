@@ -84,12 +84,12 @@ The paths of a machine are `PurePosixPath`, whatever system your computer runs.
 `Path(str(workspace))`. `machines.json` keeps this form.
 
 **Runs on your computer need Linux.** The local machine runs its commands with `sh`, `setsid`,
-`flock` and `taskset`, as a server does. On Windows, the local machine refuses each request
-with `RequestRefusedError`, and Test connection stops at its `system` step: run on a Linux
-machine over SSH instead. The local machine still shows in the lists, with its environments,
-and the machine selector shows it reachable: the refusal comes when the run's request is
-checked, in the resources dialog or at the start. The calls that don't check a request, such as
-`cores` or `stored_runs`, fail with the error of the missing command.
+`flock` and `taskset`, as a server does. On Windows, `transport_for` refuses the local machine
+with `MachinesError`, as it refuses a WSL machine: run on a Linux machine over SSH instead. The
+local machine still shows in the lists, with its environments. The machine selector shows it
+not reachable, with the reason, and the Machines screen shows the reason for Test connection
+and the stored runs. A `PlainProvider` built on a `LocalTransport()` of its own refuses each
+request with `RequestRefusedError`, and Test connection stops at its `system` step.
 
 ## Load and save `machines.json`
 

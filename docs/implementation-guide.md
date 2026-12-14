@@ -115,7 +115,7 @@ over the fake `ssh`.
 | 14 | `examples/app.py` | The reference app: the fake solver, locally and over SSH, with the three hooks (done) |
 | 15 | `runner/transfers.py`, `app/jobs.py` | The app's files in the run folder, and an input's path on the machine (done) |
 | 16 | `runner/machines.py`, `app/views/machines.py` | The local machine's settings: workspace, cores and environments (done) |
-| 17 | `runner/check.py`, `runner/providers/plain.py` | The local machine on Windows: its paths, and its runs refused (done) |
+| 17 | `runner/machines.py`, `runner/check.py`, `runner/providers/plain.py` | The local machine on Windows: its paths, and its runs refused (done) |
 
 Steps 1 to 11 need no ComposeUI. After step 8 the runner is usable from a script, by any app.
 
@@ -1370,9 +1370,13 @@ removal of an app's environment.
 
 ### Step 17: the local machine on Windows (§8)
 
-Done: a refusal in `PlainProvider.check` and in Test connection's probe, and the form of the
-local machine's paths on Windows, in the user guide.
+Done: a refusal in `transport_for`, in `PlainProvider.check` and in Test connection's probe,
+and the form of the local machine's paths on Windows, in the user guide.
 
+- `transport_for` takes `windows`, by default whether this computer runs Windows, and raises
+  `MachinesError` for a `Local` machine with it, as for WSL. The app reaches every machine
+  through it: the selector shows the local machine not reachable, and the Machines screen
+  shows the reason for Test connection and the stored runs, not an error of `sh`.
 - `PlainProvider` takes `windows`, as `check_machine` does: by default, whether this computer
   runs Windows. With it, `check` refuses every request for a `Local` machine with
   `RequestRefusedError`, after the request's own checks. `send` reaches `check` through
@@ -1389,7 +1393,8 @@ Pitfalls:
   back. A class of its own would serve one app and one line.
 
 Tests: `tests/test_check.py` and `tests/contract/test_provider.py` run with `windows=True` on
-each kind: the local machine is refused, a server goes on. `tests/test_machines.py` keeps
+each kind: the local machine is refused, a server goes on. `tests/test_machines.py` refuses the
+local machine's transport on Windows, by default too. `tests/test_machines.py` keeps
 `C:/...` folders through `machines.json`, and reads them back with `Path` on Windows.
 
 ## 4. Working rhythm
