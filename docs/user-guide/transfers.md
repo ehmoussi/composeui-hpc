@@ -10,7 +10,7 @@ functions are in `composeui_hpc.runner.transfers`; the retrieval is the provider
 external inputs.
 
 ```python
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import composeui_hpc as hpc
 
@@ -35,6 +35,36 @@ for file in inputs.biggest(5):
   the folder, a broken link and a missing input are refused, all of them at once, in an
   `InputsError`. Its `problems` names each input.
 - **Sockets, pipes and devices are skipped.**
+
+**Send only the paths that the run reads.** An app that knows its inputs, such as from the
+case file that names them, gives their paths relative to the input folder:
+
+```python
+inputs = hpc.build_file_list(
+    Path("/home/user/studies/plate"),
+    exclusions=("results/*",),
+    paths=hpc.InputPaths((PurePosixPath("plate.comm"), PurePosixPath("meshes"))),
+)
+```
+
+- **Each path goes to the same place under `inputs/`:** `meshes/plate.med` to
+  `inputs/meshes/plate.med`. A named folder keeps its tree, and the exclusions match from the
+  input folder, as in a whole folder. A link inside it to a folder that holds it is skipped, as
+  in a whole folder.
+- **The rest of the input folder isn't read.** A broken link or a link out of the folder
+  elsewhere in it refuses nothing. A big study sends only its inputs.
+- **A named path is refused** when it is missing, a broken link, out of the folder through a
+  link on its way, or left out by an exclusion, itself or through a folder that holds it. A
+  named folder whose files are all excluded, or that holds none, is refused too. Send such a
+  folder, as an earlier run's results, as an external input.
+- **No path, `()`, sends nothing of the input folder:** only the external inputs.
+- **In a request,** give them as `input_paths=hpc.InputPaths((PurePosixPath("plate.comm"),))`.
+  `InputPaths` refuses an absolute path, a path with `..`, and a path with `\` or `:`, such as
+  `D:/x` from Windows. `jobs.run` and `machine_path` then list these paths alone. A request
+  with `input_paths` is written in `request.json`'s format 2, which an older version refuses.
+- **On Windows, write a path with the case of the disk.** It is sent with the case that the
+  app writes, and the exclusions compare it as written: `RESULTS/run-1` isn't left out by
+  `results/*`.
 
 The `FileList` gives what the app's size dialog needs: `total`, the size of all the files, and
 `biggest(count)`, the biggest files first. Above the machine's `send_confirm_mb`, the app shows
@@ -121,7 +151,8 @@ path through another link to the same folder has no path on the machine. A folde
 in the input folder and as an external input, is found where its files are: in `external/`.
 
 `machine_path` lists the inputs as `build_file_list` does, and raises `InputsError` in the
-same cases. Call it once per path, not once per file of a large folder.
+same cases. Call it once per path, not once per file of a large folder. With `input_paths`, it
+reads only the named paths, not the whole input folder.
 
 ## List the results
 

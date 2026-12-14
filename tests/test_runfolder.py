@@ -20,6 +20,7 @@ from composeui_hpc.runner.model import (
     Attempt,
     Command,
     Environment,
+    InputPaths,
     LocalPath,
     Resources,
     RunRequest,
@@ -185,7 +186,7 @@ def test_a_run_id_unfit_for_a_unit_name_is_refused_with_a_memory_limit() -> None
 def test_request_json_is_written_in_the_oldest_format_that_holds_its_request(
     tmp_path: Path,
 ) -> None:
-    """Without a label, format 1 as before: an older version reads it. With one, format 2.
+    """Without a label or named inputs, format 1, which an older version reads; else 2.
 
     An older version, which reads format 1 only, then says the run is a newer version's.
     """
@@ -195,9 +196,14 @@ def test_request_json_is_written_in_the_oldest_format_that_holds_its_request(
         attempt=attrs.evolve(plain.attempt, request=request, folder=remote_path(tmp_path / "b")),
         computer="laptop",
     )
+    request = attrs.evolve(plain.attempt.request, input_paths=InputPaths((PurePosixPath("m"),)))
+    named = RequestFile(
+        attempt=attrs.evolve(plain.attempt, request=request, folder=remote_path(tmp_path / "n")),
+        computer="laptop",
+    )
 
     texts: list[str] = []
-    for request_file in (plain, labelled):
+    for request_file in (plain, labelled, named):
         create_run_folder(LocalTransport(), request_file, "", timeout=30)
         texts.append((Path(request_file.attempt.folder.as_posix()) / "request.json").read_text())
 
@@ -208,6 +214,8 @@ def test_request_json_is_written_in_the_oldest_format_that_holds_its_request(
     assert from_versioned_json(texts[1], RequestFile, REQUEST_FORMAT) == labelled
     with pytest.raises(NewerFormatError, match="in format 2"):
         from_versioned_json(texts[1], RequestFile)
+    assert texts[2].startswith('{\n  "format_version": 2,\n')
+    assert from_versioned_json(texts[2], RequestFile, REQUEST_FORMAT) == named
 
 
 def test_request_json_is_read_from_its_stored_form() -> None:

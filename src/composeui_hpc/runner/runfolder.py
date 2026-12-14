@@ -48,7 +48,7 @@ It is the code of a command ended by ``TERM``, as when the cancel reaches the co
 """
 
 REQUEST_FORMAT = FORMAT_VERSION + 1
-"""The newest format of ``request.json``: 2 adds the request's ``label``.
+"""The newest format of ``request.json``: 2 adds the request's ``label`` and ``input_paths``.
 
 A request that leaves the new fields unset is written in format 1, which an older version reads.
 """
@@ -81,7 +81,8 @@ class RequestFile:
 
 def request_format(request_file: RequestFile) -> int:
     """Return the format to write ``request_file`` in: the oldest that holds what it uses."""
-    if request_file.attempt.request.label is not None:
+    request = request_file.attempt.request
+    if request.label is not None or request.input_paths is not None:
         return REQUEST_FORMAT
     return FORMAT_VERSION
 

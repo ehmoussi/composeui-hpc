@@ -755,7 +755,13 @@ nothing proves that the companion made it, so the companion never removes it.
 
 1. The list of files is made locally: the input folder, minus the default exclusions (the app's
    output folders, `.git/`, `__pycache__/`, editor files), minus the app's own exclusions, plus
-   the inputs outside the folder, which go to `external/`.
+   the inputs outside the folder, which go to `external/`. An app that knows its inputs names
+   them instead (`RunRequest.input_paths`): the files and folders of the input folder to send,
+   by their paths relative to it. Each goes to the same place under `inputs/`, and the rest of
+   the folder is never read, so a stray link elsewhere in a study refuses nothing. A named path
+   that an exclusion leaves out, itself or through a folder that holds it, is refused, and so is
+   a named folder with no file to send: either would be sent empty.
+   A path from Windows such as `D:/x` or `..\x` is refused when the request is made.
 2. Checks before sending:
    - inputs exist; links pointing inside the folder are kept, links pointing outside are refused
      with their name;

@@ -204,13 +204,52 @@ def _check_label(_instance: object, _attribute: object, label: Optional[str]) ->
         raise ValueError(msg)
 
 
+def _input_path_problem(path: PurePosixPath) -> Optional[str]:
+    r"""Return why ``path`` can't name a file or a folder in the input folder, or ``None``.
+
+    A path given on Windows as ``D:/x``, ``..\x`` or ``\\server\x`` reads as one part on
+    Linux, but leaves the folder once Windows joins it: ``\`` and ``:`` are refused too.
+    """
+    if path.is_absolute() or not path.parts or ".." in path.parts:
+        return (
+            "A path of the inputs is relative to the input folder, inside it, such as "
+            f"meshes/plate.med: {str(path)!r}"
+        )
+    if any("\\" in part or ":" in part for part in path.parts):
+        return f"A path of the inputs uses / between its parts, without \\ or ':': {str(path)!r}"
+    return None
+
+
+def _check_input_paths(
+    _instance: object, _attribute: object, paths: tuple[PurePosixPath, ...]
+) -> None:
+    for path in paths:
+        problem = _input_path_problem(path)
+        if problem is not None:
+            raise ValueError(problem)
+
+
+@attrs.frozen
+class InputPaths:
+    """The files and folders of the input folder to send, by their paths relative to it.
+
+    Each is sent to the same place under the run folder's ``inputs/``: ``meshes/plate.med`` to
+    ``inputs/meshes/plate.med``. Nothing else of the input folder is sent, nor read. No path
+    sends nothing of it: only the external inputs.
+    """
+
+    paths: tuple[PurePosixPath, ...] = attrs.field(validator=_check_input_paths)
+
+
 @attrs.frozen
 class RunRequest:
     """What to run, where and with what: frozen when the user clicks Run.
 
     ``machine`` and ``environment`` are names. ``input_folder`` and ``external_inputs`` are
     paths on the computer that started the run. ``exclusions`` are patterns of files in the
-    input folder that are not sent. ``label``, such as the study's name, starts the run's ID,
+    input folder that are not sent. ``input_paths`` names the files and folders of the input
+    folder to send: without it, the whole folder is sent. ``label``, such as the study's
+    name, starts the run's ID,
     so that a person finds the study's runs in a workspace: letters, digits, ``_``, ``.`` and
     ``-``, from a letter or a digit, at most 32 of them.
     """
@@ -223,6 +262,7 @@ class RunRequest:
     external_inputs: tuple[LocalPath, ...] = ()
     exclusions: tuple[str, ...] = ()
     label: Optional[str] = attrs.field(default=None, validator=_check_label)
+    input_paths: Optional[InputPaths] = None
 
 
 @attrs.frozen

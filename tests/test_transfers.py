@@ -8,17 +8,20 @@ plays a machine that sends a hostile stream.
 from __future__ import annotations
 
 import io
+import ntpath
 import os
+import posixpath
 import tarfile
 import tempfile
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Callable
 
+import attrs
 import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
 
-from composeui_hpc.runner.model import Attempt, Command, LocalPath, RunRequest
+from composeui_hpc.runner.model import Attempt, Command, InputPaths, LocalPath, RunRequest
 from composeui_hpc.runner.transfers import (
     SMALL_TRANSFER_BYTES,
     DestinationMissingError,
@@ -671,3 +674,165 @@ def test_without_tarfile_s_data_filter_nothing_is_retrieved(tmp_path: Path) -> N
         RetrievalError, match=r"Python 3\.9\.\d+ can't unpack results safely\. Use Python 3\.9\.17"
     ):
         retrieve(LocalTransport(), P("/"), [], tmp_path, "run-1")
+
+
+# ---------------------------------------------------------------------------------------------
+# The paths that the app names in the input folder
+
+
+@needs_links
+def test_only_the_named_paths_are_sent_at_their_places_in_the_folder(tmp_path: Path) -> None:
+    """A named folder keeps its tree; the exclusions match from the input folder, as before.
+
+    The rest of the folder isn't read: a broken link there refuses nothing.
+    """
+    case = tmp_path / "case"
+    _write(
+        case,
+        {
+            "export": b"e",
+            "mesh/part.med": b"xx",
+            "mesh/old/part.med": b"old",
+            "mesh/notes.txt~": b"",
+            "big/data.bin": b"x" * 1000,
+        },
+    )
+    (case / "broken").symlink_to(case / "nothing")
+    _write(tmp_path, {"shared/base/glob.1": b"g"})
+
+    files = build_file_list(
+        case,
+        exclusions=("mesh/old",),
+        external_inputs=(tmp_path / "shared" / "base",),
+        paths=InputPaths((P("export"), P("mesh"), P("mesh/part.med"))),
+    )
+
+    assert [file.name for file in files.files] == [
+        P("external/base/glob.1"),
+        P("inputs/export"),
+        P("inputs/mesh/part.med"),
+    ]
+
+
+def test_no_named_path_sends_only_the_external_inputs(tmp_path: Path) -> None:
+    """An empty choice isn't the whole folder: nothing of it is sent."""
+    case = tmp_path / "case"
+    _write(case, {"case.json": b"{}"})
+    _write(tmp_path, {"shared/material.json": b"{}"})
+
+    files = build_file_list(
+        case, external_inputs=(tmp_path / "shared" / "material.json",), paths=InputPaths(())
+    )
+
+    assert [file.name for file in files.files] == [P("external/material.json")]
+
+
+def test_named_paths_that_can_t_be_sent_are_all_named(tmp_path: Path) -> None:
+    """Missing, or left out by an exclusion: itself, a folder that holds it, or all its files."""
+    case = tmp_path / "case"
+    _write(case, {"results/run-1/base/glob.1": b"g", "case.json": b"{}"})
+
+    with pytest.raises(InputsError) as raised:
+        build_file_list(
+            case,
+            exclusions=("results/*",),
+            paths=InputPaths(
+                (
+                    P("missing.json"),
+                    P("results/run-1/base"),  # the exclusion would send it empty
+                    P("results"),  # its files are all excluded
+                )
+            ),
+        )
+
+    excluded = case / "results" / "run-1" / "base"
+    assert raised.value.problems == (
+        f"{case / 'missing.json'}: the input doesn't exist",
+        f"{excluded}: an exclusion leaves it out, or a folder that holds it",
+        f"{case / 'results'}: a folder of the inputs that holds no file to send",
+    )
+
+
+@needs_links
+def test_named_paths_through_links_that_lead_nowhere_or_out_are_refused(tmp_path: Path) -> None:
+    """A broken link, and a file whose folder is a link out of the input folder."""
+    case = tmp_path / "case"
+    _write(tmp_path, {"elsewhere/mesh.med": b"m"})
+    (case / "linked").parent.mkdir()
+    (case / "linked").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    (case / "broken").symlink_to(case / "nothing")
+
+    with pytest.raises(InputsError) as raised:
+        build_file_list(case, paths=InputPaths((P("broken"), P("linked/mesh.med"))))
+
+    problems = raised.value.problems
+    assert len(problems) == 2
+    assert "broken" in problems[0]
+    assert "to nothing" in problems[0]
+    assert "out of its folder" in problems[1]
+
+
+@needs_links
+def test_a_link_in_a_named_folder_to_a_folder_that_holds_it_is_skipped(tmp_path: Path) -> None:
+    """As in the whole folder's walk: the rest of the input folder isn't sent through it."""
+    case = tmp_path / "case"
+    _write(case, {"mesh/part.med": b"x", "results/run-1/out": b"o"})
+    (case / "mesh" / "up").symlink_to("..", target_is_directory=True)
+    (case / "mesh" / "self").symlink_to(case, target_is_directory=True)
+    (case / "broken").symlink_to(case / "nothing")
+
+    files = build_file_list(case, exclusions=("results/*",), paths=InputPaths((P("mesh"),)))
+
+    assert [file.name for file in files.files] == [P("inputs/mesh/part.med")]
+
+
+def test_a_named_folder_left_out_of_the_folder_is_sent_as_an_external_input(
+    tmp_path: Path,
+) -> None:
+    """Such as a continuation's database in an earlier run's results."""
+    case = tmp_path / "case"
+    _write(case, {"export": b"e", "results/run-1/base/glob.1": b"g"})
+
+    files = build_file_list(
+        case,
+        exclusions=("results/*",),
+        external_inputs=(case / "results" / "run-1" / "base",),
+        paths=InputPaths((P("export"),)),
+    )
+
+    assert [file.name for file in files.files] == [P("external/base/glob.1"), P("inputs/export")]
+
+
+def test_machine_path_gives_the_place_of_a_named_path(tmp_path: Path) -> None:
+    """The same rule as the send: a named file or folder, and nothing else of the folder."""
+    case = tmp_path / "case"
+    _write(case, {"mesh/part.med": b"x", "other.txt": b"o"})
+    attempt = _sent_attempt(case)
+    attempt = attrs.evolve(
+        attempt, request=attrs.evolve(attempt.request, input_paths=InputPaths((P("mesh"),)))
+    )
+
+    assert machine_path(attempt, case / "mesh") == P("/scratch/run-1/inputs/mesh")
+    assert machine_path(attempt, case / "mesh" / "part.med") == P(
+        "/scratch/run-1/inputs/mesh/part.med"
+    )
+    assert machine_path(attempt, case / "other.txt") is None
+
+
+@given(st.lists(st.sampled_from(["a", "b.med", ".", "..", "/", "\\", ":", "C", " "]), max_size=6))
+@example(["D", ":", "/", "a"])
+@example(["..", "\\", "a"])
+@example(["\\", "\\", "srv", "\\", "a"])
+@example(["C", ":", "a"])
+def test_a_named_path_never_leads_out_of_the_input_folder(pieces: list[str]) -> None:
+    """Joined on Linux or on Windows, an accepted path stays below the input folder."""
+    text = "".join(pieces)
+    try:
+        named = InputPaths((P(text),))
+    except ValueError:
+        return
+    (path,) = named.paths
+    posix = posixpath.normpath(posixpath.join("/study", *path.parts))
+    windows = ntpath.normpath(ntpath.join("C:\\study", *path.parts))
+    assert posix.startswith("/study/")
+    assert windows.startswith("C:\\study\\")

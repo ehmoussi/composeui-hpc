@@ -289,7 +289,12 @@ CONVERTER.register_unstructure_hook(Machine, _unstructure_machine)
 # that an older version reads it.
 CONVERTER.register_unstructure_hook(
     RunRequest,
-    make_dict_unstructure_fn(RunRequest, CONVERTER, label=override(omit_if_default=True)),
+    make_dict_unstructure_fn(
+        RunRequest,
+        CONVERTER,
+        label=override(omit_if_default=True),
+        input_paths=override(omit_if_default=True),
+    ),
 )
 
 

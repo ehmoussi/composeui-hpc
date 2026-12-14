@@ -19,7 +19,7 @@ from composeui.core.view import MainView, TextRole, define_view
 
 from composeui_hpc.app.views import RunDetails, RunLog, RunTable
 from composeui_hpc.app.views.connection import result_role, step_label
-from composeui_hpc.app.views.details import DetailRow, duration_text
+from composeui_hpc.app.views.details import DetailRow, detail_rows, duration_text
 from composeui_hpc.app.views.machines import kind_label
 from composeui_hpc.app.views.runs import connection_label, execution_label, transfer_label
 from composeui_hpc.app.views.selector import ssh_failure_label
@@ -32,6 +32,7 @@ from composeui_hpc.runner.model import (
     Command,
     ConnectionState,
     ExecutionState,
+    InputPaths,
     Local,
     LocalPath,
     Resources,
@@ -394,6 +395,29 @@ def test_the_details_show_the_request_the_attempt_and_each_state_apart(
         DetailRow("Transfer", "Transfer failed: no space left"),
         DetailRow("Connection", "Connection lost"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("paths", "sent"),
+    [
+        ((PurePosixPath("export"), PurePosixPath("mesh")), "export, mesh"),
+        ((), "None of the folder"),
+    ],
+)
+def test_the_details_show_the_paths_of_the_input_folder_sent_when_the_app_names_them(
+    records: RunRecordTable, paths: tuple[PurePosixPath, ...], sent: str
+) -> None:
+    """Below the input folder: without them, the whole folder was sent, and no row shows."""
+    record = _record(records, "whole")
+    request = attrs.evolve(record.run.request, input_paths=InputPaths(paths))
+    attempt = attrs.evolve(record.attempt, run_id="named", request=request)
+    records.add(Run(id="named", request=request, computer="laptop"), attempt, T0)
+
+    rows = detail_rows(records.get("named"))
+    names = [row.name for row in rows]
+
+    assert rows[names.index("Input folder") + 1] == DetailRow("Inputs sent", sent)
+    assert "Inputs sent" not in [row.name for row in detail_rows(record)]
 
 
 def test_the_details_of_a_run_being_sent_have_no_execution_state_yet(

@@ -715,6 +715,7 @@ class RunJobs:
             Path(request.input_folder),
             self._excluding_results(request).exclusions,
             tuple(Path(path) for path in request.external_inputs),
+            request.input_paths,
         )
 
     def _excluding_results(self, request: RunRequest) -> RunRequest:

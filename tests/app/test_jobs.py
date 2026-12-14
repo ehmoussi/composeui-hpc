@@ -37,7 +37,9 @@ from composeui_hpc.runner.model import (
     Attempt,
     ConnectionState,
     ExecutionState,
+    InputPaths,
     Local,
+    LocalPath,
     Machine,
     Resources,
     Run,
@@ -1542,3 +1544,17 @@ def test_a_run_abandoned_in_another_session_during_its_send_stays_abandoned(app:
     app.wait(lambda: not starting.is_running)
 
     assert app.records.get(app.study[0]).transfer is TransferState.abandoned
+
+
+def test_the_inputs_of_a_request_that_names_its_paths_are_those_paths(app: App) -> None:
+    """The rest of the input folder isn't sent, nor read: a broken link there refuses nothing."""
+    assert app.case is not None
+    (app.case / "export").write_text("e")
+    (app.case / "results").mkdir()
+    (app.case / "broken").symlink_to(app.case / "nothing")
+    named = attrs.evolve(
+        request(input_folder=LocalPath(str(app.case))),
+        input_paths=InputPaths((PurePosixPath("export"),)),
+    )
+
+    assert [file.name for file in app.jobs.inputs(named).files] == [PurePosixPath("inputs/export")]

@@ -27,7 +27,7 @@ from composeui_hpc.runner.transport.errors import decode_output
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Sequence
 
-    from composeui_hpc.runner.model import Attempt
+    from composeui_hpc.runner.model import Attempt, InputPaths
     from composeui_hpc.runner.transport import Transport
 
 INPUTS = PurePosixPath("inputs")
@@ -160,22 +160,30 @@ class _Exclusions:
 
 
 def build_file_list(
-    root: Path, exclusions: Sequence[str] = (), external_inputs: Sequence[Path] = ()
+    root: Path,
+    exclusions: Sequence[str] = (),
+    external_inputs: Sequence[Path] = (),
+    paths: Optional[InputPaths] = None,
 ) -> FileList:
     """List the files to send: the input folder, minus the exclusions, plus the external inputs.
 
     The input folder's files go to ``inputs/``, the external inputs to ``external/``, by name;
-    an external folder keeps its tree. A link that leads inside its folder is sent as the file
-    it leads to; a link out of the folder, a broken link and a missing input are refused, all
-    of them at once, in an ``InputsError``. The default exclusions always apply.
+    an external folder keeps its tree. With ``paths``, relative to the input folder, only these
+    files and folders of it are listed, at the same place under ``inputs/``: the rest of the
+    folder isn't read. A link that leads inside its folder is sent as the file it leads to; a
+    link out of the folder, a broken link, a missing input and a path that an exclusion leaves
+    out are refused, all of them at once, in an ``InputsError``. The default exclusions always
+    apply.
     """
     problems: list[str] = []
     files: dict[PurePosixPath, ListedFile] = {}
     if not root.is_dir():
         problems.append(f"{root}: the input folder doesn't exist")
+    elif paths is None:
+        _walk(root, INPUTS, (*DEFAULT_EXCLUSIONS, *exclusions), files, problems)
     else:
-        patterns = (*DEFAULT_EXCLUSIONS, *exclusions)
-        _walk(root, INPUTS, patterns, files, problems)
+        for path in paths.paths:
+            _add_named(root, path, (*DEFAULT_EXCLUSIONS, *exclusions), files, problems)
     names: set[str] = set()
     for external in external_inputs:
         if external.name in names:
@@ -206,7 +214,9 @@ def machine_path(attempt: Attempt, local_path: str | os.PathLike[str]) -> Option
     """
     request = attempt.request
     externals = tuple(Path(path) for path in request.external_inputs)
-    listed = build_file_list(Path(request.input_folder), request.exclusions, externals)
+    listed = build_file_list(
+        Path(request.input_folder), request.exclusions, externals, request.input_paths
+    )
     roots = {INPUTS: _comparable(Path(request.input_folder))} | {
         EXTERNAL / external.name: _comparable(external) for external in externals
     }
@@ -232,25 +242,69 @@ def _comparable(path: Path) -> Path:
     return Path(os.path.normcase(os.path.normpath(path.absolute())))
 
 
-def _walk(
+_TOP = PurePosixPath()  # where a walk of a whole folder starts in it
+
+
+def _add_named(
+    root: Path,
+    path: PurePosixPath,
+    patterns: Sequence[str],
+    files: dict[PurePosixPath, ListedFile],
+    problems: list[str],
+) -> None:
+    """Add the file or the folder at ``path`` in the input folder ``root``, as its walk would."""
+    local = root.joinpath(*path.parts)
+    exclusions = _Exclusions.of(patterns)
+    # the path itself, or a folder that holds it: the walk of the whole folder would skip it
+    for depth in range(1, len(path.parts) + 1):
+        part = PurePosixPath(*path.parts[:depth])
+        if exclusions.match(part.name, part.as_posix()):
+            problems.append(f"{local}: an exclusion leaves it out, or a folder that holds it")
+            return
+    if not os.path.lexists(local):
+        problems.append(f"{local}: the input doesn't exist")
+        return
+    # a link on the way, such as a folder that holds the path, can lead out too
+    target = Path(os.path.realpath(local))
+    if not _inside(target, Path(os.path.realpath(root))):
+        problems.append(f"{local}: a link that leads out of its folder, to {target}")
+    elif local.is_dir():
+        _walk(local, INPUTS, patterns, files, problems, top=root, start=path)
+        if not any(name.is_relative_to(INPUTS / path) for name in files):
+            # such as emptied by an exclusion of its files: nothing of it would be sent
+            problems.append(f"{local}: a folder of the inputs that holds no file to send")
+    elif local.is_file():
+        files[INPUTS / path] = ListedFile(local, INPUTS / path, local.stat().st_size)
+    else:
+        problems.append(f"{local}: a link to nothing, or no file nor folder")
+
+
+def _walk(  # noqa: PLR0913 (where the walk starts in its folder are keyword arguments)
     root: Path,
     prefix: PurePosixPath,
     patterns: Sequence[str],
     files: dict[PurePosixPath, ListedFile],
     problems: list[str],
+    *,
+    top: Optional[Path] = None,
+    start: PurePosixPath = _TOP,
 ) -> None:
-    """Add the files under ``root``, following the links that stay inside it.
+    """Add the files under ``root``, following the links that stay inside ``top``, or ``root``.
 
-    A folder reached through a link is listed again under the link's name. A link to a folder
-    that holds it would never end: it is skipped.
+    ``start`` is the path of ``root`` in ``top``: the exclusions match from ``top``, and the
+    files are named ``prefix / start / ...``. A folder reached through a link is listed again
+    under the link's name. A link to a folder that holds it would never end: it is skipped.
     """
     # os.scandir keeps what the folder's listing tells of each entry: on Windows, its type and
     # its size, without a stat or an open per file. Only a link needs its real path.
     exclusions = _Exclusions.of(patterns)
-    real_root = Path(os.path.realpath(root))
-    stack: list[tuple[Path, PurePosixPath, frozenset[Path]]] = [
-        (root, PurePosixPath(), frozenset())
-    ]
+    real_root = Path(os.path.realpath(root if top is None else top))
+    # the folders that hold root in top: a link inside it to one of them would list them again
+    above = frozenset(
+        Path(os.path.realpath(real_root.joinpath(*start.parts[:depth])))
+        for depth in range(len(start.parts))
+    )
+    stack: list[tuple[Path, PurePosixPath, frozenset[Path]]] = [(root, start, above)]
     while stack:
         folder, folder_name, holders = stack.pop()
         real = Path(os.path.realpath(folder))

@@ -120,6 +120,14 @@ class AttemptRow:
         )
 
 
+def _sent_rows(request: RunRequest) -> list[DetailRow]:
+    """Return the row of the paths of the input folder sent, when the app named them."""
+    if request.input_paths is None:
+        return []  # the whole folder
+    paths = ", ".join(map(str, request.input_paths.paths)) or T("None of the folder")
+    return [DetailRow(T("Inputs sent"), paths)]
+
+
 def detail_rows(record: RunRecord) -> list[DetailRow]:
     """Return the facts of ``record``: the request, the attempt, then each state apart (§6)."""
     request = record.attempt.request
@@ -131,6 +139,7 @@ def detail_rows(record: RunRecord) -> list[DetailRow]:
         DetailRow(T("Environment"), request.environment),
         DetailRow(T("Command"), shlex.join((request.command.program, *request.command.arguments))),
         DetailRow(T("Input folder"), request.input_folder),
+        *_sent_rows(request),
         DetailRow(T("Cores"), cores_text(resources)),
         DetailRow(T("Memory"), memory_text(resources)),
         DetailRow(T("Time limit"), time_limit_text(resources)),

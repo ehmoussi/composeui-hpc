@@ -66,6 +66,9 @@ request = hpc.RunRequest(
   where you open the files.
 - **`exclusions`** are patterns of files in the input folder that are not sent: see
   [List the inputs](transfers.md#list-the-inputs).
+- **`input_paths`** names the files and folders of the input folder to send, when the app knows
+  them: see [List the inputs](transfers.md#list-the-inputs). Without it, the whole folder is
+  sent.
 - **`label`**, such as the study's name, starts the run's ID: `plate-20261213-142501-3f9a2c7e`.
   You find the study's runs by it in the workspace and in `results/`. It holds letters, digits,
   `_`, `.` and `-`, from a letter or a digit, at most 32 of them. Its part before the first `.`
