@@ -138,8 +138,8 @@ attempts stay as they are. "Run again on…" makes a new run from an old run's r
 ## Wait for cores
 
 Each run books `threads × max(ranks, 1)` cores of the machine's cores (`cores_wanted`): of its
-core list, or of all its cores with `hpc.ALL_CORES`. The cores are booked between one user's runs, across all their apps and
-computers. Between people, book the cores outside the app, such as on a booking site.
+core list, or of all its cores with `hpc.ALL_CORES`. The cores are booked between one user's
+runs, across all their apps and computers. Between people, book the cores outside the app, such as on a booking site.
 
 When the cores aren't free, `start` and `launch` raise `WaitingForCoresError`. The run is sent,
 and its state is `waiting_for_cores`, also for another computer and after the app restarts. The
@@ -160,16 +160,9 @@ print(f"{count.free} cores free of {count.total}")
 The free cores can change as soon as the answer comes: another of your apps can book them. Only
 `start` and `launch` book.
 
-The app keeps a queue of its waiting runs per machine. `composeui_hpc.runner.bookings` gives the
-queue's rules, as pure functions:
-
-```python
-import composeui_hpc as hpc
-
-queue = (hpc.WaitingRun("run-a", cores=12), hpc.WaitingRun("run-b", cores=4))
-hpc.next_runs(queue, free=8)  # (WaitingRun("run-b", 4),): a small run passes a big one
-hpc.move_to_front(queue, "run-b")  # run-b first
-```
+A smaller run that fits in the cores free may start before a bigger one that waits. The app
+layer launches each machine's waiting runs in the order of its line, and "Start next" moves a
+run to its front: see [Start and follow](app.md#start-and-follow).
 
 - **A run bigger than all the machine's cores** is refused, so it never waits. `check` refuses
   it for a core list. With `hpc.ALL_CORES`, `start` refuses it before it sends the inputs, as it

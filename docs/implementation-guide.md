@@ -849,9 +849,8 @@ Done: `runner/bookings.py`, `runner/bookings_remote.py`, and the bookings in `Pl
   length of a core list, without a command, or `nproc` without `OMP_NUM_THREADS` for
   `ALL_CORES`, as `start` counts them. The `Provider` protocol doesn't declare them: SLURM
   counts its cores in another way.
-- The queue is pure logic: `next_runs(queue, free) -> tuple[WaitingRun, ...]` gives the runs
-  that fit, in line order, so a small run may pass a big one. `move_to_front(queue, key)` is
-  "Start next". The app layer drives them from its jobs (step 12).
+- The queue of waiting runs belongs to the app layer: each launch tries to book, so a small
+  run may pass a big one. "Start next" and the line's order are in the records (step 12).
 - The fake solver prints the cores it may run on, from `os.sched_getaffinity`.
 - Left for later: the 30 s retry of the waiting runs and the queue's order across Open belong
   to the records and jobs of step 12.

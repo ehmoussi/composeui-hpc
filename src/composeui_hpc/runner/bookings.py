@@ -174,29 +174,3 @@ def count_cores(
             "shell startup files, such as ~/.bashrc, print nothing."
         )
         raise BookingError(msg) from exc
-
-
-@attrs.frozen
-class WaitingRun:
-    """A run that waits for its cores: its key and the cores it takes."""
-
-    key: str
-    cores: int
-
-
-def next_runs(queue: Sequence[WaitingRun], free: int) -> tuple[WaitingRun, ...]:
-    """Return the waiting runs that fit in ``free`` cores, in the queue's order.
-
-    A small run may pass a big one, so that cores aren't left idle (ROADMAP §9).
-    """
-    starting = []
-    for run in queue:
-        if run.cores <= free:
-            starting.append(run)
-            free -= run.cores
-    return tuple(starting)
-
-
-def move_to_front(queue: Sequence[WaitingRun], key: str) -> tuple[WaitingRun, ...]:
-    """Return ``queue`` with the run ``key`` first: "Start next"."""
-    return tuple(sorted(queue, key=lambda run: run.key != key))

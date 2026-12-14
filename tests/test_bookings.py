@@ -33,11 +33,8 @@ from composeui_hpc.runner.bookings import (
     BookingError,
     CoreCount,
     NoFreeCores,
-    WaitingRun,
     book_cores,
     count_cores,
-    move_to_front,
-    next_runs,
 )
 from composeui_hpc.runner.cores import format_cores, parse_cores
 from composeui_hpc.runner.model import ALL_CORES, AllCores
@@ -422,46 +419,3 @@ def test_a_count_that_can_t_be_read_is_a_booking_error(
 
     with pytest.raises(BookingError, match=message):
         count_cores(transport, SIXTEEN, timeout=DEADLINE_S)
-
-
-# ---------------------------------------------------------------------------------------------
-# The queue of waiting runs
-
-
-def test_a_small_run_passes_a_big_one_and_start_next_moves_a_run_first() -> None:
-    """The waiting runs that fit start in line order, so that cores aren't left idle."""
-    queue = (WaitingRun("big", 8), WaitingRun("small", 2), WaitingRun("medium", 4))
-
-    assert [run.key for run in next_runs(queue, 6)] == ["small", "medium"]
-    assert [run.key for run in next_runs(queue, 8)] == ["big"]
-    assert [run.key for run in move_to_front(queue, "medium")] == ["medium", "big", "small"]
-    assert next_runs(queue, 1) == ()
-
-
-_QUEUE = st.lists(
-    st.builds(WaitingRun, key=st.sampled_from("abcdef"), cores=st.integers(1, 8)),
-    max_size=6,
-    unique_by=lambda run: run.key,
-)
-
-
-@given(queue=_QUEUE, free=st.integers(0, 16))
-@example(queue=[WaitingRun("a", 8), WaitingRun("b", 2)], free=6)
-def test_the_runs_that_start_fit_and_no_run_left_out_would_fit(
-    queue: list[WaitingRun], free: int
-) -> None:
-    """They take at most the free cores, in line order; no run left out fits in what is left."""
-    starting = next_runs(queue, free)
-
-    left = free - sum(run.cores for run in starting)
-    assert left >= 0
-    assert [run for run in queue if run in starting] == list(starting)
-    assert all(run.cores > left for run in queue if run not in starting)
-
-
-def test_start_next_keeps_the_others_in_order() -> None:
-    """Moving a run first doesn't reorder the rest; an unknown key changes nothing."""
-    queue = tuple(WaitingRun(key, 1) for key in "abcd")
-
-    assert [run.key for run in move_to_front(queue, "c")] == ["c", "a", "b", "d"]
-    assert move_to_front(queue, "z") == queue

@@ -15,9 +15,6 @@ _EXPORTS = {
     "composeui_hpc.runner.bookings": (
         "BookingError",
         "CoreCount",
-        "WaitingRun",
-        "move_to_front",
-        "next_runs",
     ),
     "composeui_hpc.runner.check": (
         "CheckFailed",
@@ -127,9 +124,6 @@ if TYPE_CHECKING:
     from composeui_hpc.runner.bookings import (
         BookingError,
         CoreCount,
-        WaitingRun,
-        move_to_front,
-        next_runs,
     )
     from composeui_hpc.runner.check import (
         CheckFailed,
@@ -305,7 +299,6 @@ __all__ = [
     "UnsafeArchiveError",
     "UnsupportedResourcesError",
     "WaitingForCoresError",
-    "WaitingRun",
     "build_file_list",
     "check_change",
     "check_machine",
@@ -321,9 +314,7 @@ __all__ = [
     "load_machines",
     "machine_path",
     "match_choice",
-    "move_to_front",
     "new_run_id",
-    "next_runs",
     "next_transfers",
     "parse_cores",
     "save_machines",
