@@ -1351,10 +1351,22 @@ Pitfalls:
 - **A locked field passes its check.** The local machine has no address; `_required` skips a
   field that the dialog disables.
 
+- **A version read of an app's environment.** The selector asks to test the connection for a
+  version unknown: on the local machine, the version read must then stay. `_LocalSettings.versions`
+  keeps it with the environment's path and setup (`_ReadVersion`), and `_machines` applies it
+  only when the app gives the same path and setup and no version: a version read of another
+  install never shows. `_local_settings` rebuilds the list at each save of the local machine;
+  `save_machines` without it keeps the list. A file with versions
+  read is in format 3 (`_VERSIONS_FORMAT`).
+- **No test of this computer on Windows.** Test connection reads nothing there (step 17), so
+  `environment_row` drops its note for the local machine on Windows.
+
 Tests: `tests/test_machines.py` owns the file: the settings and nothing else written, the app's
-machine of a later start showing through, a setting changed back removed, the versions not
-saved, each refused change, and settings written by hand. `tests/app/test_machine_views.py`
-edits the local machine through the dialog, and refuses the removal of an app's environment.
+machine of a later start showing through, a setting changed back removed, a version read kept
+while the app's environment is alike, each refused change, and settings written by hand.
+`tests/app/test_choice_views.py` drops the note for the local machine on Windows.
+`tests/app/test_machine_views.py` edits the local machine through the dialog, and refuses the
+removal of an app's environment.
 
 ### Step 17: the local machine on Windows (§8)
 

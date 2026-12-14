@@ -72,15 +72,30 @@ class MachinesError(ValueError):
 
 
 @attrs.frozen
+class _ReadVersion:
+    """The version that Test connection read of an app's environment that has none.
+
+    It holds while the app gives the environment with the same ``path`` and ``setup``.
+    """
+
+    name: str
+    path: PurePosixPath
+    setup: tuple[str, ...]
+    version: str
+
+
+@attrs.frozen
 class _LocalSettings:
     """What the user changed of the local machine that the app gives: ``None`` keeps the app's.
 
     ``environments`` are the user's own, and those of the app that the user edited.
+    ``versions`` are those read of the app's environments that have none.
     """
 
     workspace: Optional[PurePosixPath] = None
     cores: Optional[Union[tuple[int, ...], AllCores]] = None
     environments: tuple[Environment, ...] = ()
+    versions: tuple[_ReadVersion, ...] = ()
 
 
 @attrs.frozen
@@ -92,6 +107,8 @@ class _MachinesFile:
 #: the format of machines.json with the local machine's settings: an older version leaves such
 #: a file alone, as a newer version's. A file without them keeps the format of the others.
 _LOCAL_FORMAT = serialization.FORMAT_VERSION + 1
+#: the format with the versions read of the app's local environments, for the same reason
+_VERSIONS_FORMAT = serialization.FORMAT_VERSION + 2
 
 # A setting left to the app isn't written, and a file without them has no "local" key.
 serialization.CONVERTER.register_unstructure_hook(
@@ -206,7 +223,9 @@ def load_machines(path: Path, local: Machine) -> tuple[Machine, ...]:
 
     ``local`` is the local machine as the app gives it, never saved whole. The file keeps only
     what the user changed of it: its workspace, its cores, and environments, which win over the
-    app's of the same name. A missing file gives ``local`` alone. Raise ``UnreadableError`` for
+    app's of the same name. It also keeps the version that Test connection read of an app's
+    environment without one, while the app gives it with the same path and setup. A missing
+    file gives ``local`` alone. Raise ``UnreadableError`` for
     a file that can't be read, ``NewerFormatError`` for one written by a newer version, and
     ``MachinesError`` for machines that break a rule, such as one named like ``local``.
     """
@@ -261,10 +280,11 @@ def update_machines(
 
     Of the local machine, only what differs from ``local``, the app's, is saved: its workspace,
     its cores, and its environments that the app doesn't give or that the user edited. A
-    version alone, such as Test connection reads, isn't an edit. Raise ``MachinesError`` for
-    another change of the local machine, such as of its name, and for an environment of the app
-    that is removed: the app would give it again. Removing one that the user edited takes the
-    edit away, and the app's comes back.
+    version alone, such as Test connection reads, isn't an edit: it is kept only for an
+    environment that the app gives without a version, and the app's version wins. Raise
+    ``MachinesError`` for another change of the local machine, such as of its name, and for an
+    environment of the app that is removed: the app would give it again. Removing one that the
+    user edited takes the edit away, and the app's comes back.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     with _locked(path):
@@ -283,8 +303,12 @@ def _machines(local: Machine, file: _MachinesFile) -> tuple[Machine, ...]:
     """Return the machines of ``file``, after ``local`` with the user's settings of it."""
     settings = file.local
     own = {environment.name: environment for environment in settings.environments}
+    read = {(v.name, v.path, v.setup): v.version for v in settings.versions}
     environments = tuple(
-        own.pop(environment.name, environment) for environment in local.environments
+        own.pop(environment.name)
+        if environment.name in own
+        else _with_read_version(environment, read)
+        for environment in local.environments
     )
     merged = attrs.evolve(
         local,
@@ -295,6 +319,16 @@ def _machines(local: Machine, file: _MachinesFile) -> tuple[Machine, ...]:
         environments=environments + tuple(own.values()),
     )
     return (merged, *file.machines)
+
+
+def _with_read_version(
+    environment: Environment, read: Mapping[tuple[str, PurePosixPath, tuple[str, ...]], str]
+) -> Environment:
+    """Return the app's ``environment`` with the version read of it, if the app gives none."""
+    if environment.version is not None:
+        return environment
+    version = read.get((environment.name, environment.path, environment.setup))
+    return environment if version is None else attrs.evolve(environment, version=version)
 
 
 def _split(local: Machine, machines: Iterable[Machine], settings: _LocalSettings) -> _MachinesFile:
@@ -342,15 +376,24 @@ def _local_settings(local: Machine, edited: Machine, saved: _LocalSettings) -> _
             f"{local.name!r}: they come back at its next start. Edit them instead."
         )
         raise MachinesError(msg)
+    environments = tuple(
+        environment
+        for environment in edited.environments
+        if environment.name not in found
+        or attrs.evolve(environment, version=None)
+        != attrs.evolve(found[environment.name], version=None)
+    )
+    own = {environment.name for environment in environments}
     return _LocalSettings(
         workspace=None if edited.workspace == local.workspace else edited.workspace,
         cores=None if edited.kind.cores == local.kind.cores else edited.kind.cores,
-        environments=tuple(
-            environment
-            for environment in edited.environments
-            if environment.name not in found
-            or attrs.evolve(environment, version=None)
-            != attrs.evolve(found[environment.name], version=None)
+        environments=environments,
+        # the app's version wins: a version is kept only for an app's environment without one
+        versions=tuple(
+            _ReadVersion(e.name, e.path, e.setup, e.version)
+            for e in edited.environments
+            # a name that isn't the app's is the user's own
+            if e.version is not None and e.name not in own and found[e.name].version is None
         ),
     )
 
@@ -364,7 +407,7 @@ def _read(path: Path, local: Machine) -> _MachinesFile:
         msg = f"{path}: {exc}"
         raise serialization.UnreadableError(msg) from exc
     try:
-        file = serialization.from_versioned_json(text, _MachinesFile, _LOCAL_FORMAT)
+        file = serialization.from_versioned_json(text, _MachinesFile, _VERSIONS_FORMAT)
     except serialization.NewerFormatError:
         raise
     except serialization.UnreadableError as exc:
@@ -387,9 +430,13 @@ def _read(path: Path, local: Machine) -> _MachinesFile:
 
 def _write(path: Path, saved: _MachinesFile) -> None:
     # Written beside the file, then moved over it: a reader or a crash never sees half a file.
-    text = serialization.to_versioned_json(
-        saved, serialization.FORMAT_VERSION if saved.local == _LocalSettings() else _LOCAL_FORMAT
-    )
+    if saved.local.versions:
+        version = _VERSIONS_FORMAT
+    elif saved.local != _LocalSettings():
+        version = _LOCAL_FORMAT
+    else:
+        version = serialization.FORMAT_VERSION
+    text = serialization.to_versioned_json(saved, version)
     temporary = path.with_name(f"{path.name}.tmp")
     with temporary.open("w", encoding="utf-8") as file:
         file.write(text)

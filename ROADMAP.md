@@ -316,15 +316,17 @@ user may change three settings of it, and `machines.json` keeps them under `"loc
   app's of the same name; the others are added after the app's.
 - The save keeps only what differs from the app's local machine: a setting changed back is
   removed, and the app's environments that the user didn't edit follow the app. A version
-  alone isn't an edit: Test connection's versions of the app's environments are not saved.
+  alone isn't an edit. Test connection's version of an app's environment that has none is
+  kept under `"versions"`, with the environment's path and setup: it holds while the app gives
+  the environment alike, and the app's own version wins.
 - The removal of an environment that the app gives is refused: the app would give it again.
   Removing one that the user edited removes the edit. The local machine's name, kind,
   temporary folder and transfer settings stay the app's.
 - A study on a data disk is thus copied into a workspace on that disk, not into the home
   folder.
-- A file with these settings is in format 2. An older version leaves it alone, as a newer
-  version's file. A file without them has no `"local"` key and stays in format 1, so an older
-  version still reads it.
+- A file with these settings is in format 2, or 3 with versions read. An older version leaves
+  it alone, as a newer version's file. A file without them has no `"local"` key and stays in
+  format 1, so an older version still reads it.
 
 **Where machines are kept:**
 

@@ -215,7 +215,7 @@ def test_a_file_edited_by_hand_that_breaks_a_rule_names_the_file(
 def test_a_file_from_a_newer_version_is_reported_as_such(tmp_path: Path) -> None:
     """A ``machines.json`` written by a newer version raises ``NewerFormatError``."""
     path = tmp_path / "machines.json"
-    path.write_text(json.dumps({"format_version": 3, "machines": []}), encoding="utf-8")
+    path.write_text(json.dumps({"format_version": 4, "machines": []}), encoding="utf-8")
 
     with pytest.raises(serialization.NewerFormatError):
         load_machines(path, LOCAL)
@@ -606,7 +606,7 @@ def test_an_update_from_another_process_waits_for_the_lock(tmp_path: Path) -> No
 def test_a_save_leaves_a_file_from_a_newer_version_alone(tmp_path: Path) -> None:
     """An older app doesn't replace a newer version's file and lose what it added."""
     path = tmp_path / "machines.json"
-    newer = json.dumps({"format_version": 3, "machines": [], "added_later": True})
+    newer = json.dumps({"format_version": 4, "machines": [], "added_later": True})
     path.write_text(newer, encoding="utf-8")
 
     with pytest.raises(serialization.NewerFormatError):
@@ -794,10 +794,12 @@ def test_the_local_machine_keeps_what_the_user_changed_and_only_that(tmp_path: P
     """Its workspace, cores and environments come back after the app's local machine.
 
     The file holds only what differs from the app's: an environment the app gives and the user
-    didn't change stays the app's. A version alone, as Test connection reads it, isn't a change.
+    didn't change stays the app's. A version alone, as Test connection reads it, isn't a change:
+    it is kept beside, for an environment that the app gives without one.
     """
     path = tmp_path / "machines.json"
-    moved = attrs.evolve(FOUND, path=PurePosixPath("/data/18.1"))
+    # an edit keeps its version with it, not beside
+    moved = attrs.evolve(FOUND, path=PurePosixPath("/data/18.1"), version="18.1.0")
 
     def change(local: Machine) -> Machine:
         environments = (moved, attrs.evolve(APP_LOCAL.environments[1], version="17.4.1"), OWN)
@@ -812,27 +814,28 @@ def test_the_local_machine_keeps_what_the_user_changed_and_only_that(tmp_path: P
 
     text = path.read_text(encoding="utf-8")
     assert json.loads(text) == {
-        "format_version": 2,
+        "format_version": 3,
         "local": {
             "workspace": "/data/workspace",
             "cores": "0-3",
             "environments": [
-                {"name": "18.1", "path": "/data/18.1", "setup": [], "version": None},
+                {"name": "18.1", "path": "/data/18.1", "setup": [], "version": "18.1.0"},
                 {"name": "dev", "path": "/home/user/dev/install", "setup": [], "version": None},
             ],
+            "versions": [{"name": "17.4", "path": "/opt/17.4", "setup": [], "version": "17.4.1"}],
         },
     }
     expected = attrs.evolve(
         APP_LOCAL,
         kind=Local(cores=(0, 1, 2, 3)),
         workspace=PurePosixPath("/data/workspace"),
-        environments=(moved, APP_LOCAL.environments[1], OWN),
+        environments=(moved, attrs.evolve(APP_LOCAL.environments[1], version="17.4.1"), OWN),
     )
     assert saved == (expected,)
     assert load_machines(path, APP_LOCAL) == (expected,)
-    # an older version, which reads format 1, leaves the file alone
-    with pytest.raises(serialization.NewerFormatError, match="in format 2"):
-        serialization.from_versioned_json(text, Machine, newest=1)
+    # an older version, which reads format 2 at most, leaves the file alone
+    with pytest.raises(serialization.NewerFormatError, match="in format 3"):
+        serialization.from_versioned_json(text, Machine, newest=2)
 
 
 def test_removing_an_edited_environment_of_the_app_brings_the_app_s_back(
@@ -884,20 +887,62 @@ def test_the_app_s_local_machine_shows_through_what_the_user_didn_t_change(
 
 
 def test_a_local_machine_like_the_app_s_writes_no_settings(tmp_path: Path) -> None:
-    """Changing a setting back to the app's removes it: an older version reads the file.
-
-    Saving the versions that Test connection found on the app's environments writes nothing.
-    """
+    """Changing a setting back to the app's removes it: an older version reads the file."""
     path = tmp_path / "machines.json"
     update_machines(
         path, APP_LOCAL, _edit_local(lambda m: attrs.evolve(m, workspace=PurePosixPath("/x")))
     )
 
     update_machines(path, APP_LOCAL, _edit_local(lambda _: APP_LOCAL))
-    update_machines(path, APP_LOCAL, _edit_local(lambda m: with_versions(m, {"18.1": "18.1.0"})))
 
     assert json.loads(path.read_text(encoding="utf-8")) == {"format_version": 1}
     assert load_machines(path, APP_LOCAL) == (APP_LOCAL,)
+
+
+def _read_version(local: Machine) -> Machine:
+    return with_versions(local, {"18.1": "18.1.0"})
+
+
+def _versioned(local: Machine) -> Machine:
+    """Give the version in the app, as an app that reads it itself."""
+    return attrs.evolve(local, environments=(attrs.evolve(FOUND, version="18.0"),))
+
+
+def _moved(local: Machine) -> Machine:
+    """Move the app's environment, as when the user points it at another install."""
+    return attrs.evolve(local, environments=(attrs.evolve(FOUND, path=PurePosixPath("/x")),))
+
+
+def _set_up(local: Machine) -> Machine:
+    return attrs.evolve(local, environments=(attrs.evolve(FOUND, setup=("module load x",)),))
+
+
+def _gone(local: Machine) -> Machine:
+    return attrs.evolve(local, environments=())
+
+
+@pytest.mark.parametrize(
+    ("later", "version"),
+    [(_versioned, "18.0"), (_moved, None), (_set_up, None), (_gone, None)],
+)
+def test_a_version_read_of_the_app_s_environment_holds_while_the_app_gives_it_alike(
+    tmp_path: Path, later: Callable[[Machine], Machine], version: str | None
+) -> None:
+    """Test connection's version comes back while the app gives the environment as it read it.
+
+    The app's own version wins. An environment moved or set up otherwise, or gone, loses the
+    version read, and the next save forgets it.
+    """
+    path = tmp_path / "machines.json"
+    app = attrs.evolve(LOCAL, environments=(FOUND,))
+    update_machines(path, app, _edit_local(_read_version))
+    assert load_machines(path, app)[0].environments == (attrs.evolve(FOUND, version="18.1.0"),)
+
+    app_later = later(app)
+    (local,) = load_machines(path, app_later)
+    assert [e.version for e in local.environments] == ([version] if app_later.environments else [])
+    update_machines(path, app_later, _edit_local(lambda m: m))
+    assert json.loads(path.read_text(encoding="utf-8")) == {"format_version": 1}
 
 
 def test_a_save_without_the_local_machine_keeps_its_settings(tmp_path: Path) -> None:

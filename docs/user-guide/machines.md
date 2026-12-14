@@ -166,8 +166,13 @@ machines.
 - **Only what differs from the app's local machine is saved.** A setting changed back to the
   app's is removed from the file. The rest follows the app's local machine of the day: a solver
   that the app finds later shows, and so does a new path of one that the user didn't edit.
-- **A version alone isn't a change.** The versions that Test connection reads are saved for the
-  user's environments, own or edited, not for the app's that the user didn't edit.
+- **A version alone isn't a change.** The versions that Test connection reads are saved with
+  the user's environments, own or edited. For an environment that the app gives without a
+  version, the version read is kept beside, under `"versions"`, with the environment's path
+  and setup. It comes back while the app gives the environment with the same path and setup.
+  A version that the app gives wins, and the next save of the local machine forgets the
+  version read. Another app that saves the local machine in the same file forgets it too: its
+  local machine doesn't give the environment.
 - **`MachinesError` refuses any other change** of the local machine, such as of its name or
   its temporary folder, and the removal of an environment that the app gives: the app would
   give it again at its next start. Edit it instead. Removing one that the user edited removes
@@ -180,8 +185,9 @@ machines.
 - **The workspace is written as the app writes its paths:** a `PurePosixPath`, such as
   `C:/data/workspace` on Windows. The Machines screen accepts a drive for the local machine's
   folders only.
-- **A file with these settings is in format 2;** one without them stays in format 1. An older
-  version of ComposeUI HPC leaves a file in format 2 alone, as a newer version's.
+- **A file with these settings is in format 2,** or in format 3 with versions read; one without
+  them stays in format 1. An older version of ComposeUI HPC leaves a file in a format newer
+  than its own alone.
 
 **The rules of the file.** `check_machines` refuses, with `MachinesError`:
 

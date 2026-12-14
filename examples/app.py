@@ -777,7 +777,8 @@ class ExampleApp:
     def save_versions(self, name: str, versions: dict[str, str]) -> None:
         """Save the versions that Test connection found.
 
-        Of the local machine, only the versions of the user's own environments are saved.
+        Of the local machine, the app's own versions win: a version read is kept for an
+        environment that the app gives without one.
         """
         self._update(lambda ms: [with_versions(m, versions) if m.name == name else m for m in ms])
 

@@ -7,6 +7,7 @@ computer, the fake ``ssh``, and a WSL machine that this version can't reach.
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Optional, Union
 
@@ -21,7 +22,12 @@ from hypothesis import strategies as st
 from composeui_hpc.app import jobs as jobs_module
 from composeui_hpc.app.views import ResourcesDialog, SubmissionPreview
 from composeui_hpc.app.views.resources import duration_value, memory_text, memory_value, time_text
-from composeui_hpc.app.views.selector import EnvironmentRow, MachineSelector, is_tested
+from composeui_hpc.app.views.selector import (
+    EnvironmentRow,
+    MachineSelector,
+    environment_row,
+    is_tested,
+)
 from composeui_hpc.runner.machines import EnvironmentChoice, MachineChoice, choose_machine
 from composeui_hpc.runner.model import (
     ALL_CORES,
@@ -183,12 +189,34 @@ def test_each_environment_shows_its_version_and_a_warning_for_one_not_tested(
     assert selector.content.environments.records == [
         EnvironmentRow("stable — 18.1.4", ""),
         EnvironmentRow("dev — 18.2.0-beta", "Not tested with this app."),
-        EnvironmentRow("old — version unknown", "Test the connection to read its version."),
+        # Test connection reads no version of this computer on Windows
+        EnvironmentRow(
+            "old — version unknown",
+            "" if sys.platform == "win32" else "Test the connection to read its version.",
+        ),
     ]
     assert selector.content.environments.selected_rows == [0]
     selector.content.environments.selected_rows = [1]
     selector.accept()
     assert chosen == [("local", "dev")]
+
+
+@pytest.mark.parametrize(
+    ("kind", "note"),
+    [
+        (Local(), ""),
+        (SSH(address="server", cores=(0,)), "Test the connection to read its version."),
+    ],
+)
+def test_on_windows_this_computer_s_unknown_version_asks_for_no_test(
+    kind: Local | SSH, note: str
+) -> None:
+    """Test connection reads no version of this computer on Windows: it isn't asked for there."""
+    environment = Environment(name="old", path=PurePosixPath("/opt/old"))
+
+    row = environment_row(environment, (), _machine("m", kind, environment), windows=True)
+
+    assert row == EnvironmentRow("old — version unknown", note)
 
 
 @pytest.mark.parametrize(
