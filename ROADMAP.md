@@ -798,8 +798,8 @@ the inputs. Their content depends on the attempt: its folder on the machine, its
 - **An input's path on the machine** comes from `machine_path(attempt, local_path)`: the path
   on the machine of a file or folder under the input folder (`inputs/…`) or under an external
   input (`external/<name>/…`, or `external.<n>/<name>/…` for the n-th external input of
-  one name, such as two earlier runs' `base`). The app writes it into its files. The rule is the companion's:
-  an app that wrote `inputs/` itself would break if the rule changed.
+  one name, such as two earlier runs' `base`). The app writes it into its files. The rule is
+  the companion's: an app that wrote `inputs/` itself would break if the rule changed.
 - `machine_path` answers `None` for a path that isn't sent: outside the input folder and the
   external inputs, missing, or excluded, or above them. A path that it gives is a path that
   the send makes, when the send gets the request's own list of files. A file left out of the
@@ -843,6 +843,12 @@ the inputs. Their content depends on the attempt: its folder on the machine, its
 - **The remote copy is removed once every file came to this computer,** when the machine's
   `remove_after_retrieval` says so. A partial choice keeps it; "Remove all retrieved" on the
   Machines screen removes the retrieved runs' folders later.
+- **The app's work after a transfer:** once an attempt's transfer ends as `retrieved`,
+  `partly_retrieved`, `failed`, `destination_missing` or `taken_over`, `RunJobs` calls the app's
+  `transfer_ended` with its record, at the end of the job that wrote it, and again at each Open.
+  Nothing records that the call was made: the records are shared by every study of the app,
+  and the app's work, such as a diagnostic written into the study, belongs to one study. So the
+  call is made at least once, often more, and the app's work must stand a second call.
 
 ### The queue per machine
 

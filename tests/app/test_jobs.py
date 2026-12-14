@@ -10,6 +10,7 @@ import itertools
 import json
 import os
 import shutil
+import sqlite3
 import sys
 import threading
 import time
@@ -74,6 +75,8 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from composeui.core.jobs import Job
+
+    from composeui_hpc.app import RunRecord
 
 
 ENDED = tuple(state for state in ExecutionState if state.ended)
@@ -224,6 +227,7 @@ def test_a_send_refused_by_the_machine_is_failed_at_once(app: App, tmp_path: Pat
     assert record.transfer is TransferState.failed
     assert record.transfer_reason is not None
     assert "GB needed" in record.transfer_reason
+    assert app.ended == [(record.attempt.name, TransferState.failed)]
 
 
 def test_a_study_that_can_t_add_the_run_fails_it_before_the_send(app: App) -> None:
@@ -458,10 +462,11 @@ def test_open_fails_a_send_that_the_app_s_stop_cut_and_removes_its_folder(
     run = _record(app, "cut", transfer)
 
     app.jobs.follow(["cut"])
-    app.wait(lambda: app.records.get(run.id).transfer is TransferState.failed)
+    app.wait(lambda: bool(app.ended))
 
     assert app.records.get(run.id).transfer_reason == "The app stopped while it sent the run."
     assert _workspace(app) == []
+    assert app.ended == [("cut", TransferState.failed)]
 
 
 def test_open_during_a_send_leaves_the_send_alone_and_follows_the_run(app: App) -> None:
@@ -1295,7 +1300,13 @@ def test_an_attempt_whose_send_failed_is_tried_again(
 
     _retried(app, run_id, Resources(threads=2))
     third = app.wait_for_transfer(run_id, TransferState.retrieved)
+    app.wait(lambda: len(app.ended) == 3)
 
+    assert app.ended == [
+        (run_id, TransferState.retrieved),
+        (f"{run_id}.2", TransferState.failed),
+        (f"{run_id}.3", TransferState.retrieved),
+    ]
     assert third.attempt.folder.name == f"{run_id}.3"
     assert [record.transfer for record in app.records.attempts(run_id)] == [
         TransferState.retrieved,
@@ -1476,6 +1487,7 @@ def test_a_run_taken_over_while_abandoned_isn_t_followed_again(
     assert _outcome(app, app.jobs.follow_again(run_id)) == run_id
 
     assert app.records.get(run_id).transfer is TransferState.taken_over
+    assert app.ended == [(run_id, TransferState.taken_over)]
     (app.folder(run_id) / GATE).touch()
     for task in elsewhere.jobs.checks.values():
         task.cancel()
@@ -1558,3 +1570,85 @@ def test_the_inputs_of_a_request_that_names_its_paths_are_those_paths(app: App) 
     )
 
     assert [file.name for file in app.jobs.inputs(named).files] == [PurePosixPath("inputs/export")]
+
+
+_FINAL = (
+    TransferState.retrieved,
+    TransferState.partly_retrieved,
+    TransferState.failed,
+    TransferState.destination_missing,
+    TransferState.taken_over,
+)
+
+
+def test_open_calls_the_app_again_for_each_attempt_whose_transfer_has_ended(app: App) -> None:
+    """Such as one that ended while the app was closed; not one the user removed or abandoned.
+
+    An exception that the app raises is logged: the other attempts get their calls.
+    """
+    others = (TransferState.removed, TransferState.abandoned, TransferState.waiting_for_choice)
+    for transfer in (*_FINAL, *others):
+        _record(app, transfer.value, transfer)
+        app.records.observe(_attempt(app, transfer.value), RunState(ExecutionState.completed, _T0))
+    called: list[str] = []
+
+    def ended(record: RunRecord) -> None:
+        called.append(record.attempt.name)
+        if record.transfer is TransferState.retrieved:
+            msg = "the study is read-only"
+            raise OSError(msg)
+
+    app.jobs = RunJobs(
+        app.main_view, app.records, lambda: [app.machine], app.study.append, transfer_ended=ended
+    )
+
+    app.jobs.follow([transfer.value for transfer in (*_FINAL, *others)])
+    app.wait(lambda: len(called) == len(_FINAL))
+    app.main_view.jobs.wait(DEADLINE_S)
+
+    assert sorted(called) == sorted(transfer.value for transfer in _FINAL)
+
+
+def test_a_canceled_job_doesn_t_call_the_app(app: App) -> None:
+    """Such as when the app closes: the next Open calls it again."""
+    for transfer in _FINAL[:2]:
+        _record(app, transfer.value, transfer)
+    called: list[str] = []
+    first = threading.Event()
+    go_on = threading.Event()
+
+    def ended(record: RunRecord) -> None:
+        called.append(record.attempt.name)
+        first.set()
+        go_on.wait(DEADLINE_S)
+
+    app.jobs = RunJobs(
+        app.main_view, app.records, lambda: [app.machine], app.study.append, transfer_ended=ended
+    )
+    app.jobs.follow([transfer.value for transfer in _FINAL[:2]])
+    assert first.wait(DEADLINE_S)
+
+    app.main_view.jobs.cancel()
+    go_on.set()
+    app.main_view.jobs.wait(DEADLINE_S)
+
+    assert len(called) == 1
+
+
+def test_a_record_that_can_t_be_read_for_the_call_leaves_the_job_s_own_error(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The send's refusal is the job's outcome, not the record's read that fails after it."""
+    (tmp_path / "case.json").write_text("{}")
+    huge = ListedFile(tmp_path / "case.json", PurePosixPath("inputs/case.json"), 10**18)
+
+    def locked(*_args: object) -> RunRecord:
+        msg = "database is locked"
+        raise sqlite3.OperationalError(msg)
+
+    monkeypatch.setattr(app.records, "attempt", locked)
+    assert app.jobs.run(request(), FileList((huge,)))
+    app.wait(lambda: not app.jobs.starting.is_running)
+
+    assert isinstance(app.jobs.starting.error, NotEnoughSpaceError)
+    assert app.ended == []

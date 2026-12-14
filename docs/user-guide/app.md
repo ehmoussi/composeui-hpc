@@ -165,11 +165,11 @@ jobs.retrying.failed.connect(show_error)
 
 - **`can_retry(record)` accepts a run whose last attempt ended without success:** `failed`,
   `canceled`, `timeout`, `out_of_memory` or `machine_stopped`. It accepts a run whose send
-  failed too, such as for too little free space: nothing of it started. It refuses a run that goes on, a
-  run that completed, a run that another computer holds (`taken_over`), and a run whose choice
-  of files waits (`waiting_for_choice`): choose them first. `jobs.retry` refuses the others with
-  `RequestRefusedError`. To run a completed run again, with other resources or elsewhere, start
-  a new run from its request ("Run again on…").
+  failed too, such as for too little free space: nothing of it started. It refuses a run that
+  goes on, a run that completed, a run that another computer holds (`taken_over`), and a run
+  whose choice of files waits (`waiting_for_choice`): choose them first. `jobs.retry` refuses
+  the others with `RequestRefusedError`. To run a completed run again, with other resources or
+  elsewhere, start a new run from its request ("Run again on…").
 - **Only the resources change.** The attempt runs on the same machine, with the same
   environment and command. The inputs are those of the input folder now: send them again with
   `jobs.inputs`.
@@ -201,6 +201,8 @@ main_view.loaded.connect(lambda: jobs.follow(model.study.runs.ids()))
   checking task reads its folder, and launches it when its cores are free.
 - **A run that this app still sends** is left alone, and its machine is checked: Open drops the
   start's outcome, so the checking task starts here.
+- **`transfer_ended` is called again** for each attempt whose transfer has ended (see
+  [Act once the results are back](#act-once-the-results-are-back)).
 
 Closing the app cancels its jobs, not its runs: they go on, and the next Open finds them.
 
@@ -259,6 +261,47 @@ is being sent or retrieved. `jobs.retrieve` refuses the others with `RequestRefu
 `jobs.transfer_progress` gives the run's ID, the bytes received so far and the total. The choice
 always keeps the run's log, `log`, ticked. Pass `always_retrieve=("*.json",)` to `RunJobs` to
 keep other files ticked too.
+
+### Act once the results are back
+
+Give `RunJobs` a function that does your work once a transfer has ended, such as reading the
+solver's diagnostic or updating a history:
+
+```python
+from composeui_hpc.app import RunRecord
+from composeui_hpc.runner.model import TransferState
+
+
+def transfer_ended(record: RunRecord) -> None:
+    if record.run.id not in model.study.runs.ids():
+        return  # a run of another study, or one that the study never added
+    if record.transfer is TransferState.retrieved:
+        read_diagnostic(jobs.results_folder(record))
+
+
+jobs = RunJobs(main_view, model.runs.records, machines, add_to_study, transfer_ended=transfer_ended)
+```
+
+- **It is called for each attempt whose transfer becomes `retrieved`, `partly_retrieved`,
+  `failed`, `destination_missing` or `taken_over`,** with its record. A `failed` send has no
+  `execution`: its run never started. A failed retrieval keeps its execution state.
+- **It is called again each time the attempt comes back to one of these states,** such as a
+  failed retrieval retrieved again: `failed`, then `retrieved`.
+- **`waiting_for_choice` gets no call:** the files come once the user chooses. Nor do `removed`
+  and `abandoned`: the user asked for them, in this session or another one.
+- **It runs in a job's thread,** at the end of the job that wrote the state, as `add_to_study`
+  does. Write to a ComposeUI database there, never to a view. Two calls can run at once, in two
+  jobs. A transfer that Open drops still calls it when it ends.
+- **`follow` calls it again,** in a job, for each attempt of the study whose transfer has ended,
+  such as one that ended while the app was closed. So it is called at least once, often more:
+  make its work such that a second call does no harm.
+- **Closing the app can cut a call,** or stop the calls of `follow`. The next Open calls it
+  again.
+- **The run may not be in the open study:** a run whose `add_to_study` failed, or a study that
+  Open replaced during the job. Check it, as above.
+- **Another session's jobs call that session's function.** A second session on the same study
+  gets the call at its next Open. Use `RunRecordTable.changed` to see the change earlier.
+- **An exception that it raises is logged,** and the transfer's state stays as it is.
 
 A run that goes on can be copied: `jobs.copy(run_id, files)` copies its files as they are now
 into `results/<run ID>/copies/<local time>/`. The copy isn't a retrieval: the run and its folder
@@ -728,8 +771,8 @@ local machine:
 The screen asks for the runs when a machine is selected, with `stored_runs_wanted`. Give it the
 machine's provider; it reads the runs in a job. Another machine selected cancels the read.
 
-- **One table shows the run folders, sorted by name:** by label, then by date. A folder that can't be read,
-  such as one from a newer version, has its reason in the "Problem" column.
+- **One table shows the run folders, sorted by name:** by label, then by date. A folder that
+  can't be read, such as one from a newer version, has its reason in the "Problem" column.
 - **Remove** acts on runs that this computer holds and that have ended. It asks first, then
   emits `remove_runs_clicked`. `jobs.remove(runs)` removes them in a job. A run that the machine
   refuses, such as one taken over since the read, stays; the job fails with the first refusal,

@@ -474,6 +474,30 @@ def _interrupted(transfer: TransferState) -> bool:
     assert_never(transfer)
 
 
+def _final(transfer: TransferState) -> bool:
+    """Return whether the transfer has ended: the app's ``transfer_ended`` is called for it."""
+    if (
+        transfer is TransferState.retrieved
+        or transfer is TransferState.partly_retrieved
+        or transfer is TransferState.failed
+        or transfer is TransferState.destination_missing
+        or transfer is TransferState.taken_over
+    ):
+        return True
+    if (
+        transfer is TransferState.waiting_to_send
+        or transfer is TransferState.sending
+        or transfer is TransferState.sent
+        or transfer is TransferState.waiting_for_choice
+        or transfer is TransferState.waiting_to_retrieve
+        or transfer is TransferState.retrieving
+        or transfer is TransferState.removed  # the user asked for it
+        or transfer is TransferState.abandoned  # the user asked for it
+    ):
+        return False
+    assert_never(transfer)
+
+
 def _retrieves(transfer: TransferState) -> bool:
     """Return whether an ended run in ``transfer`` is retrieved without the user.
 
@@ -632,6 +656,17 @@ class RunJobs:
     It is called in a job's thread, for each attempt, before its send: read files or data that
     the app kept, never a view. Build it on the main thread, once the main view is built.
 
+    ``transfer_ended`` is called with an attempt's record, in a job's thread, once its transfer
+    has ended: ``retrieved``, ``partly_retrieved``, ``failed`` (a send or a retrieval; a send
+    has no ``execution``), ``destination_missing`` or ``taken_over``. It is called at the end
+    of the job that wrote the state, and again by ``follow`` for each such attempt, such as
+    after Open: make its work such that a second call does no harm. Calls can run at once, in
+    several jobs. A transfer that Open drops still calls it when it ends. The app's closing
+    can cut a call, or stop those of ``follow``: the next Open calls it again. The run may not
+    be in the study, such as one whose ``add_to_study`` failed, or after Open replaced the
+    study: check it. Another session's write calls the other session's function only. An
+    exception that it raises is logged.
+
     A run that ends is retrieved into ``results_folder``, one transfer at a time per machine.
     Above the machine's ``retrieve_choose_mb``, it waits for the user's choice instead
     (``waiting_for_choice``), with a notification.
@@ -651,6 +686,7 @@ class RunJobs:
         clock: Callable[[], datetime] = _now,
         retry_delay: float = RETRIEVE_RETRY_DELAY_S,
         run_files: Optional[Callable[[Attempt], Mapping[str, bytes]]] = None,
+        transfer_ended: Optional[Callable[[RunRecord], None]] = None,
     ) -> None:
         """Start and follow runs with the jobs of ``main_view``, recorded in ``records``.
 
@@ -670,6 +706,7 @@ class RunJobs:
         self._records = records
         self._machines = machines
         self._add_to_study = add_to_study
+        self._transfer_ended = transfer_ended
         self._computer = computer
         self._every = every
         self._clock = clock
@@ -945,12 +982,15 @@ class RunJobs:
         """Follow the study's runs again, such as after Open: call it on the main thread.
 
         The runs that go on are checked again, each machine's in one task. A run whose send
-        the app's stop cut is marked failed, and its folder is removed from the machine.
+        the app's stop cut is marked failed, and its folder is removed from the machine. The
+        app's ``transfer_ended`` is called again, in a job, for each attempt whose transfer has
+        ended.
         """
         interrupted: list[RunRecord] = []
         machines: set[str] = set()
         ended: set[str] = set()
-        for record in self._recorded(run_ids):
+        records = tuple(self._recorded(run_ids))
+        for record in records:
             machine = record.run.request.machine
             with self._sending_lock:
                 if record.attempt.name in self._sending:
@@ -970,12 +1010,24 @@ class RunJobs:
                 state = RunState(ExecutionState.unknown, self._clock())
                 self._records.observe(record.attempt, state)
             machines.add(machine)
+        self._resume(machines, ended, interrupted, records)
+
+    def _resume(
+        self,
+        machines: set[str],
+        ended: set[str],
+        interrupted: Sequence[RunRecord],
+        records: Sequence[RunRecord],
+    ) -> None:
+        """Start what ``follow`` found to do: the checks, the retrievals, the ends and calls."""
         for machine in sorted(machines):
             self._check(machine)
         for machine in sorted(ended):
             self._retrieve_ended(machine)
         if interrupted:
             self._main_view.jobs.start(self._end_cut_sends, tuple(interrupted))
+        if self._transfer_ended is not None:
+            self._main_view.jobs.start(self._ended_before, records)
 
     def _recorded(self, run_ids: Iterable[str]) -> Iterator[RunRecord]:
         """Return the records of each attempt of ``run_ids`` recorded here.
@@ -1013,6 +1065,7 @@ class RunJobs:
         try:
             self._deliver(job, provider, attempt, inputs, lambda: self._add_to_study(run_id))
         finally:
+            self._ended(attempt)  # a send that failed
             self._unmark(attempt)
         return run_id
 
@@ -1044,6 +1097,7 @@ class RunJobs:
             )
             raise RequestRefusedError(msg) from error
         finally:
+            self._ended(attempt)  # a send that failed
             self._unmark(attempt)
         return run_id
 
@@ -1248,6 +1302,8 @@ class RunJobs:
                     record.attempt, TransferState.sent, self._clock(), unless=unless
                 )
         self._end_cut(cut)
+        for record in records:
+            self._ended(record.attempt)
         return run_id
 
     def _cancel(self, _job: Job[None, None], record: RunRecord) -> None:
@@ -1318,6 +1374,38 @@ class RunJobs:
     def _end_cut_sends(self, _job: Job[None, None], interrupted: Sequence[RunRecord]) -> None:
         """Mark failed the runs whose send the app's stop cut, and remove their folders."""
         self._end_cut(interrupted)
+        for record in interrupted:
+            self._ended(record.attempt)
+
+    def _ended_before(self, job: Job[None, None], records: Sequence[RunRecord]) -> None:
+        """Call ``transfer_ended`` for attempts that ended before ``follow``; in a job's thread."""
+        for record in records:
+            if job.is_canceled:
+                return  # such as the app closing: the next Open calls it again
+            if _final(record.transfer):  # as Open read it: one that ends later, its job calls
+                self._ended(record.attempt)
+
+    def _ended(self, attempt: Attempt) -> None:
+        """Call ``transfer_ended`` if the attempt's transfer has ended.
+
+        It is called also from a job that Open dropped: the transfer still ended. It never
+        raises: the job's own outcome stays its own.
+        """
+        if self._transfer_ended is None:
+            return
+        try:
+            record = self._records.attempt(attempt.run_id, attempt.number)
+        except KeyError:
+            return  # forgotten, such as an attempt that another computer made first
+        except Exception:
+            _LOGGER.exception("The record of the run %s can't be read", attempt.name)
+            return
+        if not _final(record.transfer):
+            return
+        try:
+            self._transfer_ended(record)
+        except Exception:
+            _LOGGER.exception("The app's transfer_ended failed for the run %s", attempt.name)
 
     def _end_cut(self, interrupted: Sequence[RunRecord]) -> None:
         """Mark failed the runs whose send was cut, and remove their folders; in a job's thread."""
@@ -1389,6 +1477,8 @@ class RunJobs:
             self._set_transfer(attempt, TransferState.failed, error)
         finally:
             self._expected.pop(attempt.name, None)
+            # before the discard: a second retrieval waits, and the calls keep their order
+            self._ended(attempt)
             with self._transfers_lock:
                 self._retrieving.discard(attempt.name)
 

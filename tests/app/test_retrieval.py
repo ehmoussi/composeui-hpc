@@ -279,6 +279,8 @@ def test_a_retrieval_that_the_machine_never_answers_fails_then_can_be_tried_agai
     _outcome(app, app.jobs.retrieve(app.records.get(run_id).attempt, files))
 
     assert app.records.get(run_id).transfer is TransferState.retrieved
+    # waiting for the user's choice isn't an end: the files aren't here
+    assert app.ended == [(run_id, TransferState.failed), (run_id, TransferState.retrieved)]
 
 
 @pytest.mark.parametrize("machine", ["ssh"], indirect=True)
@@ -601,3 +603,21 @@ def test_a_run_retrieved_here_can_t_be_abandoned_and_another_session_s_abandon_s
     _outcome(app, job)
 
     assert app.records.get(run_id).transfer is TransferState.abandoned
+
+
+def test_a_retrieval_that_open_drops_calls_the_app_when_it_ends(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Open drops the job, not the transfer: its end is the app's to know, from the job."""
+    run_id = _ended(app, choose=True)
+    files = _results(app, run_id).files
+    entered, release = _held_retrievals(monkeypatch)
+    app.jobs.retrieve(app.records.get(run_id).attempt, files)
+    assert entered.wait(DEADLINE_S)
+
+    app.main_view.jobs.drop()  # as Open does
+    app.jobs.follow([run_id])
+    release.set()
+
+    app.wait(lambda: bool(app.ended))
+    assert app.ended == [(run_id, TransferState.retrieved)]

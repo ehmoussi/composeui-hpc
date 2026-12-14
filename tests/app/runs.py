@@ -56,6 +56,8 @@ class App:
         self.case = case
         self.main_view = MainView() if main_view is None else main_view
         self.study: list[str] = []
+        #: the name and the transfer state of each attempt that ``transfer_ended`` was called for
+        self.ended: list[tuple[str, TransferState]] = []
         self.jobs = RunJobs(
             self.main_view,
             records,
@@ -65,6 +67,7 @@ class App:
             every=0.05,
             retry_delay=0.01,
             results=results,
+            transfer_ended=lambda record: self.ended.append((record.attempt.name, record.transfer)),
         )
 
     def wait(self, until: Callable[[], bool]) -> None:
