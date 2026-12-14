@@ -16,6 +16,7 @@ import shlex
 import sys
 import time
 from datetime import datetime, timezone
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Callable, Optional, Union
 
 import attrs
@@ -40,6 +41,7 @@ from composeui_hpc.runner.model import (
 )
 from composeui_hpc.runner.providers.base import (
     LOG_GONE,
+    EarlierRunGoneError,
     ProviderError,
     RemoteCopyGoneError,
     RequestRefusedError,
@@ -52,7 +54,12 @@ from composeui_hpc.runner.providers.base import (
     WaitingForCoresError,
 )
 from composeui_hpc.runner.runfolder import (
+    ALIVE,
+    EARLIER_CHECK,
+    EARLIER_GONE,
+    EXIT_EARLIER_INPUT,
     EXIT_NO_RUN_FOLDER,
+    FORMAT_CHOICE,
     REQUEST_FORMAT,
     FolderState,
     RequestFile,
@@ -81,7 +88,7 @@ from composeui_hpc.runner.transport.errors import TransferError, TransportError,
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
-    from pathlib import Path, PurePosixPath
+    from pathlib import Path
 
     from composeui_hpc.runner.model import Environment, Machine, RunRequest
     from composeui_hpc.runner.transfers import RemoteFile
@@ -92,6 +99,7 @@ _LOGGER = logging.getLogger(__name__)
 CANCEL_GRACE_S = 30
 """The grace between ``TERM`` to a canceled run and ``KILL`` to what is left of it."""
 
+_BYTES_PER_KB = 1024
 _SUPPORTED = frozenset(field.name for field in attrs.fields(Resources))
 _EXIT_TIMEOUT = 124  # timeout's code when the time limit is reached
 _EXIT_KILLED = 137  # 128 + KILL
@@ -107,6 +115,21 @@ _NPROC = ("env", "-u", "OMP_NUM_THREADS", "-u", "OMP_THREAD_LIMIT", "nproc")
 _WORKSPACE = f"""umask 077
 mkdir -p -- "$1" && {shlex.join(_NPROC)}
 """
+
+# Whether the inputs from earlier runs can be copied, then the kB that they take. A path that
+# can't be copied ends the command with chpc_earlier's code, its earlier folder on standard
+# output and the reason on standard error. $@: each earlier folder, then its path.
+_EARLIER_SIZE = (
+    EARLIER_CHECK
+    + """k=0
+while [ "$#" -gt 1 ]; do
+  chpc_earlier "$1" "$2" || { c=$?; printf '%s' "$1"; exit "$c"; }
+  s=$(du -sk -- "$1/run/$2") || exit 1
+  k=$((k + ${s%%[!0-9]*})); shift 2
+done
+echo "$k"
+"""
+)
 
 # The inputs are in the run folder: it waits for its cores. $1: the run folder.
 _SENT = f"""umask 077
@@ -130,19 +153,6 @@ while [ ! -e "$d/pid" ]; do
 done
 """
 
-# chpc_alive <folder> <pid>: whether the run's session goes on. A pid isn't an identity alone:
-# Linux gives a pid again only once no session holds it as its ID. So the process <pid>, if
-# any, must be the folder's run.sh; without it, the session is the run's if it holds a process,
-# as when run.sh alone was killed. The caller checks boot_id and that pid is a number first.
-_ALIVE = r"""chpc_alive() {
-  if [ -e "/proc/$2" ]; then
-    [ "$(tr '\0' '\n' < "/proc/$2/cmdline" 2>/dev/null | sed -n 2p)" = "$1/run.sh" ]
-  else
-    pgrep -s "$2" >/dev/null
-  fi
-}
-"""
-
 # One line per run folder, in the order of the arguments, with its index first:
 #   <index> folder <state or -> <exit_code or -> <cancel_requested 0/1> <canceled 0/1>
 #     <pid 0/1> <alive 0/1> <launched 0/1>
@@ -151,7 +161,7 @@ _ALIVE = r"""chpc_alive() {
 # found gone has either written exit_code by then, or never will. Tabs and newlines in a file
 # become spaces: a line never spills into the next.
 _STATES = (
-    _ALIVE
+    ALIVE
     + r"""boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
 i=0
 for d do
@@ -186,7 +196,7 @@ done
 # command starts. It may write pid and pass that read before the mark: pid is read again.
 # $1: the run folder; $2: the grace, in tenths of a second; $3: the wait after KILL, the same.
 _CANCEL = (
-    _ALIVE
+    ALIVE
     + f"""umask 077
 d=$1
 [ -d "$d" ] || exit 0
@@ -220,7 +230,7 @@ echo 1 > "$d/canceled.cancel" && mv -f "$d/canceled.cancel" "$d/canceled" &&
 # log is complete too. tail -c +K starts at byte K, counted from 1.
 # $1: the run folder; $2: the first byte to send, from 1.
 _FOLLOW = (
-    _ALIVE
+    ALIVE
     + f"""d=$1; from=$2
 [ -d "$d" ] || exit {LOG_GONE}
 """
@@ -252,10 +262,8 @@ for d in "$1"/*; do
   done
 done
 """
-# the formats of request.json that this version reads, as grep -E matches them: "1|2"
-_FORMAT_CHOICE = "|".join(map(str, range(FORMAT_VERSION, REQUEST_FORMAT + 1)))
-# the formats of request.json that this version reads, as a message names them: "1 or 2"
-_FORMATS = " or ".join(map(str, range(FORMAT_VERSION, REQUEST_FORMAT + 1)))
+# the formats of request.json that this version reads, as a message names them: "1, 2 or 3"
+_FORMATS = ", ".join(map(str, range(FORMAT_VERSION, REQUEST_FORMAT))) + f" or {REQUEST_FORMAT}"
 _STORED_FIELDS = 4  # the name, then request.json, holder and retrieved
 
 
@@ -316,7 +324,7 @@ _TAKE_OVER = f"""umask 077
 d=$1
 [ -d "$d" ] || exit {_GONE}
 cat -- "$d/request.json" || exit {_NOT_THIS_FORMAT}
-grep -qxE '  "format_version": ({_FORMAT_CHOICE}),' "$d/request.json" ||
+grep -qxE '  "format_version": ({FORMAT_CHOICE}),' "$d/request.json" ||
   exit {_NOT_THIS_FORMAT}
 printf '%s\\n' "$2" > "$d/holder.tmp" && mv -f "$d/holder.tmp" "$d/holder"
 """
@@ -331,10 +339,10 @@ printf '%s\\n' "$2" > "$d/holder.tmp" && mv -f "$d/holder.tmp" "$d/holder"
 # rm would find the folder not empty. A hidden folder left by a removal that failed goes first.
 # $1: the run folder; $2: this computer.
 _REMOVE = (
-    _ALIVE
+    ALIVE
     + f"""d=$1; me=$2
 [ -d "$d" ] || exit 0
-grep -qxE '  "format_version": ({_FORMAT_CHOICE}),' "$d/request.json" \
+grep -qxE '  "format_version": ({FORMAT_CHOICE}),' "$d/request.json" \
   2>/dev/null || exit {_NOT_THIS_FORMAT}
 holder=$(cat "$d/holder" 2>/dev/null)
 [ "$holder" = "$me" ] || {{ printf '%s\\n' "$holder" >&2; exit {_HELD_ELSEWHERE}; }}
@@ -541,7 +549,9 @@ class PlainProvider:
         is missing, for the account only. ``progress`` gets the bytes of the inputs sent so
         far. Raise ``ValueError`` for an app's file whose path ``app_files`` refuses, before
         anything runs on the machine. Raise ``NotEnoughSpaceError`` when the workspace lacks
-        the space for the inputs, before the run folder is made. Raise ``RunFolderExistsError``
+        the space for the inputs and the copies of the inputs from earlier runs, before the run
+        folder is made, and the errors of ``check_earlier`` for those inputs. Raise
+        ``RunFolderExistsError``
         when the folder exists: draw a new run ID and try again. Raise ``RequestRefusedError``
         when the run takes more cores than the machine has. A send that fails removes the
         folder, so that a retry starts again from the start. Once it returns, the run is
@@ -553,8 +563,9 @@ class PlainProvider:
         count = self._make_workspace()
         if self.machine.kind.cores is ALL_CORES:
             self._check_cores(attempt.request, count)
-        if inputs is not None:
-            check_free_space(self.transport, workspace, inputs.total, timeout=self.timeout)
+        needed = self.check_earlier(attempt.request) + (0 if inputs is None else inputs.total)
+        if inputs is not None or attempt.request.earlier_inputs:
+            check_free_space(self.transport, workspace, needed, timeout=self.timeout)
         request_file = RequestFile(attempt=attempt, computer=self.computer)
         create_run_folder(self.transport, request_file, script, timeout=self.timeout, files=checked)
         folder = attempt.folder
@@ -565,6 +576,36 @@ class PlainProvider:
         except BaseException:
             self._remove_quietly(folder)
             raise
+
+    def check_earlier(self, request: RunRequest) -> int:
+        """Check that the machine can copy the request's inputs from earlier runs; return bytes.
+
+        Each earlier run is on the machine and has ended, and each path is there, with no link
+        on its way nor a link in it that leads out of it. One command runs on the machine,
+        without one for a request that names none. Raise ``EarlierRunGoneError``, a
+        ``RemoteCopyGoneError``, for an earlier run folder that is gone, and
+        ``RequestRefusedError`` with the reason for the others. ``run.sh`` checks them again
+        before it copies. A walk of a very large folder may pass the provider's ``timeout``:
+        ``CommandTimeoutError``.
+        """
+        earlier = tuple(dict.fromkeys(request.earlier_inputs))
+        if not earlier:
+            return 0
+        names = [name for one in earlier for name in (str(one.folder), str(one.path))]
+        completed = self.transport.run(
+            ["sh", "-c", _EARLIER_SIZE, "sh", *names], timeout=self.timeout
+        )
+        if completed.returncode == EARLIER_GONE:
+            folder = PurePosixPath(decode_output(completed.stdout))
+            raise EarlierRunGoneError(RunRef(machine=self.machine.name, folder=folder))
+        size = decode_output(completed.stdout).strip()
+        if completed.returncode != 0 or not size.isdigit():
+            msg = (
+                "The inputs from earlier runs can't be copied: "
+                f"{decode_output(completed.stderr).strip()}"
+            )
+            raise RequestRefusedError(msg)
+        return int(size) * _BYTES_PER_KB
 
     def script(self, attempt: Attempt) -> str:
         """Return the ``run.sh`` that ``send`` writes for ``attempt``; nothing runs on the machine.
@@ -1117,6 +1158,15 @@ def _before_start(folder: _FolderLine) -> ExecutionState:
     return ExecutionState.submitting
 
 
+# the reasons of the exit codes that run.sh, or a KILL, gives a failed run
+_FAILURES = {
+    EXIT_NO_RUN_FOLDER: "The run's working folder run/ was missing at the start.",
+    EXIT_EARLIER_INPUT: "An input from an earlier run couldn't be copied: see the log.",
+    # the memory cap, or the time limit's KILL: the code alone doesn't tell which
+    _EXIT_KILLED: "The command was killed (signal KILL).",
+}
+
+
 def _ended(code: int, *, canceled: bool) -> tuple[ExecutionState, Optional[str]]:
     """Return the state of a run that ended with ``code``.
 
@@ -1130,9 +1180,5 @@ def _ended(code: int, *, canceled: bool) -> tuple[ExecutionState, Optional[str]]
         return ExecutionState.canceled, None
     if code == _EXIT_TIMEOUT:
         return ExecutionState.timeout, "The run reached its time limit."
-    if code == EXIT_NO_RUN_FOLDER:
-        return ExecutionState.failed, "The run's working folder run/ was missing at the start."
-    if code == _EXIT_KILLED:
-        # the memory cap, or the time limit's KILL: the code alone doesn't tell which
-        return ExecutionState.failed, "The command was killed (signal KILL)."
-    return ExecutionState.failed, f"The command ended with exit code {code}."
+    reason = _FAILURES.get(code, f"The command ended with exit code {code}.")
+    return ExecutionState.failed, reason

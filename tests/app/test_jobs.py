@@ -37,6 +37,7 @@ from composeui_hpc.runner.model import (
     WSL,
     Attempt,
     ConnectionState,
+    EarlierInput,
     ExecutionState,
     InputPaths,
     Local,
@@ -49,6 +50,7 @@ from composeui_hpc.runner.model import (
     TransferState,
 )
 from composeui_hpc.runner.providers import (
+    EarlierRunGoneError,
     PlainProvider,
     ProviderError,
     RemoteCopyGoneError,
@@ -137,6 +139,57 @@ def test_a_request_for_a_machine_no_longer_listed_is_refused(app: App) -> None:
     assert isinstance(app.jobs.starting.error, RequestRefusedError)
     assert "removed" in str(app.jobs.starting.error)
     assert app.study == []
+
+
+def test_a_run_continues_an_earlier_one_from_its_files_on_the_machine(app: App) -> None:
+    """The later run reads the earlier run's file, copied on the machine; nothing is sent."""
+    first = app.run("--steps", "1")
+    app.wait_for(first, ExecutionState.completed)
+    earlier = EarlierInput(app.records.get(first).attempt.folder, PurePosixPath("result.json"))
+
+    second = app.run(f"../earlier/{first}/result.json", earlier_inputs=(earlier,))
+
+    app.wait_for(second, ExecutionState.completed)
+    assert "1 steps" in (app.folder(second) / "run" / "log").read_text()
+
+
+def test_an_input_from_an_earlier_run_that_is_gone_refuses_the_run_and_records_nothing(
+    app: App,
+) -> None:
+    """The check runs before the record: the app can send the file as an input instead."""
+    first = app.run("--steps", "1")
+    app.wait_for(first, ExecutionState.completed)
+    folder = app.records.get(first).attempt.folder
+    shutil.rmtree(app.folder(first))
+    started = attrs.evolve(
+        request(), earlier_inputs=(EarlierInput(folder, PurePosixPath("result.json")),)
+    )
+
+    assert app.jobs.run(started)
+    app.wait(lambda: not app.jobs.starting.is_running)
+
+    assert isinstance(app.jobs.starting.error, EarlierRunGoneError)
+    assert app.study == [first]
+
+
+def test_a_retry_whose_earlier_run_is_gone_is_refused_before_its_attempt_is_recorded(
+    app: App,
+) -> None:
+    """The retry copies again from the earlier run: once it is gone, no attempt is made."""
+    first = app.run("--steps", "1")
+    app.wait_for(first, ExecutionState.completed)
+    earlier = EarlierInput(app.records.get(first).attempt.folder, PurePosixPath("result.json"))
+    second = app.run(
+        "--exit-code", "3", f"../earlier/{first}/result.json", earlier_inputs=(earlier,)
+    )
+    app.wait_for(second, ExecutionState.failed)
+    shutil.rmtree(app.folder(first))
+
+    assert app.jobs.retry(second, Resources())
+    app.wait(lambda: not app.jobs.retrying.is_running)
+
+    assert isinstance(app.jobs.retrying.error, EarlierRunGoneError)
+    assert [record.attempt.number for record in app.records.attempts(second)] == [1]
 
 
 @pytest.mark.parametrize("machine", ["ssh"], indirect=True)

@@ -33,6 +33,7 @@ from composeui_hpc.runner.model import (
     SSH,
     Attempt,
     Command,
+    EarlierInput,
     Environment,
     ExecutionState,
     Local,
@@ -44,6 +45,7 @@ from composeui_hpc.runner.model import (
     RunState,
 )
 from composeui_hpc.runner.providers import (
+    EarlierRunGoneError,
     PlainProvider,
     ProviderError,
     RemoteCopyGoneError,
@@ -56,10 +58,12 @@ from composeui_hpc.runner.providers import (
     WaitingForCoresError,
 )
 from composeui_hpc.runner.runfolder import (
+    EXIT_CANCELED_BEFORE_START,
     FolderState,
     RequestFile,
     Retrieval,
     create_run_folder,
+    earlier_path,
     run_script,
 )
 from composeui_hpc.runner.serialization import (
@@ -1388,9 +1392,9 @@ def test_stored_runs_reads_each_run_folder_of_the_workspace(provider: PlainProvi
     ("files", "error", "message", "readable"),
     [
         (
-            {"request.json": '{"format_version": 3, "a key of version 3": 1}'},
+            {"request.json": '{"format_version": 4, "a key of version 4": 1}'},
             NewerFormatError,
-            "Written by a newer version, in format 3",
+            "Written by a newer version, in format 4",
             False,
         ),
         ({"request.json": None}, UnreadableError, "The folder has no request.json", False),
@@ -1473,7 +1477,7 @@ def _request_text(provider: PlainProvider, name: str, content: str) -> str:
     return {
         "broken": '{"format',
         "nul": '{"format_version": 1\0}',
-        "newer": '{"format_version": 3}',
+        "newer": '{"format_version": 4}',
     }[content]
 
 
@@ -1743,9 +1747,9 @@ def test_a_connection_dropped_under_the_lock_leaves_it_free(
 @pytest.mark.parametrize(
     ("request_json", "error", "message"),
     [
-        ('{"format_version": 3}', NewerFormatError, "in format 3"),
+        ('{"format_version": 4}', NewerFormatError, "in format 4"),
         (None, UnreadableError, "request.json: not valid JSON"),
-        ("REWRITTEN", UnreadableError, "isn't written as format 1 or 2 is"),
+        ("REWRITTEN", UnreadableError, "isn't written as format 1, 2 or 3 is"),
     ],
     ids=["a newer version's run", "no request.json", "request.json written by hand"],
 )
@@ -1962,7 +1966,7 @@ def test_a_run_folder_is_removed_only_when_nothing_is_lost(
     elif case == "no request.json":
         (folder / "request.json").unlink()
     elif case == "newer request.json":
-        (folder / "request.json").write_text('{\n  "format_version": 3,\n  "a": 1\n}\n')
+        (folder / "request.json").write_text('{\n  "format_version": 4,\n  "a": 1\n}\n')
     error, message = _KEPT[case]
 
     with pytest.raises(error, match=message) as raised:
@@ -2001,3 +2005,208 @@ def test_a_removal_that_fails_is_an_error(provider: PlainProvider) -> None:
 
     assert type(raised.value) is ProviderError
     assert _folder(ref).is_dir()
+
+
+# ---------------------------------------------------------------------------------------------
+# Inputs from an earlier run
+
+
+def _continuing(
+    provider: PlainProvider, script: str, *earlier: EarlierInput, run_id: str = "run-2"
+) -> Attempt:
+    """Return an attempt whose command is ``script``, with ``earlier`` as its inputs."""
+    request = RunRequest(
+        machine="server",
+        environment="dev",
+        command=Command("sh", ("-c", script)),
+        input_folder=LocalPath("/home/user/case"),
+        earlier_inputs=earlier,
+    )
+    return Attempt(
+        run_id=run_id, number=1, request=request, folder=provider.machine.workspace / run_id
+    )
+
+
+def _earlier_run(provider: PlainProvider) -> RunRef:
+    """Run the solver, which writes ``result.json``, then add a folder ``base`` to its files.
+
+    ``base`` holds a file, a folder and a link to the file, which stays inside it.
+    """
+    ref = _start(provider)
+    _wait_for_state(provider, ref, ExecutionState.completed)
+    base = _folder(ref) / "run" / "base"
+    (base / "sub").mkdir(parents=True)
+    (base / "glob.1").write_text("database\n")
+    (base / "sub" / "x").write_text("x\n")
+    (base / "link").symlink_to("glob.1")
+    return ref
+
+
+def test_an_input_from_an_earlier_run_is_copied_before_the_command_starts(
+    provider: PlainProvider,
+) -> None:
+    """The command reads its copy, and a change to it leaves the earlier run's files as they were.
+
+    A link that stays inside the copied folder is copied as a link; a path given twice is copied
+    once.
+    """
+    earlier = _earlier_run(provider)
+    base = EarlierInput(earlier.folder, PurePosixPath("base"))
+    result = EarlierInput(earlier.folder, PurePosixPath("result.json"))
+    attempt = _continuing(
+        provider,
+        "cat ../earlier/run-1/base/glob.1 ../earlier/run-1/result.json && "
+        "echo changed >> ../earlier/run-1/base/glob.1",
+        base,
+        result,
+        base,
+    )
+
+    assert provider.check_earlier(attempt.request) > 0
+    ref = provider.start(attempt)
+
+    _wait_for_state(provider, ref, ExecutionState.completed)
+    log = (_folder(ref) / "run" / "log").read_text(encoding="utf-8")
+    assert "database\n" in log
+    assert '"steps": 3' in log
+    copy = Path(earlier_path(attempt, base).as_posix())
+    assert copy == _folder(ref) / "earlier" / "run-1" / "base"
+    assert (copy / "glob.1").read_text() == "database\nchanged\n"
+    assert (copy / "sub" / "x").read_text() == "x\n"
+    assert not (copy / "base").exists()  # copied once
+    assert (copy / "link").readlink() == Path("glob.1")
+    assert (_folder(earlier) / "run" / "base" / "glob.1").read_text() == "database\n"
+    assert Path(earlier_path(attempt, result).as_posix()).is_file()
+
+
+def _hold_earlier(provider: PlainProvider) -> RunRef:
+    return _start_held(provider)
+
+
+@pytest.mark.parametrize(
+    ("case", "error", "message"),
+    [
+        ("gone", EarlierRunGoneError, "The earlier run run-1 is no longer on the machine"),
+        ("missing", RequestRefusedError, "The earlier run run-1 has no base/none"),
+        (
+            "through a link",
+            RequestRefusedError,
+            "base/link/x of the earlier run run-1 goes through",
+        ),
+        ("link out", RequestRefusedError, "is absolute or leads out of it: base/out"),
+        ("absolute link", RequestRefusedError, "is absolute or leads out of it: base/abs"),
+        ("goes on", RequestRefusedError, "The earlier run run-1 goes on"),
+        ("never ran", RequestRefusedError, "The earlier run run-1 hasn't run"),
+        ("not a run", RequestRefusedError, "is no run of this version"),
+    ],
+)
+def test_an_input_from_an_earlier_run_that_can_t_be_copied_is_refused_before_the_send(
+    provider: PlainProvider, tmp_path: Path, case: str, error: type[Exception], message: str
+) -> None:
+    """The check names the earlier run and its path; nothing is made on the machine."""
+    path = {"missing": "base/none", "through a link": "base/link/x"}.get(case, "base")
+    if case == "goes on":
+        earlier = _hold_earlier(provider)
+        (_folder(earlier) / "run" / "base").mkdir()
+    elif case == "never ran":
+        earlier = _make_folder(provider)
+        (_folder(earlier) / "run" / "base").mkdir()
+    else:
+        earlier = _earlier_run(provider)
+    folder = _folder(earlier)
+    if case == "gone":
+        shutil.rmtree(folder)
+    elif case == "through a link":
+        (folder / "run" / "base" / "link").unlink()
+        (folder / "run" / "base" / "link").symlink_to("sub")
+    elif case == "link out":
+        (folder / "run" / "base" / "out").symlink_to(tmp_path)
+    elif case == "absolute link":
+        # inside the folder, but the copy's link would still lead to the earlier run's file
+        (folder / "run" / "base" / "abs").symlink_to(folder / "run" / "base" / "glob.1")
+    elif case == "not a run":
+        (folder / "request.json").write_text("{}\n")
+    attempt = _continuing(provider, "true", EarlierInput(earlier.folder, PurePosixPath(path)))
+
+    try:
+        with pytest.raises(error, match=message):
+            provider.start(attempt)
+    finally:
+        if case == "goes on":
+            (folder / GATE).touch()
+    assert not _folder(RunRef("server", attempt.folder)).exists()
+
+
+def test_an_earlier_run_removed_after_the_send_fails_the_run_at_its_start(
+    provider: PlainProvider,
+) -> None:
+    """The copy fails, with its reason in the log, and the command never starts."""
+    earlier = _earlier_run(provider)
+    attempt = _continuing(
+        provider, ": > started", EarlierInput(earlier.folder, PurePosixPath("base"))
+    )
+    provider.send(attempt)
+    shutil.rmtree(_folder(earlier))
+
+    ref = provider.launch(attempt)
+
+    state = _wait_for_state(provider, ref, ExecutionState.failed)
+    assert state.reason == "An input from an earlier run couldn't be copied: see the log."
+    log = (_folder(ref) / "run" / "log").read_text(encoding="utf-8")
+    assert "The earlier run run-1 is no longer on the machine." in log
+    assert not (_folder(ref) / "run" / "started").exists()
+
+
+def test_a_cancel_during_the_copy_ends_it_and_the_command_never_starts(
+    provider: PlainProvider, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The copy runs as the command does, so that a cancel reaches it: the run is canceled."""
+    earlier = _earlier_run(provider)
+    real = shutil.which("cp")
+    assert real is not None
+    gates = tmp_path / "gates"
+    gates.mkdir()
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "cp").write_text(
+        "#!/bin/sh\n"
+        f": > {shlex.quote(str(gates / 'copying'))}\n"
+        f"while [ ! -e {shlex.quote(str(gates / 'release'))} ]; do sleep 0.02; done\n"
+        f'exec {shlex.quote(real)} "$@"\n'
+    )
+    (fake / "cp").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}")
+    attempt = _continuing(
+        provider, ": > started", EarlierInput(earlier.folder, PurePosixPath("base"))
+    )
+    ref = provider.start(attempt)
+    try:
+        _wait_for_file(gates / "copying")
+
+        provider.cancel(ref)
+
+        state = _wait_for_state(provider, ref, ExecutionState.canceled)
+    finally:
+        (gates / "release").touch()
+    # run.sh's own end, not the cancel's KILL after its grace
+    assert state.exit_code == EXIT_CANCELED_BEFORE_START
+    assert not (_folder(ref) / "run" / "started").exists()
+
+
+def test_a_cancel_that_found_no_pid_stops_the_copies_before_they_start(
+    provider: PlainProvider,
+) -> None:
+    """A cancel before ``run.sh`` wrote its ``pid`` leaves ``cancel_requested`` alone: no copy."""
+    earlier = _earlier_run(provider)
+    attempt = _continuing(
+        provider, ": > started", EarlierInput(earlier.folder, PurePosixPath("base"))
+    )
+    provider.send(attempt)
+    (_folder(RunRef("server", attempt.folder)) / "cancel_requested").touch()
+
+    ref = provider.launch(attempt)
+
+    state = _wait_for_state(provider, ref, ExecutionState.canceled)
+    assert state.exit_code == EXIT_CANCELED_BEFORE_START
+    assert not (_folder(ref) / "earlier").exists()
+    assert not (_folder(ref) / "run" / "started").exists()

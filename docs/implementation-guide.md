@@ -1339,6 +1339,42 @@ mode, retrieves it with the results, and refuses each bad path with no folder ma
 `tests/app/test_jobs.py` gives each attempt, a retry's included, its own files and paths,
 fails a run whose files can't be made, and sends them again after a drop.
 
+### Inputs from an earlier run (§11)
+
+Done: `EarlierInput`, `RunRequest.earlier_inputs` and `keep_on_machine`, `earlier_path`,
+`PlainProvider.check_earlier`, and the copies in `run.sh`.
+
+- `check_earlier` runs `EARLIER_CHECK` and `du` in one command; `send` adds the size to the free
+  space it needs. `RunJobs` calls it before it records a run or an attempt.
+- `run.sh` defines the same `chpc_earlier`, then copies each input once, after `state` is
+  `running` and before the setup lines. `_ended` maps `EXIT_EARLIER_INPUT` (`91`) to `failed`.
+- `_remove_after` leaves a run whose request has `keep_on_machine`.
+
+Pitfalls:
+
+- **A copy in `send` outlives its connection.** `Transport.run` kills its own `ssh` on a timeout,
+  and a silent `cp` gets no `SIGPIPE` when `ssh` drops: it would go on writing into a folder
+  that the failed send removes. In `run.sh`, the copy is detached, as the run is.
+- **No lock on the earlier folder.** A retrieval holds the run folder's `lock` for its whole tar
+  stream, and `flock -w` waits 30 s: a copy under that lock would refuse a continuation while
+  the earlier run is retrieved, and a long copy would make that retrieval fail.
+- **"Ended" is `exit_code`, or the session gone.** A run that the machine's reboot ended never
+  writes `state=ended`.
+- **A link copied with `-P` stays a link.** A link at the top of the path, one in it that leads
+  out of it, or an absolute one, even to a file inside it, would let the new run write into the
+  earlier run's files: all three are refused.
+- **A cancel without a signal.** A cancel that found no `pid` leaves only `cancel_requested`:
+  `run.sh` reads it before each copy, or it would make every copy first.
+- **The copy runs in the background, with `wait`,** so that the `TERM` trap runs and kills it.
+  `chpc_child` is cleared once the copy is reaped, so that a later signal marks the cancel.
+
+Tests: `tests/test_model.py` refuses each bad `EarlierInput` and a path inside another.
+`tests/test_runfolder.py` writes format 3. `tests/contract/test_provider.py` copies a folder with
+a link inside, changes the copy and checks the earlier run's file; refuses each case at the
+check; fails a run whose earlier run is removed after the send; and cancels a copy held by a
+fake `cp`. `tests/app/test_jobs.py` continues a run through `RunJobs` and refuses a gone one
+before the record; `tests/app/test_retrieval.py` keeps a run on the machine.
+
 ### Step 16: the local machine's settings (§7)
 
 Done: `_LocalSettings` in `machines.json`, the Machines screen's Edit on the local machine.

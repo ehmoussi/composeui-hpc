@@ -19,6 +19,7 @@ import pytest
 from composeui_hpc.runner.model import (
     Attempt,
     Command,
+    EarlierInput,
     Environment,
     InputPaths,
     LocalPath,
@@ -188,6 +189,8 @@ def test_request_json_is_written_in_the_oldest_format_that_holds_its_request(
 ) -> None:
     """Without a label or named inputs, format 1, which an older version reads; else 2.
 
+    Inputs from earlier runs, or a run kept on the machine: 3.
+
     An older version, which reads format 1 only, then says the run is a newer version's.
     """
     plain = _request_file(remote_path(tmp_path / "plain"), SOLVER)
@@ -202,8 +205,22 @@ def test_request_json_is_written_in_the_oldest_format_that_holds_its_request(
         computer="laptop",
     )
 
+    earlier = EarlierInput(PurePosixPath("/w/run-1"), PurePosixPath("results/base"))
+    continued = [
+        RequestFile(
+            attempt=attrs.evolve(
+                plain.attempt, request=request, folder=remote_path(tmp_path / name)
+            ),
+            computer="laptop",
+        )
+        for name, request in (
+            ("e", attrs.evolve(plain.attempt.request, earlier_inputs=(earlier,))),
+            ("k", attrs.evolve(plain.attempt.request, keep_on_machine=True)),
+        )
+    ]
+
     texts: list[str] = []
-    for request_file in (plain, labelled, named):
+    for request_file in (plain, labelled, named, *continued):
         create_run_folder(LocalTransport(), request_file, "", timeout=30)
         texts.append((Path(request_file.attempt.folder.as_posix()) / "request.json").read_text())
 
@@ -216,6 +233,13 @@ def test_request_json_is_written_in_the_oldest_format_that_holds_its_request(
         from_versioned_json(texts[1], RequestFile)
     assert texts[2].startswith('{\n  "format_version": 2,\n')
     assert from_versioned_json(texts[2], RequestFile, REQUEST_FORMAT) == named
+    for text, request_file in zip(texts[3:], continued):
+        assert text.startswith('{\n  "format_version": 3,\n')
+        assert from_versioned_json(text, RequestFile, REQUEST_FORMAT) == request_file
+        with pytest.raises(NewerFormatError, match="in format 3"):
+            from_versioned_json(text, RequestFile, REQUEST_FORMAT - 1)
+    assert '"earlier_inputs"' not in texts[2]
+    assert '"keep_on_machine"' not in texts[2]
 
 
 def test_request_json_is_read_from_its_stored_form() -> None:

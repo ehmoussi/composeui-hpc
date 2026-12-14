@@ -121,11 +121,23 @@ class AttemptRow:
 
 
 def _sent_rows(request: RunRequest) -> list[DetailRow]:
-    """Return the row of the paths of the input folder sent, when the app named them."""
-    if request.input_paths is None:
-        return []  # the whole folder
-    paths = ", ".join(map(str, request.input_paths.paths)) or T("None of the folder")
-    return [DetailRow(T("Inputs sent"), paths)]
+    """Return the rows of what the run takes besides its input folder, and what it keeps.
+
+    The paths of the input folder sent, when the app named them; the inputs from earlier runs,
+    each as its run folder's name and its path; and whether the run is kept on the machine.
+    """
+    rows = []
+    if request.input_paths is not None:  # else the whole folder
+        paths = ", ".join(map(str, request.input_paths.paths)) or T("None of the folder")
+        rows.append(DetailRow(T("Inputs sent"), paths))
+    if request.earlier_inputs:
+        earlier = ", ".join(
+            f"{one.folder.name}: {one.path}" for one in dict.fromkeys(request.earlier_inputs)
+        )
+        rows.append(DetailRow(T("Inputs from earlier runs"), earlier))
+    if request.keep_on_machine:
+        rows.append(DetailRow(T("Kept on the machine"), T("Yes, after its retrieval")))
+    return rows
 
 
 def detail_rows(record: RunRecord) -> list[DetailRow]:

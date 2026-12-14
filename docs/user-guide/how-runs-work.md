@@ -14,6 +14,7 @@ and a newer app can follow an older app's runs.
 <workspace>/<run-id>/
   inputs/           the copy of the input folder
   external/         inputs from outside the input folder, if any
+  earlier/          the copies of the inputs from earlier runs, if any
   run/              the command's working folder, and its log run/log
   run.sh            the wrapper that runs the command under its caps
   holder            the computer that holds the run
@@ -50,13 +51,16 @@ and a newer app can follow an older app's runs.
 3. Enters `run/`, and sends its output to `run/log`. If `run/` is missing, it writes the exit
    code `90` (`EXIT_NO_RUN_FOLDER`).
 4. Writes `running` to `state`.
-5. Runs the environment's setup lines, as given.
-6. Sets `OMP_NUM_THREADS` to the threads, `TMPDIR` to the machine's `tmpdir`, and the
+5. Copies the inputs from earlier runs into `earlier/`, one at a time, each in the background
+   so that a cancel ends it. A copy that fails ends the run with the exit code `91`
+   (`EXIT_EARLIER_INPUT`), its reason in the log; a cancel ends it with `143`.
+6. Runs the environment's setup lines, as given.
+7. Sets `OMP_NUM_THREADS` to the threads, `TMPDIR` to the machine's `tmpdir`, and the
    environment's `bin` first on `PATH`. It turns off the MPI libraries' own binding.
-7. Ends with the exit code `143` if a cancel came before this point: the command never starts.
-8. Starts the command under its caps, and waits for it.
-9. Writes `canceled` if the cancel reached the run before the command ended, then
-   `exit_code`, then `ended` to `state`.
+8. Ends with the exit code `143` if a cancel came before this point: the command never starts.
+9. Starts the command under its caps, and waits for it.
+10. Writes `canceled` if the cancel reached the run before the command ended, then
+    `exit_code`, then `ended` to `state`.
 
 `run.sh` starts in a session of its own, with `setsid nohup`. So it outlives the connection
 and the app. A run starts once: the launch creates the `launched` file with `noclobber`, and a

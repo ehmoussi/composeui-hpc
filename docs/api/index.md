@@ -24,6 +24,7 @@ provider = hpc.PlainProvider(machine, hpc.LocalTransport())
 | Runs and states | `RunRequest`, `Command`, `Resources`, `LocalPath`, `Run`, `Attempt`, `RunRef`, `new_run_id`, `RunState`, `ExecutionState`, `TransferState`, `ConnectionState`, `PlainProvider`, `Provider` | [model](model.md), [providers](providers.md) |
 | Transports | `SSHTransport`, `LocalTransport`, `LoggingTransport`, `Transport` | [transport](transport.md) |
 | Transfers | `build_file_list`, `FileList`, `list_results`, `RemoteFile`, `retrieve` | [transfers](transfers.md) |
+| Inputs from an earlier run | `EarlierInput`, `earlier_path`, `PlainProvider.check_earlier` | [model](model.md), [runfolder](runfolder.md), [providers](providers.md) |
 | The app's queues | `next_transfers`, `QueuedTransfer` | [transfers](transfers.md) |
 | Test connection | `check_machine`, `CheckResult`, `CheckSucceeded`, `CheckWarning`, `CheckFailed`, `CheckStep`, `found_versions`, `CheckHooks`, `ExtraCheck`, `HelpLine` | [check](check.md), [hooks](hooks.md) |
 | Saving | `to_json`, `from_json` | [serialization](serialization.md) |

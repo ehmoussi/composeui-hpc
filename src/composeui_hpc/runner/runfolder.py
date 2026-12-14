@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Optional
 
 import attrs
 
-from composeui_hpc.runner.model import WORKING_FOLDER, Attempt
+from composeui_hpc.runner.model import WORKING_FOLDER, Attempt, EarlierInput
 from composeui_hpc.runner.serialization import FORMAT_VERSION, to_versioned_json
 
 if TYPE_CHECKING:
@@ -47,11 +47,84 @@ EXIT_CANCELED_BEFORE_START = 143
 It is the code of a command ended by ``TERM``, as when the cancel reaches the command.
 """
 
-REQUEST_FORMAT = FORMAT_VERSION + 1
-"""The newest format of ``request.json``: 2 adds the request's ``label`` and ``input_paths``.
+EXIT_EARLIER_INPUT = 91
+"""The exit code that ``run.sh`` writes when an input from an earlier run can't be copied."""
 
-A request that leaves the new fields unset is written in format 1, which an older version reads.
+REQUEST_FORMAT = FORMAT_VERSION + 2
+"""The newest format of ``request.json``.
+
+2 adds the request's ``label`` and ``input_paths``; 3 its ``earlier_inputs`` and
+``keep_on_machine``. A request is written in the oldest format that holds the fields it sets,
+so that an older version reads it.
 """
+
+EARLIER = PurePosixPath("earlier")
+"""The run folder's copies of the inputs from earlier runs, under each earlier folder's name."""
+
+# the formats of request.json that this version reads, as grep -E matches them: "1|2|3"
+FORMAT_CHOICE = "|".join(map(str, range(FORMAT_VERSION, REQUEST_FORMAT + 1)))
+
+# chpc_alive <folder> <pid>: whether the run's session goes on. A pid isn't an identity alone:
+# Linux gives a pid again only once no session holds it as its ID. So the process <pid>, if
+# any, must be the folder's run.sh; without it, the session is the run's if it holds a process,
+# as when run.sh alone was killed. The caller checks boot_id and that pid is a number first.
+ALIVE = r"""chpc_alive() {
+  if [ -e "/proc/$2" ]; then
+    [ "$(tr '\0' '\n' < "/proc/$2/cmdline" 2>/dev/null | sed -n 2p)" = "$1/run.sh" ]
+  else
+    pgrep -s "$2" >/dev/null
+  fi
+}
+"""
+
+EARLIER_GONE = 92
+"""``chpc_earlier``'s code when the earlier run folder is gone: no code of ``sh`` itself."""
+
+# chpc_earlier <earlier folder> <path>: whether <path> of the earlier run can be copied, or why
+# not, on standard error. The earlier run has ended: exit_code is written, or its session is
+# gone, as after a reboot. No part of run/<path> is a link, and no link in it is absolute or
+# leads out of it: the copy, which keeps links as links, would then share the earlier run's
+# files, which a copy is meant to keep unchanged. It returns EARLIER_GONE when the folder is
+# gone. Its variables start with chpc_, as run.sh's do. Needs ALIVE.
+EARLIER_CHECK = (
+    ALIVE
+    + rf"""chpc_earlier() {{
+  chpc_e=$1; chpc_p=$2; chpc_n=${{1##*/}}
+  [ -d "$chpc_e" ] || {{
+    echo "The earlier run $chpc_n is no longer on the machine." >&2; return {EARLIER_GONE}; }}
+  grep -qxE '  "format_version": ({FORMAT_CHOICE}),' "$chpc_e/request.json" 2>/dev/null || {{
+    echo "The folder $chpc_e is no run of this version." >&2; return 1; }}
+  if [ ! -e "$chpc_e/exit_code" ]; then
+    chpc_pid=$(cat "$chpc_e/pid" 2>/dev/null) || {{
+      echo "The earlier run $chpc_n hasn't run." >&2; return 1; }}
+    case $chpc_pid in ''|0|*[!0-9]*) ;; *)
+      if [ "$(cat "$chpc_e/boot_id" 2>/dev/null)" = "$(cat /proc/sys/kernel/random/boot_id)" ] &&
+        chpc_alive "$chpc_e" "$chpc_pid"; then
+        echo "The earlier run $chpc_n goes on: wait for its end." >&2; return 1
+      fi
+    esac
+  fi
+  chpc_q=$chpc_e/run; chpc_r=$chpc_p
+  while :; do
+    chpc_q=$chpc_q/${{chpc_r%%/*}}
+    [ ! -L "$chpc_q" ] || {{
+      echo "$chpc_p of the earlier run $chpc_n goes through a link." >&2; return 1; }}
+    [ "${{chpc_r#*/}}" != "$chpc_r" ] || break
+    chpc_r=${{chpc_r#*/}}
+  done
+  [ -e "$chpc_q" ] || {{ echo "The earlier run $chpc_n has no $chpc_p." >&2; return 1; }}
+  chpc_t=$(realpath -- "$chpc_q") || return 1
+  chpc_out=$(find "$chpc_q" -type l -exec sh -c 't=$1; shift; for l do
+    case "$(readlink -- "$l")" in /*) printf "%s\n" "$l"; exit;; esac
+    case "$(realpath -m -- "$l")/" in "$t"/*) ;; *) printf "%s\n" "$l"; exit;; esac
+  done' sh "$chpc_t" {{}} +)
+  [ -z "$chpc_out" ] || {{
+    echo "$chpc_p of the earlier run $chpc_n holds a link that is absolute or leads out of it:" \
+      "${{chpc_out#"$chpc_e/run/"}}" >&2
+    return 1; }}
+}}
+"""
+)
 
 _EXIT_EXISTS = 3  # the exit code of the creation command when the folder exists
 _UNIT_NAME = re.compile(r"[A-Za-z0-9_.-]+")
@@ -82,9 +155,22 @@ class RequestFile:
 def request_format(request_file: RequestFile) -> int:
     """Return the format to write ``request_file`` in: the oldest that holds what it uses."""
     request = request_file.attempt.request
+    if request.earlier_inputs or request.keep_on_machine:
+        return FORMAT_VERSION + 2
     if request.label is not None or request.input_paths is not None:
-        return REQUEST_FORMAT
+        return FORMAT_VERSION + 1
     return FORMAT_VERSION
+
+
+def earlier_path(attempt: Attempt, earlier: EarlierInput) -> PurePosixPath:
+    """Return where an input from an earlier run is on the machine, once ``attempt`` starts.
+
+    It is in ``earlier/<earlier run folder's name>/`` of the attempt's folder, at its path in
+    the earlier run's working folder: ``results/base`` of ``plate-20261213-142501-3f9a2c7e``
+    is at ``earlier/plate-20261213-142501-3f9a2c7e/results/base``. ``run.sh`` copies it there
+    before the command starts.
+    """
+    return attempt.folder / EARLIER / earlier.folder.name / earlier.path
 
 
 @attrs.frozen
@@ -216,6 +302,7 @@ def run_script(
         ),
         f'exec >> "$chpc_dir/run/{LOG}" 2>&1',
         f"chpc_put state {FolderState.running.value}",
+        *_copy_lines(attempt),
         "",
         "# the environment's setup lines, as given (trusted)",
         *environment.setup,
@@ -249,6 +336,57 @@ def run_script(
         'chpc_finish "$chpc_code"',
     ]
     return "\n".join(lines) + "\n"
+
+
+def _copy_lines(attempt: Attempt) -> list[str]:
+    """Return the lines of ``run.sh`` that copy the inputs from earlier runs, each once.
+
+    Each copy runs in the background, as the command does, so that a cancel ends it: the run is
+    then canceled, and the command never starts. A copy that fails ends the run with
+    ``EXIT_EARLIER_INPUT``, its reason in the log. The cores are booked during the copies; the
+    time limit doesn't count them.
+    """
+    earlier = tuple(dict.fromkeys(attempt.request.earlier_inputs))
+    if not earlier:
+        return []
+    lines = [
+        "",
+        "# the inputs from earlier runs, copied: the new run never changes an earlier run's files",
+        *EARLIER_CHECK.splitlines(),
+        # a cancel that found no pid leaves only cancel_requested: it is read before each copy
+        "chpc_asked() {",
+        '  [ -n "$chpc_cancel" ] || [ ! -e "$chpc_dir/cancel_requested" ] || chpc_cancel=1',
+        '  [ -n "$chpc_cancel" ]',
+        "}",
+        "chpc_copy() {",
+        "  chpc_asked && return 0",
+        '  chpc_earlier "$1" "$2" && mkdir -p -- "${3%/*}" || return 1',
+        "  chpc_asked && return 0",
+        '  cp -R -P --reflink=auto -- "$1/run/$2" "$3" &',
+        "  chpc_child=$!",
+        '  [ -z "$chpc_cancel" ] || kill -TERM "$chpc_child" 2>/dev/null',
+        '  wait "$chpc_child"; chpc_code=$?',
+        '  while kill -0 "$chpc_child" 2>/dev/null; do wait "$chpc_child"; chpc_code=$?; done',
+        "  chpc_child=",
+        '  return "$chpc_code"',
+        "}",
+        "chpc_copied() {",
+        (
+            f"  chpc_asked && {{ chpc_finish {EXIT_CANCELED_BEFORE_START}; "
+            f"exit {EXIT_CANCELED_BEFORE_START}; }}"
+        ),
+        '  [ "$1" -eq 0 ] && return',
+        '  echo "An input from an earlier run couldn\'t be copied."',
+        f"  chpc_finish {EXIT_EARLIER_INPUT}; exit {EXIT_EARLIER_INPUT}",
+        "}",
+    ]
+    for one in earlier:
+        destination = earlier_path(attempt, one)
+        lines.append(
+            f"chpc_copy {shlex.join([str(one.folder), str(one.path), str(destination)])}; "
+            "chpc_copied $?"
+        )
+    return lines
 
 
 def app_files(files: Mapping[str, bytes]) -> dict[PurePosixPath, bytes]:

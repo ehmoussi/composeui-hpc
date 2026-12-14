@@ -149,8 +149,9 @@ take out of this list alone, such as in a size dialog, still has a path: put it 
 request's `exclusions` instead.
 
 For example, `jobs.run` of the app layer leaves the folder of the results out of each run.
-A file of an earlier run's results has no path on the machine: to send it, add it to the
-request's `external_inputs`.
+A file of an earlier run's results has no path on the machine: take it from the earlier run on
+the machine (see [Take a file from an earlier run](#take-a-file-from-an-earlier-run)), or send
+it again as one of the request's `external_inputs`.
 
 **Write the path as the request writes its inputs.** A link is sent under its own name, so a
 path through another link to the same folder has no path on the machine. A folder sent twice,
@@ -160,6 +161,66 @@ or `external.<n>/`.
 `machine_path` lists the inputs as `build_file_list` does, and raises `InputsError` in the
 same cases. Call it once per path, not once per file of a large folder. With `input_paths`, it
 reads only the named paths, not the whole input folder.
+
+## Take a file from an earlier run
+
+A run that continues an earlier one needs a file that the earlier run wrote, such as a database
+or the last time step. When the earlier run is on the same machine, the machine copies the file
+from one run folder to the other. Nothing goes through the network, either way.
+
+```python
+import composeui_hpc as hpc
+from pathlib import PurePosixPath
+
+base = hpc.EarlierInput(earlier.folder, PurePosixPath("results/base"))
+request = hpc.RunRequest(
+    machine="server",
+    environment="stable",
+    command=hpc.Command("python3", ("../inputs/solver.py",)),
+    input_folder=hpc.LocalPath("/home/user/studies/plate"),
+    earlier_inputs=(base,),
+)
+attempt = provider.new_attempt(request)
+hpc.earlier_path(attempt, base)  # <run folder>/earlier/<earlier folder's name>/results/base
+```
+
+- **`EarlierInput(folder, path)`** names the earlier attempt by its run folder, as its `RunRef`
+  gives it (`record.ref.folder` in the app layer), and the file or folder by its path in the
+  earlier run's working folder, `run/`. The earlier run is on the request's machine. The path
+  holds no `..`, `\` or `:`.
+- **`earlier_path(attempt, earlier)`** gives its place in the new run:
+  `earlier/<earlier run folder's name>/<path>`, such as `earlier/plate-20261213-142501-3f9a2c7e.2/`
+  for a second attempt. Write it into the app's files. Two earlier run folders of one name are
+  refused: their copies would share one place.
+- **`earlier/` is outside `run/`:** a change that the new run makes to its copy isn't retrieved,
+  and a later run can't take it from there. Write what a later run needs into `run/`.
+- **It is a copy,** never a link: a solver that changes the file in place leaves the earlier
+  run's results as they were. On btrfs or XFS, `cp --reflink=auto` makes the copy at once; on
+  other file systems, it takes the time of a copy on the machine's disk. The machine needs a
+  `cp` that knows `--reflink`, as GNU's does.
+- **`run.sh` copies it, before the command starts.** The copy is detached, as the run is: it
+  goes on when the app closes, and Cancel ends it. Its time is not counted in the time limit,
+  and the run's cores are booked during it.
+- **`provider.check_earlier(request)` checks before the send,** in one command: each earlier run
+  is still there and has ended, and each path is there. No part of the path is a link, and no
+  link in it is absolute or leads out of it: the copy keeps links as links, and would then
+  share the earlier run's files. It raises `EarlierRunGoneError`, a `RemoteCopyGoneError`, for
+  an earlier run that is gone, and `RequestRefusedError` with the reason for the others. `send`
+  calls it, and adds the size of the copies to the free space it needs. `jobs.run` and
+  `jobs.retry` call it before they record the run or the attempt. It walks the folder within
+  the provider's `timeout`: a folder of very many files can pass it.
+- **`run.sh` checks again before it copies.** An earlier run removed after the send makes the run
+  `failed`, with the exit code `91` and the reason in the log. The command never starts.
+- **A path inside another path of the same earlier run is refused:** it would be copied twice.
+  The same path given twice is copied once.
+- **The earlier run must still be on the machine.** By default, a run folder is removed once
+  everything is retrieved (`remove_after_retrieval`). It stays when the earlier run's request
+  has `keep_on_machine=True`, or while a file of it isn't retrieved, such as a big file left
+  out of the choice of files. When it is gone, send the file again as an external input.
+- **A retry copies again** from the earlier run. If the earlier run is gone by then, start a new
+  run with the file as an external input.
+- A request with `earlier_inputs` or `keep_on_machine` is written in `request.json`'s format 3,
+  which an older version refuses.
 
 ## List the results
 

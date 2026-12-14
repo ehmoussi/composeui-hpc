@@ -14,12 +14,14 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Callable, Optional
 
+import attrs
 import pytest
 
 from composeui_hpc.runner.model import (
     SSH,
     Attempt,
     Command,
+    EarlierInput,
     Environment,
     ExecutionState,
     LocalPath,
@@ -30,6 +32,7 @@ from composeui_hpc.runner.model import (
     RunState,
 )
 from composeui_hpc.runner.providers import PlainProvider, RunTakenOverError, WaitingForCoresError
+from composeui_hpc.runner.runfolder import earlier_path
 from composeui_hpc.runner.transfers import build_file_list, list_results
 from composeui_hpc.runner.transport import SSHTransport
 from tests.sshd.conftest import HOST, skip, unique_folder
@@ -356,3 +359,53 @@ def test_a_retrieval_cut_on_this_computer_frees_the_run_folder_s_lock(
     assert list(destination.iterdir()) == []
     # raises RunBusyError if the lock outlived the cut session
     _second_app(provider, "desktop", timeout=20).take_over(ref)
+
+
+def test_a_run_continues_an_earlier_one_from_a_copy_of_its_files(provider: PlainProvider) -> None:
+    """The machine's own ``cp``, ``find`` and ``realpath`` copy a folder with a link inside.
+
+    The later run changes its copy: the earlier run's file stays as it was.
+    """
+    first = _attempt(
+        provider,
+        Command("sh", ("-c", "mkdir base && echo database > base/glob.1 && ln -s glob.1 base/l")),
+        Resources(),
+    )
+    _wait_for_state(provider, _launched(provider, first), ExecutionState.completed)
+    base = EarlierInput(first.folder, PurePosixPath("base"))
+    second = _attempt(
+        provider,
+        Command(
+            "sh", ("-c", "cat ../earlier/run-1/base/l; echo more >> ../earlier/run-1/base/glob.1")
+        ),
+        Resources(),
+        run_id="run-2",
+    )
+    second = attrs.evolve(second, request=attrs.evolve(second.request, earlier_inputs=(base,)))
+
+    ref = _launched(provider, second)
+
+    assert _wait_for_state(provider, ref, *_ENDED).execution is ExecutionState.completed
+    assert "database" in _log(provider, ref)
+    assert isinstance(provider.transport, SSHTransport)
+    copy = str(earlier_path(second, base))
+    assert _sh(provider.transport, 'cat -- "$1/glob.1"; readlink -- "$1/l"', copy) == (
+        "database\nmore\nglob.1\n"
+    )
+    assert _sh(provider.transport, 'cat -- "$1/run/base/glob.1"', str(first.folder)) == (
+        "database\n"
+    )
+
+
+def _launched(provider: PlainProvider, attempt: Attempt) -> RunRef:
+    """Send and start a run without inputs; wait for the cores another test holds, if any."""
+    provider.send(attempt)
+    deadline = time.monotonic() + DEADLINE_S
+    while True:
+        ref = _started(lambda: provider.launch(attempt))
+        if ref is not None:
+            return ref
+        if time.monotonic() > deadline:
+            msg = f"{attempt.folder} never got its cores"
+            raise AssertionError(msg)
+        time.sleep(0.2)

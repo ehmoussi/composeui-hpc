@@ -137,6 +137,19 @@ class RemoteCopyGoneError(ProviderError):
         self.ref = ref
 
 
+class EarlierRunGoneError(RemoteCopyGoneError):
+    """An earlier run that a request takes files from is no longer on the machine."""
+
+    def __init__(self, ref: RunRef) -> None:
+        """Keep where the earlier run was."""
+        ProviderError.__init__(
+            self,
+            f"The earlier run {ref.folder.name} is no longer on the machine: send its files "
+            "as inputs instead.",
+        )
+        self.ref = ref
+
+
 class WaitingForCoresError(Exception):
     """The run is sent, and its cores aren't free: it waits, and its app tries again later."""
 

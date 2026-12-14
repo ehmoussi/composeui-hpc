@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta, timezone
+from pathlib import PurePosixPath
 from typing import Any, Callable
 
 import pytest
@@ -16,6 +17,7 @@ from composeui_hpc.runner.model import (
     WSL,
     AllCores,
     Command,
+    EarlierInput,
     Local,
     LocalPath,
     Resources,
@@ -66,6 +68,62 @@ def test_a_label_unfit_for_a_folder_s_name_is_refused(label: str, message: str) 
     """The run's ID names its folder and its systemd unit, on Linux and on Windows."""
     with pytest.raises(ValueError, match=message):
         _request(label)
+
+
+@pytest.mark.parametrize(
+    ("folder", "path", "message"),
+    [
+        ("w/run-1", "results/base", "an absolute path"),
+        ("/w/..", "results/base", "an absolute path"),
+        ("/w/../run-1", "results/base", "an absolute path"),
+        ("/", "results/base", "an absolute path"),
+        ("/w/.run-1", "results/base", "an absolute path"),  # a removal's hidden folder
+        ("/w/run 1", "results/base", "an absolute path"),
+        ("/w/run-1", "/results/base", "relative to its working folder"),
+        ("/w/run-1", ".", "relative to its working folder"),
+        ("/w/run-1", "../run-2/results", "relative to its working folder"),
+        ("/w/run-1", "results\\base", "uses / between its parts"),
+        ("/w/run-1", "D:base", "uses / between its parts"),
+    ],
+)
+def test_an_input_from_an_earlier_run_that_can_t_name_its_files_is_refused(
+    folder: str, path: str, message: str
+) -> None:
+    """The run folder is absolute and named as a run's ID; the path stays inside its ``run/``."""
+    with pytest.raises(ValueError, match=message):
+        EarlierInput(PurePosixPath(folder), PurePosixPath(path))
+
+
+def test_a_path_of_an_earlier_run_inside_another_of_the_same_run_is_refused() -> None:
+    """It would be copied twice; the same path twice, or of another run, is fine."""
+    base = EarlierInput(PurePosixPath("/w/run-1"), PurePosixPath("results/base"))
+    inside = EarlierInput(PurePosixPath("/w/run-1"), PurePosixPath("results/base/glob.1"))
+    other = EarlierInput(PurePosixPath("/w/run-2"), PurePosixPath("results/base/glob.1"))
+
+    with pytest.raises(ValueError, match=r"glob\.1 of the earlier run run-1 is inside"):
+        _earlier(base, inside)
+    with pytest.raises(ValueError, match="is inside results/base"):
+        _earlier(inside, base)
+    assert _earlier(base, base, other).earlier_inputs == (base, base, other)
+
+
+def test_two_earlier_run_folders_of_one_name_are_refused() -> None:
+    """Their copies would go to one place, ``earlier/<name>/``."""
+    one = EarlierInput(PurePosixPath("/a/run-1"), PurePosixPath("results/base"))
+    other = EarlierInput(PurePosixPath("/b/run-1"), PurePosixPath("mesh.med"))
+
+    with pytest.raises(ValueError, match="Two earlier runs have the name run-1"):
+        _earlier(one, other)
+
+
+def _earlier(*inputs: EarlierInput) -> RunRequest:
+    return RunRequest(
+        machine="server",
+        environment="dev",
+        command=Command("python3"),
+        input_folder=LocalPath("/home/me/case"),
+        earlier_inputs=inputs,
+    )
 
 
 def _request(label: str) -> RunRequest:

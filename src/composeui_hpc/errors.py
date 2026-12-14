@@ -7,6 +7,7 @@ from composeui_hpc.runner.cores import CoreListError
 from composeui_hpc.runner.machines import MachinesError
 from composeui_hpc.runner.model import UnsupportedResourcesError
 from composeui_hpc.runner.providers import (
+    EarlierRunGoneError,
     ProviderError,
     RemoteCopyGoneError,
     RequestRefusedError,
@@ -38,6 +39,7 @@ __all__ = [
     "ConnectionFailedError",
     "CoreListError",
     "DestinationMissingError",
+    "EarlierRunGoneError",
     "InputsError",
     "MachinesError",
     "NewerFormatError",

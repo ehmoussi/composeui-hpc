@@ -23,6 +23,9 @@ Runs on a Linux server over SSH and on your computer, detached, found again afte
 - **Named inputs:** a request can name the files and folders of its input folder to send,
   instead of the whole folder. The rest of the folder isn't read.
 - **A label starts a run's ID,** such as the study's name: `plate-20261213-142501-3f9a2c7e`.
+- **Inputs from an earlier run:** a run can take files that an earlier run wrote on the same
+  machine, copied there at its start, without the network. A request can keep its run folder
+  on the machine once retrieved, for the runs that continue it.
 - **Runs on a plain machine:** a run folder with `run.sh`, detached with `setsid`, pinned to its
   cores, with caps on time and memory. States, a live log, cancel, retry with other resources.
 - **Core bookings** under `flock`, shared by the apps of one account: two runs never get the

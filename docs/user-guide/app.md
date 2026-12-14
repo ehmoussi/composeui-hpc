@@ -277,8 +277,10 @@ checking task reads the end, after a cancel, and after Open.
 - **A dropped connection tries again,** up to 3 times, with a growing wait. Then the transfer is
   `failed`, with the reason; the run's execution state stays as it was.
 - **The run folder is removed once every file came here,** when the machine's
-  `remove_after_retrieval` says so (the default). A folder whose `request.json` is gone is
-  kept, and a warning is logged.
+  `remove_after_retrieval` says so (the default), unless the run's request has
+  `keep_on_machine=True`, such as for a later run that takes its files
+  ([Take a file from an earlier run](transfers.md#take-a-file-from-an-earlier-run)). A folder
+  whose `request.json` is gone is kept, and a warning is logged.
 - **The other end states say why nothing, or not everything, came:** `destination_missing` when
   the input folder is gone, `partly_retrieved` when a move into place failed, `taken_over` when
   another computer holds the run. Retrieve again, with `into=` for another folder:

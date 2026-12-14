@@ -31,6 +31,7 @@ from composeui_hpc.runner.model import (
     Attempt,
     Command,
     ConnectionState,
+    EarlierInput,
     ExecutionState,
     InputPaths,
     Local,
@@ -418,6 +419,29 @@ def test_the_details_show_the_paths_of_the_input_folder_sent_when_the_app_names_
 
     assert rows[names.index("Input folder") + 1] == DetailRow("Inputs sent", sent)
     assert "Inputs sent" not in [row.name for row in detail_rows(record)]
+
+
+def test_the_details_show_the_inputs_from_earlier_runs_and_a_run_kept_on_the_machine(
+    records: RunRecordTable,
+) -> None:
+    """Each earlier input once, as its run folder's name and its path; then the kept run."""
+    record = _record(records, "plain")
+    base = EarlierInput(PurePosixPath("/w/plate-1.2"), PurePosixPath("results/base"))
+    mesh = EarlierInput(PurePosixPath("/w/plate-0"), PurePosixPath("mesh.med"))
+    request = attrs.evolve(
+        record.run.request, earlier_inputs=(base, mesh, base), keep_on_machine=True
+    )
+    attempt = attrs.evolve(record.attempt, run_id="continued", request=request)
+    records.add(Run(id="continued", request=request, computer="laptop"), attempt, T0)
+
+    rows = detail_rows(records.get("continued"))
+    names = [row.name for row in rows]
+
+    assert rows[names.index("Input folder") + 1 : names.index("Cores")] == [
+        DetailRow("Inputs from earlier runs", "plate-1.2: results/base, plate-0: mesh.med"),
+        DetailRow("Kept on the machine", "Yes, after its retrieval"),
+    ]
+    assert "Kept on the machine" not in [row.name for row in detail_rows(record)]
 
 
 def test_the_details_of_a_run_being_sent_have_no_execution_state_yet(

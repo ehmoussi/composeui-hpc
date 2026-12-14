@@ -117,6 +117,21 @@ def test_an_ended_run_is_retrieved_into_its_own_folder_and_removed_from_the_mach
     assert progress[-1] == (run_id, size, size)
 
 
+def test_a_run_kept_on_the_machine_stays_there_once_retrieved(app: App) -> None:
+    """``keep_on_machine`` keeps the run folder that ``remove_after_retrieval`` would remove.
+
+    A later run can then take its files from it.
+    """
+    app.machine = attrs.evolve(app.machine, remove_after_retrieval=True)
+    run_id = app.run("--steps", "1", keep_on_machine=True)
+    app.wait_for(run_id, ExecutionState.completed)
+
+    app.wait(lambda: any(name == run_id for name, _ in app.ended))
+
+    assert app.records.get(run_id).transfer is TransferState.retrieved
+    assert (app.folder(run_id) / "run" / "result.json").is_file()
+
+
 @pytest.mark.parametrize("results", ["results", "out[1]"])
 def test_the_folder_of_the_results_is_never_sent_with_the_next_run(
     records: RunRecordTable, machine: Machine, tmp_path: Path, results: str

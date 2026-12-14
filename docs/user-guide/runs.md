@@ -56,8 +56,9 @@ request = hpc.RunRequest(
 )
 ```
 
-- **The command runs in the run folder's `run/`.** The inputs are in `../inputs/`, and the
-  external inputs in `../external/`, or `../external.2/` for the second of a name.
+- **The command runs in the run folder's `run/`.** The inputs are in `../inputs/`, the
+  external inputs in `../external/`, or `../external.2/` for the second of a name, and the
+  inputs from earlier runs in `../earlier/<earlier run folder's name>/`.
 - **`Resources`** has `threads` (from 1), `ranks` (from 0, for a program without MPI),
   `memory_mb` and `time_limit_s`. `None` sets no limit. See
   [Caps on time, memory and cores](#caps-on-time-memory-and-cores).
@@ -69,6 +70,11 @@ request = hpc.RunRequest(
 - **`input_paths`** names the files and folders of the input folder to send, when the app knows
   them: see [List the inputs](transfers.md#list-the-inputs). Without it, the whole folder is
   sent.
+- **`earlier_inputs`** are files and folders that earlier runs wrote on the same machine. The
+  machine copies them into the run, without the network: see
+  [Take a file from an earlier run](transfers.md#take-a-file-from-an-earlier-run).
+- **`keep_on_machine=True`** keeps the run folder on the machine once everything is retrieved,
+  for a later run that takes its files. The machine's `remove_after_retrieval` would remove it.
 - **`label`**, such as the study's name, starts the run's ID: `plate-20261213-142501-3f9a2c7e`.
   You find the study's runs by it in the workspace and in `results/`. It holds letters, digits,
   `_`, `.` and `-`, from a letter or a digit, at most 32 of them. Its part before the first `.`

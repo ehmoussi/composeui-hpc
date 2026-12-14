@@ -294,6 +294,8 @@ CONVERTER.register_unstructure_hook(
         CONVERTER,
         label=override(omit_if_default=True),
         input_paths=override(omit_if_default=True),
+        earlier_inputs=override(omit_if_default=True),
+        keep_on_machine=override(omit_if_default=True),
     ),
 )
 

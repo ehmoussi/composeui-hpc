@@ -1067,8 +1067,10 @@ class RunJobs:
         """Check, record, send and launch a run, in a job's thread; return its ID."""
         provider = self.provider(request.machine)
         provider.check(request)
-        # a machine that doesn't answer refuses the run before it is recorded (§13)
+        # a machine that doesn't answer refuses the run before it is recorded (§13), and so
+        # does an input from an earlier run that can't be copied
         provider.transport.run(["true"], timeout=provider.timeout)
+        provider.check_earlier(request)
         attempt = self._record(provider, request)
         run_id = attempt.run_id
         try:
@@ -1090,8 +1092,10 @@ class RunJobs:
         provider = self.provider(record.run.request.machine)
         attempt = provider.next_attempt(record.attempt, resources)
         provider.check(attempt.request)
-        # a machine that doesn't answer refuses the attempt before it is recorded (§13)
+        # a machine that doesn't answer refuses the attempt before it is recorded (§13), and so
+        # does an input from an earlier run that can't be copied, such as one removed since
         provider.transport.run(["true"], timeout=provider.timeout)
+        provider.check_earlier(attempt.request)
         # marked before it is recorded: an Open that reads the record leaves its send alone
         self._mark(attempt)
         try:
@@ -1600,10 +1604,11 @@ class RunJobs:
     ) -> None:
         """Remove the run folder once this computer has all its results, if the machine says so.
 
-        The machine's ``remove_after_retrieval`` says so. A removal that fails leaves the
-        folder: the run stays retrieved.
+        The machine's ``remove_after_retrieval`` says so, unless the run's request keeps it on
+        the machine (``keep_on_machine``). A removal that fails leaves the folder: the run stays
+        retrieved.
         """
-        if not provider.machine.remove_after_retrieval:
+        if not provider.machine.remove_after_retrieval or record.attempt.request.keep_on_machine:
             return
         try:
             if results is None:

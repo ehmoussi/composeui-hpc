@@ -50,6 +50,7 @@ _EXPORTS = {
         "Attempt",
         "Command",
         "ConnectionState",
+        "EarlierInput",
         "Environment",
         "ExecutionState",
         "InputPaths",
@@ -73,6 +74,7 @@ _EXPORTS = {
         "PlainProvider",
         "Provider",
         "ProviderError",
+        "EarlierRunGoneError",
         "RemoteCopyGoneError",
         "RequestRefusedError",
         "RunBusyError",
@@ -83,7 +85,12 @@ _EXPORTS = {
         "UnreadableFolder",
         "WaitingForCoresError",
     ),
-    "composeui_hpc.runner.runfolder": ("Retrieval", "RunFolderError", "RunFolderExistsError"),
+    "composeui_hpc.runner.runfolder": (
+        "Retrieval",
+        "RunFolderError",
+        "RunFolderExistsError",
+        "earlier_path",
+    ),
     "composeui_hpc.runner.serialization": (
         "NewerFormatError",
         "UnreadableError",
@@ -161,6 +168,7 @@ if TYPE_CHECKING:
         Attempt,
         Command,
         ConnectionState,
+        EarlierInput,
         Environment,
         ExecutionState,
         InputPaths,
@@ -179,6 +187,7 @@ if TYPE_CHECKING:
     )
     from composeui_hpc.runner.providers import (
         LOG_GONE,
+        EarlierRunGoneError,
         PlainProvider,
         Provider,
         ProviderError,
@@ -192,7 +201,12 @@ if TYPE_CHECKING:
         UnreadableFolder,
         WaitingForCoresError,
     )
-    from composeui_hpc.runner.runfolder import Retrieval, RunFolderError, RunFolderExistsError
+    from composeui_hpc.runner.runfolder import (
+        Retrieval,
+        RunFolderError,
+        RunFolderExistsError,
+        earlier_path,
+    )
     from composeui_hpc.runner.serialization import (
         NewerFormatError,
         UnreadableError,
@@ -247,6 +261,8 @@ __all__ = [
     "CoreCount",
     "CoreListError",
     "DestinationMissingError",
+    "EarlierInput",
+    "EarlierRunGoneError",
     "Environment",
     "EnvironmentChoice",
     "ExecutionState",
@@ -304,6 +320,7 @@ __all__ = [
     "check_machine",
     "choose_machine",
     "diff_machine",
+    "earlier_path",
     "errors",
     "export_machine",
     "format_cores",

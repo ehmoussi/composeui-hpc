@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from composeui_hpc.runner.providers.base import (
     LOG_GONE,
+    EarlierRunGoneError,
     Provider,
     ProviderError,
     RemoteCopyGoneError,
@@ -20,6 +21,7 @@ from composeui_hpc.runner.providers.plain import PlainProvider
 
 __all__ = [
     "LOG_GONE",
+    "EarlierRunGoneError",
     "PlainProvider",
     "Provider",
     "ProviderError",

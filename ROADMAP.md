@@ -685,6 +685,7 @@ app follow an older app's runs.
 <workspace>/<run-id>/              web: <workspace>/<browser-id>/<run-id>/
   inputs/         the copy of the input folder
   external/       inputs from outside the input folder, if any
+  earlier/        copies of the inputs from earlier runs, if any (section 11)
   run/            the command's working folder and its log
   run.sh          the wrapper
   holder          the computer that holds the run: the one that started it, or took it over
@@ -808,6 +809,29 @@ the inputs. Their content depends on the attempt: its folder on the machine, its
   list alone, such as in the size dialog, keeps its path. So an app finds, before the run,
   that a file it names won't be there, such as a result of an earlier run in the excluded
   `results/` folder. It can then add it to the external inputs.
+- **Inputs from an earlier run.** A run that continues an earlier one, such as a code_aster
+  continuation from its database or an OpenFOAM restart from its last time step, needs a file
+  that the earlier run wrote. Sent as an external input, it would make a round trip, tens of GB
+  each way, while it was on the machine all along. `RunRequest.earlier_inputs` names it instead:
+  `EarlierInput(folder, path)`, the earlier attempt's run folder (its `RunRef`'s) and the path
+  in its `run/`. `earlier_path(attempt, earlier)` gives its place,
+  `earlier/<earlier folder's name>/<path>`.
+  - **A copy, never a hard link:** a solver that writes the file in place must never change the
+    earlier run's results. `cp -R -P --reflink=auto`, instant on btrfs or XFS.
+  - **`run.sh` copies, before the command,** in the background so that a cancel ends it. The
+    copy is detached as the run is: no timeout through the connection, no orphan `cp` after a
+    drop. The cores are booked during the copy, and the time limit doesn't count it.
+  - **Checked twice:** by `check_earlier` before the run is recorded, so that the app can fall
+    back to an external input, and by `run.sh` before it copies. The earlier run has ended
+    (`exit_code`, or its session gone); no part of the path is a link, and no link in it is
+    absolute or leads out of it, or the copy would share the earlier run's files.
+  - **No lock on the earlier folder:** a retrieval holds it for its whole tar stream, and a copy
+    only reads. A removal during the copy makes `cp` fail, and the run with it. The holder isn't
+    needed: any computer of the account can read the folder.
+  - **The earlier run must still be on the machine.** `RunRequest.keep_on_machine` keeps a run
+    folder that `remove_after_retrieval` would remove. A big file left out of the choice of
+    files keeps it too. Later, patterns of files left on the machine, the mirror of
+    `always_retrieve`, would also avoid the download.
 - **One list of exclusions.** `machine_path` and the list of files read the same exclusions:
   the default ones and the request's. `RunJobs` adds its results folder to the request's
   exclusions before it records the run, so no exclusion lives outside the request.
@@ -1001,6 +1025,9 @@ command that started in another folder than on a server.
 | Two apps take over or retrieve one run at once | One at a time, under the run folder's lock; the last takeover holds the run. A retrieval in progress refuses a takeover |
 | The connection drops during a takeover or a retrieval | The lock goes with the session. `holder` names one computer, whole; nothing is retrieved; try again |
 | Another app removes the run folder just before a takeover, a retrieval or a removal | The remote copy is gone: a takeover or a retrieval says so, a removal does nothing |
+| An input from an earlier run is gone, still runs, or holds a link out of it, at Run | Run refused before it is recorded, with the reason: `EarlierRunGoneError` for a folder gone, so that the app can send the file as an external input instead |
+| An earlier run is removed between the send and the copy, such as while the run waits for its cores | `run.sh` checks again before it copies: `failed`, exit code `91`, the reason in the log; the command never starts |
+| Cancel during the copy of an input from an earlier run | The copy runs in the background, as the command does: it ends, and the run is `canceled` |
 
 ## 14. Views
 
@@ -1250,25 +1277,6 @@ A cache per input folder on the machine, files stored by content hash. Before se
 lists sizes and hashes; the machine says which it already has; only the others are sent. The
 run's input folder is made of hard links into the cache. The cache is trimmed by age and by a
 size limit per machine.
-
-### Inputs from an earlier run
-
-A run that continues an earlier one, such as a code_aster continuation from its database or an
-OpenFOAM restart from its last time step, needs a file that the earlier run wrote. Today that
-file makes a round trip: it is retrieved to this computer, then sent again as an external
-input, tens of GB each way, while it was on the machine all along. The results folder isn't
-sent, so `machine_path` answers `None` for it, and the app adds it to the external inputs.
-
-Instead, an input could name a file of an earlier run on the same machine, such as
-`FromRun(ref, "glob.1")`. The machine copies it from one run folder to the other, without the
-network: a hard link on the same file system. To decide in its plan:
-
-- The earlier run's folder must still be there: a removal after the retrieval
-  (`remove_after_retrieval`) can't take it while a later run may need it.
-- Only the computer that holds the earlier run, on the same machine.
-- `machine_path` gives the path of such an input too.
-- The cache by content hash above covers part of it: it avoids sending a file again, not
-  retrieving it.
 
 ### SLURM
 

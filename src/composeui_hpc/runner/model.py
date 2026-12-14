@@ -241,6 +241,67 @@ class InputPaths:
     paths: tuple[PurePosixPath, ...] = attrs.field(validator=_check_input_paths)
 
 
+_FOLDER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+
+
+def _check_earlier_folder(_instance: object, _attribute: object, folder: PurePosixPath) -> None:
+    """Refuse a folder that can't be an attempt's run folder: absolute, named as a run's ID."""
+    if not folder.is_absolute() or ".." in folder.parts or not _FOLDER_NAME.fullmatch(folder.name):
+        msg = (
+            "An earlier run is named by its run folder on the machine, an absolute path whose "
+            f"last part is the run's ID, as its RunRef gives it: {str(folder)!r}"
+        )
+        raise ValueError(msg)
+
+
+def _check_earlier_path(_instance: object, _attribute: object, path: PurePosixPath) -> None:
+    if path.is_absolute() or not path.parts or ".." in path.parts:
+        msg = (
+            "A path of an earlier run is relative to its working folder, inside it, such as "
+            f"results/base: {str(path)!r}"
+        )
+        raise ValueError(msg)
+    if any("\\" in part or ":" in part for part in path.parts):
+        msg = f"A path of an earlier run uses / between its parts, without \\ or ':': {str(path)!r}"
+        raise ValueError(msg)
+
+
+@attrs.frozen
+class EarlierInput:
+    """A file or a folder that an earlier run wrote, copied on the machine into a new run.
+
+    ``folder`` is the earlier attempt's run folder, as its ``RunRef`` gives it: the earlier run
+    is on the new run's machine. ``path`` is relative to its working folder, ``run/``, such as
+    ``results/base``. The new run finds it at ``earlier_path``.
+    """
+
+    folder: PurePosixPath = attrs.field(validator=_check_earlier_folder)
+    path: PurePosixPath = attrs.field(validator=_check_earlier_path)
+
+
+def _check_earlier_inputs(
+    _instance: object, _attribute: object, inputs: tuple[EarlierInput, ...]
+) -> None:
+    """Refuse a path of an earlier run inside another of the same run: it would be copied twice.
+
+    Refuse two earlier run folders of one name too: their copies would share one place.
+    """
+    for one in inputs:
+        for other in inputs:
+            if one.folder != other.folder and one.folder.name == other.folder.name:
+                msg = (
+                    f"Two earlier runs have the name {one.folder.name}: {one.folder} and "
+                    f"{other.folder}. Their copies would go to one place."
+                )
+                raise ValueError(msg)
+            if one.folder == other.folder and one.path in other.path.parents:
+                msg = (
+                    f"The path {other.path} of the earlier run {one.folder.name} is inside "
+                    f"{one.path}, which is copied already: name one of them."
+                )
+                raise ValueError(msg)
+
+
 @attrs.frozen
 class RunRequest:
     """What to run, where and with what: frozen when the user clicks Run.
@@ -251,7 +312,10 @@ class RunRequest:
     folder to send: without it, the whole folder is sent. ``label``, such as the study's
     name, starts the run's ID,
     so that a person finds the study's runs in a workspace: letters, digits, ``_``, ``.`` and
-    ``-``, from a letter or a digit, at most 32 of them.
+    ``-``, from a letter or a digit, at most 32 of them. ``earlier_inputs`` are files and
+    folders of earlier runs on the same machine, copied there at the start of the run.
+    ``keep_on_machine`` keeps the run folder on the machine once everything is retrieved, such
+    as for a later run that continues it.
     """
 
     machine: str
@@ -263,6 +327,10 @@ class RunRequest:
     exclusions: tuple[str, ...] = ()
     label: Optional[str] = attrs.field(default=None, validator=_check_label)
     input_paths: Optional[InputPaths] = None
+    earlier_inputs: tuple[EarlierInput, ...] = attrs.field(
+        default=(), validator=_check_earlier_inputs
+    )
+    keep_on_machine: bool = False
 
 
 @attrs.frozen

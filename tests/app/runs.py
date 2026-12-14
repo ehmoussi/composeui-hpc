@@ -10,11 +10,13 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Optional, Union
 
+import attrs
 from composeui.core.view import MainView
 
 from composeui_hpc.app import RunJobs
 from composeui_hpc.runner.model import (
     Command,
+    EarlierInput,
     ExecutionState,
     LocalPath,
     Machine,
@@ -74,10 +76,22 @@ class App:
         """Hand the jobs' results to the main thread until ``until()`` is true."""
         self.main_view.jobs.wait(DEADLINE_S, until=until)
 
-    def run(self, *solver_args: str, inputs: Union[FileList, None] = None, threads: int = 1) -> str:
+    def run(
+        self,
+        *solver_args: str,
+        inputs: Union[FileList, None] = None,
+        threads: int = 1,
+        earlier_inputs: tuple[EarlierInput, ...] = (),
+        keep_on_machine: bool = False,
+    ) -> str:
         """Start the solver, wait for the start's outcome, and return the run's ID."""
         folder = None if self.case is None else LocalPath(str(self.case))
-        assert self.jobs.run(request(*solver_args, threads=threads, input_folder=folder), inputs)
+        started = attrs.evolve(
+            request(*solver_args, threads=threads, input_folder=folder),
+            earlier_inputs=earlier_inputs,
+            keep_on_machine=keep_on_machine,
+        )
+        assert self.jobs.run(started, inputs)
         starting = self.jobs.starting
         self.wait(lambda: not starting.is_running)
         assert starting.error is None, starting.error
