@@ -15,12 +15,12 @@ import shutil
 import sys
 import tarfile
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, BinaryIO, Optional
+from typing import TYPE_CHECKING, BinaryIO, Optional, Union
 
 import attrs
 
 from composeui_hpc.runner.model import WINDOWS_DEVICES, WORKING_FOLDER
-from composeui_hpc.runner.transport import LocalFile
+from composeui_hpc.runner.transport import FileDate, HeldContent, LocalFile
 from composeui_hpc.runner.transport.base import relative_name
 from composeui_hpc.runner.transport.errors import decode_output
 
@@ -107,11 +107,15 @@ class PartlyRetrievedError(RetrievalError):
 
 @attrs.frozen
 class ListedFile:
-    """A file to send: its path on this computer, its name in the run folder, its size."""
+    """A file to send: its path on this computer, its name in the run folder, its size.
+
+    ``kept`` is what was read of it before its send: its content, or its size and date.
+    """
 
     path: Path
     name: PurePosixPath
     size: int
+    kept: Optional[Union[HeldContent, FileDate]] = None
 
 
 @attrs.frozen
@@ -129,9 +133,73 @@ class FileList:
         """Return the ``count`` biggest files, the biggest first, for the dialog."""
         return tuple(sorted(self.files, key=lambda file: (-file.size, file.name))[:count])
 
+    def holding(self, paths: Collection[Path]) -> FileList:
+        """Return the list with the content of the files at ``paths``, read now.
+
+        They are sent as they are now, whatever becomes of them before the send. Give small
+        files, such as a case file: their content stays in memory until then. Each path is
+        that of a file of the list on this computer. Raise ``InputsError`` for a path that the
+        list doesn't hold, such as a folder or a file excluded, and for a file that can't be
+        read.
+        """
+        wanted = {_comparable(path): path for path in paths}
+        problems: list[str] = []
+        files: list[ListedFile] = []
+        found: set[Path] = set()
+        for file in self.files:
+            path = _comparable(file.path)
+            held = file
+            if path in wanted:
+                found.add(path)
+                try:
+                    held = _held(file)
+                except OSError as error:
+                    problems.append(f"{file.path}: {error.strerror}")
+            files.append(held)
+        problems += [
+            f"{given}: no file of the inputs to send"
+            for path, given in wanted.items()
+            if path not in found
+        ]
+        if problems:
+            raise InputsError(problems)
+        return FileList(tuple(files))
+
+    def dated(self) -> FileList:
+        """Return the list with the size and the date that its files have now.
+
+        A file that changes after that isn't sent: the send fails with ``InputChangedError``.
+        The files whose content or date is kept already stay as they are. Raise
+        ``InputsError`` for the files that are gone.
+        """
+        problems: list[str] = []
+        files: list[ListedFile] = []
+        for file in self.files:
+            dated = file
+            if file.kept is None:
+                try:
+                    status = file.path.stat()
+                except OSError as error:
+                    problems.append(f"{file.path}: {error.strerror}")
+                    continue
+                date = FileDate(status.st_size, status.st_mtime_ns)
+                dated = attrs.evolve(file, size=date.size, kept=date)
+            files.append(dated)
+        if problems:
+            raise InputsError(problems)
+        return FileList(tuple(files))
+
     def local_files(self) -> tuple[LocalFile, ...]:
         """Return the files as the transport sends them."""
-        return tuple(LocalFile(file.path, file.name) for file in self.files)
+        return tuple(LocalFile(file.path, file.name, file.kept) for file in self.files)
+
+
+def _held(file: ListedFile) -> ListedFile:
+    with file.path.open("rb") as stream:
+        content = stream.read()
+        status = os.fstat(stream.fileno())
+    held = HeldContent(content, status.st_mtime_ns, status.st_mode)
+    return attrs.evolve(file, size=len(content), kept=held)
 
 
 @attrs.frozen
@@ -212,7 +280,8 @@ def machine_path(attempt: Attempt, local_path: str | os.PathLike[str]) -> Option
     ``build_file_list`` lists them with the request's exclusions. Return ``None`` for a path
     that this list leaves out: outside the input folder and the external inputs, above them,
     missing, excluded, or a folder without a file sent. A file taken out of the list that is
-    sent, but not out of the request, keeps its path. Raise ``InputsError`` when the inputs
+    sent, but not out of the request, keeps its path. A file that ``FileList.holding`` keeps, then
+    removed, is missing here too: ask for its path before. Raise ``InputsError`` when the inputs
     can't be sent, as ``build_file_list`` does.
     """
     request = attempt.request

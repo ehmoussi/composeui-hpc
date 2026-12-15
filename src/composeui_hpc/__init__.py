@@ -115,6 +115,7 @@ _EXPORTS = {
     "composeui_hpc.runner.transport": (
         "CommandTimeoutError",
         "ConnectionFailedError",
+        "InputChangedError",
         "LocalTransport",
         "LoggingTransport",
         "SSHErrorKind",
@@ -231,6 +232,7 @@ if TYPE_CHECKING:
     from composeui_hpc.runner.transport import (
         CommandTimeoutError,
         ConnectionFailedError,
+        InputChangedError,
         LocalTransport,
         LoggingTransport,
         SSHErrorKind,
@@ -269,6 +271,7 @@ __all__ = [
     "ExtraCheck",
     "FileList",
     "HelpLine",
+    "InputChangedError",
     "InputPaths",
     "InputsError",
     "Local",

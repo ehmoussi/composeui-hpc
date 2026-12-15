@@ -1008,6 +1008,7 @@ command that started in another folder than on a server.
 | The connection drops while sending | 3 retries from the start, each after removing the folder that the drop left, then `failed`, and the remote folder removed when the machine answers |
 | The machine refuses the send, such as for its free space | `failed` at once, with the reason; the run folder is removed |
 | The app stopped while sending | On Open, `failed` ("the app stopped while it sent the run"), and the remote folder removed. A machine that doesn't answer: tried again at the next Open. A send that this app still runs is left alone, and its machine is checked |
+| An input changes before its send | `failed`, with the file's name, and the remote folder removed: never sent in silence. Not tried again. The small files that the app holds (`FileList.holding`) are sent as they were at Run |
 | Another study is opened while a run is started | A send that goes on isn't stopped, but a dropped connection then fails it without another try. A run that waits for its turn is `failed`, with the reason, and Retry sends it. A run whose checks go on isn't recorded |
 | Cancel before the launch | The job that sends the run stops, removes the remote folder, and records `send_canceled`. A machine that doesn't answer: the reason says that the folder may remain. Refused for a run that another session sends |
 | Cancel during the launch | The same job cancels the run on its machine once the launch has answered. If the machine doesn't answer, the run is followed, and the user cancels again |

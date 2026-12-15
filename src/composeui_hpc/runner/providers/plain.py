@@ -561,11 +561,11 @@ class PlainProvider:
         anything runs on the machine. Raise ``NotEnoughSpaceError`` when the workspace lacks
         the space for the inputs and the copies of the inputs from earlier runs, before the run
         folder is made, and the errors of ``check_earlier`` for those inputs. Raise
-        ``RunFolderExistsError``
-        when the folder exists: draw a new run ID and try again. Raise ``RequestRefusedError``
-        when the run takes more cores than the machine has. A send that fails removes the
-        folder, so that a retry starts again from the start. Once it returns, the run is
-        ``sent``, and waits for ``launch``.
+        ``RunFolderExistsError`` when the folder exists: draw a new run ID and try again. Raise
+        ``InputChangedError`` for an input that changed since ``FileList.dated``. Raise
+        ``RequestRefusedError`` when the run takes more cores than the machine has. A send that
+        fails removes the folder, so that a retry starts again from the start. Once it returns,
+        the run is ``sent``, and waits for ``launch``.
         """
         checked = app_files(files or {})
         script = self.script(attempt)

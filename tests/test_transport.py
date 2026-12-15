@@ -19,6 +19,9 @@ from hypothesis import strategies as st
 
 from composeui_hpc.runner.transport import (
     CommandTimeoutError,
+    FileDate,
+    HeldContent,
+    InputChangedError,
     LocalFile,
     TransferError,
 )
@@ -191,6 +194,90 @@ def test_only_regular_files_are_sent(transport: Transport, tmp_path: Path) -> No
 
     with pytest.raises(ValueError, match="Only regular files"):
         transport.send_tar([LocalFile(tmp_path, PurePosixPath("folder"))], remote_path(destination))
+
+
+def _dated(path: Path) -> LocalFile:
+    """Return ``path`` with the size and the date that it has now."""
+    status = path.stat()
+    return LocalFile(path, PurePosixPath(path.name), FileDate(status.st_size, status.st_mtime_ns))
+
+
+def test_a_file_held_is_sent_as_it_was_also_once_it_is_gone(
+    transport: Transport, tmp_path: Path
+) -> None:
+    """Its content, its date and its mode come from before the send."""
+    destination = tmp_path / "run"
+    destination.mkdir()
+    held = LocalFile(
+        tmp_path / "gone.sh",
+        PurePosixPath("run.sh"),
+        HeldContent(b"one", 1_600_000_000 * 10**9, 0o100750),
+    )
+
+    transport.send_tar([held], remote_path(destination))
+
+    sent = destination / "run.sh"
+    assert sent.read_bytes() == b"one"
+    assert sent.stat().st_mtime == 1_600_000_000
+    assert sent.stat().st_mode & 0o700 == 0o700
+
+
+def _rewrite(path: Path) -> None:
+    """Write as many bytes, at another date."""
+    before = path.stat()
+    path.write_bytes(b"\x02" * before.st_size)
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 10**9))
+
+
+def _grow(path: Path) -> None:
+    """Add bytes, and give the file its first date back."""
+    before = path.stat()
+    with path.open("ab") as file:
+        file.write(b"more")
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+
+def _replace_by_a_folder(path: Path) -> None:
+    path.unlink()
+    path.mkdir()
+
+
+@pytest.mark.parametrize("change", [_rewrite, _grow, _replace_by_a_folder, Path.unlink])
+def test_a_file_changed_since_its_date_was_read_isn_t_sent(
+    transport: Transport, tmp_path: Path, change: Callable[[Path], None]
+) -> None:
+    """The error names the file, before any byte of it leaves: it can be a big one."""
+    destination = tmp_path / "run"
+    destination.mkdir()
+    mesh = tmp_path / "mesh.med"
+    mesh.write_bytes(b"\x01" * 100_000)
+    dated = _dated(mesh)
+    change(mesh)
+
+    sent: list[int] = []
+    with pytest.raises(InputChangedError, match=r"mesh\.med was changed or removed"):
+        transport.send_tar([dated], remote_path(destination), sent.append)
+
+    assert max(sent, default=0) < 100_000
+
+
+@pytest.mark.parametrize("size", [0, 5_000_000])
+def test_a_file_changed_while_it_is_read_isn_t_sent(
+    transport: Transport, tmp_path: Path, size: int
+) -> None:
+    """Cut or longer, what was sent may mix its two contents."""
+    destination = tmp_path / "run"
+    destination.mkdir()
+    mesh = tmp_path / "mesh.med"
+    mesh.write_bytes(b"\x01" * 4_000_000)
+    dated = _dated(mesh)
+
+    def change(_done: int) -> None:
+        if mesh.stat().st_size != size:
+            os.truncate(mesh, size)
+
+    with pytest.raises(InputChangedError):
+        transport.send_tar([dated], remote_path(destination), change)
 
 
 @pytest.mark.parametrize("ends", [True, False])

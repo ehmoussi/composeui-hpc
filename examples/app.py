@@ -659,7 +659,7 @@ class ExampleApp:
         run_id, self.retrying = self.retrying, None
         with self.refusals_shown():
             if run_id is not None:
-                inputs = self.jobs.inputs(request)
+                inputs = self._inputs(request)
                 self._on_failure(self.jobs.retry(run_id, request.resources, inputs))
             else:
                 self.main_view.preview.preview(request, self.jobs.provider(request.machine))
@@ -667,12 +667,17 @@ class ExampleApp:
     def send(self, request: RunRequest) -> None:
         """Send the case: above the machine's limit, the user confirms first."""
         with self.refusals_shown():
-            inputs = self.jobs.inputs(request)
+            inputs = self._inputs(request)
             machine = self.machine(request.machine)
             if machine is not None and confirms_send(machine, inputs):
                 self.main_view.send.confirm(request, inputs)
             else:
                 self._run(request, inputs)
+
+    def _inputs(self, request: RunRequest) -> FileList:
+        """Return the inputs, with the case file as it is now: the next run may change it."""
+        case = Path(request.input_folder) / CASE_FILE
+        return self.jobs.inputs(request).holding([case])
 
     def _run(self, request: RunRequest, inputs: FileList) -> None:
         self._on_failure(self.jobs.run(request, inputs))

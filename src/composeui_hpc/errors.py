@@ -28,6 +28,7 @@ from composeui_hpc.runner.transfers import (
 from composeui_hpc.runner.transport import (
     CommandTimeoutError,
     ConnectionFailedError,
+    InputChangedError,
     SSHErrorKind,
     TransferError,
     TransportError,
@@ -40,6 +41,7 @@ __all__ = [
     "CoreListError",
     "DestinationMissingError",
     "EarlierRunGoneError",
+    "InputChangedError",
     "InputsError",
     "MachinesError",
     "NewerFormatError",

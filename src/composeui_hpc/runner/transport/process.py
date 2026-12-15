@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import stat
 import subprocess
 import tarfile
@@ -13,9 +14,15 @@ from typing import TYPE_CHECKING, BinaryIO, Optional, cast
 
 from typing_extensions import override
 
-from composeui_hpc.runner.transport.base import Completed, relative_name
+from composeui_hpc.runner.transport.base import (
+    Completed,
+    FileDate,
+    HeldContent,
+    relative_name,
+)
 from composeui_hpc.runner.transport.errors import (
     CommandTimeoutError,
+    InputChangedError,
     TransferError,
     TransportError,
     decode_output,
@@ -23,7 +30,7 @@ from composeui_hpc.runner.transport.errors import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
-    from pathlib import PurePosixPath
+    from pathlib import Path, PurePosixPath
 
     from typing_extensions import Buffer
 
@@ -91,16 +98,43 @@ def _drain(stream: BinaryIO, chunks: list[bytes]) -> threading.Thread:
     return thread
 
 
-def _tar_info(file: LocalFile) -> tarfile.TarInfo:
-    """Return the member of ``file``: a regular file, its mode and time, no owner's name."""
-    status = file.path.stat()
-    if not stat.S_ISREG(status.st_mode):
-        msg = f"Only regular files can be sent: {file.path}"
-        raise ValueError(msg)
-    info = tarfile.TarInfo(file.name.as_posix())
-    info.size = status.st_size
-    info.mtime = int(status.st_mtime)
-    info.mode = stat.S_IMODE(status.st_mode)
+def _add_file(tar: tarfile.TarFile, file: LocalFile) -> None:
+    """Add ``file`` to the stream: the content held, or the file, unless it changed."""
+    kept = file.kept
+    if isinstance(kept, HeldContent):
+        info = _tar_info(file.name, len(kept.content), kept.modified_ns, kept.mode)
+        tar.addfile(info, io.BytesIO(kept.content))
+        return
+    try:
+        status = file.path.stat()
+        _check_date(file.path, status, kept)
+        if not stat.S_ISREG(status.st_mode):
+            msg = f"Only regular files can be sent: {file.path}"
+            raise ValueError(msg)
+        with file.path.open("rb") as content:
+            info = _tar_info(file.name, status.st_size, status.st_mtime_ns, status.st_mode)
+            try:
+                tar.addfile(info, content)
+            except OSError:
+                _check_date(file.path, os.fstat(content.fileno()), kept)  # cut while it was read
+                raise
+            # written to while it was read, or replaced before it was opened
+            _check_date(file.path, os.fstat(content.fileno()), kept)
+    except FileNotFoundError as error:
+        raise InputChangedError(file.path) from error
+
+
+def _check_date(path: Path, status: os.stat_result, kept: Optional[FileDate]) -> None:
+    if kept is not None and kept != FileDate(status.st_size, status.st_mtime_ns):
+        raise InputChangedError(path)
+
+
+def _tar_info(name: PurePosixPath, size: int, modified_ns: int, mode: int) -> tarfile.TarInfo:
+    """Return the member of a regular file: its mode and time, no owner's name."""
+    info = tarfile.TarInfo(name.as_posix())
+    info.size = size
+    info.mtime = modified_ns // 10**9
+    info.mode = stat.S_IMODE(mode)
     # the owner of this computer's files means nothing on the machine
     info.uid = info.gid = 0
     info.uname = info.gname = ""
@@ -171,9 +205,7 @@ class ProcessTransport:
             writer = io.BufferedWriter(_CountingWriter(stdin, progress))
             with writer, tarfile.open(fileobj=writer, mode="w|", format=tarfile.PAX_FORMAT) as tar:
                 for file in files:
-                    info = _tar_info(file)
-                    with file.path.open("rb") as content:
-                        tar.addfile(info, content)
+                    _add_file(tar, file)
         except BrokenPipeError:
             # the remote tar or the connection ended first: its exit code and stderr say why
             pass

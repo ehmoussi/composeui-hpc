@@ -588,6 +588,11 @@ def can_retrieve(record: RunRecord) -> bool:
     assert_never(transfer)
 
 
+def _dated(inputs: Optional[FileList]) -> Optional[FileList]:
+    """Date the inputs before anything else: one that changes later isn't sent in silence."""
+    return None if inputs is None else inputs.dated()
+
+
 def _never_launched(transfer: TransferState) -> bool:
     """Return whether the send of a run in ``transfer``, never read on its machine, is over.
 
@@ -851,7 +856,9 @@ class RunJobs:
         """Start a run of ``request`` with its ``inputs`` in a job; on the main thread.
 
         ``inputs`` is the list of files to send, such as ``inputs(request)`` gives it: without
-        it, no input file is sent. Their content is read as they are sent. The run is recorded
+        it, no input file is sent. They are read as they are sent, which can be later: one that
+        changed since the job started fails the send with ``InputChangedError``. Those that
+        ``FileList.holding`` read are sent as they were then. The run is recorded
         with the ``results`` folder among its exclusions. The files of ``inputs`` in the input
         folder's ``results`` folder are not sent. ``add_to_study`` takes the place of the
         function given to ``RunJobs``, for this run: such as one that keeps the app's own data
@@ -1204,6 +1211,7 @@ class RunJobs:
         add_to_study: Callable[[str], None],
     ) -> str:
         """Check, record, send and launch a run, in a job's thread; return its ID."""
+        inputs = _dated(inputs)
         provider = self.provider(request.machine)
         self._check_start(job, provider, request)
         attempt, send = self._record(job, provider, request)
@@ -1241,6 +1249,7 @@ class RunJobs:
         self, job: Job[str, int], run_id: str, resources: Resources, inputs: Optional[FileList]
     ) -> str:
         """Check, record, send and launch the run's next attempt, in a job's thread."""
+        inputs = _dated(inputs)
         record = self._records.get(run_id)
         if not can_retry(record):
             # it changed since the click, such as taken over

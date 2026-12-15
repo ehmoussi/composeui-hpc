@@ -40,7 +40,7 @@ from composeui_hpc.runner.transfers import (
     next_transfers,
     retrieve,
 )
-from composeui_hpc.runner.transport import LocalTransport
+from composeui_hpc.runner.transport import FileDate, HeldContent, LocalTransport
 from tests.conftest import posix_only, remote_path
 
 if TYPE_CHECKING:
@@ -149,6 +149,44 @@ def test_inputs_that_can_t_be_sent_are_all_named(tmp_path: Path) -> None:
     assert any("secret" in problem and "out of its folder" in problem for problem in problems)
     assert any("broken" in problem and "to nothing" in problem for problem in problems)
     assert any("missing.json" in problem for problem in problems)
+
+
+def test_the_files_held_keep_their_content_and_the_others_their_date(tmp_path: Path) -> None:
+    """A file sent at two places is held at both; holding again reads the file again."""
+    _write(tmp_path, {"case/case.json": b"one", "case/mesh.med": b"mesh"})
+    case, mesh = tmp_path / "case" / "case.json", tmp_path / "case" / "mesh.med"
+    listed = build_file_list(tmp_path / "case", external_inputs=[case])
+    case.write_bytes(b"longer")
+    mesh.write_bytes(b"finer mesh")
+
+    files = listed.holding([case]).dated()
+
+    case.write_bytes(b"two")
+    kept = {file.name.as_posix(): file.kept for file in files.local_files()}
+    for name in ("inputs/case.json", "external/case.json"):
+        held = kept[name]
+        assert isinstance(held, HeldContent)
+        assert held.content == b"longer"
+    assert kept["inputs/mesh.med"] == FileDate(10, mesh.stat().st_mtime_ns)
+    assert files.total == 6 + 6 + 10  # the sizes sent, not the list's
+    mesh.write_bytes(b"another mesh")
+    assert files.dated() == files  # the first date stays
+
+
+def test_files_that_can_t_be_held_or_dated_are_all_named(tmp_path: Path) -> None:
+    """A folder, a file left out, and a file gone since the list."""
+    _write(tmp_path, {"case.json": b"{}", "old.log": b"", "sub/a.txt": b"a"})
+    listed = build_file_list(tmp_path, exclusions=["*.log"])
+    (tmp_path / "case.json").unlink()
+
+    with pytest.raises(InputsError) as held:
+        listed.holding([tmp_path / name for name in ("case.json", "old.log", "sub")])
+    with pytest.raises(InputsError) as dated:
+        listed.dated()
+
+    names = [problem.partition(": ")[0] for problem in held.value.problems]
+    assert names == [str(tmp_path / name) for name in ("case.json", "old.log", "sub")]
+    assert [problem.partition(": ")[0] for problem in dated.value.problems] == names[:1]
 
 
 def test_a_missing_input_folder_is_refused(tmp_path: Path) -> None:

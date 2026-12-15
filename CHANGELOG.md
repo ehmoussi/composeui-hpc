@@ -39,6 +39,8 @@ Runs on a Linux server over SSH and on your computer, detached, found again afte
 
 - **Run records and jobs:** start, follow, find again after Open, cancel, retry and retrieve.
   A run can start while another is being sent, and be canceled during its send.
+  It is sent with the inputs of the click on Run: the app holds its small files
+  (`FileList.holding`), and an input changed since fails the send, instead of going in silence.
   `transfer_ended` calls the app once an attempt's transfer has ended, such as to read its
   results, and again at each Open. "Start next" moves a run waiting for its cores to the
   front of its machine's line.

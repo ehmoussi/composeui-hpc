@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from pathlib import Path
 
 
 class SSHErrorKind(enum.Enum):
@@ -100,3 +101,18 @@ class TransferError(TransportError):
         super().__init__(f"{text}: {stderr.strip()}" if stderr.strip() else text)
         self.returncode = returncode
         self.stderr = stderr
+
+
+class InputChangedError(Exception):
+    """An input changed or removed while the run waited for its send: it isn't sent.
+
+    It is no ``TransportError``: the same send, tried again, would fail again.
+    """
+
+    def __init__(self, path: Path) -> None:
+        """Keep the file's path."""
+        super().__init__(
+            f"{path} was changed or removed before it was sent. "
+            "Start the run again to send the inputs as they are now."
+        )
+        self.path = path

@@ -1120,6 +1120,10 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   `cancel` only marks its `_Send` (`asked`) and wakes the job, which stops, removes the folder and
   writes `send_canceled`. After the launch, the job reads the mark once more under the lock, and
   calls `provider.cancel` itself: no cancel falls between the two.
+- Pitfall: a send can start long after Run. The job dates the inputs first (`FileList.dated`), and
+  `send_tar` compares the date before and after it reads each file. The date isn't taken from the
+  walk of `build_file_list`: on Windows, a folder's listing can give an old one, such as for a hard
+  link, and the run would be refused each time.
 - Pitfall: Open cancels every job too. A send must not read `Job.is_canceled` as the user's
   cancel: only `asked` is.
 - Pitfall: killing `ssh` in a send leaves the remote `tar` writing for a moment, and `rm -rf`

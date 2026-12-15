@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
-from composeui_hpc.runner.transport.base import Completed, LocalFile, Transport
+from composeui_hpc.runner.transport.base import (
+    Completed,
+    FileDate,
+    HeldContent,
+    LocalFile,
+    Transport,
+)
 from composeui_hpc.runner.transport.errors import (
     CommandTimeoutError,
     ConnectionFailedError,
+    InputChangedError,
     SSHErrorKind,
     TransferError,
     TransportError,
@@ -19,6 +26,9 @@ __all__ = [
     "CommandTimeoutError",
     "Completed",
     "ConnectionFailedError",
+    "FileDate",
+    "HeldContent",
+    "InputChangedError",
     "LocalFile",
     "LocalTransport",
     "LoggingTransport",

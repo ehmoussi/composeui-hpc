@@ -65,6 +65,7 @@ from composeui_hpc.runner.runfolder import RequestFile, create_run_folder, run_s
 from composeui_hpc.runner.transfers import (
     SMALL_TRANSFER_BYTES,
     FileList,
+    InputsError,
     ListedFile,
     NotEnoughSpaceError,
     build_file_list,
@@ -72,6 +73,8 @@ from composeui_hpc.runner.transfers import (
 )
 from composeui_hpc.runner.transport import (
     ConnectionFailedError,
+    FileDate,
+    InputChangedError,
     LocalTransport,
     SSHErrorKind,
     SSHTransport,
@@ -270,7 +273,9 @@ def test_a_dropped_send_is_tried_again_from_the_start_and_the_run_starts(
 def test_a_send_refused_by_the_machine_is_failed_at_once(app: App, tmp_path: Path) -> None:
     """Only a dropped connection is tried again: the free space won't grow by itself."""
     (tmp_path / "case.json").write_text("{}")
-    huge = ListedFile(tmp_path / "case.json", PurePosixPath("inputs/case.json"), 10**18)
+    huge = ListedFile(
+        tmp_path / "case.json", PurePosixPath("inputs/case.json"), 10**18, FileDate(10**18, 0)
+    )
 
     error = app.outcome(app.jobs.run(request(), FileList((huge,))))
 
@@ -973,6 +978,84 @@ def test_a_run_started_during_a_send_waits_for_it_and_a_small_one_doesn_t(
     assert held.sent == [first_id, small, second_id]
     for run_id in (held.sent[0], second_id):
         app.wait_for(run_id, ExecutionState.completed)
+
+
+def test_a_run_waiting_in_the_line_is_sent_with_the_case_it_was_started_with(
+    app: App, mesh: FileList, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user changes the case for the next run meanwhile: the files held don't follow."""
+    folder = mesh.files[0].path.parent
+    case = folder / "case.json"
+    case.write_text('{"steps": 1}')
+    held = HeldSend(monkeypatch, "before")
+    first = app.jobs.run(request(), mesh)
+    assert held.arrived.wait(DEADLINE_S)
+    try:
+        second = app.jobs.run(request(), build_file_list(folder).holding([case]))
+        second_id = _added(app, 2)
+        app.wait(lambda: app.records.get(second_id).transfer_reason is not None)
+        case.write_text('{"steps": 2}')
+    finally:
+        held.release.set()
+    app.outcome(first)
+
+    assert app.outcome(second) == second_id
+
+    assert (app.folder(second_id) / "inputs" / "case.json").read_text() == '{"steps": 1}'
+
+
+@pytest.mark.parametrize("again", [False, True], ids=["run", "retry"])
+def test_a_run_whose_input_changed_in_the_line_is_failed_not_sent(
+    app: App,
+    mesh: FileList,
+    monkeypatch: pytest.MonkeyPatch,
+    again: bool,  # noqa: FBT001 (pytest parameter)
+) -> None:
+    """The reason names the file, and its folder is removed: Retry sends the file as it is."""
+    earlier = ""
+    if again:
+        earlier = app.run("--exit-code", "3")
+        app.wait_for_transfer(earlier, TransferState.retrieved)
+        app.study.clear()
+    held = HeldSend(monkeypatch, "before")
+    first = app.jobs.run(request(), mesh)
+    assert held.arrived.wait(DEADLINE_S)
+    try:
+        if again:
+            second, second_id = app.jobs.retry(earlier, Resources(), mesh), earlier
+        else:
+            second, second_id = app.jobs.run(request(), mesh), _added(app, 2)
+        app.wait(
+            lambda: (
+                app.records.get(second_id).transfer is TransferState.waiting_to_send
+                and app.records.get(second_id).transfer_reason is not None
+            )
+        )
+        with mesh.files[0].path.open("ab") as file:
+            file.write(b"more")
+    finally:
+        held.release.set()
+    app.outcome(first)
+
+    assert isinstance(app.outcome(second), InputChangedError)
+
+    record = app.records.get(second_id)
+    assert record.transfer is TransferState.failed
+    assert "mesh.med was changed or removed" in str(record.transfer_reason)
+    assert held.sent.count(second_id) == 1  # not tried again, as a drop is
+    assert not app.folder(second_id).exists()
+    _retried(app, second_id, Resources(), build_file_list(mesh.files[0].path.parent))
+
+
+def test_a_run_whose_input_is_gone_is_refused_before_it_is_recorded(
+    app: App, mesh: FileList
+) -> None:
+    """Such as removed while the user read the list of a big send."""
+    mesh.files[0].path.unlink()
+
+    assert isinstance(app.outcome(app.jobs.run(request(), mesh)), InputsError)
+
+    assert app.study == []
 
 
 def test_the_bytes_of_a_send_are_reported_with_its_run(app: App, mesh: FileList) -> None:
@@ -2330,7 +2413,9 @@ def test_a_record_that_can_t_be_read_for_the_call_leaves_the_job_s_own_error(
 ) -> None:
     """The send's refusal is the job's outcome, not the record's read that fails after it."""
     (tmp_path / "case.json").write_text("{}")
-    huge = ListedFile(tmp_path / "case.json", PurePosixPath("inputs/case.json"), 10**18)
+    huge = ListedFile(
+        tmp_path / "case.json", PurePosixPath("inputs/case.json"), 10**18, FileDate(10**18, 0)
+    )
 
     def locked(*_args: object) -> RunRecord:
         msg = "database is locked"

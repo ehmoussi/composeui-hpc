@@ -91,6 +91,32 @@ ref = provider.start(attempt, inputs=inputs, progress=show_bytes_sent)
   The retries are the app's: the design plans up to 3, with a growing delay
   ([ROADMAP §11](../../ROADMAP.md#11-sending-and-retrieving)).
 
+## Keep the inputs as they are at Run
+
+A send can start later than the user's click on Run: the app layer sends one big list at a time
+per machine. The user can change a file meanwhile, such as for the next run. Keep the list as it
+is at the click:
+
+```python
+inputs = inputs.holding([Path("/home/user/studies/plate/plate.comm")]).dated()
+```
+
+- **`holding(paths)` reads the content of these files now.** They are sent as they are now, at
+  the same place, with the same date, also once they are changed or removed. Hold the small
+  files that the user edits, such as a case file: the content stays in memory until the send.
+  Each path is that of one file of the list. `holding` raises `InputsError` for a folder, for a
+  file that isn't in the list, and for a file that can't be read. Write the path as the list
+  does: a path through another link isn't found.
+- **`machine_path` finds a held file while it stays on your computer.** It reads the folder again:
+  once the file is removed, it has no path. Ask for the path before, or keep the file.
+- **`dated()` keeps the size and the date of the others,** such as the meshes. If one changes or is
+  removed before the end of its send, the send fails with `InputChangedError`, and the run
+  folder is removed. A change that keeps both the size and the date isn't seen.
+- **`jobs.run` and `jobs.retry` call `dated()`** as their job starts: a change before that is
+  sent. To refuse a change made while a dialog shows the list, call `dated()` before the dialog: the
+  first date stays. Call `holding` yourself: only the app knows which files are small and edited.
+- **Without them,** each file is sent as it is when the send reads it.
+
 ## Write the app's files
 
 Some solvers read a case file that names their inputs, such as code_aster's export. Its

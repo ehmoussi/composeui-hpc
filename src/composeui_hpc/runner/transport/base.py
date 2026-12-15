@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, BinaryIO, Optional, Protocol
+from typing import TYPE_CHECKING, BinaryIO, Optional, Protocol, Union
 
 import attrs
 
@@ -35,11 +35,32 @@ def relative_name(name: PurePosixPath) -> PurePosixPath:
 
 
 @attrs.frozen
+class HeldContent:
+    """A file's content, read before its send: it is sent as it was then."""
+
+    content: bytes = attrs.field(repr=False)
+    modified_ns: int
+    mode: int
+
+
+@attrs.frozen
+class FileDate:
+    """A file's size and date, read before its send: once they changed, it isn't sent."""
+
+    size: int
+    modified_ns: int
+
+
+@attrs.frozen
 class LocalFile:
-    """A file on this computer, and the relative name it gets on the machine."""
+    """A file on this computer, and the relative name it gets on the machine.
+
+    ``kept`` is what was read of it before its send. Without it, the file is sent as it is then.
+    """
 
     path: Path
     name: PurePosixPath = attrs.field(converter=relative_name)
+    kept: Optional[Union[HeldContent, FileDate]] = None
 
 
 class Transport(Protocol):
@@ -69,7 +90,11 @@ class Transport(Protocol):
         destination: PurePosixPath,
         progress: Callable[[int], None] | None = None,
     ) -> None:
-        """Send ``files`` in one tar stream, unpacked under ``destination``, which exists."""
+        """Send ``files`` in one tar stream, unpacked under ``destination``, which exists.
+
+        Send the content of a ``HeldContent`` in place of the file's. Raise
+        ``InputChangedError`` for a file that no longer has its ``FileDate``, or that is gone.
+        """
         ...
 
     def receive_tar(

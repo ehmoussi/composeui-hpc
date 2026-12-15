@@ -103,12 +103,21 @@ preview, prevents it. In its thread, the job does these steps:
    ComposeUI database, never to a view.
 3. It waits for the machine's other sends, unless its inputs are under 5 MB: the run is
    `waiting_to_send`, and its reason says how many come before it. Then it sends the inputs and
-   the app's files, read at that moment. A dropped connection sends again from the start,
+   the app's files. A dropped connection sends again from the start,
    up to 3 times, with a growing wait. Before each try, it removes the folder that a drop left.
    Any other error, such as too little free space, fails the run at once. A failed send removes
    the run folder, if the machine still answers.
 4. It launches the run. A run whose cores aren't free is `waiting_for_cores`. A launch that
    fails leaves the run sent, not failed.
+
+
+**The run gets the inputs of the click on Run.** A send can wait, and the user can change the case
+for the next run meanwhile. Hold the small files that the user edits:
+`jobs.run(request, jobs.inputs(request).holding([case_file]))` sends them as they were at the call.
+Another input that changes after the call and before its send, such as a mesh, fails the run with
+`InputChangedError`, and the reason names the file: `jobs.retry` with a new list sends it as it is
+then. See [Keep the inputs as they are at Run](transfers.md#keep-the-inputs-as-they-are-at-run).
+`run_files` is called as the send starts: give it the settings of the click, as `add` does below.
 
 `jobs.run(request)` without a list sends no input file: give it `jobs.inputs(request)`, or the
 list that the user confirmed.
