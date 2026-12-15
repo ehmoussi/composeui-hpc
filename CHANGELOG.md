@@ -23,6 +23,8 @@ release until version 1.0.
   recorded run. Its next retrievals, its copies, its log and its retries then use the new folder.
 - `ssh_failure_label`, in `composeui_hpc.app.views`, says in a few words why `ssh` failed, in the
   app's language.
+- A big retrieval or copy no longer slows the window down: its bytes are reported a few times a
+  second, not for each block.
 - A run that ends just as it is canceled, by itself or at its time limit, keeps its own exit
   code. It could get `143`, and a completed run then showed as failed.
 

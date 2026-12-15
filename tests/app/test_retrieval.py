@@ -96,7 +96,7 @@ def test_an_ended_run_is_retrieved_into_its_own_folder_and_removed_from_the_mach
 ) -> None:
     """The run's files come into ``results/<run ID>/``, then its folder leaves the machine.
 
-    Its inputs stay behind: only its working folder comes. Each byte received is reported,
+    Its inputs stay behind: only its working folder comes. The bytes received are reported,
     against the total.
     """
     app.machine = attrs.evolve(app.machine, remove_after_retrieval=True)
@@ -107,6 +107,7 @@ def test_an_ended_run_is_retrieved_into_its_own_folder_and_removed_from_the_mach
     app.wait_for(run_id, ExecutionState.completed)
 
     app.wait(lambda: not folder.exists())
+    app.main_view.jobs.wait(DEADLINE_S)  # the last report too
 
     record = app.records.get(run_id)
     destination = app.jobs.results_folder(record)
@@ -542,6 +543,7 @@ def test_a_run_retrieved_before_is_retrieved_again_from_open_with_nothing_to_rec
 ) -> None:
     """Every file came already: the run is ``retrieved`` at once, and nothing is received."""
     run_id = _ended(app)
+    app.main_view.jobs.wait(DEADLINE_S)  # its retrieval's job too, and its last report
     progress: list[str] = []
     app.jobs.transfer_progress.connect(lambda run, _done, _total: progress.append(run))
     _cut(app, run_id)
@@ -658,6 +660,33 @@ def test_a_copy_of_a_run_that_goes_on_lands_in_a_folder_of_its_own(app: App) -> 
     app.wait_for(run_id, ExecutionState.completed)
     with pytest.raises(RequestRefusedError, match="can't be copied"):
         app.jobs.copy(run_id, files)
+
+
+@pytest.mark.parametrize("moved", ["retrieved", "copied"])
+def test_a_big_transfer_reports_its_first_and_last_bytes_and_few_between(
+    app: App, monkeypatch: pytest.MonkeyPatch, moved: str
+) -> None:
+    """A report per block would keep the main thread busy. The last one always comes."""
+    run_id = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(run_id, ExecutionState.running)
+    app.wait((app.folder(run_id) / "run" / "log").exists)
+    size = 4 * 1024 * 1024  # many blocks
+    (app.folder(run_id) / "run" / "field.bin").write_bytes(b"x" * size)
+    # no time for a second report: those left are the first and the last
+    monkeypatch.setattr(jobs_module, "_SHOW_EVERY_S", float("inf"))
+    progress: list[tuple[int, int]] = []
+    app.jobs.transfer_progress.connect(lambda _run, done, total: progress.append((done, total)))
+
+    if moved == "copied":
+        _outcome(app, app.jobs.copy(run_id, _results(app, run_id).files))
+    else:
+        (app.folder(run_id) / GATE).touch()
+        app.wait_for_transfer(run_id, TransferState.retrieved)
+        app.main_view.jobs.wait(DEADLINE_S)  # the record comes before the last report
+
+    (first, total), last = progress
+    assert 0 < first < size <= total  # the log may still be empty
+    assert last == (total, total)
 
 
 def test_a_canceled_run_is_retrieved_too(app: App) -> None:

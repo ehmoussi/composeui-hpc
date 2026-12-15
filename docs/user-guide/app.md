@@ -359,9 +359,9 @@ job = jobs.retrieve(record.attempt, files)  # into <new_folder>/results/<run ID>
 `can_retrieve(record)` says whether a run can be retrieved now: it has ended, and nothing of it
 is being sent or retrieved. `jobs.retrieve` refuses the others with `RequestRefusedError`.
 `jobs.transfer_progress` gives the run's ID, the bytes received so far and the total, as for a
-send. The choice
-always keeps the run's log, `log`, ticked. Pass `always_retrieve=("*.json",)` to `RunJobs` to
-keep other files ticked too.
+send: at most about 10 times a second, and once at the end.
+The choice always keeps the run's log, `log`, ticked. Pass `always_retrieve=("*.json",)` to
+`RunJobs` to keep other files ticked too.
 
 ### Act once the results are back
 

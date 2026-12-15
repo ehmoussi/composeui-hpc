@@ -1313,6 +1313,9 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   attempt's number goes in a column of its own, never in the ID's text.
 - Pitfall: `transfer_progress` emits a run's ID, and its row shows the last attempt: an earlier
   attempt's bytes would show over the later one's state. Only the last attempt's are emitted.
+- Pitfall: the stream of a retrieval counts `tar`'s headers too, so a count that reaches the total
+  isn't the last one. `_FewReports` limits the reports, and the job reports the last count once
+  the transfer has ended.
 - Pitfall: Retry… stays enabled while the choice of the last attempt's files waits, though
   `can_retry` refuses it: the app opens the choice first, then the resources.
 - Pitfall: `jobs.retrieve` recorded the user's choice only once its thread began. A Retry

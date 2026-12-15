@@ -2030,6 +2030,7 @@ def test_an_earlier_attempt_is_retrieved_again_and_its_log_read_apart(app: App) 
     first = app.wait_for_transfer(run_id, TransferState.retrieved)
     _retried(app, run_id, Resources(threads=2))
     app.wait_for_transfer(run_id, TransferState.retrieved)
+    app.main_view.jobs.wait(DEADLINE_S)  # the last report of the second attempt's bytes too
     results = app.jobs.results_folder(first)
     shutil.rmtree(results)
     app.records.set_transfer(first.attempt, TransferState.failed, datetime.now(timezone.utc))

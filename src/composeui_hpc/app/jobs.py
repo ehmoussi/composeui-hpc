@@ -106,7 +106,7 @@ _T = TypeVar("_T")
 SEND_RETRIES = 3
 #: seconds before the first retry of a send; each retry waits twice as long as the one before
 SEND_RETRY_DELAY_S = 2.0
-#: the least seconds between two reports of the bytes sent
+#: the least seconds between two reports of the bytes that a transfer moved
 _SHOW_EVERY_S = 0.1
 #: a send leaves alone a run that the user abandoned meanwhile, such as in another session
 _LEFT = (TransferState.abandoned,)
@@ -726,6 +726,32 @@ class _Send:
             raise _SendCanceledError
 
 
+class _FewReports:
+    """Reports the bytes that a transfer receives a few times a second, and the last count.
+
+    The stream calls it for each block, and counts tar's headers too: no count tells the last
+    block. ``last`` reports it, once the transfer has ended.
+    """
+
+    def __init__(self, report: Callable[[int], None]) -> None:
+        self._report = report
+        self._shown_at = -math.inf
+        self._held: Optional[int] = None  # the last count, while it isn't reported
+
+    def __call__(self, done: int) -> None:
+        now = time.monotonic()
+        if now - self._shown_at < _SHOW_EVERY_S:
+            self._held = done
+            return
+        self._shown_at, self._held = now, None
+        self._report(done)
+
+    def last(self) -> None:
+        """Report the last count, unless it is reported already."""
+        if self._held is not None:
+            self._report(self._held)
+
+
 class RunJobs:
     """The jobs of a main view that start its runs, check them, and find them again after Open.
 
@@ -819,8 +845,6 @@ class RunJobs:
         # send doesn't wait for the results of other runs
         self._sends: dict[str, JobSlots] = {}
         self._slots: dict[str, JobSlots] = {}
-        # the bytes that each retrieval receives, for its progress
-        self._expected: dict[str, int] = {}
         self._retry_delay = retry_delay
         self._run_files = run_files
 
@@ -1719,11 +1743,7 @@ class RunJobs:
             self._retrieving.add(name)
         if files is not None:
             self._set_transfer(record.attempt, TransferState.waiting_to_retrieve)
-        job = self._main_view.jobs.start(self._retrieve, record, files, into)
-        job.progress.connect(
-            lambda done: self._report(record.attempt, done, self._expected.get(name, 0))
-        )
-        return job
+        return self._main_view.jobs.start(self._retrieve, record, files, into)
 
     def _report(self, attempt: Attempt, done: int, total: int) -> None:
         """Show the bytes of a transfer, at most ``total``: tar's headers aren't in it."""
@@ -1751,7 +1771,6 @@ class RunJobs:
             # the record says why: such as a folder gone, or a machine no longer listed
             self._set_transfer(attempt, TransferState.failed, error)
         finally:
-            self._expected.pop(attempt.name, None)
             # before the discard: a second retrieval waits, and the calls keep their order
             self._ended(attempt)
             with self._transfers_lock:
@@ -1797,12 +1816,16 @@ class RunJobs:
         """Retrieve ``files`` once the machine's other transfers have ended; record the outcome."""
         attempt = record.attempt
         size = _size(files)
-        self._expected[attempt.name] = size
         self._set_transfer(attempt, TransferState.waiting_to_retrieve)
 
         def waiting(place: int) -> None:
             reason = T("{count} transfers to this machine before it").format(count=place)
             self._set_transfer(attempt, TransferState.waiting_to_retrieve, reason)
+
+        def show(done: int) -> None:
+            job.report_progress(done)
+            # with its total: the main thread can show the last bytes once the job has ended
+            job.call_on_main_thread(lambda: self._report(attempt, done, size))
 
         with self._slot(job, self._slots, provider.machine.name, size, waiting):
             self._set_transfer(attempt, TransferState.retrieving)
@@ -1814,7 +1837,9 @@ class RunJobs:
             try:
 
                 def receive() -> bool:
-                    provider.retrieve(record.ref, files, destination, progress=job.report_progress)
+                    progress = _FewReports(show)  # each try counts from 0
+                    provider.retrieve(record.ref, files, destination, progress=progress)
+                    progress.last()
                     return True
 
                 done = self._tried(job, attempt, receive)
@@ -1886,7 +1911,9 @@ class RunJobs:
             destination = _made(self.results_folder(record)) / COPIES_FOLDER / name
             destination.mkdir(parents=True, exist_ok=True)
             with self._slot(job, self._slots, provider.machine.name, _size(files)):
-                provider.copy(record.ref, files, destination, progress=job.report_progress)
+                progress = _FewReports(job.report_progress)
+                provider.copy(record.ref, files, destination, progress=progress)
+                progress.last()
             return destination
         finally:
             with self._transfers_lock:
