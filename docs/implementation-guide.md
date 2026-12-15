@@ -303,6 +303,8 @@ Pitfalls:
 - **Remote paths** are always `PurePosixPath`. Never build one with `Path` or `os.path`.
 - **`remote.log`** records the command, time, duration, exit code and error output (cut past
   4000 characters), and the bytes of each transfer. It leaves out standard input and output.
+  An entry that can't be written is left out with a warning: raised, its error would make a send
+  that worked remove its folder.
 
 Tests: `tests/test_transport.py` runs the same tests on `LocalTransport` and on `SSHTransport`
 over a minimal fake `ssh` (`testing/_ssh.py`, which runs the command with `sh -c`): arguments
@@ -1050,7 +1052,7 @@ Pitfalls:
 - **A lock file, not a lock folder or a marker.** `flock` holds the lock in the kernel, for the
   processes that hold its file open. A dropped connection ends them, and frees the lock: there
   is never a stale lock to clean up. A marker file would outlive a crashed app.
-- **`RemoteLogTransport` must pass the `wrapper` on.** A wrapper dropped there would retrieve
+- **`LoggingTransport` must pass the `wrapper` on.** A wrapper dropped there would retrieve
   without the lock and the check, and nothing would say so.
 - **A record that the machine refuses doesn't fail the retrieval.** The files are in place
   already. A `retrieved` that is damaged or from a newer version is left as it is, and the
@@ -1169,6 +1171,11 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   keeps the cores read before when a state comes without them. `schema_version` 6 adds their column.
   The migration from version 1 makes the table of version 2, not today's: a later migration would
   add a column that is there already.
+- `RunJobs(remote_log=...)` (done): the `remote.log` of each attempt (§11). `_held` keeps the
+  commands of a provider in a `HeldTransport`, and `_logged` writes them to the attempt's file, then
+  logs there. The checks of a start are held until the run is recorded; the launch of a waiting run
+  until it starts or fails. `RunJobs.provider` stays without a log: the views and the reads of the
+  states use it. Tests: `tests/app/test_run_logs.py`.
 - `RunJobs.log(run_id)` and `stream_log` (done): the run's `LogStream`, and the function of the
   job that streams it with `Job.run_process`. It reports `LogText` and `LogConnection` values.
   After each stop, it reads the run's state: an ended run ends the stream; a state read that

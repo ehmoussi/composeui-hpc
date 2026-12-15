@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from composeui.core.jobs import Job
 
     from composeui_hpc.app import RunRecord, RunRecordTable
+    from composeui_hpc.runner.model import Attempt
     from composeui_hpc.runner.transfers import FileList
 
 SOLVER = Path(__file__).resolve().parents[2] / "examples" / "solver.py"
@@ -49,6 +50,7 @@ class App:
         computer: str = "laptop",
         case: Optional[Path] = None,
         results: str = "results",
+        remote_log: Optional[Callable[[Attempt], Path]] = None,
     ) -> None:
         """Start and follow the runs of ``machine`` in ``records``, checked every 50 ms.
 
@@ -72,6 +74,7 @@ class App:
             retry_delay=0.01,
             results=results,
             transfer_ended=lambda record: self.ended.append((record.attempt.name, record.transfer)),
+            remote_log=remote_log,
         )
 
     def wait(self, until: Callable[[], bool]) -> None:

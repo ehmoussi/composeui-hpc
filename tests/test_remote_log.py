@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
@@ -15,6 +16,7 @@ from composeui_hpc.runner.transport import (
     LoggingTransport,
     TransferError,
 )
+from composeui_hpc.runner.transport.remotelog import HeldTransport
 from tests.conftest import posix_only
 
 if TYPE_CHECKING:
@@ -139,3 +141,39 @@ def test_a_wrapper_still_runs_tar_when_logged(tmp_path: Path) -> None:
         )
 
     assert raised.value.returncode == 7
+
+
+def test_a_log_that_can_t_be_written_fails_no_command(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Its folder is gone, such as a study moved during its run: the work goes on."""
+    transport = LoggingTransport(LocalTransport(), tmp_path / "gone" / "remote.log")
+
+    with caplog.at_level(logging.WARNING):
+        completed = transport.run(["echo", "done"], timeout=30)
+
+    assert completed.stdout == b"done\n"
+    assert "gone/remote.log couldn't be written" in caplog.text
+    assert not (tmp_path / "gone").exists()
+
+
+def test_a_name_that_isn_t_utf_8_is_logged(tmp_path: Path) -> None:
+    """A file on the machine can have any bytes in its name: the log shows them escaped."""
+    transport = _log(tmp_path)
+
+    transport.run(["true", "caf\udce9"], timeout=30)
+
+    assert "caf\\udce9" in _text(transport)
+
+
+def test_the_entries_held_come_first_once_the_log_is_known(tmp_path: Path) -> None:
+    """Nothing is written before; then each entry is, in its order, once."""
+    path = tmp_path / "remote.log"
+    held = HeldTransport(LocalTransport())
+    held.run(["echo", "first"], timeout=30)
+    held.run(["echo", "second"], timeout=30)
+    assert list(tmp_path.iterdir()) == []
+
+    held.to_file(path).run(["echo", "third"], timeout=30)
+
+    assert re.findall(r"echo (\w+)", path.read_text()) == ["first", "second", "third"]

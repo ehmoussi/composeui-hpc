@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import shlex
 import threading
 import time
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, BinaryIO, Optional
+
+from typing_extensions import override
 
 from composeui_hpc.runner.transport.errors import decode_output
 
@@ -17,6 +20,8 @@ if TYPE_CHECKING:
     from typing_extensions import Self
 
     from composeui_hpc.runner.transport.base import Completed, LocalFile, Transport
+
+_LOGGER = logging.getLogger(__name__)
 
 # a log's lines have a bound: the error output of one command is cut past it
 _STDERR_LIMIT = 4000
@@ -29,20 +34,15 @@ def _clip(text: str) -> str:
     return text
 
 
-class LoggingTransport:
-    """Wraps a transport and appends each command and transfer to a log file.
+class _EntriesTransport:
+    """Wraps a transport and writes an entry for each command and transfer."""
 
-    Each entry has its time, duration and outcome: the exit code and the error output of a
-    command, the bytes of a transfer, or the error that stopped it. Standard input and output
-    are never written: they can hold a run's data. Neither are values of the environment,
-    which no transport command carries.
-    """
-
-    def __init__(self, inner: Transport, log_path: Path) -> None:
-        """Log what ``inner`` does to ``log_path``, appended to what it already holds."""
+    def __init__(self, inner: Transport) -> None:
         self.inner = inner
-        self.log_path = log_path
-        self._lock = threading.Lock()
+
+    def _write(self, text: str) -> None:
+        """Keep the text of an entry. It never raises: the command it tells of has run."""
+        raise NotImplementedError
 
     def run(
         self, command: Sequence[str], *, timeout: float, stdin: Optional[bytes] = None
@@ -94,9 +94,55 @@ class LoggingTransport:
     def _entry(self, action: str, what: str) -> _Entry:
         return _Entry(self._write, action, what)
 
+
+class LoggingTransport(_EntriesTransport):
+    """Wraps a transport and appends each command and transfer to a log file.
+
+    Each entry has its time, duration and outcome: the exit code and the error output of a
+    command, the bytes of a transfer, or the error that stopped it. Standard input and output
+    are never written: they can hold a run's data. Neither are values of the environment,
+    which no transport command carries. An entry that can't be written, such as in a folder that
+    is gone, is left out with a warning: it never fails the command or the transfer.
+    """
+
+    def __init__(self, inner: Transport, log_path: Path) -> None:
+        """Log what ``inner`` does to ``log_path``, appended to what it already holds."""
+        super().__init__(inner)
+        self.log_path = log_path
+        self._lock = threading.Lock()
+
+    @override
     def _write(self, text: str) -> None:
-        with self._lock, self.log_path.open("a", encoding="utf-8") as log:
-            log.write(text)
+        # a path on the machine can hold bytes that aren't UTF-8
+        text = text.encode(errors="backslashreplace").decode()
+        try:
+            with self._lock, self.log_path.open("a", encoding="utf-8") as log:
+                log.write(text)
+        except OSError as error:
+            _LOGGER.warning("The log %s couldn't be written: %s", self.log_path, error)
+
+
+class HeldTransport(_EntriesTransport):
+    """Wraps a transport and holds its log's entries, until the file that gets them is known.
+
+    Such as for the commands that check a machine before a run has its ID.
+    """
+
+    def __init__(self, inner: Transport) -> None:
+        """Hold the entries of what ``inner`` does."""
+        super().__init__(inner)
+        self._entries: list[str] = []
+
+    @override
+    def _write(self, text: str) -> None:
+        self._entries.append(text)
+
+    def to_file(self, log_path: Path) -> LoggingTransport:
+        """Append the entries held to ``log_path``, and return the transport that goes on there."""
+        transport = LoggingTransport(self.inner, log_path)
+        if self._entries:
+            transport._write("".join(self._entries))  # noqa: SLF001 (the same module)
+        return transport
 
 
 class _Counter:

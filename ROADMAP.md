@@ -901,9 +901,17 @@ wait. The lines belong to one `RunJobs`: two sessions of the app can send at onc
 
 ### Diagnosis: `remote.log`
 
-Each run's local folder gets `remote.log`: every command the companion ran through a transport,
-with its time, duration, exit code and error output, and the size of each transfer. No key and no
-environment values.
+Each attempt can have its `remote.log`, at the place that the app gives (`RunJobs(remote_log=...)`):
+the commands that the companion ran for it through a transport, with their time, duration, exit code
+and error output, and the size of each transfer. No key and no environment values.
+
+- **It starts before the run has its ID.** The commands that check the machine are held, then
+  written once the run is recorded. A run refused before that leaves no file.
+- **What repeats isn't written:** the reads of the states, which concern every run of the machine,
+  and each new try of a run that waits for its cores.
+- **It never fails a run.** A log that can't be written is left out, with a warning. The companion
+  doesn't make its folder: in a study that moved, it would make the old folder again, and the
+  retrieval would find a destination there.
 
 ## 12. Where the runs are recorded
 

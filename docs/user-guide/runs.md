@@ -349,6 +349,12 @@ Each entry has its time, its duration and its outcome:
   48213504 bytes
 ```
 
+- **The log never fails a run.** An entry that can't be written, such as in a folder that is gone,
+  is left out, with a warning on the logger `composeui_hpc.runner.transport.remotelog`.
+- **An entry is written when its command ends,** with the time of its start. The scripts that
+  ComposeUI HPC runs on the machine are in it whole.
+- **An app gets the log of each run from `RunJobs`:** see
+  [Keep a log of what the app did](app.md#keep-a-log-of-what-the-app-did).
 - **No secrets.** The log never holds the standard input or output of a command: they can hold
   a run's data. It holds no environment values, which no transport command carries.
 - **Bounds.** The error output of one command is cut past 4000 characters.

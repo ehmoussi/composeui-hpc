@@ -62,6 +62,7 @@ from composeui_hpc.runner.transfers import (
     build_file_list,
 )
 from composeui_hpc.runner.transport.errors import TransportError
+from composeui_hpc.runner.transport.remotelog import HeldTransport
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -76,6 +77,7 @@ if TYPE_CHECKING:
     from composeui_hpc.runner.model import Attempt, Machine, Resources, RunRequest
     from composeui_hpc.runner.providers.base import RunResults, StoredRun, StoredRuns
     from composeui_hpc.runner.transfers import ListedFile, RemoteFile
+    from composeui_hpc.runner.transport import Transport
 
 __all__ = [
     "LogConnection",
@@ -459,7 +461,10 @@ def _try_launch(
     return None
 
 
-def _launch_line(provider: PlainProvider, line: Sequence[Attempt]) -> Optional[Exception]:
+def _launch_line(
+    launch: Callable[[Attempt], Union[WaitingForCoresError, ProviderError, BookingError, None]],
+    line: Sequence[Attempt],
+) -> Optional[Exception]:
     """Launch the waiting runs in the line's order; return the first error that isn't a wait.
 
     Once a run waits, a run behind it is tried only when it fits in the cores that were free
@@ -472,7 +477,7 @@ def _launch_line(provider: PlainProvider, line: Sequence[Attempt]) -> Optional[E
         wanted = cores_wanted(attempt.request.resources)
         if room is not None and wanted > room:
             continue
-        error = _try_launch(provider, attempt)
+        error = launch(attempt)
         if isinstance(error, WaitingForCoresError):
             room = error.free if room is None else min(room, error.free)
         elif error is not None:
@@ -782,6 +787,14 @@ class RunJobs:
     another is sent waits (``waiting_to_send``). Small sends don't wait. Each ``RunJobs``,
     such as one per web session, has its own lines.
 
+    ``remote_log`` gives the ``remote.log`` of an attempt: the file that gets each command and
+    transfer of its start's checks, send, launch, cancel, retrieval and copies, with its outcome
+    and no secret (``LoggingTransport``). It is called in a job's thread, at each of these steps,
+    once ``add_to_study`` has returned. Its folder must exist: the function makes it, or the log
+    is left out with a warning. The reads of the states and the launches refused as no cores are
+    free aren't written: they come again at each check. A run refused before it is recorded has
+    no log. A log that can't be written fails no run.
+
     A run that ends is retrieved into ``results_folder``, one transfer at a time per machine.
     Above the machine's ``retrieve_choose_mb``, it waits for the user's choice instead
     (``waiting_for_choice``), with a notification.
@@ -802,6 +815,7 @@ class RunJobs:
         retry_delay: float = RETRIEVE_RETRY_DELAY_S,
         run_files: Optional[Callable[[Attempt], Mapping[str, bytes]]] = None,
         transfer_ended: Optional[Callable[[RunRecord], None]] = None,
+        remote_log: Optional[Callable[[Attempt], Path]] = None,
     ) -> None:
         """Start and follow runs with the jobs of ``main_view``, recorded in ``records``.
 
@@ -847,6 +861,7 @@ class RunJobs:
         self._slots: dict[str, JobSlots] = {}
         self._retry_delay = retry_delay
         self._run_files = run_files
+        self._remote_log = remote_log
 
     def inputs(self, request: RunRequest) -> FileList:
         """Return the files to send for ``request``: ``build_file_list`` without the results.
@@ -1258,9 +1273,32 @@ class RunJobs:
         if machine is None:
             msg = f"The machine {name} is no longer in the list of machines."
             raise RequestRefusedError(msg)
-        return PlainProvider(
-            machine, transport_for(machine), computer=self._computer, clock=self._clock
-        )
+        return self._through(machine, transport_for(machine))
+
+    def _through(self, machine: Machine, transport: Transport) -> PlainProvider:
+        return PlainProvider(machine, transport, computer=self._computer, clock=self._clock)
+
+    def _held(self, provider: PlainProvider) -> PlainProvider:
+        """Return ``provider`` with its commands held, for ``_logged`` to write them later."""
+        if self._remote_log is None:
+            return provider
+        return self._through(provider.machine, HeldTransport(provider.transport))
+
+    def _logged(self, provider: PlainProvider, attempt: Attempt) -> PlainProvider:
+        """Return ``provider`` with its commands written to the attempt's ``remote.log``.
+
+        The commands that ``_held`` kept are written there first.
+        """
+        if self._remote_log is None:
+            return provider
+        transport = provider.transport
+        held = transport if isinstance(transport, HeldTransport) else HeldTransport(transport)
+        try:
+            path = self._remote_log(attempt)
+        except Exception:
+            _LOGGER.exception("The app's remote_log failed for the run %s", attempt.name)
+            return self._through(provider.machine, held.inner)
+        return self._through(provider.machine, held.to_file(path))
 
     def _start(
         self,
@@ -1271,7 +1309,7 @@ class RunJobs:
     ) -> str:
         """Check, record, send and launch a run, in a job's thread; return its ID."""
         inputs = _dated(inputs)
-        provider = self.provider(request.machine)
+        provider = self._held(self.provider(request.machine))
         self._check_start(job, provider, request)
         attempt, send = self._record(job, provider, request)
         run_id = attempt.run_id
@@ -1314,7 +1352,7 @@ class RunJobs:
             # it changed since the click, such as taken over
             msg = f"The run {run_id} can't be tried again now."
             raise RequestRefusedError(msg)
-        provider = self.provider(record.run.request.machine)
+        provider = self._held(self.provider(record.run.request.machine))
         attempt = provider.next_attempt(record.attempt, resources)
         self._check_start(job, provider, attempt.request)
         # marked before it is recorded: an Open that reads the record leaves its send alone
@@ -1349,6 +1387,7 @@ class RunJobs:
         """
         try:
             first()
+            provider = self._logged(provider, attempt)
             self._send_in_line(send, provider, attempt, inputs)
             send.raise_if_asked()
         except Exception as error:
@@ -1546,7 +1585,7 @@ class RunJobs:
         # keeps its place. The first error that isn't a wait fails the round, after the
         # launches. A run that the user abandoned since the read stays as it is
         error = _launch_line(
-            provider,
+            lambda attempt: self._launch_waiting(provider, attempt),
             [
                 record.attempt
                 for record in self._records.waiting(machine)
@@ -1556,6 +1595,23 @@ class RunJobs:
         if error is not None:
             raise error
         return len(going_on)
+
+    def _launch_waiting(
+        self, provider: PlainProvider, attempt: Attempt
+    ) -> Union[WaitingForCoresError, ProviderError, BookingError, None]:
+        """Launch a waiting run, as ``_try_launch`` does, and log it unless it still waits.
+
+        Each check tries again: the log of a run that waits for hours would only say so.
+        """
+        held = self._held(provider)
+        waits = False
+        try:
+            error = _try_launch(held, attempt)
+            waits = isinstance(error, WaitingForCoresError)
+            return error
+        finally:
+            if not waits:
+                self._logged(held, attempt)
 
     def _follows(self, record: RunRecord) -> bool:
         """Return whether this app still follows the attempt of ``record``, as recorded now."""
@@ -1604,7 +1660,8 @@ class RunJobs:
     def _cancel(self, _job: Job[None, None], record: RunRecord) -> None:
         """Cancel a run, then record the state it ended in; in a job's thread."""
         try:
-            self._cancel_launched(self.provider(record.run.request.machine), record.attempt)
+            provider = self._logged(self.provider(record.run.request.machine), record.attempt)
+            self._cancel_launched(provider, record.attempt)
         finally:
             with self._canceling_lock:
                 self._canceling.discard(record.run.id)
@@ -1710,7 +1767,8 @@ class RunJobs:
         for record in interrupted:
             reason = "The app stopped while it sent the run."
             try:
-                self.provider(record.run.request.machine).remove(record.ref)
+                provider = self.provider(record.run.request.machine)
+                self._logged(provider, record.attempt).remove(record.ref)
             except TransportError:
                 continue  # the machine doesn't answer: the run stays as it is, for the next Open
             except (ProviderError, UnreadableError, RequestRefusedError, MachinesError) as error:
@@ -1762,7 +1820,7 @@ class RunJobs:
         """List the run's results unless ``files`` are given, then retrieve them; in a job."""
         attempt = record.attempt
         try:
-            provider = self.provider(record.run.request.machine)
+            provider = self._logged(self.provider(record.run.request.machine), attempt)
             if files is None:
                 files = self._wanted(job, provider, record)
             if files is not None:
@@ -1906,7 +1964,7 @@ class RunJobs:
     def _copy(self, job: Job[Path, int], record: RunRecord, files: tuple[RemoteFile, ...]) -> Path:
         """Copy ``files`` into a new folder of the run's copies, and return it; in a job."""
         try:
-            provider = self.provider(record.run.request.machine)
+            provider = self._logged(self.provider(record.run.request.machine), record.attempt)
             name = self._clock().astimezone().strftime(_COPY_NAME)
             destination = _made(self.results_folder(record)) / COPIES_FOLDER / name
             destination.mkdir(parents=True, exist_ok=True)

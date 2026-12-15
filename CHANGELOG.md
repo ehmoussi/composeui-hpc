@@ -25,6 +25,10 @@ release until version 1.0.
   total and the biggest files, for a run that needs each of its files.
 - **The cores that a run got:** `RunRecord.cores` and `RunState.cores`, in `taskset` syntax, such as
   `8-15`, and `None` until the run is launched. A run that ended before this version has none.
+- **A `remote.log` for each run:** `RunJobs(remote_log=...)` gets the path of an attempt's log from
+  the app, and writes there what it did for the run on its machine: the checks of its start, its
+  send, launch, cancel and retrieval. A `LoggingTransport` that can't write its file no longer
+  fails the command.
 - `ssh_failure_label`, in `composeui_hpc.app.views`, says in a few words why `ssh` failed, in the
   app's language.
 - A big retrieval or copy no longer slows the window down: its bytes are reported a few times a

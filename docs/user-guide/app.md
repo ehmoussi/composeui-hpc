@@ -364,6 +364,35 @@ send: at most about 10 times a second, and once at the end.
 The choice always keeps the run's log, `log`, ticked. Pass `always_retrieve=("*.json",)` to
 `RunJobs` to keep other files ticked too.
 
+### Keep a log of what the app did
+
+A run's record keeps the last error only. Give `RunJobs` the place of each attempt's `remote.log`,
+for a diagnostic of a send or a retrieval that failed:
+
+```python
+def remote_log(attempt: Attempt) -> Path:
+    folder = logs_folder / attempt.name
+    folder.mkdir(exist_ok=True)
+    return folder / "remote.log"
+
+
+jobs = RunJobs(main_view, model.runs.records, machines, add_to_study, remote_log=remote_log)
+```
+
+- **The log holds the commands and the transfers of the run:** the checks of its start, its send,
+  launch, cancel, retrievals and copies, with their times and outcomes. See
+  [Log a run's commands](runs.md#log-a-runs-commands) for an entry.
+- **It starts with the checks made before the run had its ID.** They are written once the run is
+  recorded and `add_to_study` has returned. A run refused before that has no log: its job fails
+  with the reason.
+- **The repeated commands aren't there:** the reads of the states, and the new tries of a run that
+  waits for its cores. A try that fails for another reason is there each time. Nor are
+  the live log, a takeover, and a removal that the user asks for.
+- **`RunJobs` calls the function in a job's thread,** at each of these steps. The function makes the
+  folder: in a folder that doesn't exist, nothing is written, with a warning.
+- **In the run's input folder, don't make the missing parents.** After the user moves the study,
+  they would make its old folder again, and the results would go there.
+
 ### Act once the results are back
 
 Give `RunJobs` a function that does your work once a transfer has ended, such as reading the
