@@ -578,6 +578,35 @@ def test_a_send_that_fails_removes_the_run_folder(
     assert list(Path(provider.machine.workspace.as_posix()).iterdir()) == []
 
 
+def test_the_folder_of_a_failed_send_is_removed_also_when_a_file_comes_meanwhile(
+    provider: PlainProvider, tmp_path: Path, on_path: Callable[[str, str], None]
+) -> None:
+    """The ``tar`` of a lost connection can write during the removal: it is tried again."""
+    case = tmp_path / "case"
+    case.mkdir()
+    (case / "case.json").write_text("{}")
+    tar, rm = shutil.which("tar"), shutil.which("rm")
+    cut, mark = tmp_path / "cut", tmp_path / "failed"
+    assert tar is not None
+    assert rm is not None
+    # the stream of the inputs is cut, then the first removal finds a new file
+    on_path(
+        "tar", f'[ "$1" != -C ] || {{ cat > /dev/null; : > "{cut}"; exit 2; }}\nexec {tar} "$@"\n'
+    )
+    on_path(
+        "rm",
+        f'if [ -e "{cut}" ] && [ ! -e "{mark}" ]; then\n'
+        f'  : > "{mark}"; echo "Directory not empty" >&2; exit 1\n'
+        f'fi\nexec {rm} "$@"\n',
+    )
+
+    with pytest.raises(TransferError):
+        provider.send(_attempt(provider), inputs=build_file_list(case))
+
+    assert mark.exists()
+    assert list(Path(provider.machine.workspace.as_posix()).iterdir()) == []
+
+
 def _in_workspace(provider: PlainProvider, workspace: PurePosixPath) -> PlainProvider:
     """Return the provider of the same machine with another workspace."""
     machine = attrs.evolve(provider.machine, workspace=workspace)

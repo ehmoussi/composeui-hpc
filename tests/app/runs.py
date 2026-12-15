@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Optional, Union
+from typing import TYPE_CHECKING, Any, Callable, Optional, Union
 
 import attrs
 from composeui.core.view import MainView
@@ -27,6 +27,8 @@ from composeui_hpc.runner.model import (
 )
 
 if TYPE_CHECKING:
+    from composeui.core.jobs import Job
+
     from composeui_hpc.app import RunRecord, RunRecordTable
     from composeui_hpc.runner.transfers import FileList
 
@@ -91,12 +93,18 @@ class App:
             earlier_inputs=earlier_inputs,
             keep_on_machine=keep_on_machine,
         )
-        assert self.jobs.run(started, inputs)
-        starting = self.jobs.starting
-        self.wait(lambda: not starting.is_running)
-        assert starting.error is None, starting.error
-        assert starting.result is not None
-        return starting.result
+        run_id = self.outcome(self.jobs.run(started, inputs))
+        assert isinstance(run_id, str), run_id
+        return run_id
+
+    def outcome(self, job: Optional[Job[Any, Any]]) -> object:
+        """Wait for the job's end; return its result, or the error it failed with."""
+        assert job is not None
+        outcome: list[object] = []
+        job.finished.connect(outcome.append)
+        job.failed.connect(outcome.append)
+        self.wait(lambda: bool(outcome))
+        return outcome[0]
 
     def wait_for(self, run_id: str, *wanted: ExecutionState) -> RunState:
         """Wait until the run's recorded execution state is one of ``wanted``, and return it."""

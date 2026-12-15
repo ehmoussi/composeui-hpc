@@ -168,6 +168,10 @@ def _abandoned_state(_db: sqlite3.Connection) -> None:
     """
 
 
+def _send_canceled_state(_db: sqlite3.Connection) -> None:
+    """Change nothing: version 5 adds the transfer state ``send_canceled``, as version 3 did."""
+
+
 class RunRecordTable(SqliteTable):
     """The runs, their attempts, the states of each attempt and the changes of these states."""
 
@@ -504,9 +508,10 @@ def waits_for_cores(record: RunRecord) -> bool:
 def holds_machine(record: RunRecord) -> bool:
     """Return whether the run of ``record`` holds its machine: it goes on, or isn't retrieved.
 
-    A run whose send failed never started. A run retrieved, removed from the machine, or taken
-    over by another computer leaves nothing that this computer still needs there. Nor does a
-    run that the user abandoned, whatever its last state: this computer let its machine go.
+    A run whose send failed or was canceled never started. A run retrieved, removed from the
+    machine, or taken over by another computer leaves nothing that this computer still needs
+    there. Nor does a run that the user abandoned, whatever its last state: this computer let
+    its machine go.
     """
     transfer = record.transfer
     if transfer is TransferState.abandoned:
@@ -532,6 +537,7 @@ def holds_machine(record: RunRecord) -> bool:
         transfer is TransferState.retrieved
         or transfer is TransferState.removed
         or transfer is TransferState.taken_over
+        or transfer is TransferState.send_canceled
     ):
         return False
     assert_never(transfer)
@@ -545,11 +551,12 @@ class RunRecords(SqliteDatabase):
     """
 
     records = table(RunRecordTable)
-    schema_version: ClassVar[int] = 4
+    schema_version: ClassVar[int] = 5
     migrations: ClassVar[Mapping[int, Callable[[sqlite3.Connection], None]]] = {
         1: _attempt_states,
         2: _abandoned_state,
         3: _ahead,
+        4: _send_canceled_state,
     }
 
 

@@ -1100,7 +1100,7 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   share an ID.
 - Pitfall: a time is stored as ISO text with its zone, and compared as a `datetime`, never as
   text. A provider can read a time in another zone: `10:00+01:00` is before `09:30+00:00`.
-- `RunJobs` (done), in `app/jobs.py`. `run(request, inputs)` starts the `starting` task: it
+- `RunJobs` (done), in `app/jobs.py`. `run(request, inputs)` starts a job per run: it
   checks the request, runs `true` on the machine (a machine that doesn't answer records
   nothing), records the run, calls `add_to_study`, then `provider.send` and `provider.launch`
   apart (§13). A dropped connection retries the send from the start, `SEND_RETRIES` times; any
@@ -1115,12 +1115,24 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   removed; a run cut between the send and the launch gets `unknown`, which the check reads.
 - `RunJobs.cancel(run_id)` (done): a job that calls `provider.cancel`, then reads the run's state
   and records it. One cancel per run at a time: a second returns `None`. `can_cancel(record)`
-  refuses a run being sent (no execution state yet), an ended run and an abandoned one.
+  refuses an ended run and an abandoned one.
+- A cancel during a send (done): the job that sends the run owns it until the launch is over.
+  `cancel` only marks its `_Send` (`asked`) and wakes the job, which stops, removes the folder and
+  writes `send_canceled`. After the launch, the job reads the mark once more under the lock, and
+  calls `provider.cancel` itself: no cancel falls between the two.
+- Pitfall: Open cancels every job too. A send must not read `Job.is_canceled` as the user's
+  cancel: only `asked` is.
+- Pitfall: killing `ssh` in a send leaves the remote `tar` writing for a moment, and `rm -rf`
+  then fails, with `request.json` gone: no later removal would accept the folder. `send_tar`
+  closes the stream and waits for the process first, and the removal is tried again.
+- Pitfall: `progress` is called again as `tarfile` closes its stream: a callback that stops a
+  send must raise each time, not once.
 - `RunJobs.abandon(run_id)` and `RunJobs.follow_again(run_id)` (done): the transfer state
   `abandoned` (§6, §13), for a run whose machine never comes back. `unfinished`, `ended` and
   `holds_machine` leave it out, so mypy's `assert_never` doesn't see every decision: the
   checking round also reads the record again before it launches a waiting run. The records'
-  `schema_version` 3 changes no table: an older app then refuses records it can't read.
+  `schema_version` 3 changes no table: an older app then refuses records it can't read. Nor does
+  5, for `send_canceled`.
 - `RunJobs.log(run_id)` and `stream_log` (done): the run's `LogStream`, and the function of the
   job that streams it with `Job.run_process`. It reports `LogText` and `LogConnection` values.
   After each stop, it reads the run's state: an ended run ends the stream; a state read that
@@ -1231,14 +1243,14 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   and a WSL machine, and the preview on the fake solver; `tests/app/test_views.py` owns the
   details.
 - Retry (done): `can_retry(record)`, then
-  `RunJobs.retry(run_id, resources, inputs)` in the `retrying` task. `next_attempt` gives the
+  `RunJobs.retry(run_id, resources, inputs)`, one job per run at a time. `next_attempt` gives the
   attempt its folder, `<run ID>.<number>`; only its resources change (§6). The records keep
   each attempt's states (`add_attempt`), and Open follows each attempt of a run.
 - Pitfall: an attempt whose send failed was never read on the machine: its execution state is
   `None`. `can_retry` accepts it, or a retry that the machine refused would leave its run
   without Retry.
-- Pitfall: the sends don't wait in the queue per machine yet (§11): only the retrievals and
-  the copies do. The send of a retry starts at once, while the earlier attempt is retrieved.
+- The sends wait in a line of their own (§11), apart from the retrievals and the copies: the send
+  of a retry doesn't wait for the earlier attempt's retrieval.
 - Pitfall: another computer can make the same attempt's folder first. `send` raises
   `RunFolderExistsError` before it writes anything: the attempt is forgotten here
   (`RunRecordTable.forget`), never failed, so that a takeover records the other computer's.

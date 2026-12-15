@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import os
+import shlex
 import stat
 import subprocess
 import sys
 import tarfile
 import threading
+import time
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, BinaryIO
+from typing import TYPE_CHECKING, BinaryIO, Callable
 
 import pytest
 from hypothesis import HealthCheck, example, given, settings
@@ -20,6 +22,7 @@ from composeui_hpc.runner.transport import (
     LocalFile,
     TransferError,
 )
+from composeui_hpc.runner.transport import process as process_module
 from tests.conftest import posix_only, remote_path
 
 if TYPE_CHECKING:
@@ -188,6 +191,38 @@ def test_only_regular_files_are_sent(transport: Transport, tmp_path: Path) -> No
 
     with pytest.raises(ValueError, match="Only regular files"):
         transport.send_tar([LocalFile(tmp_path, PurePosixPath("folder"))], remote_path(destination))
+
+
+@pytest.mark.parametrize("ends", [True, False])
+def test_a_send_stopped_here_returns_once_the_machine_s_tar_has_ended(
+    transport: Transport,
+    tmp_path: Path,
+    on_path: Callable[[str, str], None],
+    monkeypatch: pytest.MonkeyPatch,
+    ends: bool,  # noqa: FBT001 (pytest parameter)
+) -> None:
+    """A ``tar`` that still wrote would fill the folder that the caller then removes.
+
+    One that doesn't end is killed, or the process that reaches it: the caller isn't held.
+    """
+    big = tmp_path / "big.bin"
+    big.write_bytes(b"\x01" * 2_000_000)
+    ended = tmp_path / "ended"
+    wait = "cat > /dev/null; sleep 0.3" if ends else "cat > /dev/null; exec sleep 20"
+    on_path("tar", f"{wait}; : > {shlex.quote(str(ended))}\n")
+    if not ends:
+        monkeypatch.setattr(process_module, "_STOP_S", 0.2)
+
+    def stop(_done: int) -> None:
+        msg = "stopped"
+        raise InterruptedError(msg)
+
+    start = time.monotonic()
+    with pytest.raises(InterruptedError, match="stopped"):
+        transport.send_tar([LocalFile(big, PurePosixPath("big.bin"))], PurePosixPath("/w"), stop)
+
+    assert ended.exists() is ends
+    assert time.monotonic() - start < 15  # not the 20 s of the tar that stays
 
 
 def test_receiving_a_missing_file_fails_after_the_stream(

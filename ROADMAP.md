@@ -233,7 +233,7 @@ lost its connection. So a run has four states, each with its own values:
 | State | Values |
 | --- | --- |
 | Execution | `waiting_for_cores`, `submitting`, `unknown`, `pending`, `running`, `completed`, `failed`, `canceled`, `timeout`, `out_of_memory`, `machine_stopped` |
-| Transfer | `waiting_to_send`, `sending`, `sent`, `waiting_for_choice`, `waiting_to_retrieve`, `retrieving`, `retrieved`, `partly_retrieved`, `failed`, `destination_missing`, `taken_over`, `removed`, `abandoned` |
+| Transfer | `waiting_to_send`, `sending`, `sent`, `send_canceled`, `waiting_for_choice`, `waiting_to_retrieve`, `retrieving`, `retrieved`, `partly_retrieved`, `failed`, `destination_missing`, `taken_over`, `removed`, `abandoned` |
 | Connection | `connected`, `reconnecting`, `lost` |
 | Request | none, `cancel_requested` |
 
@@ -781,7 +781,10 @@ nothing proves that the companion made it, so the companion never removes it.
 
 - A dropped connection while sending: up to 3 retries from the start, with a growing delay, then
   the run is `failed` with the reason, and the remote folder is removed.
-- Cancelling while sending or waiting removes the remote folder.
+- Cancelling while sending removes the remote folder: the transfer state is `send_canceled`, not
+  `failed`. The local `ssh` ends the stream and waits a few seconds for the remote `tar` before
+  the removal, or `tar` would still write into the folder. A run canceled while it waits
+  for its cores is `canceled`, and its folder goes as an ended run's does.
 
 ### The app's files and the inputs' paths
 
@@ -872,7 +875,8 @@ the inputs. Their content depends on the attempt: its folder on the machine, its
   `remove_after_retrieval` says so. A partial choice keeps it; "Remove all retrieved" on the
   Machines screen removes the retrieved runs' folders later.
 - **The app's work after a transfer:** once an attempt's transfer ends as `retrieved`,
-  `partly_retrieved`, `failed`, `destination_missing` or `taken_over`, `RunJobs` calls the app's
+  `partly_retrieved`, `failed`, `send_canceled`, `destination_missing` or `taken_over`, `RunJobs`
+  calls the app's
   `transfer_ended` with its record, at the end of the job that wrote it, and again at each Open.
   Nothing records that the call was made: the records are shared by every study of the app,
   and the app's work, such as a diagnostic written into the study, belongs to one study. So the
@@ -880,8 +884,10 @@ the inputs. Their content depends on the attempt: its folder on the machine, its
 
 ### The queue per machine
 
-One transfer at a time per machine, in Run order: "waiting to send", "waiting to retrieve".
-Different machines transfer in parallel. Transfers under 5 MB don't wait.
+One send and one retrieval at a time per machine, each in a line of its own, in the order they
+came: "waiting to send", "waiting to retrieve". A run never waits for the results of another to
+come back before it is sent. Different machines transfer in parallel. Transfers under 5 MB don't
+wait. The lines belong to one `RunJobs`: two sessions of the app can send at once.
 
 ### Diagnosis: `remote.log`
 
@@ -933,7 +939,8 @@ marking it `unknown`.
 
 ### Run
 
-1. The user clicks Run. A `Task` runs the start, so that a second click does nothing.
+1. The user clicks Run. A job runs the start, one per run: a run can start while another is sent.
+   The app's dialogs keep a second click from starting a second run.
 2. The machine must answer: a machine that doesn't refuses the run, with the reason and "Test
    connection". No run is made.
 3. The request is checked: environment, resources, a run bigger than the core list.
@@ -944,8 +951,8 @@ marking it `unknown`.
 6. It waits for its cores, then starts detached. On a scheduler, it is submitted.
 
 A retry follows the same steps for the run's next attempt, once the last one ended without
-success, on the computer that holds it, or once its send failed. Only its resources change. Its send starts at once,
-also while the earlier attempt is retrieved.
+success, on the computer that holds it, or once its send failed or was canceled. Only its
+resources change. Its send doesn't wait for the retrieval of the earlier attempt.
 
 ### Follow
 
@@ -1001,6 +1008,9 @@ command that started in another folder than on a server.
 | The connection drops while sending | 3 retries from the start, each after removing the folder that the drop left, then `failed`, and the remote folder removed when the machine answers |
 | The machine refuses the send, such as for its free space | `failed` at once, with the reason; the run folder is removed |
 | The app stopped while sending | On Open, `failed` ("the app stopped while it sent the run"), and the remote folder removed. A machine that doesn't answer: tried again at the next Open. A send that this app still runs is left alone, and its machine is checked |
+| Another study is opened while a run is started | A send that goes on isn't stopped, but a dropped connection then fails it without another try. A run that waits for its turn is `failed`, with the reason, and Retry sends it. A run whose checks go on isn't recorded |
+| Cancel before the launch | The job that sends the run stops, removes the remote folder, and records `send_canceled`. A machine that doesn't answer: the reason says that the folder may remain. Refused for a run that another session sends |
+| Cancel during the launch | The same job cancels the run on its machine once the launch has answered. If the machine doesn't answer, the run is followed, and the user cancels again |
 | The app stopped between the send and the launch | On Open, execution `unknown`; the checking job reads the folder, and launches the run when its cores are free |
 | The launch fails after the send, such as a booking that can't be read | The run stays `sent`, not `failed`; the checking job reads it, and its error says why |
 | The connection drops while following | The log says "Connection lost, reconnecting…"; the stream restarts from byte N, every 30 s at most, until the run ends; the execution state stays. The run's connection state is the checking job's |

@@ -439,7 +439,8 @@ class TransferState(enum.Enum):
 
     ``waiting_for_choice``: the results are bigger than the machine's ``retrieve_choose_mb``,
     and wait for the user to choose the files to retrieve. ``removed``: the user removed the
-    run folder from the machine, so nothing more is sent or retrieved. ``abandoned``: the
+    run folder from the machine, so nothing more is sent or retrieved. ``send_canceled``: the
+    user canceled the run before it was launched: its folder is removed. ``abandoned``: the
     user abandoned the run, such as one whose machine no longer answers: this computer no
     longer follows it, sends or retrieves anything, and its folder stays on the machine.
     """
@@ -447,6 +448,7 @@ class TransferState(enum.Enum):
     waiting_to_send = "waiting_to_send"
     sending = "sending"
     sent = "sent"
+    send_canceled = "send_canceled"
     waiting_for_choice = "waiting_for_choice"
     waiting_to_retrieve = "waiting_to_retrieve"
     retrieving = "retrieving"

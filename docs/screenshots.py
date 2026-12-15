@@ -208,15 +208,15 @@ class Driver:
         self.main_view.case.run.clicked.emit()
         self.choose_local()
         self.main_view.resources.accept()
+        before = set(self.model.study.runs.ids())
         self.main_view.preview.accept()
-        starting = self.app.jobs.starting
-        self.wait(lambda: not starting.is_running)
-        if starting.error is not None:
-            raise starting.error
-        if starting.result is None:
-            msg = "The run has no ID"
-            raise RuntimeError(msg)
-        return starting.result
+
+        def new() -> list[str]:
+            ids = [run_id for run_id in self.model.study.runs.ids() if run_id not in before]
+            return [run_id for run_id in ids if self.record(run_id).execution is not None]
+
+        self.wait(lambda: bool(new()))
+        return new()[0]
 
     def select(self, run_id: str, tab: int) -> None:
         """Show the Runs page, select the run as a click does, and show its tab ``tab``."""
@@ -287,7 +287,7 @@ def make_study() -> Study:
     driver.main_view.pages.runs.tabs.details.details.buttons.retry.clicked.emit()
     driver.main_view.resources.content.time_limit.value = 3600
     driver.main_view.resources.accept()
-    driver.wait(lambda: not driver.app.jobs.retrying.is_running)
+    driver.wait(lambda: driver.record(study.failed).attempt.number > 1)
     driver.transfer(study.failed, TransferState.retrieved)
     # a run removed from the machine after its retrieval, whose log's copy is gone too
     study.gone = driver.run(steps=1, step_time=0.1, exit_code=0)

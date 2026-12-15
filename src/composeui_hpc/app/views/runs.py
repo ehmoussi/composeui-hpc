@@ -140,6 +140,8 @@ def transfer_label(transfer: TransferState) -> str:  # noqa: C901, PLR0911, PLR0
         return T("Sending")
     if transfer is TransferState.sent:
         return T("Sent")
+    if transfer is TransferState.send_canceled:
+        return T("Send canceled")
     if transfer is TransferState.waiting_for_choice:
         return T("Choose the files")
     if transfer is TransferState.waiting_to_retrieve:

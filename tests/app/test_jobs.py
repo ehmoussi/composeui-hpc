@@ -16,7 +16,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, Callable, Union
+from typing import TYPE_CHECKING, Any, Callable, Optional, Union
 
 import attrs
 import pytest
@@ -28,6 +28,8 @@ from composeui_hpc.app.jobs import (
     LogEvent,
     LogStream,
     LogText,
+    can_cancel,
+    can_copy,
     can_retry,
     stream_log,
 )
@@ -46,6 +48,7 @@ from composeui_hpc.runner.model import (
     Resources,
     Run,
     RunRef,
+    RunRequest,
     RunState,
     TransferState,
 )
@@ -60,6 +63,7 @@ from composeui_hpc.runner.providers import (
 )
 from composeui_hpc.runner.runfolder import RequestFile, create_run_folder, run_script
 from composeui_hpc.runner.transfers import (
+    SMALL_TRANSFER_BYTES,
     FileList,
     ListedFile,
     NotEnoughSpaceError,
@@ -125,20 +129,18 @@ def test_a_machine_that_doesn_t_answer_refuses_the_run_and_records_nothing(
     """No run is made: the app shows the reason, and Test connection helps."""
     monkeypatch.setenv("FAKE_SSH_FAIL", "refused")
 
-    assert app.jobs.run(request())
-    app.wait(lambda: not app.jobs.starting.is_running)
+    error = app.outcome(app.jobs.run(request()))
 
-    assert isinstance(app.jobs.starting.error, ConnectionFailedError)
+    assert isinstance(error, ConnectionFailedError)
     assert app.study == []
 
 
 def test_a_request_for_a_machine_no_longer_listed_is_refused(app: App) -> None:
     """The machine was removed while the study still named it."""
-    assert app.jobs.run(request(machine="removed"))
-    app.wait(lambda: not app.jobs.starting.is_running)
+    error = app.outcome(app.jobs.run(request(machine="removed")))
 
-    assert isinstance(app.jobs.starting.error, RequestRefusedError)
-    assert "removed" in str(app.jobs.starting.error)
+    assert isinstance(error, RequestRefusedError)
+    assert "removed" in str(error)
     assert app.study == []
 
 
@@ -166,10 +168,9 @@ def test_an_input_from_an_earlier_run_that_is_gone_refuses_the_run_and_records_n
         request(), earlier_inputs=(EarlierInput(folder, PurePosixPath("result.json")),)
     )
 
-    assert app.jobs.run(started)
-    app.wait(lambda: not app.jobs.starting.is_running)
+    error = app.outcome(app.jobs.run(started))
 
-    assert isinstance(app.jobs.starting.error, EarlierRunGoneError)
+    assert isinstance(error, EarlierRunGoneError)
     assert app.study == [first]
 
 
@@ -186,10 +187,9 @@ def test_a_retry_whose_earlier_run_is_gone_is_refused_before_its_attempt_is_reco
     app.wait_for(second, ExecutionState.failed)
     shutil.rmtree(app.folder(first))
 
-    assert app.jobs.retry(second, Resources())
-    app.wait(lambda: not app.jobs.retrying.is_running)
+    error = app.outcome(app.jobs.retry(second, Resources()))
 
-    assert isinstance(app.jobs.retrying.error, EarlierRunGoneError)
+    assert isinstance(error, EarlierRunGoneError)
     assert [record.attempt.number for record in app.records.attempts(second)] == [1]
 
 
@@ -205,10 +205,9 @@ def test_a_send_dropped_each_time_is_failed_with_no_folder_left(
     # the folder's creation sends a few kB: the drop comes while sending the mesh
     monkeypatch.setenv("FAKE_SSH_FAIL", "drop_after=1000000")
 
-    assert app.jobs.run(request(), build_file_list(case))
-    app.wait(lambda: not app.jobs.starting.is_running)
+    error = app.outcome(app.jobs.run(request(), build_file_list(case)))
 
-    assert isinstance(app.jobs.starting.error, ConnectionFailedError)
+    assert isinstance(error, ConnectionFailedError)
     (run_id,) = app.study
     record = app.records.get(run_id)
     assert record.transfer is TransferState.failed
@@ -224,9 +223,10 @@ _TAR_FAILS_ONCE = """if [ "$1" = -C ] && [ ! -e "{marks}/tar" ]; then
 fi
 exec {tar} "$@"
 """
-# rm, as the failed send's own removal runs it: its first call on a run folder fails
-_RM_FAILS_ONCE = """case "$*" in *{workspace}/*)
-  [ -e "{marks}/rm" ] || {{ : > "{marks}/rm"; echo "rm: connection lost" >&2; exit 1; }}
+# rm, as the failed send's own removal runs it: its 10 tries on a run folder fail
+_RM_FAILS_FIRST = """case "$*" in *{workspace}/*)
+  echo >> "{marks}/rm"
+  [ "$(wc -l < "{marks}/rm")" -gt 10 ] || {{ echo "rm: connection lost" >&2; exit 1; }}
 esac
 exec {rm} "$@"
 """
@@ -245,7 +245,7 @@ def test_a_dropped_send_is_tried_again_from_the_start_and_the_run_starts(
     assert tar is not None
     assert rm is not None
     on_path("tar", _TAR_FAILS_ONCE.format(marks=marks, tar=tar))
-    on_path("rm", _RM_FAILS_ONCE.format(marks=marks, rm=rm, workspace=app.machine.workspace))
+    on_path("rm", _RM_FAILS_FIRST.format(marks=marks, rm=rm, workspace=app.machine.workspace))
     monkeypatch.setattr(jobs_module, "SEND_RETRY_DELAY_S", 0.01)
     case = tmp_path / "case"
     case.mkdir()
@@ -259,11 +259,10 @@ def test_a_dropped_send_is_tried_again_from_the_start_and_the_run_starts(
         run_files=lambda _attempt: {"app.json": b'{"steps": 2}'},
     )
 
-    assert app.jobs.run(request("app.json"), build_file_list(case))
-    app.wait(lambda: not app.jobs.starting.is_running)
+    error = app.outcome(app.jobs.run(request("app.json"), build_file_list(case)))
 
-    assert app.jobs.starting.error is None
-    assert {path.name for path in marks.iterdir()} == {"tar", "rm"}  # both failed once
+    assert error == app.study[0]
+    assert {path.name for path in marks.iterdir()} == {"tar", "rm"}  # both failed
     app.wait_for(app.study[0], ExecutionState.completed)
     assert "step 2/2" in (app.folder(app.study[0]) / "run" / "log").read_text()
 
@@ -273,10 +272,9 @@ def test_a_send_refused_by_the_machine_is_failed_at_once(app: App, tmp_path: Pat
     (tmp_path / "case.json").write_text("{}")
     huge = ListedFile(tmp_path / "case.json", PurePosixPath("inputs/case.json"), 10**18)
 
-    assert app.jobs.run(request(), FileList((huge,)))
-    app.wait(lambda: not app.jobs.starting.is_running)
+    error = app.outcome(app.jobs.run(request(), FileList((huge,))))
 
-    assert isinstance(app.jobs.starting.error, NotEnoughSpaceError)
+    assert isinstance(error, NotEnoughSpaceError)
     record = app.records.get(app.study[0])
     assert record.transfer is TransferState.failed
     assert record.transfer_reason is not None
@@ -293,10 +291,9 @@ def test_a_study_that_can_t_add_the_run_fails_it_before_the_send(app: App) -> No
 
     app.jobs = RunJobs(app.main_view, app.records, lambda: [app.machine], full_study)
 
-    assert app.jobs.run(request())
-    app.wait(lambda: not app.jobs.starting.is_running)
+    error = app.outcome(app.jobs.run(request()))
 
-    assert isinstance(app.jobs.starting.error, OSError)
+    assert isinstance(error, OSError)
     assert _workspace(app) == []
 
 
@@ -726,7 +723,7 @@ def test_open_during_a_send_leaves_the_send_alone_and_follows_the_run(app: App) 
         assert release.wait(DEADLINE_S)
 
     app.jobs = RunJobs(app.main_view, app.records, lambda: [app.machine], held_study, every=0.05)
-    assert app.jobs.run(request())
+    app.jobs.run(request())
     assert entered.wait(DEADLINE_S)
     try:
         app.main_view.jobs.drop()  # as Open does
@@ -778,9 +775,9 @@ def test_open_right_after_an_attempt_is_recorded_leaves_its_send_alone(
     monkeypatch.setattr(RunRecordTable, "add", held_add)
     monkeypatch.setattr(RunRecordTable, "add_attempt", held_add_attempt)
     if start == "run":
-        assert app.jobs.run(request("--steps", "1"))
+        job: Optional[Job[str, int]] = app.jobs.run(request("--steps", "1"))
     else:
-        assert app.jobs.retry(run_id, Resources(threads=2))
+        job = app.jobs.retry(run_id, Resources(threads=2))
     assert entered.wait(DEADLINE_S)
     attempt = recorded[0]
     try:
@@ -788,7 +785,7 @@ def test_open_right_after_an_attempt_is_recorded_leaves_its_send_alone(
     finally:
         release.set()
 
-    app.wait(lambda: not app.jobs.starting.is_running and not app.jobs.retrying.is_running)
+    assert app.outcome(job) == attempt.run_id
     app.wait_for(attempt.run_id, *ENDED)
     with app.records.reading() as db:
         rows = db.execute(
@@ -885,6 +882,461 @@ def test_a_second_cancel_does_nothing_while_the_first_goes_on(
     finally:
         release.set()
     assert app.wait_for(run_id, *ENDED).execution is ExecutionState.canceled
+
+
+# ---------------------------------------------------------------------------------------------
+# Several sends at once, and a cancel during a send
+
+
+class HeldSend:
+    """Holds the send of a run at one step, until ``release``; the other sends go on."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, step: str) -> None:
+        """Hold the first send ``before`` it begins, ``while`` its bytes pass, or ``after`` it."""
+        self.arrived, self.release = threading.Event(), threading.Event()
+        self.sent: list[str] = []  # the runs whose send began, in their order
+        self.moved = 0  # the bytes of the first one's stream when it last moved
+        self._step = step
+        self._send = PlainProvider.send
+        held = self
+
+        def send(
+            provider: PlainProvider,
+            attempt: Attempt,
+            inputs: Union[FileList, None],
+            progress: Callable[[int], None],
+            files: object,
+        ) -> None:
+            held.sent.append(attempt.run_id)
+            assert files is None
+            first = len(held.sent) == 1
+
+            def moved(done: int) -> None:
+                if first:
+                    held.moved = done
+                if first and step == "while":
+                    held.hold()
+                progress(done)
+
+            if first and step == "before":
+                held.hold()
+            held._send(provider, attempt, inputs, moved)
+            if first and step == "after":
+                held.hold()
+
+        monkeypatch.setattr(PlainProvider, "send", send)
+
+    def hold(self) -> None:
+        """Say that the step is reached, and wait for the test."""
+        self.arrived.set()
+        assert self.release.wait(DEADLINE_S)
+
+
+@pytest.fixture
+def mesh(tmp_path: Path) -> FileList:
+    """Return inputs bigger than a small transfer: their send waits for the others."""
+    case = tmp_path / "big"
+    case.mkdir()
+    (case / "mesh.med").write_bytes(b"\x01" * (SMALL_TRANSFER_BYTES + 1))
+    return build_file_list(case)
+
+
+def _added(app: App, count: int) -> str:
+    """Wait until ``count`` runs are in the study; return the last one."""
+    app.wait(lambda: len(app.study) == count)
+    return app.study[-1]
+
+
+def test_a_run_started_during_a_send_waits_for_it_and_a_small_one_doesn_t(
+    app: App, mesh: FileList, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each run is recorded and in the study at once; each job gives its own run."""
+    held = HeldSend(monkeypatch, "before")
+    first = app.jobs.run(request(), mesh)
+    assert held.arrived.wait(DEADLINE_S)
+    try:
+        second = app.jobs.run(request(), mesh)
+        second_id = _added(app, 2)
+        app.wait(lambda: app.records.get(second_id).transfer_reason is not None)
+
+        small = app.run()
+        app.wait_for(small, ExecutionState.completed)
+
+        waiting = app.records.get(second_id)
+        assert waiting.transfer is TransferState.waiting_to_send
+        assert waiting.transfer_reason == "1 sends to this machine before it"
+    finally:
+        held.release.set()
+    first_id = app.outcome(first)
+    assert app.outcome(second) == second_id
+
+    assert held.sent == [first_id, small, second_id]
+    for run_id in (held.sent[0], second_id):
+        app.wait_for(run_id, ExecutionState.completed)
+
+
+def test_the_bytes_of_a_send_are_reported_with_its_run(app: App, mesh: FileList) -> None:
+    """As a retrieval's: the run table shows them, up to the total."""
+    progress: list[tuple[str, int, int]] = []
+
+    def report(run_id: str, done: int, total: int) -> None:
+        if total == mesh.total:  # its results come back after
+            progress.append((run_id, done, total))
+
+    app.jobs.transfer_progress.connect(report)
+
+    run_id = app.run(inputs=mesh)
+
+    assert progress[-1] == (run_id, mesh.total, mesh.total)
+    assert progress == sorted(progress)
+
+
+def test_a_run_can_take_its_own_function_that_adds_it_to_the_study(app: App) -> None:
+    """Such as one that keeps the app's data of the run, by its ID, before the send."""
+    named: list[str] = []
+
+    run_id = app.outcome(app.jobs.run(request(), add_to_study=named.append))
+
+    assert named == [run_id]
+    assert app.study == []
+
+
+def test_a_run_canceled_while_it_waits_to_be_sent_is_never_sent(
+    app: App, mesh: FileList, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It leaves the line, and the run being sent goes on. The app is told, and can retry it."""
+    held = HeldSend(monkeypatch, "before")
+    first = app.jobs.run(request(), mesh)
+    assert held.arrived.wait(DEADLINE_S)
+    try:
+        second = app.jobs.run(request(), mesh)
+        second_id = _added(app, 2)
+        app.wait(lambda: app.records.get(second_id).transfer_reason is not None)
+
+        assert app.jobs.cancel(second_id) is None
+
+        assert app.outcome(second) == second_id  # the user asked for it: no error
+        canceled = app.records.get(second_id)
+        assert (canceled.transfer, canceled.transfer_reason) == (TransferState.send_canceled, None)
+        assert app.ended == [(second_id, TransferState.send_canceled)]
+    finally:
+        held.release.set()
+    first_id = app.outcome(first)
+    assert held.sent == [first_id]
+    with pytest.raises(RequestRefusedError, match="can't be canceled"):
+        app.jobs.cancel(second_id)
+
+    _retried(app, second_id, Resources())
+    assert app.wait_for(second_id, *ENDED).execution is ExecutionState.completed
+
+
+@pytest.mark.parametrize("machine", ["local", "ssh"], indirect=True)
+@pytest.mark.parametrize("step", ["before", "while", "after"])
+def test_a_cancel_during_the_send_stops_it_and_removes_the_run_folder(
+    app: App, mesh: FileList, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    """Until the launch, nothing of the run stays on the machine, and it never starts."""
+    held = HeldSend(monkeypatch, step)
+    job = app.jobs.run(request(), mesh)
+    assert held.arrived.wait(DEADLINE_S)
+    run_id = app.study[0]
+    try:
+        assert can_cancel(app.records.get(run_id))
+        assert app.jobs.cancel(run_id) is None
+        assert app.jobs.cancel(run_id) is None  # a second click changes nothing
+    finally:
+        held.release.set()
+
+    assert app.outcome(job) == run_id
+    record = app.records.get(run_id)
+    assert (record.transfer, record.execution) == (TransferState.send_canceled, None)
+    assert record.transfer_reason is None
+    assert _workspace(app) == []
+    assert app.ended == [(run_id, TransferState.send_canceled)]
+    assert app.records.holding("server") == ()
+    assert (held.moved < mesh.total) is (step != "after")  # stopped, not sent to its end
+
+
+def test_a_run_canceled_before_its_send_begins_is_never_sent(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A small one doesn't wait in the line: the cancel is read before its first try."""
+    held = HeldSend(monkeypatch, "before")
+    entered, release = threading.Event(), threading.Event()
+
+    def add_to_study(run_id: str) -> None:
+        app.study.append(run_id)
+        entered.set()
+        assert release.wait(DEADLINE_S)
+
+    job = app.jobs.run(request(), add_to_study=add_to_study)
+    assert entered.wait(DEADLINE_S)
+    try:
+        app.jobs.cancel(app.study[0])
+    finally:
+        release.set()
+
+    assert app.outcome(job) == app.study[0]
+    assert app.records.get(app.study[0]).transfer is TransferState.send_canceled
+    assert held.sent == []
+
+
+def test_an_error_of_the_app_is_told_also_when_the_run_was_canceled(app: App) -> None:
+    """The cancel didn't cause it: the run is failed, with the app's error."""
+
+    def add_to_study(run_id: str) -> None:
+        app.jobs.cancel(run_id)
+        msg = "the study's database is full"
+        raise OSError(msg)
+
+    error = app.outcome(app.jobs.run(request(), add_to_study=add_to_study))
+
+    assert isinstance(error, OSError)
+    ((_, transfer),) = app.ended
+    assert transfer is TransferState.failed
+
+
+def test_a_run_is_sent_while_big_results_come_back(
+    app: App, mesh: FileList, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sends have a line of their own: a run doesn't wait for another one's results."""
+    monkeypatch.setattr(jobs_module, "SMALL_TRANSFER_BYTES", 0)  # every transfer waits in line
+    arrived, release = threading.Event(), threading.Event()
+    retrieve = PlainProvider.retrieve
+
+    def held_retrieve(provider: PlainProvider, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401 (retrieve's own)
+        arrived.set()
+        assert release.wait(DEADLINE_S)
+        retrieve(provider, *args, **kwargs)
+
+    monkeypatch.setattr(PlainProvider, "retrieve", held_retrieve)
+    first = app.run()
+    app.wait(arrived.is_set)
+    try:
+        second = app.run(inputs=mesh)
+
+        assert app.records.get(first).transfer is TransferState.retrieving
+        assert app.records.get(second).execution is not None
+    finally:
+        release.set()
+    for run_id in (first, second):
+        app.wait_for_transfer(run_id, TransferState.retrieved)
+
+
+@pytest.mark.parametrize("machine", ["ssh"], indirect=True)
+def test_a_canceled_send_says_that_its_folder_may_stay_on_a_machine_that_doesn_t_answer(
+    app: App, mesh: FileList, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run is canceled all the same: the user removes the folder from the Machines screen."""
+    held = HeldSend(monkeypatch, "after")
+    job = app.jobs.run(request(), mesh)
+    assert held.arrived.wait(DEADLINE_S)
+    run_id = app.study[0]
+    app.jobs.cancel(run_id)
+    monkeypatch.setenv("FAKE_SSH_FAIL", "refused")
+    held.release.set()
+
+    assert app.outcome(job) == run_id
+    record = app.records.get(run_id)
+    assert record.transfer is TransferState.send_canceled
+    assert record.transfer_reason is not None
+    assert record.transfer_reason.startswith("Its folder may still be on the machine: ")
+
+
+@pytest.mark.parametrize("machine", ["ssh"], indirect=True)
+def test_a_cancel_between_two_tries_of_a_send_ends_it_at_once(
+    app: App, mesh: FileList, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wait before the next try is cut: without it, the run would stay for an hour."""
+    monkeypatch.setattr(jobs_module, "SEND_RETRY_DELAY_S", 3600.0)
+    monkeypatch.setenv("FAKE_SSH_FAIL", "drop_after=1000000")
+    dropped = threading.Event()
+    send = PlainProvider.send
+
+    def drops(provider: PlainProvider, *args: Any) -> None:  # noqa: ANN401 (send's own)
+        try:
+            send(provider, *args)
+        finally:
+            dropped.set()
+
+    monkeypatch.setattr(PlainProvider, "send", drops)
+    job = app.jobs.run(request(), mesh)
+    assert dropped.wait(DEADLINE_S)
+
+    assert app.jobs.cancel(app.study[0]) is None
+
+    assert app.outcome(job) == app.study[0]
+    assert app.records.get(app.study[0]).transfer is TransferState.send_canceled
+
+
+@pytest.mark.parametrize("answers", [True, False])
+def test_a_cancel_that_crosses_the_launch_cancels_the_run_on_its_machine(
+    app: App,
+    monkeypatch: pytest.MonkeyPatch,
+    answers: bool,  # noqa: FBT001 (pytest parameter)
+) -> None:
+    """The job that launched it cancels it. If it can't, the run is followed, and it says so."""
+    arrived, release = threading.Event(), threading.Event()
+    launch, cancel = PlainProvider.launch, PlainProvider.cancel
+
+    def launched(provider: PlainProvider, attempt: Attempt) -> RunRef:
+        ref = launch(provider, attempt)
+        arrived.set()
+        assert release.wait(DEADLINE_S)
+        return ref
+
+    def no_answer(_provider: PlainProvider, _ref: RunRef) -> None:
+        raise ConnectionFailedError(SSHErrorKind.refused, "refused")
+
+    monkeypatch.setattr(PlainProvider, "launch", launched)
+    if not answers:
+        monkeypatch.setattr(PlainProvider, "cancel", no_answer)
+    job = app.jobs.run(request("--wait-for", f"../{GATE}"))
+    assert arrived.wait(DEADLINE_S)
+    run_id = app.study[0]
+    try:
+        assert app.jobs.cancel(run_id) is None
+    finally:
+        release.set()
+
+    outcome = app.outcome(job)
+    if answers:
+        assert outcome == run_id
+        assert app.wait_for(run_id, *ENDED).execution is ExecutionState.canceled
+    else:
+        assert isinstance(outcome, ConnectionFailedError)
+        app.wait_for(run_id, ExecutionState.running)  # its machine is checked
+        monkeypatch.setattr(PlainProvider, "cancel", cancel)
+        assert app.jobs.cancel(run_id) is not None
+        app.wait_for(run_id, ExecutionState.canceled)
+
+
+def test_a_run_that_another_session_sends_can_t_be_canceled_here(app: App) -> None:
+    """Only the job that sends it can stop its send; so is a send that the app's stop cut."""
+    run = _record(app, "elsewhere", TransferState.sending)
+
+    with pytest.raises(RequestRefusedError, match="another session of the app sends it"):
+        app.jobs.cancel(run.id)
+
+    assert app.records.get(run.id).transfer is TransferState.sending
+
+
+def test_open_fails_a_run_that_waits_to_be_sent_and_leaves_the_send_that_goes_on(
+    app: App, mesh: FileList, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its job is dropped with the study. The record says why, and a retry sends it."""
+    held = HeldSend(monkeypatch, "before")
+    app.jobs.run(request(), mesh)
+    assert held.arrived.wait(DEADLINE_S)
+    try:
+        app.jobs.run(request(), mesh)
+        second_id = _added(app, 2)
+        app.wait(lambda: app.records.get(second_id).transfer_reason is not None)
+
+        app.main_view.jobs.drop()  # as Open does
+
+        app.wait(lambda: bool(app.ended))
+        second = app.records.get(second_id)
+        assert second.transfer is TransferState.failed
+        assert second.transfer_reason == (
+            "The app stopped, or opened another study, before it sent the run."
+        )
+        app.jobs.follow(app.study)
+    finally:
+        held.release.set()
+
+    assert app.wait_for(app.study[0], *ENDED).execution is ExecutionState.completed
+    assert held.sent == [app.study[0]]
+
+
+def test_open_during_the_checks_of_a_run_records_nothing(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The study that asked for the run is gone: the run would come into another one."""
+    arrived, release = threading.Event(), threading.Event()
+    check = PlainProvider.check
+
+    def held_check(provider: PlainProvider, checked: RunRequest) -> None:
+        arrived.set()
+        assert release.wait(DEADLINE_S)
+        check(provider, checked)
+
+    monkeypatch.setattr(PlainProvider, "check", held_check)
+    app.jobs.run(request())
+    assert arrived.wait(DEADLINE_S)
+    ended = threading.Event()
+
+    app.main_view.jobs.drop()  # as Open does
+    release.set()
+    app.main_view.jobs.after_workers(ended.set)
+
+    assert ended.wait(DEADLINE_S)
+    assert app.study == []
+    assert _workspace(app) == []
+
+
+def test_a_second_retry_does_nothing_while_the_first_is_started(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two would make the same attempt. Once the first is over, its run can be tried again."""
+    run_id = app.run("--exit-code", "3")
+    app.wait_for_transfer(run_id, TransferState.retrieved)
+    arrived, release = threading.Event(), threading.Event()
+    check = PlainProvider.check
+
+    def held_check(provider: PlainProvider, checked: RunRequest) -> None:
+        arrived.set()
+        assert release.wait(DEADLINE_S)
+        check(provider, checked)
+
+    monkeypatch.setattr(PlainProvider, "check", held_check)
+    first = app.jobs.retry(run_id, Resources())
+    assert arrived.wait(DEADLINE_S)
+    try:
+        assert len(app.records.attempts(run_id)) == 1  # the next attempt isn't recorded yet
+        assert app.jobs.retry(run_id, Resources()) is None
+    finally:
+        release.set()
+    assert app.outcome(first) == run_id
+    app.wait_for_transfer(run_id, TransferState.retrieved)
+
+    _retried(app, run_id, Resources())
+
+    assert [record.attempt.number for record in app.records.attempts(run_id)] == [1, 2, 3]
+
+
+_CANCEL = [
+    # (execution, transfer, can be canceled, can be copied)
+    (None, TransferState.waiting_to_send, True, False),
+    (None, TransferState.sending, True, False),
+    (None, TransferState.sent, True, False),  # its launch goes on, or was cut
+    (None, TransferState.failed, False, False),
+    (None, TransferState.send_canceled, False, False),
+    (None, TransferState.abandoned, False, False),
+    (ExecutionState.running, TransferState.sent, True, True),
+    (ExecutionState.running, TransferState.abandoned, False, False),
+    (ExecutionState.completed, TransferState.sent, False, False),
+]
+
+
+@pytest.mark.parametrize(("execution", "transfer", "cancels", "copies"), _CANCEL)
+def test_a_run_can_be_canceled_from_its_record_to_its_end_and_copied_once_it_goes_on(
+    records: RunRecordTable,
+    execution: Union[ExecutionState, None],
+    transfer: TransferState,
+    cancels: bool,  # noqa: FBT001 (pytest parameter)
+    copies: bool,  # noqa: FBT001 (pytest parameter)
+) -> None:
+    """A run being sent has no file to copy yet."""
+    attempt = Attempt(run_id="run-1", number=1, request=request(), folder=PurePosixPath("/w/run-1"))
+    now = datetime.now(timezone.utc)
+    records.add(Run(id="run-1", request=attempt.request, computer="laptop"), attempt, now)
+    if execution is not None:
+        records.observe(attempt, RunState(execution, now))
+    records.set_transfer(attempt, transfer, now)
+
+    record = records.get("run-1")
+    assert (can_cancel(record), can_copy(record)) == (cancels, copies)
 
 
 class Log:
@@ -1136,22 +1588,13 @@ def _stored(app: App) -> dict[str, StoredRun]:
     return {run.attempt.run_id: run for run in app.jobs.provider("server").stored_runs().runs}
 
 
-def _outcome(app: App, job: Job[Any, Any]) -> object:
-    """Wait for the job's end; return its result, or the error it failed with."""
-    outcome: list[object] = []
-    job.finished.connect(outcome.append)
-    job.failed.connect(outcome.append)
-    app.wait(lambda: bool(outcome))
-    return outcome[0]
-
-
 def test_a_removed_run_leaves_the_machine_and_no_longer_holds_it(app: App) -> None:
     """Its folder is gone, its record says ``removed``, and the machine can change again."""
     run_id = app.run("--steps", "1")
     app.wait_for(run_id, ExecutionState.completed)
     assert app.records.holding("server") == (run_id,)  # ended, but not retrieved
 
-    outcome = _outcome(app, app.jobs.remove([_stored(app)[run_id]]))
+    outcome = app.outcome(app.jobs.remove([_stored(app)[run_id]]))
 
     assert outcome is None
     assert not app.folder(run_id).exists()
@@ -1179,7 +1622,7 @@ rmdir -- "$3"
 """,
     )
 
-    outcome = _outcome(app, app.jobs.remove([_stored(app)[run_id]]))
+    outcome = app.outcome(app.jobs.remove([_stored(app)[run_id]]))
 
     assert outcome is None
     assert not folder.exists()
@@ -1194,7 +1637,7 @@ def test_a_remove_leaves_a_run_that_goes_on_and_removes_the_others(app: App) -> 
     app.wait_for(ended, ExecutionState.completed)
     stored = _stored(app)
 
-    outcome = _outcome(app, app.jobs.remove([stored[going_on], stored[ended]]))
+    outcome = app.outcome(app.jobs.remove([stored[going_on], stored[ended]]))
 
     assert isinstance(outcome, ProviderError)
     assert "cancel it first" in str(outcome)
@@ -1221,7 +1664,7 @@ def test_a_removed_run_recorded_elsewhere_leaves_the_records_here_alone(
     app.records.add(Run(id=same_id, request=cluster, computer="laptop"), attempt, _T0)
     stored = _stored(app)
 
-    outcome = _outcome(app, app.jobs.remove([stored[not_here], stored[same_id]]))
+    outcome = app.outcome(app.jobs.remove([stored[not_here], stored[same_id]]))
 
     assert outcome is None
     assert not elsewhere.folder(not_here).exists()
@@ -1237,7 +1680,7 @@ def test_a_run_taken_over_is_recorded_here_held_and_followed_to_its_end(
     run_id = started_elsewhere.run("--wait-for", f"../{GATE}")
     started_elsewhere.wait_for(run_id, ExecutionState.running)
 
-    outcome = _outcome(app, app.jobs.take_over(_stored(app)[run_id]))
+    outcome = app.outcome(app.jobs.take_over(_stored(app)[run_id]))
 
     assert outcome == run_id
     assert app.study == [run_id]
@@ -1255,9 +1698,9 @@ def test_a_run_taken_back_keeps_its_record(app: App, other_records: RunRecordTab
     app.wait_for(run_id, ExecutionState.completed)
     first = app.wait_for_transfer(run_id, TransferState.retrieved)
     elsewhere = App(other_records, app.machine, computer="desktop")
-    _outcome(elsewhere, elsewhere.jobs.take_over(_stored(elsewhere)[run_id]))
+    elsewhere.outcome(elsewhere.jobs.take_over(_stored(elsewhere)[run_id]))
 
-    outcome = _outcome(app, app.jobs.take_over(_stored(app)[run_id]))
+    outcome = app.outcome(app.jobs.take_over(_stored(app)[run_id]))
 
     assert outcome == run_id
     # sent again, then nothing more to retrieve: retrieved again
@@ -1284,7 +1727,7 @@ def test_a_run_taken_over_whose_state_can_t_be_read_is_left_to_the_check(
 
     monkeypatch.setattr(PlainProvider, "states", fails_once)
 
-    outcome = _outcome(app, app.jobs.take_over(stored))
+    outcome = app.outcome(app.jobs.take_over(stored))
 
     assert outcome == run_id
     assert app.study == [run_id]
@@ -1299,9 +1742,8 @@ def _retried(
     app: App, run_id: str, resources: Resources, inputs: Union[FileList, None] = None
 ) -> None:
     """Start the run's next attempt, and wait for its start's outcome."""
-    assert app.jobs.retry(run_id, resources, inputs)
-    app.wait(lambda: not app.jobs.retrying.is_running)
-    assert app.jobs.retrying.error is None, app.jobs.retrying.error
+    error = app.outcome(app.jobs.retry(run_id, resources, inputs))
+    assert error == run_id, error
 
 
 @pytest.mark.parametrize("machine", ["local", "ssh"], indirect=True)
@@ -1399,10 +1841,9 @@ def test_a_run_whose_app_s_files_can_t_be_made_is_failed_before_its_send(app: Ap
         app.main_view, app.records, lambda: [app.machine], app.study.append, run_files=run_files
     )
 
-    assert app.jobs.run(request())
-    app.wait(lambda: not app.jobs.starting.is_running)
+    error = app.outcome(app.jobs.run(request()))
 
-    assert isinstance(app.jobs.starting.error, OSError)
+    assert isinstance(error, OSError)
     (run_id,) = app.study
     record = app.records.get(run_id)
     assert record.transfer is TransferState.failed
@@ -1425,15 +1866,23 @@ def test_a_retry_is_refused_for_a_run_that_goes_on_or_completed(app: App) -> Non
     (app.folder(going_on) / GATE).touch()
 
 
-def test_a_retry_whose_run_changed_since_the_click_is_refused_in_its_job(app: App) -> None:
+def test_a_retry_whose_run_changed_since_the_click_is_refused_in_its_job(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The job checks the run again: it may have changed since ``retry`` checked it."""
     run_id = app.run("--steps", "1")
     app.wait_for(run_id, ExecutionState.completed)
 
-    assert app.jobs.retrying.start(run_id, Resources(threads=2), None)
-    app.wait(lambda: not app.jobs.retrying.is_running)
+    at_the_click = [True]  # the run had failed; the job reads it completed
 
-    assert isinstance(app.jobs.retrying.error, RequestRefusedError)
+    def answer(record: RunRecord) -> bool:
+        return at_the_click.pop() if at_the_click else can_retry(record)
+
+    monkeypatch.setattr(jobs_module, "can_retry", answer)
+    retried = app.jobs.retry(run_id, Resources(threads=2))
+    error = app.outcome(retried)
+
+    assert isinstance(error, RequestRefusedError)
     assert len(app.records.attempts(run_id)) == 1
 
 
@@ -1444,8 +1893,9 @@ _RETRY = [
     (ExecutionState.failed, TransferState.failed, True),
     (ExecutionState.machine_stopped, TransferState.sent, True),
     (ExecutionState.canceled, TransferState.removed, True),
-    # its send failed: nothing started
+    # its send failed or was canceled: nothing started
     (None, TransferState.failed, True),
+    (None, TransferState.send_canceled, True),
     # it completed, goes on, is being sent, another computer holds it, or a choice waits
     (ExecutionState.completed, TransferState.retrieved, False),
     (ExecutionState.running, TransferState.sent, False),
@@ -1483,10 +1933,8 @@ def test_an_attempt_that_another_computer_started_first_is_forgotten_here(app: A
     theirs = app.folder(run_id).with_name(f"{run_id}.2")
     theirs.mkdir()
 
-    assert app.jobs.retry(run_id, Resources(threads=2))
-    app.wait(lambda: not app.jobs.retrying.is_running)
+    error = app.outcome(app.jobs.retry(run_id, Resources(threads=2)))
 
-    error = app.jobs.retrying.error
     assert isinstance(error, RequestRefusedError)
     assert str(error).startswith(f"Another computer started the attempt 2 of the run {run_id}.")
     assert [record.attempt.number for record in app.records.attempts(run_id)] == [1]
@@ -1512,7 +1960,7 @@ def test_an_earlier_attempt_is_retrieved_again_and_its_log_read_apart(app: App) 
 
     job = app.jobs.retrieve(first.attempt, files)
     assert job is not None
-    _outcome(app, job)
+    app.outcome(job)
 
     assert app.records.attempt(run_id, 1).transfer is TransferState.retrieved
     assert app.records.get(run_id).attempt.number == 2
@@ -1536,9 +1984,8 @@ def test_an_attempt_whose_send_failed_is_tried_again(
         raise NotEnoughSpaceError(where, 2 * 2**30, 2**30)
 
     monkeypatch.setattr(PlainProvider, "send", full)
-    assert app.jobs.retry(run_id, Resources(threads=2))
-    app.wait(lambda: not app.jobs.retrying.is_running)
-    assert isinstance(app.jobs.retrying.error, NotEnoughSpaceError)
+    error = app.outcome(app.jobs.retry(run_id, Resources(threads=2)))
+    assert isinstance(error, NotEnoughSpaceError)
     monkeypatch.setattr(PlainProvider, "send", send)
 
     _retried(app, run_id, Resources(threads=2))
@@ -1588,7 +2035,7 @@ def test_an_abandoned_run_lets_its_machine_go_and_is_followed_again_once_it_answ
     assert app.folder(run_id).exists()
 
     app.machine = machine
-    assert _outcome(app, app.jobs.follow_again(run_id)) == run_id
+    assert app.outcome(app.jobs.follow_again(run_id)) == run_id
 
     assert app.records.get(run_id).transfer is TransferState.sent
     assert "server" in app.jobs.checks
@@ -1639,7 +2086,7 @@ def test_a_run_can_t_be_abandoned_while_this_app_sends_it(app: App) -> None:
         assert release.wait(DEADLINE_S)
 
     app.jobs = RunJobs(app.main_view, app.records, lambda: [app.machine], held_study, every=0.05)
-    assert app.jobs.run(request())
+    app.jobs.run(request())
     assert entered.wait(DEADLINE_S)
     try:
         with pytest.raises(RequestRefusedError, match="while it is sent or retrieved"):
@@ -1725,9 +2172,9 @@ def test_a_run_taken_over_while_abandoned_isn_t_followed_again(
     app.wait_for(run_id, ExecutionState.running)
     app.jobs.abandon(run_id)
     elsewhere = App(other_records, app.machine, computer="desktop")
-    assert _outcome(elsewhere, elsewhere.jobs.take_over(_stored(app)[run_id])) == run_id
+    assert elsewhere.outcome(elsewhere.jobs.take_over(_stored(app)[run_id])) == run_id
 
-    assert _outcome(app, app.jobs.follow_again(run_id)) == run_id
+    assert app.outcome(app.jobs.follow_again(run_id)) == run_id
 
     assert app.records.get(run_id).transfer is TransferState.taken_over
     assert app.ended == [(run_id, TransferState.taken_over)]
@@ -1742,7 +2189,7 @@ def test_a_run_whose_folder_is_gone_stays_abandoned(app: App) -> None:
     _abandoned(app, "gone", ExecutionState.running)
     shutil.rmtree(app.folder("gone"))
 
-    outcome = _outcome(app, app.jobs.follow_again("gone"))
+    outcome = app.outcome(app.jobs.follow_again("gone"))
 
     assert isinstance(outcome, RemoteCopyGoneError)
     assert app.records.get("gone").transfer is TransferState.abandoned
@@ -1754,7 +2201,7 @@ def test_a_cut_send_abandoned_then_followed_again_ends_as_open_ends_it(app: App)
     app.jobs.abandon("cut")
     assert app.records.holding("server") == ()
 
-    assert _outcome(app, app.jobs.follow_again("cut")) == "cut"
+    assert app.outcome(app.jobs.follow_again("cut")) == "cut"
 
     record = app.records.get("cut")
     assert record.transfer is TransferState.failed
@@ -1771,7 +2218,7 @@ def test_a_run_followed_again_with_one_folder_gone_stays_abandoned_whole(app: Ap
     app.records.set_transfer(second, TransferState.abandoned, _T0)
     app.records.observe(second, RunState(ExecutionState.running, _T0))
 
-    outcome = _outcome(app, app.jobs.follow_again("two"))
+    outcome = app.outcome(app.jobs.follow_again("two"))
 
     assert isinstance(outcome, RemoteCopyGoneError)
     states = [record.transfer for record in app.records.attempts("two")]
@@ -1788,15 +2235,14 @@ def test_a_run_abandoned_in_another_session_during_its_send_stays_abandoned(app:
         assert release.wait(DEADLINE_S)
 
     app.jobs = RunJobs(app.main_view, app.records, lambda: [app.machine], held_study, every=0.05)
-    assert app.jobs.run(request())
+    job = app.jobs.run(request())
     assert entered.wait(DEADLINE_S)
     other_session = App(app.records, app.machine, app.main_view)
     try:
         other_session.jobs.abandon(app.study[0])
     finally:
         release.set()
-    starting = app.jobs.starting
-    app.wait(lambda: not starting.is_running)
+    assert app.outcome(job) == app.study[0]
 
     assert app.records.get(app.study[0]).transfer is TransferState.abandoned
 
@@ -1819,6 +2265,7 @@ _FINAL = (
     TransferState.retrieved,
     TransferState.partly_retrieved,
     TransferState.failed,
+    TransferState.send_canceled,
     TransferState.destination_missing,
     TransferState.taken_over,
 )
@@ -1890,8 +2337,7 @@ def test_a_record_that_can_t_be_read_for_the_call_leaves_the_job_s_own_error(
         raise sqlite3.OperationalError(msg)
 
     monkeypatch.setattr(app.records, "attempt", locked)
-    assert app.jobs.run(request(), FileList((huge,)))
-    app.wait(lambda: not app.jobs.starting.is_running)
+    error = app.outcome(app.jobs.run(request(), FileList((huge,))))
 
-    assert isinstance(app.jobs.starting.error, NotEnoughSpaceError)
+    assert isinstance(error, NotEnoughSpaceError)
     assert app.ended == []

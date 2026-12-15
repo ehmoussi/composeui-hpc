@@ -169,7 +169,7 @@ def test_each_value_of_a_state_has_its_own_text(texts: list[str]) -> None:
 def test_cancel_is_enabled_only_for_a_selected_run_that_can_be_canceled(
     records: RunRecordTable,
 ) -> None:
-    """A run being sent can't be canceled yet, nor an ended one; Cancel names the run.
+    """A run being sent can be canceled, not an ended one; Cancel names the run.
 
     A click on a button that a backend still shows enabled does nothing for such a run.
     """
@@ -187,8 +187,8 @@ def test_cancel_is_enabled_only_for_a_selected_run_that_can_be_canceled(
         enabled.append(table.buttons.cancel.is_enabled)
         table.buttons.cancel.clicked.emit()
 
-    assert enabled == [False, False, True, False]
-    assert clicked == ["running"]
+    assert enabled == [False, True, True, False]
+    assert clicked == ["sending", "running"]
 
 
 def test_the_selection_stays_on_its_run_when_the_records_change(
@@ -447,7 +447,7 @@ def test_the_details_show_the_inputs_from_earlier_runs_and_a_run_kept_on_the_mac
 def test_the_details_of_a_run_being_sent_have_no_execution_state_yet(
     records: RunRecordTable,
 ) -> None:
-    """Before the machine is read, the run has no execution state, and can't be canceled."""
+    """Before the machine is read, the run has no execution state. It can be canceled."""
     details = DetailsMainView().details
 
     details.show([_record(records, "sending", TransferState.sending)])
@@ -459,7 +459,7 @@ def test_the_details_of_a_run_being_sent_have_no_execution_state_yet(
     assert "Exit code" not in rows
     assert rows["Transfer"] == "Sending"
     assert details.buttons.run_again.is_enabled
-    assert not details.buttons.cancel.is_enabled
+    assert details.buttons.cancel.is_enabled
 
     details.show([])
 

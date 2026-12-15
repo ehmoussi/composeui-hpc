@@ -168,8 +168,7 @@ def test_a_run_past_its_time_limit_is_tried_again_without_it(
     assert resources.is_visible
     resources.content.time_limit.value = None
     resources.accept()
-    retrying = app.app.jobs.retrying
-    app.wait(lambda: not retrying.is_running)
+    app.wait(lambda: app.record(run_id).attempt.number == 2)
     record = app.wait_for_transfer(run_id, TransferState.retrieved)
 
     first, second = app.model.runs.records.attempts(run_id)

@@ -60,8 +60,8 @@ jobs = RunJobs(
     add_to_study=model.study.runs.add,  # your study's table: called in a job's thread
 )
 
-jobs.run(request, jobs.inputs(request))  # on Run: returns False while another start goes on
-jobs.starting.failed.connect(show_error)  # the machine didn't answer, the send failed...
+job = jobs.run(request, jobs.inputs(request))  # on Run: each call starts a run
+job.failed.connect(show_error)  # the machine didn't answer, the send failed...
 ```
 
 `jobs.inputs(request)` lists the files to send, as `build_file_list` does, with the request's
@@ -93,14 +93,17 @@ each retry. So each attempt gets files with its own folder and resources. It rea
 data that the app kept, never a view. An error in it fails the run before anything is sent,
 with the error as the reason.
 
-`jobs.run` starts the `jobs.starting` task, a ComposeUI `Task`: a second click does nothing. In
-the job's thread, the task does these steps:
+`jobs.run` starts a ComposeUI `Job` and returns it. Each call starts a run, also while another is
+being sent: two clicks on Run start two. A dialog between the button and `jobs.run`, such as the
+preview, prevents it. In its thread, the job does these steps:
 
 1. It checks the request, then runs `true` on the machine. A machine that doesn't answer
    refuses the run: nothing is recorded.
 2. It records the run, then calls `add_to_study` with its ID. `add_to_study` writes to a
    ComposeUI database, never to a view.
-3. It sends the inputs and the app's files. A dropped connection sends again from the start,
+3. It waits for the machine's other sends, unless its inputs are under 5 MB: the run is
+   `waiting_to_send`, and its reason says how many come before it. Then it sends the inputs and
+   the app's files, read at that moment. A dropped connection sends again from the start,
    up to 3 times, with a growing wait. Before each try, it removes the folder that a drop left.
    Any other error, such as too little free space, fails the run at once. A failed send removes
    the run folder, if the machine still answers.
@@ -110,8 +113,22 @@ the job's thread, the task does these steps:
 `jobs.run(request)` without a list sends no input file: give it `jobs.inputs(request)`, or the
 list that the user confirmed.
 
-`jobs.starting.progress_reported` gives the bytes sent so far. `jobs.starting.finished` gives the
-run's ID.
+`job.finished` gives the run's ID, and `job.progress` the bytes sent so far. A run that the user
+canceled during its send finishes too: its record says how it stands. `jobs.transfer_progress`
+gives the bytes of each send with its run's ID and the total, for the run table.
+
+**The app's own data of a run.** Several runs can be started at once. To tie your data to a run,
+give `jobs.run` a function of its own, in place of `RunJobs`' `add_to_study`. It gets the run's ID
+before `run_files` is called:
+
+```python
+def add(run_id: str) -> None:
+    settings_of[run_id] = settings  # what run_files reads for this run
+    model.study.runs.add(run_id)
+
+
+jobs.run(request, jobs.inputs(request), add_to_study=add)
+```
 
 Then one checking task per machine, in `jobs.checks`, reads the states of the machine's runs
 every 30 s (`every=`), in one command. It writes only the states that changed. It launches the
@@ -190,17 +207,18 @@ from composeui_hpc.app import can_retry
 record = model.runs.records.get(run_id)
 if can_retry(record):
     resources = attrs.evolve(record.attempt.request.resources, memory_mb=8192)
-    jobs.retry(run_id, resources, jobs.inputs(record.run.request))
-jobs.retrying.failed.connect(show_error)
+    job = jobs.retry(run_id, resources, jobs.inputs(record.run.request))
+    if job is not None:  # None while a retry of this run is being started
+        job.failed.connect(show_error)
 ```
 
 - **`can_retry(record)` accepts a run whose last attempt ended without success:** `failed`,
   `canceled`, `timeout`, `out_of_memory` or `machine_stopped`. It accepts a run whose send
-  failed too, such as for too little free space: nothing of it started. It refuses a run that
-  goes on, a run that completed, a run that another computer holds (`taken_over`), and a run
-  whose choice of files waits (`waiting_for_choice`): choose them first. `jobs.retry` refuses
-  the others with `RequestRefusedError`. To run a completed run again, with other resources or
-  elsewhere, start a new run from its request ("Run again on…").
+  failed, such as for too little free space, or was canceled: nothing of it started. It refuses
+  a run that goes on, a run that completed, a run that another computer holds (`taken_over`),
+  and a run whose choice of files waits (`waiting_for_choice`): choose them first.
+  `jobs.retry` refuses the others with `RequestRefusedError`. To run a completed run
+  again, with other resources or elsewhere, start a new run from its request ("Run again on…").
 - **Only the resources change.** The attempt runs on the same machine, with the same
   environment and command. The inputs are those of the input folder now: send them again with
   `jobs.inputs`.
@@ -208,9 +226,9 @@ jobs.retrying.failed.connect(show_error)
   `results/<run ID>.2/` on your computer. The first attempt keeps its folders, its states and
   its results. `records.get(run_id)` gives the last attempt, `records.attempts(run_id)` each
   one.
-- **`jobs.retry` starts the `jobs.retrying` task,** as `jobs.run` starts `jobs.starting`: it
-  checks the request, runs `true` on the machine, records the attempt, then sends and launches
-  it. The send starts at once, also while the first attempt's results are retrieved.
+- **`jobs.retry` starts a job and returns it,** as `jobs.run` does: it checks the request, runs
+  `true` on the machine, records the attempt, then sends and launches it. The send waits for the
+  machine's other sends only, also while the first attempt's results are retrieved.
 - **Another computer can try the same run again first.** Its attempt's folder is then on the
   machine: the retry is refused, and nothing of it stays recorded here. Take the other
   computer's attempt over from the Machines screen to follow it.
@@ -228,6 +246,10 @@ main_view.loaded.connect(lambda: jobs.follow(model.study.runs.ids()))
 - **A run whose send the app's stop cut** is `failed`, with the reason "The app stopped while it
   sent the run.", and its folder is removed from the machine. When the machine doesn't answer,
   the run stays as it is, for the next Open.
+- **Opening another study doesn't stop a send that goes on,** unless its connection drops: it is
+  then `failed`, without another try. A run that still waits for
+  its turn is `failed`, with the reason: `jobs.retry` sends it. A run whose checks went on isn't
+  recorded.
 - **A run sent, whose launch the app's stop cut,** gets the execution state `unknown`. The
   checking task reads its folder, and launches it when its cores are free.
 - **A run that this app still sends** is left alone, and its machine is checked: Open drops the
@@ -240,16 +262,24 @@ Closing the app cancels its jobs, not its runs: they go on, and the next Open fi
 ## Cancel a run
 
 ```python
-job = jobs.cancel(run_id)  # None while a cancel of this run goes on
+job = jobs.cancel(run_id)  # None for a run being sent, and while a cancel of it goes on
 if job is not None:
     job.failed.connect(show_error)
 ```
 
 - **The cancel runs in a job.** It returns once the run has ended, then records the state that
   the run ended in: `canceled`, or `completed` when the run ended on its own first.
-- **Only a run that is sent and hasn't ended can be canceled.** `can_cancel(record)` says so.
-  `jobs.cancel` refuses the others with `RequestRefusedError`: a run being sent, and an ended
-  run.
+- **A run being sent is canceled by the job that sends it.** The send stops, the run folder is
+  removed, and the transfer state is `send_canceled`: the run never started, and `jobs.retry` can
+  send it again. If the machine doesn't answer, the folder may stay there, and the reason says
+  so: remove it from the Machines screen. If the connection is lost, the send can take up to a
+  minute to stop. A cancel that comes as the run is launched cancels it on the machine.
+- **Only a run that hasn't ended can be canceled.** `can_cancel(record)` says so. `jobs.cancel`
+  refuses the others with `RequestRefusedError`. It also refuses a run that another session of
+  the app sends, and one whose send was cut: the next Open ends it.
+- **Call `jobs.cancel`, not `cancel` of the job that `jobs.run` returns:** that one is for the
+  app's stop. It refuses a run still checked, fails one that waits for its turn, and leaves a
+  send that goes on.
 - **A cancel that the connection cuts fails.** The run's state stays as it was: cancel it again.
 
 ## Retrieve the results
@@ -272,8 +302,9 @@ checking task reads the end, after a cancel, and after Open.
   the choice is accepted.
 - **Each attempt of a run is retrieved apart,** into its own folder. `jobs.transfer_progress`
   gives the bytes of the run's last attempt only: its row shows that attempt.
-- **One big transfer per machine at a time.** The others are `waiting_to_retrieve`, and their
-  reason says how many transfers come before them. A transfer under 5 MB doesn't wait.
+- **One big retrieval per machine at a time,** apart from the sends. The others are
+  `waiting_to_retrieve`, and their reason says how many transfers come before them. A transfer
+  under 5 MB doesn't wait.
 - **A dropped connection tries again,** up to 3 times, with a growing wait. Then the transfer is
   `failed`, with the reason; the run's execution state stays as it was.
 - **The run folder is removed once every file came here,** when the machine's
@@ -291,7 +322,8 @@ job = jobs.retrieve(record.attempt, files, into=other_folder)  # None while one 
 
 `can_retrieve(record)` says whether a run can be retrieved now: it has ended, and nothing of it
 is being sent or retrieved. `jobs.retrieve` refuses the others with `RequestRefusedError`.
-`jobs.transfer_progress` gives the run's ID, the bytes received so far and the total. The choice
+`jobs.transfer_progress` gives the run's ID, the bytes received so far and the total, as for a
+send. The choice
 always keeps the run's log, `log`, ticked. Pass `always_retrieve=("*.json",)` to `RunJobs` to
 keep other files ticked too.
 
@@ -316,8 +348,9 @@ jobs = RunJobs(main_view, model.runs.records, machines, add_to_study, transfer_e
 ```
 
 - **It is called for each attempt whose transfer becomes `retrieved`, `partly_retrieved`,
-  `failed`, `destination_missing` or `taken_over`,** with its record. A `failed` send has no
-  `execution`: its run never started. A failed retrieval keeps its execution state.
+  `failed`, `send_canceled`, `destination_missing` or `taken_over`,** with its record. A `failed`
+  send has no `execution`, nor does a `send_canceled` run: it never started. A
+  failed retrieval keeps its execution state.
 - **It is called again each time the attempt comes back to one of these states,** such as a
   failed retrieval retrieved again: `failed`, then `retrieved`.
 - **`waiting_for_choice` gets no call:** the files come once the user chooses. Nor do `removed`
@@ -614,12 +647,16 @@ def run(request):
     inputs = jobs.inputs(request)
     machine = next(m for m in load_machines(machines_path, local) if m.name == request.machine)
     if confirms_send(machine, inputs):
-        main_view.send.confirm(request, inputs)  # its send_clicked calls jobs.run
+        main_view.send.confirm(request, inputs)  # its send_clicked calls start
     else:
-        jobs.run(request, inputs)
+        start(request, inputs)
 
 
-main_view.send.send_clicked.connect(jobs.run)
+def start(request, inputs):
+    jobs.run(request, inputs).failed.connect(show_error)
+
+
+main_view.send.send_clicked.connect(start)
 
 
 def choose(record):

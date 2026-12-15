@@ -31,6 +31,8 @@ if TYPE_CHECKING:
 
 
 _CHUNK = 1 << 16
+# seconds that a send stopped on this computer gives the remote tar to end
+_STOP_S = 5.0
 
 
 class _CountingWriter(io.RawIOBase):
@@ -176,8 +178,16 @@ class ProcessTransport:
             # the remote tar or the connection ended first: its exit code and stderr say why
             pass
         except BaseException:
-            process.kill()
-            process.wait()
+            # the remote tar reads the end of the stream and stops, then the process ends: its
+            # folder can then be removed. A kill would leave that tar writing for a moment
+            try:
+                _close_quietly(stdin)
+                process.wait(_STOP_S)
+            except subprocess.TimeoutExpired:
+                pass  # killed below
+            finally:
+                process.kill()  # nothing to do for a process that has ended
+                process.wait()
             raise
         finally:
             _close_quietly(stdin)
@@ -241,5 +251,6 @@ class ProcessTransport:
 
 
 def _close_quietly(stream: BinaryIO) -> None:
-    with contextlib.suppress(BrokenPipeError):
+    """Close a pipe whose other end may be closed: an ``OSError`` of another kind on Windows."""
+    with contextlib.suppress(OSError):
         stream.close()

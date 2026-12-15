@@ -494,8 +494,6 @@ class ExampleApp:
         page.runs.cancel_clicked.connect(self.cancel)
         page.runs.retrieve_clicked.connect(lambda run_id: self.choose(self.record(run_id)))
         jobs.transfer_progress.connect(page.runs.show_progress)
-        jobs.starting.failed.connect(self.error)
-        jobs.retrying.failed.connect(self.error)
         details = page.tabs.details.details
         details.cancel_clicked.connect(self.cancel)
         details.abandon_clicked.connect(self.abandon)
@@ -661,7 +659,8 @@ class ExampleApp:
         run_id, self.retrying = self.retrying, None
         with self.refusals_shown():
             if run_id is not None:
-                self.jobs.retry(run_id, request.resources, self.jobs.inputs(request))
+                inputs = self.jobs.inputs(request)
+                self._on_failure(self.jobs.retry(run_id, request.resources, inputs))
             else:
                 self.main_view.preview.preview(request, self.jobs.provider(request.machine))
 
@@ -676,10 +675,7 @@ class ExampleApp:
                 self._run(request, inputs)
 
     def _run(self, request: RunRequest, inputs: FileList) -> None:
-        if not self.jobs.run(request, inputs):
-            self.main_view.status_bar.show_message(
-                self.main_view.tr("Another run is being started: try again once it has started.")
-            )
+        self._on_failure(self.jobs.run(request, inputs))
 
     def retry(self, run_id: str) -> None:
         """Try a run again: its files first if their choice waits, then its resources."""

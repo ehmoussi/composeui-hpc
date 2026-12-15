@@ -51,12 +51,19 @@ class Example:
         selector.accept()
         self.main_view.resources.content.time_limit.value = time_limit_s
         self.main_view.resources.accept()
+        before = set(self.model.study.runs.ids())
         self.main_view.preview.accept()
-        starting = self.app.jobs.starting
-        self.wait(lambda: not starting.is_running)
-        assert starting.error is None, starting.error
-        assert starting.result is not None
-        return starting.result
+        return self.started(before)
+
+    def started(self, before: set[str]) -> str:
+        """Wait until a run that isn't among ``before`` is launched, and return its ID."""
+
+        def new() -> list[str]:
+            ids = [run_id for run_id in self.model.study.runs.ids() if run_id not in before]
+            return [run_id for run_id in ids if self.record(run_id).execution is not None]
+
+        self.wait(lambda: bool(new()))
+        return new()[0]
 
     def record(self, run_id: str) -> RunRecord:
         """Return the run's record."""

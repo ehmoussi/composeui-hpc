@@ -239,11 +239,11 @@ def test_a_retry_right_after_the_choice_of_files_is_accepted(
         assert entered.wait(DEADLINE_S)
 
         assert app.records.get(run_id).transfer is TransferState.waiting_to_retrieve
-        assert app.jobs.retry(run_id, Resources())
+        retried = app.jobs.retry(run_id, Resources())
     finally:
         release.set()
     _outcome(app, job)
-    app.wait(lambda: not app.jobs.retrying.is_running)
+    assert app.outcome(retried) == run_id
 
     first, second = app.records.attempts(run_id)
     assert first.transfer is TransferState.retrieved

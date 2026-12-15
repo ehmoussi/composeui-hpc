@@ -333,8 +333,10 @@ copies it.
 
 ## The queue per machine
 
-One transfer at a time per machine, in the order of the runs. Different machines transfer at
-the same time. `next_transfers` gives the transfers to start now:
+`next_transfers` orders one line of transfers, for a program of yours: one at a time per machine,
+in the order given. Different machines transfer at the same time. Use one line for the sends and
+another for the retrievals, as `RunJobs` does, so that a run doesn't wait for the results of
+another. It gives the transfers to start now:
 
 ```python
 import composeui_hpc as hpc

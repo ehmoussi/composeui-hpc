@@ -71,8 +71,8 @@ For example, a run on a plain machine, in part (ROADMAP §9, §11, §13):
 
 | State | Cancel | `exit_code` appears | Process gone, no `exit_code` | Check fails |
 | --- | --- | --- | --- | --- |
-| Sending | Stop, remove the remote folder | Cannot happen: `run.sh` has not started | Cannot happen: no `pid` yet | Retry the send, up to 3 times |
-| `waiting_for_cores` | Remove the remote folder, leave the queue | Cannot happen: `run.sh` has not started | Cannot happen: no `pid` yet | Connection state only |
+| Sending | Stop, remove the remote folder: `send_canceled` | Cannot happen: `run.sh` has not started | Cannot happen: no `pid` yet | Retry the send, up to 3 times |
+| `waiting_for_cores` | `canceled`, leave the queue; its folder goes as an ended run's | Cannot happen: `run.sh` has not started | Cannot happen: no `pid` yet | Connection state only |
 | `running` | `TERM` to the group, `KILL` after a grace | Ended: the exit code decides the state | `machine_stopped` | Connection state only |
 | `running`, cancel asked | Ignore: already asked | The exit code wins over the cancel | `canceled` | Connection state only |
 | Ended | Ignore | Cannot happen: written once, never deleted | Ignore | Connection state only |

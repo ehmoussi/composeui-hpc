@@ -223,8 +223,7 @@ def test_a_run_past_its_time_limit_is_tried_again_once_its_files_are_chosen(
     assert resources.is_visible
     resources.content.time_limit.value = None
     resources.accept()
-    retrying = app.app.jobs.retrying
-    app.wait(lambda: not retrying.is_running)
+    app.wait(lambda: app.record(run_id).attempt.number == 2)
     app.wait_for_transfer(run_id, TransferState.waiting_for_choice)
     app.main_view.pages.runs.runs.buttons.retrieve.clicked.emit()
     app.wait(lambda: not choice.reading.is_running)

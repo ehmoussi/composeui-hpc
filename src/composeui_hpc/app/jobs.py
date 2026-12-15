@@ -6,16 +6,18 @@ import codecs
 import contextlib
 import glob
 import logging
+import math
 import re
 import shutil
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional, TypeVar, Union
 
 import attrs
-from composeui.core.jobs import JobSlots
+from composeui.core.jobs import JobCanceledError, JobSlots
 from composeui.core.signal import Signal
 from composeui.core.view import LogType, T
 from typing_extensions import assert_never
@@ -103,6 +105,8 @@ _T = TypeVar("_T")
 SEND_RETRIES = 3
 #: seconds before the first retry of a send; each retry waits twice as long as the one before
 SEND_RETRY_DELAY_S = 2.0
+#: the least seconds between two reports of the bytes sent
+_SHOW_EVERY_S = 0.1
 #: a send leaves alone a run that the user abandoned meanwhile, such as in another session
 _LEFT = (TransferState.abandoned,)
 #: how many new run IDs a start draws when the one it drew is recorded already
@@ -145,6 +149,7 @@ def _launch_cut(transfer: TransferState) -> bool:
     if (
         transfer is TransferState.waiting_to_send
         or transfer is TransferState.sending
+        or transfer is TransferState.send_canceled
         or transfer is TransferState.waiting_for_choice
         or transfer is TransferState.waiting_to_retrieve
         or transfer is TransferState.retrieving
@@ -169,10 +174,17 @@ def can_start_next(record: RunRecord) -> bool:
 
 
 def can_cancel(record: RunRecord) -> bool:
-    """Return whether the run of ``record`` can be canceled: it is sent and hasn't ended.
+    """Return whether the run of ``record`` can be canceled: it is being sent, or goes on.
 
-    A run being sent can't: its send ends first. Nor can a run that the user abandoned.
+    A run that has ended can't, nor one that the user abandoned.
     """
+    if record.execution is None:
+        return _interrupted(record.transfer) or _launch_cut(record.transfer)
+    return _goes_on(record)
+
+
+def _goes_on(record: RunRecord) -> bool:
+    """Return whether the run of ``record`` was read on its machine, and hasn't ended."""
     return (
         record.execution is not None
         and not record.execution.execution.ended
@@ -475,6 +487,7 @@ def _interrupted(transfer: TransferState) -> bool:
         return True
     if (
         transfer is TransferState.sent
+        or transfer is TransferState.send_canceled
         or transfer is TransferState.waiting_for_choice
         or transfer is TransferState.waiting_to_retrieve
         or transfer is TransferState.retrieving
@@ -498,6 +511,7 @@ def _final(transfer: TransferState) -> bool:
         or transfer is TransferState.failed
         or transfer is TransferState.destination_missing
         or transfer is TransferState.taken_over
+        or transfer is TransferState.send_canceled  # the app may show the run since its click
     ):
         return True
     if (
@@ -529,6 +543,7 @@ def _retrieves(transfer: TransferState) -> bool:
     if (
         transfer is TransferState.waiting_to_send
         or transfer is TransferState.sending
+        or transfer is TransferState.send_canceled
         or transfer is TransferState.waiting_for_choice
         or transfer is TransferState.retrieved
         or transfer is TransferState.partly_retrieved
@@ -562,8 +577,34 @@ def can_retrieve(record: RunRecord) -> bool:
     if (
         transfer is TransferState.waiting_to_send
         or transfer is TransferState.sending
+        or transfer is TransferState.send_canceled
         or transfer is TransferState.waiting_to_retrieve
         or transfer is TransferState.retrieving
+        or transfer is TransferState.taken_over
+        or transfer is TransferState.removed
+        or transfer is TransferState.abandoned
+    ):
+        return False
+    assert_never(transfer)
+
+
+def _never_launched(transfer: TransferState) -> bool:
+    """Return whether the send of a run in ``transfer``, never read on its machine, is over.
+
+    A send that failed or was canceled started nothing.
+    """
+    if transfer is TransferState.failed or transfer is TransferState.send_canceled:
+        return True
+    if (
+        transfer is TransferState.waiting_to_send
+        or transfer is TransferState.sending
+        or transfer is TransferState.sent
+        or transfer is TransferState.waiting_for_choice
+        or transfer is TransferState.waiting_to_retrieve
+        or transfer is TransferState.retrieving
+        or transfer is TransferState.retrieved
+        or transfer is TransferState.partly_retrieved
+        or transfer is TransferState.destination_missing
         or transfer is TransferState.taken_over
         or transfer is TransferState.removed
         or transfer is TransferState.abandoned
@@ -575,12 +616,12 @@ def can_retrieve(record: RunRecord) -> bool:
 def can_retry(record: RunRecord) -> bool:
     """Return whether the run of ``record``, its last attempt, can be tried again.
 
-    The attempt ended without success, and this computer holds it, or its send failed. A
-    choice of its files that waits comes first: it would stay hidden behind the next attempt.
+    The attempt ended without success, and this computer holds it, or its send failed or was
+    canceled. A choice of its files that waits comes first: it would stay hidden behind the
+    next attempt.
     """
     if record.execution is None:
-        # never read on the machine: a send that failed started nothing, and left no folder
-        return record.transfer is TransferState.failed
+        return _never_launched(record.transfer)
     if not _unsuccessful(record.execution.execution):
         return False
     transfer = record.transfer
@@ -598,6 +639,7 @@ def can_retry(record: RunRecord) -> bool:
     if (
         transfer is TransferState.waiting_to_send
         or transfer is TransferState.sending
+        or transfer is TransferState.send_canceled  # it has no execution state: see above
         or transfer is TransferState.waiting_for_choice
         or transfer is TransferState.taken_over
         or transfer is TransferState.abandoned
@@ -630,7 +672,7 @@ def _unsuccessful(execution: ExecutionState) -> bool:
 
 def can_copy(record: RunRecord) -> bool:
     """Return whether the user can fetch a copy of the run's files: it is sent, and goes on."""
-    return can_cancel(record)
+    return _goes_on(record)
 
 
 def always_retrieved(name: PurePosixPath, patterns: Sequence[str]) -> bool:
@@ -658,30 +700,55 @@ def _size(files: Iterable[RemoteFile]) -> int:
     return sum(file.size for file in files)
 
 
+class _SendCanceledError(Exception):
+    """The user canceled the run while this app sent it."""
+
+
+class _Send:
+    """The send and the launch of an attempt by a job of this process."""
+
+    def __init__(self, machine: str, job: Job[str, int]) -> None:
+        self.machine = machine
+        self.job = job
+        #: the user canceled the run: the job stops its send, and ends the run
+        self.asked = threading.Event()
+        #: the launch is over: a cancel goes to the run on its machine
+        self.launched = False
+
+    def raise_if_asked(self) -> None:
+        if self.asked.is_set():
+            raise _SendCanceledError
+
+
 class RunJobs:
     """The jobs of a main view that start its runs, check them, and find them again after Open.
 
     ``machines`` gives the machines as they are now, such as from ``machines.json``.
     ``add_to_study`` adds a run's ID to the study, once the run is recorded and before
-    anything is sent. It is called in a job's thread: write to a ComposeUI database there,
-    never to a view. ``always_retrieve`` holds patterns, such as ``*.log``, of the files that
-    the choice before a retrieval always keeps, with the run's log. ``results`` names the
-    folder of the results in each run's input folder: it is never sent, and ``run`` adds it to
-    the request's exclusions. ``run_files`` gives the app's files of an attempt, by their path
-    in its working folder, such as a case file that names the inputs with ``machine_path``.
+    anything is sent, also for a run taken over. It is called in a job's thread: write to a
+    ComposeUI database there, never to a view. ``always_retrieve`` holds patterns, such as
+    ``*.log``, of the files that the choice before a retrieval always keeps, with the run's
+    log. ``results`` names the folder of the results in each run's input folder: it is never
+    sent, and ``run`` adds it to the request's exclusions. ``run_files`` gives the app's files
+    of an attempt, by their path in its working folder, such as a case file that names the
+    inputs with ``machine_path``.
     It is called in a job's thread, for each attempt, before its send: read files or data that
     the app kept, never a view. Build it on the main thread, once the main view is built.
 
     ``transfer_ended`` is called with an attempt's record, in a job's thread, once its transfer
     has ended: ``retrieved``, ``partly_retrieved``, ``failed`` (a send or a retrieval; a send
-    has no ``execution``), ``destination_missing`` or ``taken_over``. It is called at the end
-    of the job that wrote the state, and again by ``follow`` for each such attempt, such as
-    after Open: make its work such that a second call does no harm. Calls can run at once, in
-    several jobs. A transfer that Open drops still calls it when it ends. The app's closing
-    can cut a call, or stop those of ``follow``: the next Open calls it again. The run may not
-    be in the study, such as one whose ``add_to_study`` failed, or after Open replaced the
-    study: check it. Another session's write calls the other session's function only. An
-    exception that it raises is logged.
+    has no ``execution``), ``send_canceled``, ``destination_missing`` or ``taken_over``. It is
+    called at the end of the job that wrote the state, and again by ``follow`` for each such
+    attempt, such as after Open: make its work such that a second call does no harm. Calls can
+    run at once, in several jobs. A transfer that Open drops still calls it when it ends. The
+    app's closing can cut a call, or stop those of ``follow``: the next Open calls it again.
+    The run may not be in the study, such as one whose ``add_to_study`` failed, or after Open
+    replaced the study: check it. Another session's write calls the other session's function
+    only. An exception that it raises is logged.
+
+    Runs are sent one at a time per machine, in a line of their own: a run started while
+    another is sent waits (``waiting_to_send``). Small sends don't wait. Each ``RunJobs``,
+    such as one per web session, has its own lines.
 
     A run that ends is retrieved into ``results_folder``, one transfer at a time per machine.
     Above the machine's ``retrieve_choose_mb``, it waits for the user's choice instead
@@ -715,8 +782,8 @@ class RunJobs:
         self.results = results
         #: the patterns of the files that the choice before a retrieval always keeps
         self.always_retrieve = tuple(always_retrieve)
-        #: a run's ID, the bytes received and the bytes to receive, as a transfer of its last
-        #: attempt goes on
+        #: a run's ID, the bytes moved and the bytes to move, as the send or the retrieval of
+        #: its last attempt goes on
         self.transfer_progress = Signal[str, int, int]()
         self._main_view = main_view
         self._records = records
@@ -726,23 +793,14 @@ class RunJobs:
         self._computer = computer
         self._every = every
         self._clock = clock
-        #: the run that a click on Run starts: one at a time, a second click does nothing.
-        #: Its result is the run's ID; its progress, the bytes of the inputs sent so far
-        self.starting: Task[str, [RunRequest, Optional[FileList]], int] = main_view.jobs.task(
-            self._start
-        )
-        self.starting.finished.connect(self._started)
-        #: the next attempt that a click on Retry starts, as ``starting`` does a run: its
-        #: result is the run's ID; its progress, the bytes of the inputs sent so far
-        self.retrying: Task[str, [str, Resources, Optional[FileList]], int] = main_view.jobs.task(
-            self._retry
-        )
-        self.retrying.finished.connect(self._started)
         #: the checking task of each machine, by its name, while it has runs that go on
         self.checks: dict[str, Task[int, [str], None]] = {}
-        # the runs that a job of this process sends or launches now, with their machines:
-        # Open leaves them alone, and their machine's check goes on for them
-        self._sending: dict[str, str] = {}
+        # the attempts that a job of this process sends or launches now, by name: Open leaves
+        # them alone, and their machine's check goes on for them. A thread that takes two locks
+        # takes this one first
+        self._sending: dict[str, _Send] = {}
+        # the runs whose next attempt a job of this process starts now: one job each at a time
+        self._retrying: set[str] = set()
         self._sending_lock = threading.Lock()
         # the runs that a job of this process cancels now: a second cancel waits for the first
         self._canceling: set[str] = set()
@@ -751,7 +809,9 @@ class RunJobs:
         self._retrieving: set[str] = set()
         self._copying: set[str] = set()
         self._transfers_lock = threading.Lock()
-        # one transfer at a time per machine, in the order they came (§11)
+        # one send and one retrieval at a time per machine, in the order they came (§11): a
+        # send doesn't wait for the results of other runs
+        self._sends: dict[str, JobSlots] = {}
         self._slots: dict[str, JobSlots] = {}
         # the bytes that each retrieval receives, for its progress
         self._expected: dict[str, int] = {}
@@ -781,35 +841,67 @@ class RunJobs:
             return request
         return attrs.evolve(request, exclusions=(*request.exclusions, pattern))
 
-    def run(self, request: RunRequest, inputs: Optional[FileList] = None) -> bool:
-        """Start a run of ``request`` with its ``inputs``; return False if a start goes on.
+    def run(
+        self,
+        request: RunRequest,
+        inputs: Optional[FileList] = None,
+        *,
+        add_to_study: Optional[Callable[[str], None]] = None,
+    ) -> Job[str, int]:
+        """Start a run of ``request`` with its ``inputs`` in a job; on the main thread.
 
         ``inputs`` is the list of files to send, such as ``inputs(request)`` gives it: without
-        it, no input file is sent. The run is recorded with the ``results`` folder among its
-        exclusions. The files of ``inputs`` in the input folder's ``results`` folder are not
-        sent.
-        """
-        if inputs is not None:
-            inputs = FileList(tuple(file for file in inputs.files if not self._is_result(file)))
-        return self.starting.start(self._excluding_results(request), inputs)
+        it, no input file is sent. Their content is read as they are sent. The run is recorded
+        with the ``results`` folder among its exclusions. The files of ``inputs`` in the input
+        folder's ``results`` folder are not sent. ``add_to_study`` takes the place of the
+        function given to ``RunJobs``, for this run: such as one that keeps the app's own data
+        of the run by its ID, before ``run_files`` needs them.
 
-    def retry(self, run_id: str, resources: Resources, inputs: Optional[FileList] = None) -> bool:
+        Return the job. Its result is the run's ID, also for a run that the user canceled: the
+        record says how the run stands. Its progress is the bytes of the inputs sent so far. It
+        fails with the reason when the run is refused or its send fails. Each call starts a run:
+        two clicks start two. To cancel the run, call ``cancel``, not the job's ``cancel``.
+        """
+        job = self._main_view.jobs.start(
+            self._start,
+            self._excluding_results(request),
+            self._without_results(inputs),
+            add_to_study or self._add_to_study,
+        )
+        job.finished.connect(self._started)
+        return job
+
+    def _without_results(self, inputs: Optional[FileList]) -> Optional[FileList]:
+        if inputs is None:
+            return None
+        return FileList(tuple(file for file in inputs.files if not self._is_result(file)))
+
+    def retry(
+        self, run_id: str, resources: Resources, inputs: Optional[FileList] = None
+    ) -> Optional[Job[str, int]]:
         """Start the run's next attempt with ``resources`` and ``inputs``; on the main thread.
 
-        Return False while a retry goes on. The attempt is the same run, on its machine, with
-        its environment and command; only the resources change. Its send starts at once, as
-        a run's does, even while an earlier attempt is retrieved. Raise ``KeyError`` for a run
-        that isn't recorded, and ``RequestRefusedError`` for a run that ``can_retry`` refuses.
+        Return the job, as ``run`` does, or ``None`` while a retry of the run is being started.
+        The attempt is the same run, on its machine, with its environment and command; only the
+        resources change. Its send waits for the machine's other sends only, even while an
+        earlier attempt is retrieved. Raise ``KeyError`` for a run that isn't recorded, and
+        ``RequestRefusedError`` for a run that ``can_retry`` refuses.
         """
-        if not can_retry(self._records.get(run_id)):
-            msg = (
-                f"The run {run_id} can't be tried again: it goes on, it completed, another "
-                "computer holds it, it is abandoned, or the choice of its files waits."
-            )
-            raise RequestRefusedError(msg)
-        if inputs is not None:
-            inputs = FileList(tuple(file for file in inputs.files if not self._is_result(file)))
-        return self.retrying.start(run_id, resources, inputs)
+        record = self._records.get(run_id)
+        inputs = self._without_results(inputs)
+        with self._sending_lock:
+            if run_id in self._retrying:
+                return None
+            if not can_retry(record):
+                msg = (
+                    f"The run {run_id} can't be tried again: it goes on, it completed, another "
+                    "computer holds it, it is abandoned, or the choice of its files waits."
+                )
+                raise RequestRefusedError(msg)
+            self._retrying.add(run_id)
+        job = self._main_view.jobs.start(self._retry, run_id, resources, inputs)
+        job.finished.connect(self._started)
+        return job
 
     def results_folder(self, record: RunRecord) -> Path:
         """Return where the attempt's results go, in its input folder.
@@ -820,15 +912,33 @@ class RunJobs:
         return Path(record.run.request.input_folder) / self.results / record.attempt.name
 
     def cancel(self, run_id: str) -> Optional[Job[None, None]]:
-        """Cancel the run ``run_id`` in a job, and record the state it ended in; on the main thread.
+        """Cancel the run ``run_id``; on the main thread.
 
-        Return the job, or ``None`` while a cancel of the run goes on. Raise
-        ``RequestRefusedError`` for a run that ``can_cancel`` refuses. A cancel that the
-        connection cuts fails, and leaves the run's state as it was.
+        A run being sent is canceled by the job that sends it, and ``None`` is returned: the
+        job stops the send, removes the run folder, and records ``send_canceled``. If it
+        launches the run at that moment, it cancels it there. Otherwise, a job cancels the run
+        on its machine and records the state it ended in: return it, or ``None`` while a cancel
+        of the run goes on.
+
+        Raise ``RequestRefusedError`` for a run that ``can_cancel`` refuses, and for a run that
+        another session of the app sends, or whose send was cut. A cancel that the connection
+        cuts fails, and leaves the run's state as it was.
         """
-        record = self._records.get(run_id)
-        if not can_cancel(record):
-            msg = f"The run {run_id} can't be canceled: it is being sent, or it has ended."
+        with self._sending_lock:
+            record = self._records.get(run_id)
+            if not can_cancel(record):
+                msg = f"The run {run_id} can't be canceled: it has ended, or it is abandoned."
+                raise RequestRefusedError(msg)
+            send = self._sending.get(record.attempt.name)
+            if send is not None and not send.launched:
+                send.asked.set()
+                send.job.cancel()  # wakes it, in the line or before its next try
+                return None
+        if record.execution is None and _interrupted(record.transfer):
+            msg = (
+                f"The run {run_id} can't be canceled here: another session of the app sends it, "
+                "or its send was cut. Open the study again to end a send that was cut."
+            )
             raise RequestRefusedError(msg)
         with self._canceling_lock:
             if run_id in self._canceling:
@@ -860,7 +970,7 @@ class RunJobs:
             if names & (set(self._sending) | self._retrieving):
                 msg = (
                     f"The run {run_id} can't be abandoned while it is sent or retrieved: "
-                    "wait for the end of its transfer."
+                    "wait for the end of its transfer, or cancel its send."
                 )
                 raise RequestRefusedError(msg)
             for record in attempts:
@@ -1086,24 +1196,48 @@ class RunJobs:
             machine, transport_for(machine), computer=self._computer, clock=self._clock
         )
 
-    def _start(self, job: Job[str, int], request: RunRequest, inputs: Optional[FileList]) -> str:
+    def _start(
+        self,
+        job: Job[str, int],
+        request: RunRequest,
+        inputs: Optional[FileList],
+        add_to_study: Callable[[str], None],
+    ) -> str:
         """Check, record, send and launch a run, in a job's thread; return its ID."""
         provider = self.provider(request.machine)
-        provider.check(request)
-        # a machine that doesn't answer refuses the run before it is recorded (§13), and so
-        # does an input from an earlier run that can't be copied
-        provider.transport.run(["true"], timeout=provider.timeout)
-        provider.check_earlier(request)
-        attempt = self._record(provider, request)
+        self._check_start(job, provider, request)
+        attempt, send = self._record(job, provider, request)
         run_id = attempt.run_id
         try:
-            self._deliver(job, provider, attempt, inputs, lambda: self._add_to_study(run_id))
+            self._deliver(send, provider, attempt, inputs, lambda: add_to_study(run_id))
         finally:
-            self._ended(attempt)  # a send that failed
+            self._ended(attempt)  # a send that failed or was canceled
             self._unmark(attempt)
         return run_id
 
+    def _check_start(
+        self, job: Job[str, int], provider: PlainProvider, request: RunRequest
+    ) -> None:
+        """Refuse a run before it is recorded: nothing of it stays."""
+        provider.check(request)
+        # a machine that doesn't answer refuses the run before it is recorded (§13), and so
+        # does an input from an earlier run that can't be copied, such as one removed since
+        provider.transport.run(["true"], timeout=provider.timeout)
+        provider.check_earlier(request)
+        # Open or New came during the checks: the study that asked for the run is gone
+        job.raise_if_canceled()
+
     def _retry(
+        self, job: Job[str, int], run_id: str, resources: Resources, inputs: Optional[FileList]
+    ) -> str:
+        """Start the run's next attempt, and let another retry of the run come; in a job."""
+        try:
+            return self._start_next_attempt(job, run_id, resources, inputs)
+        finally:
+            with self._sending_lock:
+                self._retrying.discard(run_id)
+
+    def _start_next_attempt(
         self, job: Job[str, int], run_id: str, resources: Resources, inputs: Optional[FileList]
     ) -> str:
         """Check, record, send and launch the run's next attempt, in a job's thread."""
@@ -1114,16 +1248,12 @@ class RunJobs:
             raise RequestRefusedError(msg)
         provider = self.provider(record.run.request.machine)
         attempt = provider.next_attempt(record.attempt, resources)
-        provider.check(attempt.request)
-        # a machine that doesn't answer refuses the attempt before it is recorded (§13), and so
-        # does an input from an earlier run that can't be copied, such as one removed since
-        provider.transport.run(["true"], timeout=provider.timeout)
-        provider.check_earlier(attempt.request)
+        self._check_start(job, provider, attempt.request)
         # marked before it is recorded: an Open that reads the record leaves its send alone
-        self._mark(attempt)
+        send = self._mark(job, attempt)
         try:
             self._records.add_attempt(attempt, self._clock())
-            self._deliver(job, provider, attempt, inputs)
+            self._deliver(send, provider, attempt, inputs)
         except RunFolderExistsError as error:
             # another computer made this attempt first: it is theirs, to take over
             self._records.forget(attempt)
@@ -1133,38 +1263,83 @@ class RunJobs:
             )
             raise RequestRefusedError(msg) from error
         finally:
-            self._ended(attempt)  # a send that failed
+            self._ended(attempt)  # a send that failed or was canceled
             self._unmark(attempt)
         return run_id
 
     def _deliver(
         self,
-        job: Job[str, int],
+        send: _Send,
         provider: PlainProvider,
         attempt: Attempt,
         inputs: Optional[FileList],
         first: Callable[[], None] = lambda: None,
     ) -> None:
-        """Call ``first``, then send and launch a recorded attempt that ``_mark`` marked."""
+        """Call ``first``, then send and launch a recorded attempt that ``_mark`` marked.
+
+        A cancel of the user stops it, and is recorded: it is no failure of the job.
+        """
         try:
             first()
+            self._send_in_line(send, provider, attempt, inputs)
+            send.raise_if_asked()
         except Exception as error:
-            self._fail_send(attempt, error)
+            # what a cancel can raise, or a drop that it crossed. Any other error is the run's
+            stopped = (_SendCanceledError, JobCanceledError, TransportError)
+            if send.asked.is_set() and isinstance(error, stopped):
+                self._end_canceled(provider, attempt)
+                return
+            reason = str(error)
+            if isinstance(error, JobCanceledError):
+                reason = "The app stopped, or opened another study, before it sent the run."
+            self._records.set_transfer(
+                attempt, TransferState.failed, self._clock(), reason=reason, unless=_LEFT
+            )
             raise
-        self._send(job, provider, attempt, inputs)
         self._launch(provider, attempt)
-
-    def _mark(self, attempt: Attempt) -> None:
-        """Mark ``attempt`` as sent or launched by this app: Open leaves it alone."""
         with self._sending_lock:
-            self._sending[attempt.name] = attempt.request.machine
+            send.launched = True  # from here on, a cancel goes to the run on its machine
+            asked = send.asked.is_set()
+            if asked:
+                with self._canceling_lock:
+                    self._canceling.add(attempt.run_id)  # a second cancel waits for this one
+        if asked:
+            # also when the cancel below fails: the run may go on
+            send.job.call_on_main_thread(lambda: self._check(send.machine))
+            try:
+                self._cancel_launched(provider, attempt)
+            finally:
+                with self._canceling_lock:
+                    self._canceling.discard(attempt.run_id)
+
+    def _end_canceled(self, provider: PlainProvider, attempt: Attempt) -> None:
+        """Record that the user canceled the attempt before its launch, its folder removed."""
+        reason = None
+        record = self._records.attempt(attempt.run_id, attempt.number)
+        if record.transfer is not TransferState.waiting_to_send:  # else it has no folder
+            try:
+                provider.remove(record.ref)
+            except (TransportError, ProviderError, UnreadableError) as error:
+                reason = f"Its folder may still be on the machine: {error}"
+        self._records.set_transfer(
+            attempt, TransferState.send_canceled, self._clock(), reason=reason, unless=_LEFT
+        )
+
+    def _mark(self, job: Job[str, int], attempt: Attempt) -> _Send:
+        """Mark ``attempt`` as sent or launched by ``job``: Open leaves it alone."""
+        send = _Send(attempt.request.machine, job)
+        with self._sending_lock:
+            self._sending[attempt.name] = send
+        return send
 
     def _unmark(self, attempt: Attempt) -> None:
         """Let Open read ``attempt`` again, once this app's send and launch of it ended."""
         with self._sending_lock:
             del self._sending[attempt.name]
 
-    def _record(self, provider: PlainProvider, request: RunRequest) -> Attempt:
+    def _record(
+        self, job: Job[str, int], provider: PlainProvider, request: RunRequest
+    ) -> tuple[Attempt, _Send]:
         """Record a new run of ``request``, with a new ID while the one drawn is taken.
 
         The attempt returned is marked (``_mark``): ``_unmark`` it once its send ended.
@@ -1173,7 +1348,7 @@ class RunJobs:
             attempt = provider.new_attempt(request)
             run = Run(id=attempt.run_id, request=request, computer=provider.computer)
             # marked before it is recorded: an Open that reads the record leaves its send alone
-            self._mark(attempt)
+            send = self._mark(job, attempt)
             try:
                 self._records.add(run, attempt, self._clock())
             except RunIdTakenError:
@@ -1181,7 +1356,7 @@ class RunJobs:
                 if retry == _NEW_IDS - 1:  # pragma: no cover (32 random bits, taken 3 times)
                     raise
             else:
-                return attempt
+                return attempt, send
         raise AssertionError  # pragma: no cover (the loop returns or raises)
 
     def _launch(self, provider: PlainProvider, attempt: Attempt) -> None:
@@ -1197,44 +1372,56 @@ class RunJobs:
             state = RunState(ExecutionState.unknown, self._clock())
         self._records.observe(attempt, state)
 
+    def _send_in_line(
+        self, send: _Send, provider: PlainProvider, attempt: Attempt, inputs: Optional[FileList]
+    ) -> None:
+        """Send the attempt once the machine's other sends have ended."""
+
+        def waiting(place: int) -> None:
+            reason = T("{count} sends to this machine before it").format(count=place)
+            self._records.set_transfer(
+                attempt, TransferState.waiting_to_send, self._clock(), reason, unless=_LEFT
+            )
+
+        size = 0 if inputs is None else inputs.total
+        with self._slot(send.job, self._sends, send.machine, size, waiting):
+            self._send(send, provider, attempt, inputs)
+
     def _send(
-        self,
-        job: Job[str, int],
-        provider: PlainProvider,
-        attempt: Attempt,
-        inputs: Optional[FileList],
+        self, send: _Send, provider: PlainProvider, attempt: Attempt, inputs: Optional[FileList]
     ) -> None:
         """Send the run and its app's files, again from the start after a dropped connection."""
-        try:
-            files = None if self._run_files is None else self._run_files(attempt)
-        except Exception as error:
-            self._fail_send(attempt, error)
-            raise
+        files = None if self._run_files is None else self._run_files(attempt)
+        total = 0 if inputs is None else inputs.total
+        shown = -math.inf  # when the bytes sent were last shown
+
+        def progress(done: int) -> None:
+            nonlocal shown
+            send.raise_if_asked()
+            now = time.monotonic()
+            # each block calls it: the main thread shows a few a second, and the last
+            if now - shown >= _SHOW_EVERY_S or done >= total:
+                shown = now
+                send.job.report_progress(done)
+                send.job.call_on_main_thread(lambda: self._report(attempt, done, total))
+
         delay = SEND_RETRY_DELAY_S
-        for retry in range(SEND_RETRIES + 1):
+        for retry in range(SEND_RETRIES + 1):  # pragma: no branch (it breaks or raises)
+            send.raise_if_asked()
             self._records.set_transfer(attempt, TransferState.sending, self._clock(), unless=_LEFT)
             try:
-                provider.send(attempt, inputs, job.report_progress, files)
-            except TransportError as error:
-                if retry == SEND_RETRIES or not job.sleep(delay):
-                    self._fail_send(attempt, error)
+                provider.send(attempt, inputs, progress, files)
+            except TransportError:
+                if retry == SEND_RETRIES or not send.job.sleep(delay):
                     raise
                 delay *= 2
                 # the failed send removes its folder, unless the drop cut that removal too.
                 # A folder still there makes the next try fail, with the reason
                 with contextlib.suppress(TransportError, ProviderError, UnreadableError):
                     provider.remove(RunRef(machine=provider.machine.name, folder=attempt.folder))
-            except Exception as error:
-                self._fail_send(attempt, error)
-                raise
             else:
                 break
         self._records.set_transfer(attempt, TransferState.sent, self._clock(), unless=_LEFT)
-
-    def _fail_send(self, attempt: Attempt, error: Exception) -> None:
-        self._records.set_transfer(
-            attempt, TransferState.failed, self._clock(), reason=str(error), unless=_LEFT
-        )
 
     def _started(self, run_id: str) -> None:
         """Check the machine of a run that has just started, on the main thread."""
@@ -1259,7 +1446,7 @@ class RunJobs:
         if going_on > 0 or self._records.unfinished(machine):
             return
         with self._sending_lock:
-            if machine in self._sending.values():
+            if any(send.machine == machine for send in self._sending.values()):
                 return
         self.checks.pop(machine).cancel()
 
@@ -1348,17 +1535,20 @@ class RunJobs:
 
     def _cancel(self, _job: Job[None, None], record: RunRecord) -> None:
         """Cancel a run, then record the state it ended in; in a job's thread."""
-        run_id = record.run.id
         try:
-            provider = self.provider(record.run.request.machine)
-            provider.cancel(record.ref)
-            # the cancel returns once the run has ended: its end, or a crossing exit code
-            state = provider.states([record.ref]).get(record.ref)
-            if state is not None:
-                self._records.observe(record.attempt, state)
+            self._cancel_launched(self.provider(record.run.request.machine), record.attempt)
         finally:
             with self._canceling_lock:
-                self._canceling.discard(run_id)
+                self._canceling.discard(record.run.id)
+
+    def _cancel_launched(self, provider: PlainProvider, attempt: Attempt) -> None:
+        """Cancel a launched attempt, then record the state it ended in."""
+        ref = RunRef(machine=provider.machine.name, folder=attempt.folder)
+        provider.cancel(ref)
+        # the cancel returns once the run has ended: its end, or a crossing exit code
+        state = provider.states([ref]).get(ref)
+        if state is not None:
+            self._records.observe(attempt, state)
 
     def _remove(self, _job: Job[None, None], runs: Sequence[StoredRun]) -> None:
         """Remove each run's folder, and record the runs removed; in a job's thread."""
@@ -1486,15 +1676,16 @@ class RunJobs:
         if files is not None:
             self._set_transfer(record.attempt, TransferState.waiting_to_retrieve)
         job = self._main_view.jobs.start(self._retrieve, record, files, into)
-        job.progress.connect(lambda done: self._report(record.attempt, done))
+        job.progress.connect(
+            lambda done: self._report(record.attempt, done, self._expected.get(name, 0))
+        )
         return job
 
-    def _report(self, attempt: Attempt, done: int) -> None:
+    def _report(self, attempt: Attempt, done: int, total: int) -> None:
+        """Show the bytes of a transfer, at most ``total``: tar's headers aren't in it."""
         # the run's row shows its last attempt: an earlier one's bytes would mix with its own
         if self._records.get(attempt.run_id).attempt != attempt:
             return
-        # the stream counts tar's headers too: the files' bytes are fewer
-        total = self._expected.get(attempt.name, 0)
         self.transfer_progress.emit(attempt.run_id, min(done, total), total)
 
     def _retrieve(
@@ -1569,7 +1760,7 @@ class RunJobs:
             reason = T("{count} transfers to this machine before it").format(count=place)
             self._set_transfer(attempt, TransferState.waiting_to_retrieve, reason)
 
-        with self._slot(job, provider.machine.name, size, waiting):
+        with self._slot(job, self._slots, provider.machine.name, size, waiting):
             self._set_transfer(attempt, TransferState.retrieving)
             try:
                 destination = into or _made(self.results_folder(record))
@@ -1650,7 +1841,7 @@ class RunJobs:
             name = self._clock().astimezone().strftime(_COPY_NAME)
             destination = _made(self.results_folder(record)) / COPIES_FOLDER / name
             destination.mkdir(parents=True, exist_ok=True)
-            with self._slot(job, provider.machine.name, _size(files)):
+            with self._slot(job, self._slots, provider.machine.name, _size(files)):
                 provider.copy(record.ref, files, destination, progress=job.report_progress)
             return destination
         finally:
@@ -1661,11 +1852,12 @@ class RunJobs:
     def _slot(
         self,
         job: Job[Any, int],
+        line: dict[str, JobSlots],
         machine: str,
         size: int,
         on_wait: Optional[Callable[[int], None]] = None,
     ) -> Iterator[None]:
-        """Wait for the machine's other transfers, unless this one is small (§11).
+        """Wait for the machine's other transfers of ``line``, unless this one is small (§11).
 
         ``on_wait`` gets the transfer's place in the line, from 1, each time it changes.
         """
@@ -1673,7 +1865,7 @@ class RunJobs:
             yield
             return
         with self._transfers_lock:
-            slots = self._slots.setdefault(machine, JobSlots(1))
+            slots = line.setdefault(machine, JobSlots(1))
         with slots.slot(job, on_wait=on_wait):
             yield
 

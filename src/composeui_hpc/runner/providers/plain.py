@@ -300,6 +300,16 @@ cd "$d/{RESULTS}" || exit 1
 find . -type f -printf '%s %P\0'
 """
 
+# Remove the folder of a send that was cut. The remote tar of a lost connection can write for a
+# moment more, and rm then finds the folder not empty: try again, at most 10 times.
+# $1: the run folder.
+_REMOVE_CUT = """n=0
+until rm -rf -- "$1" 2>/dev/null && [ ! -e "$1" ]; do
+  n=$((n + 1)); [ "$n" -lt 10 ] || exit 1
+  sleep 0.2
+done
+"""
+
 # Run the command that follows, a tar of a run that goes on: its exit code 1 says that a file
 # changed while tar read it, which a copy accepts.
 _CHANGING = """"$@"
@@ -986,7 +996,7 @@ class PlainProvider:
     def _remove_quietly(self, folder: PurePosixPath) -> None:
         """Remove a run folder that ``run.sh`` never started in, if the machine answers."""
         with contextlib.suppress(TransportError):
-            self.transport.run(["rm", "-rf", "--", str(folder)], timeout=self.timeout)
+            self.transport.run(["sh", "-c", _REMOVE_CUT, "sh", str(folder)], timeout=self.timeout)
 
     def _environment(self, name: str) -> Environment:
         for environment in self.machine.environments:
