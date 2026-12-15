@@ -105,7 +105,7 @@ class CheckView(VerticalView):
     """One step's result: its message, the help for a problem, and the command's output."""
 
     message: LabelView = Factory(LabelView)
-    help: HelpLines = Factory(HelpLines)
+    help: HelpLines = child(HelpLines, is_visible=False)
     output: LabelView = child(LabelView, role=TextRole.CAPTION, is_visible=False)
 
     def show(self, result: CheckResult) -> None:
@@ -119,6 +119,8 @@ class CheckView(VerticalView):
             self.help.items = list(enumerate(result.help))
             self.output.text = result.output
             self.output.is_visible = result.output != ""
+        # an empty list that shows still takes its spacing in the layout
+        self.help.is_visible = len(self.help.items) > 0
 
 
 @define_view

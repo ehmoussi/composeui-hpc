@@ -159,6 +159,8 @@ def test_each_step_shows_as_it_passed_and_the_versions_found_are_saved(
     assert [result.step for result in connection.steps.items] == steps
     roles = {view.message.role for view in _views(connection).values()}
     assert roles == {TextRole.SUCCESS}
+    # an empty help that shows still takes its spacing in the layout
+    assert not any(view.help.is_visible for view in _views(connection).values())
     assert connection.outcome.text.startswith("ready: ")
     assert connection.outcome.text.endswith("dev — fake solver 1.0")
     assert not connection.versions.is_visible  # no version before: none changed
@@ -191,6 +193,7 @@ def test_a_warning_shows_its_help_with_each_command_in_a_field_to_copy(
     view = _views(_test(machines_app))[CheckStep.workspace]
 
     assert view.message.role is TextRole.WARNING
+    assert view.help.is_visible
     lines = view.help.item_views
     assert [type(line) for line in lines] == [LabelView, InputView]
     assert isinstance(lines[1], InputView)
