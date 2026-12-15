@@ -396,12 +396,12 @@ class TransfersForm(FormView):
         LabelRowCheckBoxView, label=T("Compression"), text=T("Compress the transfers")
     )
     send_confirm_mb: LabelRowIntInputView = child(
-        LabelRowIntInputView, label=T("Confirm a send above"), unit="MB", minimum=0
+        LabelRowIntInputView, label=T("Confirm a send above"), unit=T("MB"), minimum=0
     )
     retrieve_choose_mb: LabelRowIntInputView = child(
         LabelRowIntInputView,
         label=T("Choose the files to retrieve above"),
-        unit="MB",
+        unit=T("MB"),
         minimum=0,
     )
     remove_after_retrieval: LabelRowCheckBoxView = child(
@@ -412,7 +412,7 @@ class TransfersForm(FormView):
     workspace_warn_gb: LabelRowIntInputView = child(
         LabelRowIntInputView,
         label=T("Warn when the workspace passes"),
-        unit="GB",
+        unit=T("GB"),
         minimum=0,
     )
 

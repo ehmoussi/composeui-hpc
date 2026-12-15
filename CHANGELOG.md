@@ -6,7 +6,7 @@ release until version 1.0.
 ## Unreleased
 
 - The sizes of a machine's **Transfers** tab show their unit, MB or GB, in the field instead of
-  in its label.
+  in its label. An app's catalogs can translate the units.
 - **A fake `ssh` for an app's tests:** `composeui_hpc.testing.fake_ssh` plays an SSH machine in a
   folder, without a server, and fails as OpenSSH does when a test asks for it.
 - **Follow a study that moved:** `RunJobs.relocate(run_id, folder)` changes the input folder of a

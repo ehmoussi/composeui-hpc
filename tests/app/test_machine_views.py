@@ -40,7 +40,7 @@ from composeui_hpc.runner.model import (
 )
 from composeui_hpc.runner.providers import PlainProvider
 from composeui_hpc.runner.transport import SSHTransport
-from tests.app.machines import MachinesApp
+from tests.app.machines import MachinesApp, MachinesMainView
 from tests.app.runs import GATE, SOLVER, App
 from tests.conftest import remote_path
 
@@ -567,6 +567,21 @@ def test_the_local_machine_s_workspace_cores_and_environments_are_edited(
     assert form.name.is_enabled
     assert form.tmpdir.is_enabled
     assert screen.editor.text == ""
+
+
+def test_the_units_of_the_transfer_sizes_follow_the_app_s_language(
+    machines_app: MachinesApp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The app's catalog translates the units of the dialog's size fields."""
+    (tmp_path / "fr.json").write_text('{"MB": "Mo", "GB": "Go"}', encoding="utf-8")
+    monkeypatch.setattr(MachinesMainView, "translations_dir", tmp_path)
+    form = machines_app.screen.editor.form.tabs.transfers.form
+    sizes = (form.send_confirm_mb, form.retrieve_choose_mb, form.workspace_warn_gb)
+    assert [size.unit for size in sizes] == ["MB", "MB", "GB"]
+
+    machines_app.main_view.set_language("fr")
+
+    assert [size.unit for size in sizes] == ["Mo", "Mo", "Go"]
 
 
 def test_the_local_machine_s_folders_may_start_with_a_drive(
