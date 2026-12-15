@@ -329,6 +329,33 @@ checking task reads the end, after a cancel, and after Open.
 job = jobs.retrieve(record.attempt, files, into=other_folder)  # None while one goes on
 ```
 
+`into=` serves this retrieval only: the run's record keeps its input folder.
+
+**A study that moved.** When the user moved the study's folder after Run, give the run its new
+place, then retrieve it as any run:
+
+```python
+jobs.relocate(record.run.id, new_folder)
+job = jobs.retrieve(record.attempt, files)  # into <new_folder>/results/<run ID>/
+```
+
+- **Every later step uses the new folder:** the retrievals, the copies, the retrieved log, and
+  the request of the next attempt. It holds for all the attempts of the run, and after Open.
+- **Only the record changes.** No file moves, and nothing is retrieved by the call. The external
+  inputs keep their paths: a retry doesn't find those that moved too.
+- **It works during the run too,** while the run computes or waits for its cores. A run taken
+  over from another computer has that computer's path: give it a folder of yours the same way.
+- **`jobs.relocate` refuses a run that is being sent, retrieved or copied,** with
+  `RequestRefusedError`: wait for the end of the transfer. The refusal can last a moment after
+  `transfer_ended` is called: the job ends after the call. `jobs.relocate` raises
+  `DestinationMissingError` when the new folder doesn't exist, and `KeyError` for a run that
+  isn't recorded.
+- **When the study opens from its new place, call `jobs.relocate` before `jobs.follow`.**
+  `follow` starts the retrievals at once, also one that the app's stop cut: they then go to the
+  new folder.
+- **Another session of the app isn't seen.** A retrieval or a copy that goes on there puts its
+  files in the old folder.
+
 `can_retrieve(record)` says whether a run can be retrieved now: it has ended, and nothing of it
 is being sent or retrieved. `jobs.retrieve` refuses the others with `RequestRefusedError`.
 `jobs.transfer_progress` gives the run's ID, the bytes received so far and the total, as for a
@@ -403,7 +430,8 @@ job.progress.connect(show)  # a LogText, a LogConnection, or a LogGone
 - **A run folder that is gone,** such as one removed after its retrieval, holds no more log.
   The rest of the log then comes from its retrieved copy, `results/<run ID>/log`, and the stream
   ends. Without that copy, the job reports `LogGone` and ends, without an error. A run
-  retrieved into another folder with `into=` has no copy that the stream finds.
+  retrieved into another folder with `into=` has no copy that the stream finds. After
+  `jobs.relocate`, the stream looks in the new folder: open the log again.
 - **A stream that fails 3 times in a row with nothing new,** while the machine answers and the
   run goes on, fails with its errors. The run goes on.
 

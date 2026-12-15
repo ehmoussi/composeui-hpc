@@ -1176,6 +1176,15 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   root of the input folder. `RunJobs.results_folder(record)` gives a run's, and the views get it
   from the app. `RunJobs.inputs(request)` lists the files without it, and `run` removes it from
   a list that the app built.
+- `RunJobs.relocate(run_id, folder)` changes the input folder of a recorded run, whose study
+  moved. `RunRecordTable.relocate` writes it in the run's request and in each attempt's, in one
+  transaction: `results_folder` reads the run's, and a retry starts from the attempt's.
+  `add_attempt` gives a later attempt the run's input folder: one taken over names the folder
+  of the computer that made it.
+- Pitfall: a transfer's job keeps the record that it started with, and the stored state can
+  still be `sent` when it starts. So `RunJobs.relocate` reads its own jobs, under their locks.
+  It doesn't read the stored state: `retrieving` is also what the app's stop leaves, and `follow`
+  would then retrieve into the old folder before the app can change it.
 - Pitfall: the results are in the input folder. Without this exclusion, each run sends the
   results of the runs before it again.
 - Pitfall: a retrieval can end after the user removed the run folder. Its `failed` would then

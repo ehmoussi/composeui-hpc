@@ -307,6 +307,51 @@ def test_a_retrieval_that_ends_never_writes_over_a_removal(records: RunRecordTab
     assert records.get(run.id).transfer is TransferState.retrieved
 
 
+def test_a_run_s_new_input_folder_is_written_for_all_its_attempts_and_kept(
+    new_records: Callable[[], RunRecordTable],
+) -> None:
+    """Each attempt's request gets it, and keeps the rest; another run keeps its own folder."""
+    records = new_records()
+    run, first = _run("r1")
+    other, other_attempt = _run("r2")
+    second = _second(attrs.evolve(first, request=attrs.evolve(first.request, label="plate")))
+    records.add(run, first, T0)
+    records.add(other, other_attempt, T0)
+    records.add_attempt(second, T0)
+    records.set_transfer(first, TransferState.destination_missing, T0, "gone")
+    records.set_transfer(second, TransferState.sent, T0)
+    moved = LocalPath("/home/me/archive/case")
+
+    records.relocate("r1", moved)
+
+    stored = new_records()
+    assert [record.attempt for record in stored.attempts("r1")] == [
+        attrs.evolve(one, request=attrs.evolve(one.request, input_folder=moved))
+        for one in (first, second)
+    ]
+    assert stored.get("r1").run.request == attrs.evolve(run.request, input_folder=moved)
+    assert stored.attempts("r1")[0].transfer is TransferState.destination_missing
+    assert stored.get("r2").run == other
+
+
+def test_an_attempt_made_elsewhere_gets_the_run_s_input_folder(records: RunRecordTable) -> None:
+    """Another computer's attempt, taken over, names its own folder: its retry would use it."""
+    run, first = _run("r1")
+    records.add(run, first, T0)
+    moved = LocalPath("/home/me/archive/case")
+    records.relocate("r1", moved)
+
+    records.add_attempt(_second(first), T0)
+
+    assert records.get("r1").attempt == _second(
+        attrs.evolve(first, request=attrs.evolve(first.request, input_folder=moved))
+    )
+
+
+def _relocate(records: RunRecordTable) -> None:
+    records.relocate("nowhere", LocalPath("/home/me/archive/case"))
+
+
 def _get(records: RunRecordTable) -> None:
     records.get("nowhere")
 
@@ -324,7 +369,9 @@ def _set_transfer(records: RunRecordTable) -> None:
 
 
 @pytest.mark.parametrize(
-    "write", [_get, _attempt, _observe, _set_transfer], ids=["get", "attempt", "observe", "set"]
+    "write",
+    [_get, _attempt, _observe, _set_transfer, _relocate],
+    ids=["get", "attempt", "observe", "set", "relocate"],
 )
 def test_a_run_never_recorded_is_a_key_error(
     records: RunRecordTable,

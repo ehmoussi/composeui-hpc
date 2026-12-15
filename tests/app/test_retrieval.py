@@ -6,6 +6,7 @@ machine's run folders share this file system, so the test reads and changes them
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import shutil
@@ -23,11 +24,11 @@ from composeui_hpc.app import RunJobs
 from composeui_hpc.app import jobs as jobs_module
 from composeui_hpc.runner.model import ExecutionState, LocalPath, Resources, TransferState
 from composeui_hpc.runner.providers import PlainProvider, RequestRefusedError
-from composeui_hpc.runner.transfers import build_file_list
+from composeui_hpc.runner.transfers import DestinationMissingError, build_file_list
 from tests.app.runs import DEADLINE_S, GATE, App, request
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Generator, Sequence
 
     from composeui.core.jobs import Job
 
@@ -271,6 +272,123 @@ def test_results_whose_input_folder_is_gone_are_retrieved_into_another_folder(
     assert sorted(path.name for path in elsewhere.iterdir()) == ["log", "result.json"]
 
 
+def test_a_run_whose_study_moved_goes_on_from_the_study_s_new_folder(
+    app: App, tmp_path: Path
+) -> None:
+    """Its results, its copies and those of its next attempt are in the new folder.
+
+    The old folder isn't made again.
+    """
+    run_id = app.run("--wait-for", f"../{GATE}", "--exit-code", "3")
+    app.wait_for(run_id, ExecutionState.running)
+    old, moved = _case(app), tmp_path / "archive"
+    old.rename(moved)
+    (app.folder(run_id) / GATE).touch()
+    app.wait_for_transfer(run_id, TransferState.destination_missing)
+
+    def relocated() -> bool:
+        try:
+            app.jobs.relocate(run_id, moved)
+        except RequestRefusedError:  # the retrieval's job ends after it wrote its state
+            return False
+        return True
+
+    app.wait(relocated)
+    record = app.records.get(run_id)
+    _outcome(app, app.jobs.retrieve(record.attempt, _results(app, run_id).files))
+
+    assert app.records.get(run_id).transfer is TransferState.retrieved
+    results = moved / "results" / run_id
+    assert (results / "log").is_file()
+    copy = results / "copies" / "2026-12-10T09-00-00"
+    copy.mkdir(parents=True)
+    assert app.jobs.copies(run_id) == (copy,)
+    retried = app.jobs.retry(run_id, Resources())
+    assert app.outcome(retried) == run_id
+    app.wait(lambda: app.records.get(run_id).attempt.number == 2)
+    (app.folder(run_id) / GATE).touch()
+    second = app.wait_for_transfer(run_id, TransferState.retrieved)
+    assert Path(second.attempt.request.input_folder) == moved
+    assert (moved / "results" / f"{run_id}.2" / "log").is_file()
+    assert not old.exists()
+
+
+@contextlib.contextmanager
+def _held(monkeypatch: pytest.MonkeyPatch, method: str) -> Generator[threading.Event]:
+    """Hold each call of the provider's ``method`` until the end; the event says one came."""
+    entered, release = threading.Event(), threading.Event()
+    original = getattr(PlainProvider, method)
+
+    def held(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 (any method of the provider)
+        entered.set()
+        assert release.wait(DEADLINE_S)
+        return original(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(PlainProvider, method, held)
+        try:
+            yield entered
+        finally:
+            release.set()
+
+
+def test_the_input_folder_of_a_run_can_t_change_while_a_job_holds_the_old_one(
+    app: App, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A launch, a copy, a retrieval and a retry refuse it, before their state is recorded."""
+    moved = tmp_path / "archive"
+    moved.mkdir()
+
+    def refused(run_id: str) -> None:
+        with pytest.raises(RequestRefusedError, match="sent, retrieved or copied"):
+            app.jobs.relocate(run_id, moved)
+        assert app.records.get(run_id).run.request.input_folder == str(_case(app))
+
+    started = request(
+        "--wait-for", f"../{GATE}", "--exit-code", "3", input_folder=LocalPath(str(_case(app)))
+    )
+    with _held(monkeypatch, "launch") as entered:
+        job = app.jobs.run(started)
+        app.wait(entered.is_set)
+        (run_id,) = app.study
+        assert app.records.get(run_id).transfer is TransferState.sent
+        refused(run_id)
+    app.outcome(job)
+    app.wait_for(run_id, ExecutionState.running)
+    app.wait((app.folder(run_id) / "run" / "log").exists)
+    files = _results(app, run_id).files
+    with _held(monkeypatch, "copy") as entered:
+        copy = app.jobs.copy(run_id, files)
+        app.wait(entered.is_set)
+        refused(run_id)
+    _outcome(app, copy)
+    with _held(monkeypatch, "results") as entered:
+        (app.folder(run_id) / GATE).touch()
+        app.wait(entered.is_set)
+        assert app.records.get(run_id).transfer is TransferState.sent
+        refused(run_id)
+    app.wait(lambda: bool(app.ended))
+    with _held(monkeypatch, "check") as entered:
+        retried = app.jobs.retry(run_id, Resources())
+        app.wait(entered.is_set)
+        refused(run_id)
+    assert app.outcome(retried) == run_id
+
+
+def test_a_run_s_new_input_folder_must_exist_and_the_run_be_recorded(
+    app: App, tmp_path: Path
+) -> None:
+    """A folder mistyped is refused at once, not found missing at the next retrieval."""
+    run_id = _ended(app)
+
+    with pytest.raises(DestinationMissingError, match="nowhere"):
+        app.jobs.relocate(run_id, tmp_path / "nowhere")
+    with pytest.raises(KeyError):
+        app.jobs.relocate("never-recorded", tmp_path)
+
+    assert app.records.get(run_id).run.request.input_folder == str(_case(app))
+
+
 @pytest.mark.parametrize("machine", ["ssh"], indirect=True)
 def test_a_retrieval_that_the_machine_never_answers_fails_then_can_be_tried_again(
     app: App, monkeypatch: pytest.MonkeyPatch
@@ -333,6 +451,25 @@ def test_open_retrieves_a_run_whose_retrieval_the_app_s_stop_cut(app: App) -> No
     app.wait_for_transfer(run_id, TransferState.retrieved)
     destination = app.jobs.results_folder(app.records.get(run_id))
     assert sorted(path.name for path in destination.iterdir()) == ["log", "result.json"]
+
+
+def test_a_retrieval_that_the_app_s_stop_cut_goes_on_into_the_study_s_new_folder(
+    app: App, tmp_path: Path
+) -> None:
+    """The app opens the study's copy: no job holds the old folder, which still exists."""
+    run_id = _ended(app, choose=True)
+    _cut(app, run_id)
+    machine = attrs.evolve(app.machine, retrieve_choose_mb=2048)
+    opened = App(app.records, machine, app.main_view)
+    moved = tmp_path / "archive"
+    shutil.copytree(_case(app), moved)
+
+    opened.jobs.relocate(run_id, moved)
+    opened.jobs.follow([run_id])
+
+    opened.wait_for_transfer(run_id, TransferState.retrieved)
+    assert (moved / "results" / run_id / "log").is_file()
+    assert not (_case(app) / "results").exists()
 
 
 def test_a_run_another_computer_took_over_is_not_retrieved_here(

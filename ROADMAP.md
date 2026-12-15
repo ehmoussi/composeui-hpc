@@ -859,6 +859,12 @@ the inputs. Their content depends on the attempt: its folder on the machine, its
   copies stay until the user removes them, with "Remove copies".
 - **Destination gone:** if the app's folder was moved or deleted since the run started, nothing
   is retrieved automatically: "Retrieve into…" picks where. The remote copy is kept until then.
+- **A study moved:** "Retrieve into…" serves one retrieval only. `RunJobs.relocate` writes the
+  study's new folder in the record of the run and of each of its attempts. Every later step then
+  starts from it: a retrieval, a copy, the retrieved log, a retry. It is refused while a job of
+  this session sends, retrieves or copies the run, because that job keeps the old folder. At
+  Open, it comes before `follow`, which starts the retrievals. No file moves, external
+  inputs keep their paths, and `request.json` on the machine stays as it was sent.
 - **Local space:** not enough refuses the retrieval, with "N GB needed, M GB free".
 - Written first into `.<run-id>.partial/`, then moved into place, so a failed download never
   leaves a half-filled folder. A move that fails, such as on a file that another program holds
@@ -1030,7 +1036,7 @@ command that started in another folder than on a server.
 | The app stopped while retrieving | On Open, the run is listed again, and the files not retrieved yet come |
 | The user removes the run folder while it is retrieved | The transfer stays `removed`: the retrieval's end never writes over it |
 | The run folder is gone before its retrieval | Transfer `failed`, with the reason; its log says that no copy of it is left, without an error |
-| The destination folder is gone | Transfer `destination_missing`; "Retrieve into…" |
+| The destination folder is gone | Transfer `destination_missing`; "Retrieve into…", or `RunJobs.relocate` to the study's new folder, then retrieve again |
 | The app crashed | The local record and the run folders are on disk; Open finds the runs again |
 | A run from a newer app | "Started by a newer version", left alone; it can't be taken over |
 | Another computer took the run over | Retrieving refused, "held by <computer>"; transfer `taken_over`. Take it over again to retrieve it here |

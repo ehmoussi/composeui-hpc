@@ -20,6 +20,7 @@ from composeui_hpc.runner.model import (
     Attempt,
     ConnectionState,
     ExecutionState,
+    LocalPath,
     Run,
     RunRef,
     RunRequest,
@@ -232,11 +233,13 @@ class RunRecordTable(SqliteTable):
     def add_attempt(self, attempt: Attempt, at: datetime) -> None:
         """Record another attempt of a recorded run, before anything of it is sent.
 
-        Raise ``KeyError`` when its run isn't recorded, and ``AttemptTakenError`` when an
-        attempt with its number is.
+        Its request gets the run's input folder: one that another computer made, taken over,
+        has that computer's. Raise ``KeyError`` when its run isn't recorded, and
+        ``AttemptTakenError`` when an attempt with its number is.
         """
         with self.connection() as db:
-            if db.execute("SELECT 1 FROM runs WHERE id = ?", (attempt.run_id,)).fetchone() is None:
+            run = db.execute("SELECT request FROM runs WHERE id = ?", (attempt.run_id,)).fetchone()
+            if run is None:
                 raise KeyError(attempt.run_id)
             taken = db.execute(
                 "SELECT 1 FROM attempts WHERE run_id = ? AND number = ?",
@@ -244,7 +247,9 @@ class RunRecordTable(SqliteTable):
             ).fetchone()
             if taken is not None:
                 raise AttemptTakenError(attempt)
-            _insert_attempt(db, attempt, at)
+            folder = serialization.from_json(run["request"], RunRequest).input_folder
+            request = attrs.evolve(attempt.request, input_folder=folder)
+            _insert_attempt(db, attrs.evolve(attempt, request=request), at)
 
     def forget(self, attempt: Attempt) -> None:
         """Forget a later attempt that never started from here, with its states and events.
@@ -358,6 +363,28 @@ class RunRecordTable(SqliteTable):
                 ),
             )
             return moved.rowcount == 1
+
+    def relocate(self, run_id: str, input_folder: LocalPath) -> None:
+        """Write ``input_folder`` in the requests of the run and of its attempts, in one go.
+
+        Raise ``KeyError`` for a run that isn't recorded. Call ``RunJobs.relocate`` instead: it
+        refuses the change while a job holds the old folder.
+        """
+        with self.connection() as db:
+            run = db.execute("SELECT request FROM runs WHERE id = ?", (run_id,)).fetchone()
+            if run is None:
+                raise KeyError(run_id)
+            db.execute(
+                "UPDATE runs SET request = ? WHERE id = ?",
+                (_relocated(run["request"], input_folder), run_id),
+            )
+            for row in db.execute(
+                "SELECT number, request FROM attempts WHERE run_id = ?", (run_id,)
+            ).fetchall():
+                db.execute(
+                    "UPDATE attempts SET request = ? WHERE run_id = ? AND number = ?",
+                    (_relocated(row["request"], input_folder), run_id, row["number"]),
+                )
 
     def retrieved(self, machine: str) -> tuple[str, ...]:
         """Return the names of the attempts on ``machine`` whose results are retrieved, in order.
@@ -474,6 +501,12 @@ class RunRecordTable(SqliteTable):
                 (*values, *key),
             )
             _event(db, attempt, at, kind, str(columns[kind]))
+
+
+def _relocated(request: str, input_folder: LocalPath) -> str:
+    """Return the stored ``request`` with ``input_folder`` as its input folder."""
+    stored = serialization.from_json(request, RunRequest)
+    return serialization.to_json(attrs.evolve(stored, input_folder=input_folder))
 
 
 def waits_for_cores(record: RunRecord) -> bool:

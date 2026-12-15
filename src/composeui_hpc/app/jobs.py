@@ -34,6 +34,7 @@ from composeui_hpc.runner.machines import MachinesError, transport_for
 from composeui_hpc.runner.model import (
     ConnectionState,
     ExecutionState,
+    LocalPath,
     Run,
     RunRef,
     RunState,
@@ -917,6 +918,40 @@ class RunJobs:
         its second, as ``Attempt.name`` names them.
         """
         return Path(record.run.request.input_folder) / self.results / record.attempt.name
+
+    def relocate(self, run_id: str, folder: Path) -> None:
+        """Make ``folder`` the input folder of the run, such as its study's new place.
+
+        Call it on the main thread, and before ``follow`` when the study opens from its new
+        place: ``follow`` starts the retrievals at once. Each attempt's ``results_folder``, and
+        so its next retrieval, its copies and its retrieved log, are in ``folder`` from now on.
+        So are the inputs of a retry. Only the record changes: no file moves, nothing is
+        retrieved, and the external inputs keep their paths. The run folder on the machine keeps
+        the old path, which another computer that takes the run over records.
+
+        Raise ``KeyError`` for a run that isn't recorded, ``DestinationMissingError`` when
+        ``folder`` isn't a folder, and ``RequestRefusedError`` while this ``RunJobs``
+        sends, retrieves or copies an attempt of the run. Another session of the app, with its
+        own ``RunJobs``, can retrieve or copy it meanwhile: these files go to the old folder.
+        """
+        self._records.get(run_id)
+        names = {record.attempt.name for record in self._records.attempts(run_id)}
+        if not folder.is_dir():
+            msg = f"The new input folder of the run {run_id} doesn't exist: {folder}"
+            raise DestinationMissingError(msg)
+        with self._sending_lock, self._transfers_lock:
+            # a job keeps the record that it started with: its files would go to the old folder
+            if (
+                run_id in self._retrying
+                or run_id in self._copying
+                or names & (set(self._sending) | self._retrieving)
+            ):
+                msg = (
+                    f"The input folder of the run {run_id} can't change while the run is sent, "
+                    "retrieved or copied: wait for the end of its transfer."
+                )
+                raise RequestRefusedError(msg)
+            self._records.relocate(run_id, LocalPath(str(folder)))
 
     def cancel(self, run_id: str) -> Optional[Job[None, None]]:
         """Cancel the run ``run_id``; on the main thread.
