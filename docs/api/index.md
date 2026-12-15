@@ -59,6 +59,17 @@ check
 hooks
 ```
 
+## An app's tests: `composeui_hpc.testing`
+
+`fake_ssh` and its `FakeSSH` aren't in `hpc`: import them from `composeui_hpc.testing`.
+[Test your app over SSH](../user-guide/testing.md) shows their use.
+
+```{toctree}
+:caption: An app's tests
+
+testing
+```
+
 ## The app layer: `composeui_hpc.app`
 
 The app layer needs ComposeUI, in the `ui` extra. Import its names from `composeui_hpc.app`:

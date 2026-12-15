@@ -7,6 +7,8 @@ release until version 1.0.
 
 - The sizes of a machine's **Transfers** tab show their unit, MB or GB, in the field instead of
   in its label.
+- **A fake `ssh` for an app's tests:** `composeui_hpc.testing.fake_ssh` plays an SSH machine in a
+  folder, without a server, and fails as OpenSSH does when a test asks for it.
 
 ### The first features
 

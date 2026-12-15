@@ -51,11 +51,12 @@ and branches.
 | Provider contract | `tests/contract/` | Start, states, cancel and take over, the same tests on each transport |
 | End to end | `tests/sshd/` | A real `sshd`: a real run, its caps, its cores |
 
-- **No network in the ordinary tests.** `tests/fake/ssh` is a fake `ssh` that the `fake_ssh`
-  fixture puts first on `PATH`. It skips the options and the target, and runs the command with
-  `sh -c` in a temporary folder that plays the machine. `FAKE_SSH_FAIL` makes it fail as OpenSSH
-  does, with the real error output of `tests/data/ssh_errors/`: `login_refused`, `key_locked`,
-  `hang`, `drop_after=<bytes>`, and the others.
+- **No network in the ordinary tests.** `composeui_hpc.testing` ships a fake `ssh`, `_ssh.py`,
+  for the apps' tests too. The `fake_ssh` fixture puts it first on `PATH`. It skips the options
+  and the target, and runs the command with `sh -c` in a temporary folder that plays the machine.
+  `FAKE_SSH_FAIL` makes it fail as OpenSSH does, with the real error output of
+  `testing/ssh_errors/`: `login_refused`, `key_locked`, `hang`, `drop_after=<bytes>`, and the
+  others.
 - **The end-to-end tests** are marked `sshd`. They start the image of `tests/sshd/` with Docker,
   or use the machine of the `ssh` config file that `COMPOSEUI_HPC_SSHD_CONFIG` names, with
   `Host composeui-hpc-sshd`. Without either, they are skipped. Their `ssh` never reads your own

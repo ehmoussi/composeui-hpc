@@ -332,10 +332,9 @@ def without(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], 
     return leave_out
 
 
-# the fake ssh is a python3 script: python3 is left out of the local machine only
 @pytest.mark.parametrize(
     ("reach", "tool"),
-    [("local", "flock"), ("ssh", "flock"), ("local", "python3")],
+    [("local", "flock"), ("ssh", "flock"), ("local", "python3"), ("ssh", "python3")],
     indirect=["reach"],
 )
 def test_a_missing_tool_is_named(

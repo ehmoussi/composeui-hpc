@@ -59,9 +59,9 @@ BOOT_ID = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
 
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Point ``HOME`` at the test's folder: the machine's bookings land there."""
-    folder = tmp_path / "home"
-    folder.mkdir()
+    """Point ``HOME`` at the machine's folder, as the fake ``ssh`` does: the bookings land there."""
+    folder = tmp_path / "machine"
+    folder.mkdir(exist_ok=True)
     monkeypatch.setenv("HOME", str(folder))
     return folder
 

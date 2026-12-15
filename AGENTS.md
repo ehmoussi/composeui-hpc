@@ -77,6 +77,8 @@ src/composeui_hpc/
     check.py       # Test connection and its help (built)
     hooks.py       # the app's version probe and checks (built)
     worker.py      # report_progress, report_metrics: standard library only
+  testing/         # the fake ssh, for these tests and the apps' (built: __init__.py, _ssh.py,
+                   # and ssh_errors/, what OpenSSH prints)
   app/             # the app layer on ComposeUI, `ui` extra (built: __init__.py)
     records.py     # RunRecords (built)
     jobs.py        # the ComposeUI jobs that drive the runner (built)
@@ -86,7 +88,7 @@ src/composeui_hpc/
 examples/          # the reference app (built: app.py) and its fake solver (built: solver.py)
 tests/             # unit, transport, provider contract (built: contract/), records and jobs
                    # (built: app/), composeui, end to end (built: sshd/)
-  fake/            # the fake ssh (built), later wsl.exe
+  fake/            # later wsl.exe
 docs/              # the implementation guide; later the user guide
 ```
 
@@ -188,9 +190,10 @@ cases already known to matter are in `ROADMAP.md` §16.
 - `make test` fails below 100% coverage of lines and branches (`fail_under` in
   `pyproject.toml`). A new line comes with its test, or with a `# pragma: no cover` that says
   why no test reaches it.
-- **No network in the ordinary tests.** The fake `ssh` and `wsl.exe` of `tests/fake/` (§16)
-  play the machine in a temporary folder, and a test makes them fail in a given way. Tests that
-  need the `sshd` image or ComposeUI are marked, and skip without it.
+- **No network in the ordinary tests.** The fake `ssh` of `composeui_hpc.testing`, and later the
+  fake `wsl.exe` of `tests/fake/` (§16), play the machine in a temporary folder, and a test makes
+  them fail in a given way. Tests that need the `sshd` image or ComposeUI are marked, and skip
+  without it.
 - **Provider contract tests** run the same tests on each provider: start, states, cancel, take
   over.
 - **Wait for the work, not for a time.** A test that reads what another process or thread does

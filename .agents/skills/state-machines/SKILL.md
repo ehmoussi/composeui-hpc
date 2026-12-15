@@ -152,7 +152,7 @@ These are common answers, grouped by kind. Your table can need another one.
 Ask the user before you add or change a test, as `AGENTS.md` requires. Follow the `test-audit`
 skill: each test must fail without the fix, for the intended reason.
 
-- **Drive each order through the fake `ssh`, `wsl.exe` and solver** of `tests/fake/`. A fake that
+- **Drive each order through the fake `ssh`, `wsl.exe` and solver.** A fake that
   fails in a given way, at a given byte, makes a drop or a timeout happen at the exact step.
 - **Hold a run in a state with a gate,** such as a fake solver that blocks until a file appears.
   Check that the state was reached, make the other event happen, then release the gate in

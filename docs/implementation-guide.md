@@ -104,7 +104,7 @@ over the fake `ssh`.
 | 3 | `runner/transport/` | `LocalTransport` and `SSHTransport` run `echo` and move a tar (done) |
 | 4 | `runner/runfolder.py` | `run.sh` and `request.json` are generated and checked in tests (done) |
 | 5 | `runner/providers/plain.py`, `examples/solver.py` | The fake solver runs detached locally: it is followed, cancelled, and survives the test process (done) |
-| 6 | `tests/fake/ssh` | The fake `ssh` fails as OpenSSH does, and a drop never fails a run (done) |
+| 6 | `testing/` | The fake `ssh` fails as OpenSSH does, and a drop never fails a run (done) |
 | 7 | `runner/check.py` | Test connection, with each failure kind and its help (done) |
 | 8 | `runner/transfers.py` | Send, retrieve, safe unpacking, `.partial/` (done) |
 | 9 | `runner/bookings.py` | Two concurrent bookings never overlap (done) |
@@ -291,7 +291,7 @@ Pitfalls:
 - **A command without `stdin` gets an empty one**, never the app's: in a terminal app, `ssh`
   would read its keys.
 - **Error kinds** come from `ssh`'s exit code 255 plus its stderr. `classify_ssh_error(stderr)`
-  is a pure function, tested against the real samples of `tests/data/ssh_errors/`, from
+  is a pure function, tested against the real samples of `testing/ssh_errors/`, from
   OpenSSH on Linux and on Windows. `.gitattributes` keeps their bytes: Windows writes CRLF,
   and translates the system's reasons in its code page. A locked key gives the same output as
   a refused login; only `ssh -v` tells it (§8), which step 7 needs.
@@ -304,7 +304,7 @@ Pitfalls:
   4000 characters), and the bytes of each transfer. It leaves out standard input and output.
 
 Tests: `tests/test_transport.py` runs the same tests on `LocalTransport` and on `SSHTransport`
-over a minimal fake `ssh` (`tests/fake/ssh`, which runs the command with `sh -c`): arguments
+over a minimal fake `ssh` (`testing/_ssh.py`, which runs the command with `sh -c`): arguments
 through the remote shell (a Hypothesis property), standard input, timeouts, tar both ways and
 their failures. `tests/test_ssh_transport.py` checks the exact `ssh` command line and the
 sockets' folder; `tests/test_ssh_errors.py` the samples; `tests/test_remote_log.py` the log.
@@ -597,24 +597,32 @@ read the same.
 
 ### Step 6: the fake `ssh` and `wsl.exe` (§16)
 
-Done for `ssh`: `tests/fake/ssh`. The fake `wsl.exe` comes with the WSL transport, which it
+Done for `ssh`: `composeui_hpc/testing/`. The fake `wsl.exe` comes with the WSL transport, which it
 tests.
 
-- `tests/fake/ssh` is a Python script with `#!/usr/bin/env python3`. The `fake_ssh` fixture
-  puts it first on `PATH`. It skips the options up to `--` and the target, `cd`s into
-  `$FAKE_SSH_ROOT`, and runs `sh -c "$cmd"`.
+- `testing/_ssh.py` is a Python script. It ships in the package, so that an app tests what it
+  does over SSH with the same fake. `composeui_hpc.testing.fake_ssh(folder)`, a context manager,
+  writes a launcher named `ssh` in a private folder and puts it first on `PATH`. The `fake_ssh`
+  fixture of the tests calls it. The script skips the options up to `--` and the target, `cd`s into
+  `$FAKE_SSH_ROOT`, makes it the command's `HOME`, and runs `sh -c "$cmd"`.
 - The fixture uses the real path of a temporary folder as the machine's folder. Remote absolute
   paths then work without a mapping.
 - `FAKE_SSH_FAIL` chooses a failure, named by its `SSHErrorKind`: `login_refused`,
   `key_locked`, `key_permissions`, `host_unknown`, `host_changed`, `name_not_found`,
-  `timeout` or `refused`. The fake prints the real Linux sample of `tests/data/ssh_errors/`
+  `timeout` or `refused`. The fake prints the real Linux sample of `testing/ssh_errors/`
   and exits with 255. The command never runs.
 - `FAKE_SSH_FAIL=drop_after=<bytes>` runs the command. The connection drops once that many
   bytes have passed, standard input and output together. The fake sends `HUP` to the command's
   process group, as `sshd` does, prints the `connection_lost` sample, and exits with 255.
+- An app chooses a failure with `FakeSSH.fail`, typed by the `SSHFailure` literal. `hang` and
+  `drop_after` stay internal, until an app needs them.
 
 Pitfalls:
 
+- **An installed package can lose a script's permission to run.** That is why the launcher is
+  written at each use.
+- **`HOME` changes inside the fake only.** Without it, an app's test books cores in the user's
+  own bookings. Changed for the whole process, it would move the app's own files.
 - **A drop during `receive_tar` cuts the stream.** The consumer then fails first, such as
   `tarfile` with "unexpected end of data". The caller must get the drop, not a damaged archive.
   So when the stream has ended, `receive_tar` waits for the process. A dropped connection
@@ -632,6 +640,8 @@ Pitfalls:
 Tests: `tests/test_ssh_transport.py` checks that a failure raises its kind, and that a drop
 during a send or a receive raises `ConnectionFailedError`. `tests/test_transport.py` checks
 that a consumer that refuses the whole stream keeps its own error when `tar` succeeds.
+`tests/test_testing.py` checks what `fake_ssh` adds: the machine's `HOME`, each failure of
+`SSHFailure`, and the environment put back.
 `tests/contract/test_provider.py` drops the connection during `states()` while a run is
 `running`: the run goes on, and a later check finds it `running`, then `completed`.
 

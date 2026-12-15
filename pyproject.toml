@@ -48,6 +48,10 @@ docs = [
     "sphinx>=7.4.7",
 ]
 
+[tool.setuptools.package-data]
+# what the fake ssh prints when it fails
+"composeui_hpc.testing" = ["ssh_errors/*.txt"]
+
 
 [tool.ruff]
 line-length = 100
@@ -141,8 +145,12 @@ markers = [
 # every line and branch: a new one comes with its test, or a pragma saying why
 fail_under = 100
 # runs on the machine as "python3 -", where coverage can't follow it: tests/test_bookings.py
-# runs it there, through each transport
-omit = ["src/composeui_hpc/runner/bookings_remote.py"]
+# runs it there, through each transport. The fake ssh runs as a program too: each test over the
+# fake_ssh fixture runs it
+omit = [
+    "src/composeui_hpc/runner/bookings_remote.py",
+    "src/composeui_hpc/testing/_ssh.py",
+]
 exclude_also = [
     "if TYPE_CHECKING:",
     "raise NotImplementedError",

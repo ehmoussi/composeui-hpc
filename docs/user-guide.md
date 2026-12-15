@@ -20,6 +20,7 @@ New here? Start with [Getting started](getting-started.md): a first run in one s
   remove one.
 - [In a ComposeUI app](user-guide/app.md): record the runs, start them and follow them with
   ComposeUI jobs, and find them again after Open.
+- [Test your app over SSH](user-guide/testing.md): a fake `ssh` for your app's own tests.
 - [Test connection](user-guide/test-connection.md): when a run can't start, check the machine
   step by step.
 
@@ -42,6 +43,7 @@ user-guide/runs
 user-guide/transfers
 user-guide/stored-runs
 user-guide/app
+user-guide/testing
 user-guide/test-connection
 user-guide/core-concepts
 user-guide/how-runs-work

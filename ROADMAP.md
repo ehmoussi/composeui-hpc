@@ -120,7 +120,7 @@ app's folder layout.
 | Machines and environments, export and import, Test connection's generic checks | The solver's checks (a hook of Test connection) | `run_aster` and `mpiexec` |
 | The remote run's files with a format version, stored runs, takeover | The app's history and results views | The history, the results view |
 | `remote.log` | What a diagnostic adds about the app | The request and the app's version |
-| The fake `ssh` and `wsl.exe`, the `sshd` test image, a fake solver for its own tests | A fake of its own solver | The fake `run_aster` |
+| The fake `ssh` and `wsl.exe`, the `sshd` test image, a fake solver for its own tests | A fake of its own solver; the fake `ssh`, from `composeui_hpc.testing` | The fake `run_aster` |
 
 An app plugs into the companion through three hooks:
 
@@ -1138,7 +1138,8 @@ from the first version:
 
 - **The fake `ssh`:** a script put first on `PATH`. It ignores the target and the options, and
   runs the command with `sh -c` in a temporary folder that plays the machine. A test makes it
-  fail in a given way. A fake `wsl.exe` works the same way. With a fake solver, they
+  fail in a given way. It ships in `composeui_hpc.testing`, so that an app tests what it does
+  over SSH without a copy that drifts. A fake `wsl.exe` works the same way. With a fake solver, they
   cover everything but the caps, without a network.
 - **The `sshd` image:** Debian, OpenSSH server, the tools, `systemd` for `--user` scopes or not,
   and a test key. It runs the end-to-end tests: a real run, sequential, OpenMP and MPI, each
@@ -1229,6 +1230,7 @@ composeui-hpc/
 │   │   ├── check.py     # Test connection and its help
 │   │   ├── hooks.py     # the app's version probe and checks
 │   │   └── worker.py    # report_progress, report_metrics
+│   ├── testing/         # the fake ssh, for the apps' tests too
 │   ├── app/             # ComposeUI (`ui` extra)
 │   │   ├── records.py   # RunRecords
 │   │   ├── jobs.py      # the jobs that drive the runner
@@ -1236,7 +1238,7 @@ composeui-hpc/
 │   └── cli.py
 ├── examples/            # a small solver: local, over SSH, in WSL
 ├── tests/               # unit, transport, contract, records, composeui, end_to_end
-│   └── fake/            # ssh, wsl.exe, a fake solver
+│   └── fake/            # wsl.exe
 └── docs/
 ```
 

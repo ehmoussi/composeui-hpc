@@ -22,6 +22,7 @@ the run records and the jobs; its views are planned.
 | `runner.bookings_remote` | The booking script, run by the machine's `python3` |
 | `runner.check` | Test connection and its help (§8) |
 | `runner.hooks` | The app's version probe and checks (§3) |
+| `testing` | `fake_ssh`: the fake `ssh` of the library's tests and of the apps' (§16) |
 | `app.records` | `RunRecords`: the local record of each run, in a `shared` ComposeUI database (§12) |
 | `app.jobs` | `RunJobs`: the ComposeUI jobs that start the runs, check them, and find them after Open (§13) |
 

@@ -61,7 +61,7 @@ it on each.
 - **Pure runner code** (`runner/model.py`, `runner/serialization.py`,
   `runner/machines.py`, `parse_cores`, `classify_ssh_error`, the tar member
   checks, the `states()` line parser): unit tests with no transport and no
-  process. Feed the parsers real samples (`tests/data/ssh_errors/` holds real
+  process. Feed the parsers real samples (`composeui_hpc/testing/ssh_errors/` holds real
   OpenSSH stderr from Linux and Windows), not strings written to match the code.
 - **The domain model**: a round trip goes object → JSON text → object and
   compares with the original; reading a hand-written JSON file checks the format
@@ -69,7 +69,7 @@ it on each.
   `format_version` gives "started by a newer version", checked before cattrs
   reads the rest.
 - **Transports**: `LocalTransport` runs for real. `SSHTransport` runs against the
-  fake `ssh` (`tests/fake/ssh`, first on `PATH`), which runs the command with
+  fake `ssh` (`composeui_hpc.testing`, first on `PATH`), which runs the command with
   `sh -c` in a temporary folder. Argv builder tests that check the exact command
   line are a real contract here: `ssh` joins its arguments and the remote shell
   parses them again, so the quoting (`shlex.join` after `--`) is the behavior.
@@ -243,7 +243,7 @@ split discovery into lanes (parallel agents only when the user asks for them):
 
 - model and machines (`runner/model.py`, `runner/serialization.py`,
   `runner/machines.py`);
-- transports and the fake `ssh` (`runner/transport/`, `tests/fake/`);
+- transports and the fake `ssh` (`runner/transport/`, `testing/`);
 - run folder and providers (`runner/runfolder.py`, `runner/providers/`,
   `tests/contract/`);
 - transfers, check and bookings (`runner/transfers.py`, `runner/check.py`,

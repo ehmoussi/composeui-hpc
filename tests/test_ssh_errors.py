@@ -1,9 +1,9 @@
 """``ssh``'s error output is sorted into the kinds that Test connection explains.
 
-The samples in ``data/ssh_errors/`` are the bytes that OpenSSH wrote on its standard error, from
-OpenSSH 8.9p1 on Ubuntu and OpenSSH_for_Windows 9.5p2, each case made for real against an
-``sshd``. Only the user name, the paths, the computer's name and a SID were replaced. Windows
-writes its lines with CRLF, and translates the system's reason, in its code page.
+The samples in ``composeui_hpc/testing/ssh_errors/`` are the bytes that OpenSSH wrote on its
+standard error, from OpenSSH 8.9p1 on Ubuntu and OpenSSH_for_Windows 9.5p2, each case made for
+real against an ``sshd``. Only the user name, the paths, the computer's name and a SID were
+replaced. Windows writes its lines with CRLF, and translates the system's reason, in its code page.
 """
 
 from __future__ import annotations
@@ -12,10 +12,11 @@ from pathlib import Path
 
 import pytest
 
+from composeui_hpc import testing
 from composeui_hpc.runner.transport import SSHErrorKind, classify_ssh_error
 from composeui_hpc.runner.transport.errors import decode_output
 
-SAMPLES = Path(__file__).resolve().parent / "data" / "ssh_errors"
+SAMPLES = Path(testing.__file__).resolve().parent / "ssh_errors"
 
 KINDS = {
     "connection_lost": SSHErrorKind.connection_lost,

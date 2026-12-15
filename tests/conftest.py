@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 import pytest
 from hypothesis import settings
 
+from composeui_hpc import testing
 from composeui_hpc.runner.transport import LocalTransport, SSHTransport
 
 if TYPE_CHECKING:
@@ -31,11 +32,7 @@ collect_ignore: list[str] = (
 settings.register_profile("composeui-hpc", deadline=None)
 settings.load_profile("composeui-hpc")
 
-FAKE_FOLDER = Path(__file__).resolve().parent / "fake"
-
-posix_only = pytest.mark.skipif(
-    sys.platform == "win32", reason="runs sh, tar and the fake ssh, a script without extension"
-)
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="runs sh, tar and the fake ssh")
 
 
 @pytest.fixture
@@ -53,17 +50,17 @@ def control_root(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
 
 
 @pytest.fixture
-def fake_ssh(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, control_root: Path) -> Path:
+def fake_ssh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, control_root: Path) -> Iterator[Path]:
     """Put the fake ``ssh`` first on ``PATH``, and return the folder that plays the machine.
 
     The folder's real path serves as the remote one too, so that absolute paths work.
     """
     del control_root  # requested for its environment only
-    machine = tmp_path / "machine"
-    machine.mkdir()
-    monkeypatch.setenv("PATH", f"{FAKE_FOLDER}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setenv("FAKE_SSH_ROOT", str(machine))
-    return machine
+    # monkeypatch ends after this fixture: it must put back the PATH from before the fake ssh,
+    # even when the test changes PATH again
+    monkeypatch.setenv("PATH", os.environ["PATH"])
+    with testing.fake_ssh(tmp_path / "machine") as ssh:
+        yield ssh.folder
 
 
 @pytest.fixture(params=["local", "ssh"])
