@@ -5,6 +5,9 @@ release until version 1.0.
 
 ## Unreleased
 
+- The sizes of a machine's **Transfers** tab show their unit, MB or GB, in the field instead of
+  in its label.
+
 ### The first features
 
 Runs on a Linux server over SSH and on your computer, detached, found again after the app closes.

@@ -298,8 +298,8 @@ there as it starts: the environment `dev`.
 
 1. Make an empty folder for the case, such as `tutorial/app-case`.
 2. In **Case folder**, choose this folder. The app sends it to the machine.
-3. Set **Steps** to 8 and **Seconds per step** to 0.5. Keep **Exit code** and
-   **Memory used (MB)** at 0.
+3. Set **Steps** to 8 and **Time per step** to 0.5 s. Keep **Exit code** and **Memory used**
+   at 0.
 
 ### 3. Start a run
 
@@ -415,8 +415,8 @@ version, `fake solver 1.0`, and the app saves it with the machine.
 
 The **Transfers** tab of a machine sets when the app asks you:
 
-- **Confirm a send above (MB):** above this size, the app asks before it sends the case folder.
-- **Choose the files to retrieve above (MB):** above this size, the results wait for your
+- **Confirm a send above:** above this size, in MB, the app asks before it sends the case folder.
+- **Choose the files to retrieve above:** above this size, in MB, the results wait for your
   choice.
 
 Set both to 0 on the server to see these dialogs with the small files of the fake solver.

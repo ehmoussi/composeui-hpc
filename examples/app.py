@@ -264,7 +264,8 @@ class CaseForm(FormView):
     )
     step_time: LabelRowFloatInputView = child(
         LabelRowFloatInputView,
-        label=T("Seconds per step"),
+        label=T("Time per step"),
+        unit="s",
         value=1.0,
         minimum=0.0,
         maximum=3600.0,
@@ -280,7 +281,8 @@ class CaseForm(FormView):
     )
     memory: LabelRowIntInputView = child(
         LabelRowIntInputView,
-        label=T("Memory used (MB)"),
+        label=T("Memory used"),
+        unit="MB",
         help=T("Past the run's memory limit, the machine stops the run."),
         value=0,
         minimum=0,

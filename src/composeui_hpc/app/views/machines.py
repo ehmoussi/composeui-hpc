@@ -396,10 +396,13 @@ class TransfersForm(FormView):
         LabelRowCheckBoxView, label=T("Compression"), text=T("Compress the transfers")
     )
     send_confirm_mb: LabelRowIntInputView = child(
-        LabelRowIntInputView, label=T("Confirm a send above (MB)"), minimum=0
+        LabelRowIntInputView, label=T("Confirm a send above"), unit="MB", minimum=0
     )
     retrieve_choose_mb: LabelRowIntInputView = child(
-        LabelRowIntInputView, label=T("Choose the files to retrieve above (MB)"), minimum=0
+        LabelRowIntInputView,
+        label=T("Choose the files to retrieve above"),
+        unit="MB",
+        minimum=0,
     )
     remove_after_retrieval: LabelRowCheckBoxView = child(
         LabelRowCheckBoxView,
@@ -407,7 +410,10 @@ class TransfersForm(FormView):
         text=T("Remove the remote copy once everything is retrieved"),
     )
     workspace_warn_gb: LabelRowIntInputView = child(
-        LabelRowIntInputView, label=T("Warn when the workspace passes (GB)"), minimum=0
+        LabelRowIntInputView,
+        label=T("Warn when the workspace passes"),
+        unit="GB",
+        minimum=0,
     )
 
 
