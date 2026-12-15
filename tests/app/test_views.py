@@ -47,6 +47,7 @@ from composeui_hpc.runner.transport.errors import SSHErrorKind
 from tests.app.runs import GATE, App
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
     from composeui_hpc.app import RunRecord, RunRecordTable
@@ -640,3 +641,109 @@ def test_retry_gives_the_run_that_its_last_attempt_lets_try_again(
 def test_a_time_limit_shows_in_hours_minutes_and_seconds(seconds: int, text: str) -> None:
     """A unit at 0 is left out."""
     assert duration_text(seconds) == text
+
+
+# ---------------------------------------------------------------------------------------------
+# In the app's language
+
+
+def test_the_table_of_the_runs_shows_in_the_app_s_language(
+    records: RunRecordTable, speak_french: Callable[[MainView, Mapping[str, str]], None]
+) -> None:
+    """Each state, and the bytes of a transfer; the rows shown follow another language."""
+    main_view = RunsMainView()
+    catalog = {
+        "Running": "En cours",
+        "Sending": "Envoi",
+        "{state}: {done} / {total}": "{state} : {done} sur {total}",
+        "KB": "Ko",
+    }
+    speak_french(main_view, catalog)
+    table = main_view.runs
+
+    table.show([_record(records, "run-1", TransferState.sending, ExecutionState.running)])
+    table.show_progress("run-1", 1024, 2048)
+
+    ((_, cells),) = table.table.rows(0, 1)
+    assert cells[5:7] == ["En cours", "Envoi : 1.0 Ko sur 2.0 Ko"]
+    main_view.set_language("en")
+    ((_, cells),) = table.table.rows(0, 1)
+    assert cells[5:7] == ["Running", "Sending: 1.0 KB / 2.0 KB"]
+
+
+def test_the_rows_can_be_read_again_and_again_once_the_language_changes(
+    records: RunRecordTable, speak_french: Callable[[MainView, Mapping[str, str]], None]
+) -> None:
+    """A window reads them at each paint: before the change, then more than once after it."""
+    main_view = RunsMainView()
+    table = main_view.runs
+    table.show([_record(records, "run-1", execution=ExecutionState.running)])
+    table.table.rows(0, 1)
+
+    speak_french(main_view, {"Running": "En cours"})
+
+    for _paint in range(3):
+        ((_, cells),) = table.table.rows(0, 1)
+        assert cells[5] == "En cours"
+
+
+def test_the_details_show_in_the_app_s_language(
+    records: RunRecordTable, speak_french: Callable[[MainView, Mapping[str, str]], None]
+) -> None:
+    """The title, each fact, the attempts, and the question before a run is abandoned."""
+    main_view = DetailsMainView()
+    catalog = {
+        "Run {run}": "Calcul {run}",
+        "Transfer": "Transfert",
+        "Transfer failed": "Transfert échoué",
+        "{state}: {reason}": "{state} : {reason}",
+        "Running": "En cours",
+        "No limit": "Sans limite",
+        "{cores}: {threads} threads, {ranks} ranks": "{cores} : {threads} threads, {ranks} rangs",
+        "Abandon the run {run}?": "Abandonner le calcul {run} ?",
+    }
+    speak_french(main_view, catalog)
+    record = _record(records, "run-1", execution=ExecutionState.running)
+    records.set_transfer(record.attempt, TransferState.failed, T0, reason="no space left")
+    details = main_view.details
+
+    details.show(records.attempts("run-1"))
+
+    assert details.title.text == "Calcul run-1"
+    rows = dict(details.table.rows)
+    assert rows["Transfert"] == "Transfert échoué : no space left"
+    assert details.attempts.rows == [
+        [
+            "1",
+            "6 : 2 threads, 3 rangs",
+            "Sans limite",
+            "Sans limite",
+            "En cours",
+            "Transfert échoué",
+        ]
+    ]
+    details.show([_record(records, "lost", execution=ExecutionState.running)])
+    details.buttons.abandon.clicked.emit()
+    assert details.confirm.title == "Abandonner le calcul lost ?"
+    main_view.set_language("en")
+    assert details.attempts.rows[0][4] == "Running"
+
+
+@linux_only
+def test_the_notice_of_the_log_shows_in_the_app_s_language(
+    log_app: App,
+    on_path: Callable[[str, str], None],
+    speak_french: Callable[[MainView, Mapping[str, str]], None],
+) -> None:
+    """The log stops while the app is in French: the notice is in French."""
+    speak_french(log_app.main_view, {"The log stopped: {error}": "Le journal s'est arrêté."})
+    run_id = log_app.run("--wait-for", f"../{GATE}")
+    log_app.wait_for(run_id, ExecutionState.running)
+    on_path("tail", "echo 'tail: broken' >&2; exit 1\n")
+    log = _log(log_app)
+
+    log.follow(log_app.jobs.log(run_id))
+    log_app.wait(lambda: not log.task.is_running)
+
+    assert log.notice.text == "Le journal s'est arrêté."
+    (log_app.folder(run_id) / GATE).touch()

@@ -1255,9 +1255,11 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
 - Pitfall: ComposeUI translates a `T()` text that a view holds when `set_language` runs, not one
   written later. A text that a view writes after it is built goes through `self.tr`, or
   `T(...).format(...).translated(self.tr)` when a value is a text to translate too, such as a
-  size. `SourceTableView` doesn't translate its cells: `RemoteFiles.retranslate` writes them
-  again. A test sets the language before the text is written: set after, it passes without the
-  fix.
+  size. The text inside a table's row isn't held by a field: `app/views/texts.py` has
+  `text_column` for a `RecordTableView`, and `RowSource` for a `SourceTableView`. The view's
+  `retranslate` calls `RowSource.show` again. The cells that it gives are plain `str`: a
+  `TranslatedText` there makes Qt crash when the language changes. A test sets the language before
+  the text is written: set after, it passes without the fix.
 - Pitfall: a list of a `ListView` is not study data. The help's command fields are editable
   `InputView`s there: ComposeUI has no field that can be selected and not edited (§2).
 - Tests: `tests/app/test_machine_views.py`, with the app of `tests/app/machines.py`, runs the

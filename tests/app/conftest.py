@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Callable, Union
@@ -15,7 +16,9 @@ from tests.app.runs import DEADLINE_S, App
 from tests.conftest import remote_path
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterator, Mapping
+
+    from composeui.core.view import MainView
 
     from composeui_hpc.app import RunRecordTable
 
@@ -88,6 +91,22 @@ def machine(
     # the session outlives run.sh: the solver is in it too
     for pid in workspace.glob("*/pid"):
         subprocess.run(["pkill", "-KILL", "-s", pid.read_text().strip()], check=False)  # noqa: S603, S607
+
+
+@pytest.fixture
+def speak_french(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Callable[[MainView, Mapping[str, str]], None]:
+    """Return a function that gives an app a French catalog, and sets its language."""
+
+    def speak(main_view: MainView, catalog: Mapping[str, str]) -> None:
+        folder = tmp_path / "locales"
+        folder.mkdir()
+        (folder / "fr.json").write_text(json.dumps(catalog), encoding="utf-8")
+        monkeypatch.setattr(type(main_view), "translations_dir", folder)
+        main_view.set_language("fr")
+
+    return speak
 
 
 @pytest.fixture

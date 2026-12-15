@@ -9,7 +9,7 @@ records and the ``RunJobs``, and wires them (see "Structure an app" in ComposeUI
 
 from __future__ import annotations
 
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
 import attrs
@@ -31,7 +31,6 @@ from composeui.core.view import (
     HorizontalView,
     LabelRowFolderPathInputView,
     LabelView,
-    ListSource,
     RecordTableView,
     SelectionMode,
     SourceTableView,
@@ -50,12 +49,14 @@ from composeui_hpc.app.jobs import (
     read_results,
 )
 from composeui_hpc.app.records import RunRecord
+from composeui_hpc.app.views.texts import RowSource, text_column
 from composeui_hpc.runner.model import Attempt, Machine, RunRequest
 from composeui_hpc.runner.providers.base import RemoteCopyGoneError, RunResults
 from composeui_hpc.runner.transfers import FileList, ListedFile, RemoteFile
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from pathlib import PurePosixPath
 
     from composeui_hpc.runner.model import RunRef
     from composeui_hpc.runner.providers.plain import PlainProvider
@@ -107,8 +108,7 @@ def _choice_table(header: str) -> RecordTableView[FileRow]:
         columns=[
             Column("chosen", header, editable=True, widget=CellWidget.check_box(check_all=True)),
             Column("name", T("File")),
-            # a column's text follows the language; a field shown alone doesn't
-            Column("size", T("Size"), text=lambda size: size),
+            text_column("size", T("Size")),
         ]
     )
 
@@ -385,15 +385,14 @@ class RemoteFiles(VerticalView):
     remove_copies_clicked: Signal[str] = Factory(Signal[str])
     files_wanted: Signal[str] = Factory(Signal[str])
     #: the rows' source, kept typed: the table's field holds any source
-    _source: ListSource[RemoteFileRow] = attrs.field(
-        factory=lambda: ListSource(RemoteFileRow, _REMOTE_HEADERS, id_field="name"),
+    _source: RowSource[RemoteFileRow] = attrs.field(
+        factory=lambda: RowSource(RemoteFileRow, _REMOTE_HEADERS, id_field="name"),
         init=False,
         repr=False,
         eq=False,
         metadata={OMIT: True},
     )
-    #: the run shown, the computer that reads it, its files by name, those retrieved
-    #: here, and its copies
+    #: the run shown, the computer that reads it, its files by name, and its copies
     _record: Optional[RunRecord] = attrs.field(
         default=None, init=False, repr=False, eq=False, metadata={OMIT: True}
     )
@@ -402,9 +401,6 @@ class RemoteFiles(VerticalView):
     )
     _files: dict[str, RemoteFile] = attrs.field(
         factory=dict, init=False, repr=False, eq=False, metadata={OMIT: True}
-    )
-    _retrieved: frozenset[PurePosixPath] = attrs.field(
-        default=frozenset(), init=False, repr=False, eq=False, metadata={OMIT: True}
     )
     _copies: tuple[Path, ...] = attrs.field(
         default=(), init=False, repr=False, eq=False, metadata={OMIT: True}
@@ -471,24 +467,21 @@ class RemoteFiles(VerticalView):
         self, files: Sequence[RemoteFile], retrieved: frozenset[PurePosixPath] = frozenset()
     ) -> None:
         self._files = {str(file.name): file for file in files}
-        self._retrieved = retrieved
-        self._show_rows()
-        self._update_buttons()
-
-    def _show_rows(self) -> None:
-        self._source.records = [
+        rows = [
             RemoteFileRow(
-                name=name,
-                size=size_text(file.size).translated(self.tr),
-                retrieved=self.tr("Yes") if file.name in self._retrieved else "",
+                name=str(file.name),
+                size=size_text(file.size),
+                retrieved=T("Yes") if file.name in retrieved else "",
             )
-            for name, file in self._files.items()
+            for file in files
         ]
+        self._source.show(rows, self.tr)
+        self._update_buttons()
 
     @override
     def retranslate(self) -> None:
-        """Write the rows again: the table doesn't translate the text of its source."""
-        self._show_rows()
+        """Show the rows in the language set."""
+        self._source.show(self._source.records, self.tr)
 
     def _failed(self, error: Exception) -> None:
         if isinstance(error, JobCanceledError):

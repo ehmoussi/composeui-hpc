@@ -83,7 +83,7 @@ src/composeui_hpc/
     records.py     # RunRecords (built)
     jobs.py        # the ComposeUI jobs that drive the runner (built)
     views/         # the views (built: runs.py, machines.py, connection.py, transfers.py,
-                   # selector.py, resources.py, preview.py, details.py)
+                   # selector.py, resources.py, preview.py, details.py, texts.py)
   cli.py           # the `composeui-hpc` command
 examples/          # the reference app (built: app.py) and its fake solver (built: solver.py)
 tests/             # unit, transport, provider contract (built: contract/), records and jobs

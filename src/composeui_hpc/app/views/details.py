@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Optional
 import attrs
 from attrs import Factory
 from composeui.core.signal import Signal
+from composeui.core.translation import join_text
 from composeui.core.view import (
     OMIT,
     Align,
@@ -41,6 +42,7 @@ from composeui_hpc.app.jobs import (
 )
 from composeui_hpc.app.records import RunRecord
 from composeui_hpc.app.views.runs import connection_label, execution_label, transfer_label
+from composeui_hpc.app.views.texts import text_column
 from composeui_hpc.runner.bookings import cores_wanted
 from composeui_hpc.runner.model import RunRequest, TransferState
 
@@ -78,7 +80,7 @@ def duration_text(seconds: int) -> str:
     hours, rest = divmod(seconds, _SECONDS_PER_HOUR)
     minutes, seconds = divmod(rest, _SECONDS_PER_MINUTE)
     parts = [(hours, T("h")), (minutes, T("min")), (seconds, T("s"))]
-    return " ".join(f"{value} {unit}" for value, unit in parts if value)
+    return join_text(" ", [join_text(" ", (str(value), unit)) for value, unit in parts if value])
 
 
 def memory_text(resources: Resources) -> str:
@@ -176,7 +178,7 @@ def detail_rows(record: RunRecord) -> list[DetailRow]:
         ]
     transfer = transfer_label(record.transfer)
     if record.transfer_reason is not None:
-        transfer = f"{transfer}: {record.transfer_reason}"
+        transfer = T("{state}: {reason}").format(state=transfer, reason=record.transfer_reason)
     rows += [
         DetailRow(T("Transfer"), transfer),
         DetailRow(T("Connection"), connection_label(record.connection)),
@@ -204,11 +206,11 @@ class DetailButtons(HorizontalView):
 
 _ATTEMPT_COLUMNS = [
     Column("number", T("Attempt")),
-    Column("cores", T("Cores")),
-    Column("memory", T("Memory")),
-    Column("time_limit", T("Time limit")),
-    Column("execution", T("Execution")),
-    Column("transfer", T("Transfer")),
+    text_column("cores", T("Cores")),
+    text_column("memory", T("Memory")),
+    text_column("time_limit", T("Time limit")),
+    text_column("execution", T("Execution")),
+    text_column("transfer", T("Transfer")),
 ]
 
 
@@ -243,7 +245,7 @@ class RunDetails(VerticalView):
     )
     table: RecordTableView[DetailRow] = Factory(
         lambda: RecordTableView[DetailRow](
-            columns=[Column("name", T("Detail")), Column("value", T("Value"))]
+            columns=[text_column("name", T("Detail")), text_column("value", T("Value"))]
         )
     )
     buttons: DetailButtons = Factory(DetailButtons)
@@ -305,7 +307,7 @@ class RunDetails(VerticalView):
             self.title.text = ""
             self.table.records = []
         else:
-            self.title.text = T("Run {run}").format(run=selected.run.id)
+            self.title.text = self.tr("Run {run}").format(run=selected.run.id)
             self.table.records = detail_rows(selected)
         self.buttons.run_again.is_enabled = last is not None
         self.buttons.cancel.is_enabled = last is not None and can_cancel(last)
@@ -333,13 +335,13 @@ class RunDetails(VerticalView):
         if not any(map(can_abandon, self._records)):
             return
         run_id = self._records[-1].run.id
-        self.confirm.title = T("Abandon the run {run}?").format(run=run_id)
-        self.confirm.text = T(
+        self.confirm.title = self.tr("Abandon the run {run}?").format(run=run_id)
+        self.confirm.text = self.tr(
             "This computer stops following it, and lets its machine go. Nothing is done on the "
             "machine: the run and its folder stay there. Follow it again once the machine "
             "answers."
         )
-        self.confirm.accept_text = T("Abandon run")
+        self.confirm.accept_text = self.tr("Abandon run")
         self.confirm.ask(lambda: self.abandon_clicked.emit(run_id))
 
     def _follow_again(self) -> None:

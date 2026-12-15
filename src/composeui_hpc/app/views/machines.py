@@ -14,6 +14,7 @@ import attrs
 from attrs import Factory
 from composeui.core.jobs import JobCanceledError, Task
 from composeui.core.signal import Signal
+from composeui.core.translation import TranslatedText, join_text
 from composeui.core.view import (
     OMIT,
     STRETCH,
@@ -32,7 +33,6 @@ from composeui.core.view import (
     LabelRowIntInputView,
     LabelRowTextAreaView,
     LabelView,
-    ListSource,
     SelectionMode,
     SourceTableView,
     T,
@@ -49,6 +49,7 @@ from typing_extensions import assert_never, override
 
 from composeui_hpc.app.jobs import read_stored_runs
 from composeui_hpc.app.views.runs import execution_label
+from composeui_hpc.app.views.texts import RowSource
 from composeui_hpc.runner.cores import CoreListError, format_cores, parse_cores
 from composeui_hpc.runner.machines import (
     MachinesError,
@@ -558,7 +559,7 @@ class MachineForm(FormView):
             text = row.text.strip()
             # a field that the dialog locks keeps the machine's value
             if row.is_enabled and text and not _is_folder(text, local=self._local):
-                return T("A folder on the machine starts with /.")
+                return self.tr("A folder on the machine starts with /.")
             return None
 
         return check
@@ -578,16 +579,16 @@ def _required(row: LabelRowInputView) -> Callable[[], Optional[str]]:
     def check() -> Optional[str]:
         # a field that the dialog locks keeps the machine's value, such as the local one's
         # empty address
-        return T("Required.") if row.is_enabled and not row.text.strip() else None
+        return row.tr("Required.") if row.is_enabled and not row.text.strip() else None
 
     return check
 
 
 def _count(row: LabelRowIntInputView) -> Callable[[], Optional[str]]:
     def check() -> Optional[str]:
-        return (
-            T("A number of 0 or more is required.") if row.value is None or row.value < 0 else None
-        )
+        if row.value is None or row.value < 0:
+            return row.tr("A number of 0 or more is required.")
+        return None
 
     return check
 
@@ -615,7 +616,7 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
     )
     #: why Save refused the environments, None while nothing is to correct. The dialog's check
     #: gives it as it is: typing the machine's name runs that check too
-    _environments_error: Optional[str] = attrs.field(
+    _environments_error: Optional[TranslatedText] = attrs.field(
         default=None, init=False, repr=False, eq=False, metadata={OMIT: True}
     )
 
@@ -625,7 +626,7 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
         super().__attrs_post_init__()
         self.accept_text = T("Save")
         self.add_check(self._name_is_free, self.form.name.text_edited)
-        self.add_check(lambda: self._environments_error)
+        self.add_check(self._environments_refused)
         # the tab's own handlers run first: its rows have changed
         environments = self.form.environments
         environments.table.cell_edit_applied.connect(self._correct_environments)
@@ -645,13 +646,13 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
 
     def add(self, taken: Iterable[str]) -> None:
         """Open the dialog for a new machine, among the machines named ``taken``."""
-        self._open(T("Add a machine"), "", None, taken, _NEW_MACHINE)
+        self._open(self.tr("Add a machine"), "", None, taken, _NEW_MACHINE)
 
     def import_shared(self, shared: SharedMachine, taken: Iterable[str]) -> None:
         """Open the dialog for an imported machine: the user fills in the personal settings."""
         self._open(
-            T("Import a machine"),
-            T("Add your user name to the address, then fill in the workspace and the cores."),
+            self.tr("Import a machine"),
+            self.tr("Add your user name to the address, then fill in the workspace and the cores."),
             None,
             taken,
             shared,
@@ -676,7 +677,11 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
                 ).format(runs=", ".join(holding))
             )
         self._open(
-            T("Edit {name}").format(name=machine.name), " ".join(texts), machine, taken, machine
+            self.tr("Edit {name}").format(name=machine.name),
+            join_text(" ", texts).translated(self.tr),
+            machine,
+            taken,
+            machine,
         )
         for row in (self.form.name, self.form.address, self.form.workspace):
             row.is_enabled = not holding
@@ -738,7 +743,7 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
     def _name_is_free(self) -> Optional[str]:
         name = self.form.name.text.strip()
         if name in self._taken:
-            return T("Another machine is named {name}.").format(name=name)
+            return self.tr("Another machine is named {name}.").format(name=name)
         return None
 
     def _correct_environments(self, *_args: object) -> None:
@@ -747,7 +752,12 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
             self._environments_error = self._check_environments()
             self.validate()
 
-    def _check_environments(self) -> Optional[str]:
+    def _environments_refused(self) -> Optional[str]:
+        """Return why Save refused the environments, in the language set since."""
+        error = self._environments_error
+        return None if error is None else error.translated(self.tr)
+
+    def _check_environments(self) -> Optional[TranslatedText]:
         names: set[str] = set()
         for environment in self.form.environments.environments():
             if not environment.name:
@@ -843,15 +853,15 @@ class MachinesScreen(VerticalView):
     remove_runs_clicked: Signal[tuple[StoredRun, ...]] = Factory(Signal[tuple[StoredRun, ...]])
     take_over_clicked: Signal[StoredRun] = Factory(Signal[StoredRun])
     #: the sources of the tables, kept typed: a table's field holds any source
-    _machine_source: ListSource[MachineRow] = attrs.field(
-        factory=lambda: ListSource(MachineRow, _MACHINE_HEADERS, id_field="name"),
+    _machine_source: RowSource[MachineRow] = attrs.field(
+        factory=lambda: RowSource(MachineRow, _MACHINE_HEADERS, id_field="name"),
         init=False,
         repr=False,
         eq=False,
         metadata={OMIT: True},
     )
-    _stored_source: ListSource[StoredRow] = attrs.field(
-        factory=lambda: ListSource(StoredRow, _STORED_HEADERS, id_field="folder"),
+    _stored_source: RowSource[StoredRow] = attrs.field(
+        factory=lambda: RowSource(StoredRow, _STORED_HEADERS, id_field="folder"),
         init=False,
         repr=False,
         eq=False,
@@ -937,9 +947,15 @@ class MachinesScreen(VerticalView):
         self._machines = {machine.name: machine for machine in machines}
         self._holding = {name: tuple(runs) for name, runs in (holding or {}).items() if runs}
         self._retrieved = {name: frozenset(runs) for name, runs in (retrieved or {}).items()}
-        self._machine_source.records = [MachineRow.of(m) for m in self._machines.values()]
+        self._machine_source.show(map(MachineRow.of, self._machines.values()), self.tr)
         self._machine_selected()
         self._update_stored_buttons()
+
+    @override
+    def retranslate(self) -> None:
+        """Show the rows of both tables in the language set."""
+        self._machine_source.show(self._machine_source.records, self.tr)
+        self._stored_source.show(self._stored_source.records, self.tr)
 
     def show_error(self, text: str) -> None:
         """Show ``text`` above the machines' actions, such as why a change was refused."""
@@ -952,9 +968,9 @@ class MachinesScreen(VerticalView):
         if name != self._stored_machine:
             self._show_runs(StoredRuns())
         self._stored_machine, self._computer = name, provider.computer
-        self.stored_title.text = T("Runs on {name}").format(name=name)
+        self.stored_title.text = self.tr("Runs on {name}").format(name=name)
         self.stored_notice.role = TextRole.BODY
-        self.stored_notice.text = T("Reading the runs…")
+        self.stored_notice.text = self.tr("Reading the runs…")
         self.stored_notice.is_visible = True
         self.reading.start_latest(provider)
 
@@ -1009,7 +1025,7 @@ class MachinesScreen(VerticalView):
             shared = import_machine(file.path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, UnreadableError, MachinesError) as error:
             self.show_error(
-                T("{name} can't be imported: {error}").format(name=file.name, error=error)
+                self.tr("{name} can't be imported: {error}").format(name=file.name, error=error)
             )
             return
         self.notice.is_visible = False
@@ -1029,15 +1045,15 @@ class MachinesScreen(VerticalView):
         if machine is None or not _shared(machine.kind) or machine.name in self._holding:
             return  # a click from a button shown before the last change, as on the web
         name = machine.name
-        self.confirm.title = T("Remove {name}?").format(name=name)
-        self.confirm.text = T("The machine leaves the list. Its runs stay on the machine.")
-        self.confirm.accept_text = T("Remove")
+        self.confirm.title = self.tr("Remove {name}?").format(name=name)
+        self.confirm.text = self.tr("The machine leaves the list. Its runs stay on the machine.")
+        self.confirm.accept_text = self.tr("Remove")
         self.confirm.ask(lambda: self.machine_removed.emit(name))
 
     def _show_stored(self, stored: StoredRuns) -> None:
         self._show_runs(stored)
         self.stored_notice.role = TextRole.BODY
-        self.stored_notice.text = T("No run on this machine.")
+        self.stored_notice.text = self.tr("No run on this machine.")
         self.stored_notice.is_visible = not stored.runs and not stored.unreadable
 
     def _show_runs(self, stored: StoredRuns) -> None:
@@ -1045,14 +1061,14 @@ class MachinesScreen(VerticalView):
         rows = [StoredRow.of_run(run) for run in stored.runs]
         rows += [StoredRow.of_unreadable(folder) for folder in stored.unreadable]
         # the folders' names start with the time of the run: by name is by time
-        self._stored_source.records = sorted(rows, key=lambda row: row.folder)
+        self._stored_source.show(sorted(rows, key=lambda row: row.folder), self.tr)
         self._update_stored_buttons()
 
     def _stored_failed(self, error: Exception) -> None:
         if isinstance(error, JobCanceledError):
             return  # another machine selected, or read again
         self.stored_notice.role = TextRole.ERROR
-        self.stored_notice.text = T("The runs couldn't be read: {error}").format(error=error)
+        self.stored_notice.text = self.tr("The runs couldn't be read: {error}").format(error=error)
         self.stored_notice.is_visible = True
 
     def _removable(self, run: StoredRun) -> bool:
@@ -1084,26 +1100,26 @@ class MachinesScreen(VerticalView):
             return
         if not all(map(self._removable, runs)):
             return  # a click from a button shown before the last change, as on the web
-        self.confirm.title = T("Remove {count} runs from {name}?").format(
+        self.confirm.title = self.tr("Remove {count} runs from {name}?").format(
             count=len(runs), name=self._stored_machine
         )
-        self.confirm.text = T(
+        self.confirm.text = self.tr(
             "Their folders are deleted from the machine, with the results not retrieved."
         )
-        self.confirm.accept_text = T("Remove runs")
+        self.confirm.accept_text = self.tr("Remove runs")
         self.confirm.ask(lambda: self.remove_runs_clicked.emit(runs))
 
     def _remove_retrieved(self) -> None:
         runs = tuple(sorted(self._retrieved_runs(), key=lambda run: run.ref.folder))
         if not runs:
             return  # a click from a button shown before the last change, as on the web
-        self.confirm.title = T("Remove the {count} retrieved runs from {name}?").format(
+        self.confirm.title = self.tr("Remove the {count} retrieved runs from {name}?").format(
             count=len(runs), name=self._stored_machine
         )
-        self.confirm.text = T(
+        self.confirm.text = self.tr(
             "Their folders are deleted from the machine, with the files that weren't retrieved."
         )
-        self.confirm.accept_text = T("Remove runs")
+        self.confirm.accept_text = self.tr("Remove runs")
         self.confirm.ask(lambda: self.remove_runs_clicked.emit(runs))
 
     def _take_over(self) -> None:

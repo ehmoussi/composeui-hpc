@@ -79,12 +79,12 @@ class SubmissionPreview(ContentDialogView[PreviewContent]):
         except (RequestRefusedError, UnsupportedResourcesError) as error:
             self._request = None
             self.content.notice.role = TextRole.ERROR
-            self.content.notice.text = T("This run can't start: {error}").format(error=error)
+            self.content.notice.text = self.tr("This run can't start: {error}").format(error=error)
             self.content.script.text = ""
         else:
             self._request = request
             self.content.notice.role = TextRole.CAPTION
-            self.content.notice.text = T(
+            self.content.notice.text = self.tr(
                 "run.sh on {machine}. The run's ID and its folder are drawn again when it starts."
             ).format(machine=request.machine)
             self.content.script.text = script
@@ -93,7 +93,7 @@ class SubmissionPreview(ContentDialogView[PreviewContent]):
 
     def _check_request(self) -> Optional[str]:
         if self._request is None:
-            return T("The machine refuses this run.")
+            return self.tr("The machine refuses this run.")
         return None
 
     def _run(self) -> None:

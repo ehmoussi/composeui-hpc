@@ -10,6 +10,9 @@ release until version 1.0.
 - **The views of the transfers follow the app's language:** the texts that `SendDialog`,
   `RetrieveDialog` and `RemoteFiles` write as they open, and the units of the sizes: `bytes`, `KB`,
   `MB`, `GB` and `TB`. `size_text` returns a `TranslatedText`, which is a `str`.
+- **The other views follow the app's language too:** the runs, their details and their log, the
+  machines and their dialog, the choice of a machine, the preview and the resources. The text
+  that they write once open, and their tables, are translated.
 - **Test connection follows the app's language:** its messages and its help are texts with their
   values apart, `hpc.Message`, which is a `str`. An app gives the name and the help of an
   `ExtraCheck` in the same way. A `CheckSucceeded`, `CheckWarning` or `CheckFailed` that your code

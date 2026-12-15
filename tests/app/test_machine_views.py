@@ -7,7 +7,6 @@ a temporary folder, the records of the test, and a machine on this computer or o
 
 from __future__ import annotations
 
-import json
 import sys
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -42,12 +41,14 @@ from composeui_hpc.runner.model import (
 )
 from composeui_hpc.runner.providers import PlainProvider
 from composeui_hpc.runner.transport import SSHTransport
-from tests.app.machines import MachinesApp, MachinesMainView
+from tests.app.machines import MachinesApp
 from tests.app.runs import GATE, SOLVER, App
 from tests.conftest import remote_path
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Iterator, Mapping, Sequence
+
+    from composeui.core.view import MainView
 
     from composeui_hpc.app import RunRecordTable
     from composeui_hpc.app.views import MachinesScreen, TestConnection
@@ -220,7 +221,9 @@ def test_a_failure_ends_the_test_with_its_help_and_output(
 
 
 def test_the_steps_and_the_app_s_check_show_in_the_app_s_language(
-    machines_app: MachinesApp, server: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    machines_app: MachinesApp,
+    server: Machine,
+    speak_french: Callable[[MainView, Mapping[str, str]], None],
 ) -> None:
     """The catalog holds the templates: the values go in their translation, a command stays.
 
@@ -239,9 +242,7 @@ def test_the_steps_and_the_app_s_check_show_in_the_app_s_language(
         "Then test again.": "Puis testez à nouveau.",
         "make install": "a command is never translated",
     }
-    (tmp_path / "fr.json").write_text(json.dumps(catalog), encoding="utf-8")
-    monkeypatch.setattr(MachinesMainView, "translations_dir", tmp_path)
-    machines_app.main_view.set_language("fr")
+    speak_french(machines_app.main_view, catalog)
     check = ExtraCheck(
         Message("{program} in {environment}", program="solver", environment="dev"),
         Command("false"),
@@ -622,16 +623,14 @@ def test_the_local_machine_s_workspace_cores_and_environments_are_edited(
 
 
 def test_the_units_of_the_transfer_sizes_follow_the_app_s_language(
-    machines_app: MachinesApp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    machines_app: MachinesApp, speak_french: Callable[[MainView, Mapping[str, str]], None]
 ) -> None:
     """The app's catalog translates the units of the dialog's size fields."""
-    (tmp_path / "fr.json").write_text('{"MB": "Mo", "GB": "Go"}', encoding="utf-8")
-    monkeypatch.setattr(MachinesMainView, "translations_dir", tmp_path)
     form = machines_app.screen.editor.form.tabs.transfers.form
     sizes = (form.send_confirm_mb, form.retrieve_choose_mb, form.workspace_warn_gb)
     assert [size.unit for size in sizes] == ["MB", "MB", "GB"]
 
-    machines_app.main_view.set_language("fr")
+    speak_french(machines_app.main_view, {"MB": "Mo", "GB": "Go"})
 
     assert [size.unit for size in sizes] == ["Mo", "Mo", "Go"]
 
@@ -1070,3 +1069,90 @@ def test_a_machine_left_while_its_runs_are_read_shows_no_error(
 
     assert not screen.stored_notice.is_visible
     assert screen.stored_title.text == ""
+
+
+# ---------------------------------------------------------------------------------------------
+# In the app's language
+
+
+def test_the_machines_and_their_runs_show_in_the_app_s_language(
+    machines_app: MachinesApp,
+    records: RunRecordTable,
+    server: Machine,
+    speak_french: Callable[[MainView, Mapping[str, str]], None],
+) -> None:
+    """The rows of both tables, the title of the runs and the questions; the rows follow it."""
+    runs = App(records, server)
+    run_id = runs.run("--steps", "1")
+    runs.wait_for(run_id, ExecutionState.completed)
+    catalog = {
+        "This computer": "Cet ordinateur",
+        "Completed": "Terminé",
+        "Runs on {name}": "Calculs sur {name}",
+        "Reading the runs…": "Lecture des calculs…",
+        "Remove {count} runs from {name}?": "Supprimer {count} calculs de {name} ?",
+        "Remove {name}?": "Supprimer {name} ?",
+    }
+    speak_french(machines_app.main_view, catalog)
+    screen = machines_app.screen
+
+    machines_app.show()
+    _select(screen, "server")
+    assert screen.stored_title.text == "Calculs sur server"
+    assert screen.stored_notice.text == "Lecture des calculs…"
+    assert _stored(machines_app) == [[run_id, run_id, "Terminé", ""]]
+    assert screen.machines.rows(0, 1)[0][1][1] == "Cet ordinateur"
+    _select_runs(screen, run_id)
+    screen.stored_buttons.remove.clicked.emit()
+    assert screen.confirm.title == "Supprimer 1 calculs de server ?"
+    screen.confirm.reject()
+
+    machines_app.main_view.set_language("en")
+
+    assert screen.machines.rows(0, 1)[0][1][1] == "This computer"
+    assert screen.stored.rows(0, 1)[0][1][5] == "Completed"
+
+
+def test_the_machine_s_dialog_shows_in_the_app_s_language(
+    machines_app: MachinesApp, speak_french: Callable[[MainView, Mapping[str, str]], None]
+) -> None:
+    """Its title, its text, and why a field or an environment is refused.
+
+    The dialog keeps the refusal of the environments until they pass: it follows too.
+    """
+    gives = (
+        "The app gives this machine: only its workspace, its cores and its environments can "
+        "change. Your environments are added to the app's, and win over one of the same name."
+    )
+    catalog = {
+        "Edit {name}": "Modifier {name}",
+        gives: "L'app fournit cette machine.",
+        "Required.": "Obligatoire.",
+        "A folder on the machine starts with /.": "Un dossier commence par /.",
+        "A number of 0 or more is required.": "Un nombre positif est requis.",
+        "Another machine is named {name}.": "Une autre machine s'appelle {name}.",
+        "Each environment needs a name.": "Chaque environnement a un nom.",
+    }
+    speak_french(machines_app.main_view, catalog)
+    screen = machines_app.screen
+    editor, form = screen.editor, screen.editor.form
+
+    _select(screen, "local")
+    screen.machine_buttons.edit.clicked.emit()
+    assert (editor.title, editor.text) == ("Modifier local", "L'app fournit cette machine.")
+    editor.reject()
+    _add_an_empty_environment(screen)
+    _fill(screen, name="local", address="", tmpdir="tmp")
+    form.send_confirm_mb.value = None
+    editor.accept()
+
+    assert form.address.log_message == "Obligatoire."
+    assert form.tmpdir.log_message == "Un dossier commence par /."
+    assert form.send_confirm_mb.log_message == "Un nombre positif est requis."
+    assert editor.log_view.log_message.splitlines()[-2:] == [
+        "- Une autre machine s'appelle local.",
+        "- Chaque environnement a un nom.",
+    ]
+    machines_app.main_view.set_language("en")
+    _fill(screen, name="local")  # the dialog writes its refusal at its next check
+    assert "- Each environment needs a name." in editor.log_view.log_message

@@ -35,6 +35,7 @@ from typing_extensions import assert_never, override
 
 from composeui_hpc.app.jobs import NotReachable, Reach, Reachable, check_reachable
 from composeui_hpc.app.views.machines import kind_label
+from composeui_hpc.app.views.texts import text_column
 from composeui_hpc.runner.machines import match_choice
 from composeui_hpc.runner.model import Local, Machine
 from composeui_hpc.runner.transport.errors import ConnectionFailedError, SSHErrorKind
@@ -154,8 +155,8 @@ class MachineChoice(VerticalView):
         lambda: RecordTableView[ReachRow](
             columns=[
                 Column("machine", T("Machine")),
-                Column("kind", T("Kind")),
-                Column("state", T("State")),
+                text_column("kind", T("Kind")),
+                text_column("state", T("State")),
             ]
         )
     )
@@ -163,7 +164,10 @@ class MachineChoice(VerticalView):
     title: LabelView = child(LabelView, role=TextRole.SUBTITLE)
     environments: RecordTableView[EnvironmentRow] = Factory(
         lambda: RecordTableView[EnvironmentRow](
-            columns=[Column("environment", T("Environment")), Column("note", T("Note"))]
+            columns=[
+                text_column("environment", T("Environment")),
+                text_column("note", T("Note")),
+            ]
         )
     )
 
@@ -274,7 +278,7 @@ class MachineSelector(ContentDialogView[MachineChoice]):
         # A canceled job: closed, or checked again. check_reachable reports each other failure
         # as a machine's: only a bug reaches the block
         if not isinstance(error, JobCanceledError):  # pragma: no cover
-            self.content.title.text = T("The machines couldn't be checked: {error}").format(
+            self.content.title.text = self.tr("The machines couldn't be checked: {error}").format(
                 error=error
             )
 
@@ -302,7 +306,7 @@ class MachineSelector(ContentDialogView[MachineChoice]):
             self.content.title.text = ""
             environments.records = []
             return
-        self.content.title.text = T("Environments on {machine}").format(machine=machine.name)
+        self.content.title.text = self.tr("Environments on {machine}").format(machine=machine.name)
         environments.records = [
             environment_row(environment, self._tested, machine)
             for environment in machine.environments
@@ -312,17 +316,17 @@ class MachineSelector(ContentDialogView[MachineChoice]):
     def _check_choice(self) -> Optional[str]:
         machine = self.selected_machine
         if machine is None:
-            return T("Select a machine.")
+            return self.tr("Select a machine.")
         if isinstance(self._reach.get(machine.name), NotReachable):
-            return T("{machine} doesn't answer: check again once it can be reached.").format(
+            return self.tr("{machine} doesn't answer: check again once it can be reached.").format(
                 machine=machine.name
             )
         if not machine.environments:
-            return T("{machine} has no environment: add one in the Machines screen.").format(
+            return self.tr("{machine} has no environment: add one in the Machines screen.").format(
                 machine=machine.name
             )
         if self.selected_environment is None:
-            return T("Select an environment.")
+            return self.tr("Select an environment.")
         return None
 
     def _choose(self) -> None:

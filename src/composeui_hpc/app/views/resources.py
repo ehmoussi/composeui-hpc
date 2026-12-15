@@ -114,19 +114,19 @@ class ResourcesForm(VerticalView):
         """Return the resources that the fields give, or why they can't be."""
         threads, ranks = self.threads.value, self.ranks.value
         if threads is None or ranks is None:
-            return T("Give the threads and the MPI ranks.")
+            return self.tr("Give the threads and the MPI ranks.")
         memory, time_limit = self.memory, self.time_limit
         # an empty field sets no limit; a text that can't be read has no value either
         if memory.value is None and memory.text.strip():
-            return T("Write the memory as 8 GB or 512 MB.")
+            return self.tr("Write the memory as 8 GB or 512 MB.")
         if time_limit.value is None and time_limit.text.strip():
-            return T("Write the time limit as 2 h, 90 min or 1 h 30 min.")
+            return self.tr("Write the time limit as 2 h, 90 min or 1 h 30 min.")
         try:
             return Resources(
                 threads=threads, ranks=ranks, memory_mb=memory.value, time_limit_s=time_limit.value
             )
         except ValueError as error:
-            return T("These resources can't be: {error}").format(error=error)
+            return self.tr("These resources can't be: {error}").format(error=error)
 
 
 @attrs.frozen
@@ -174,7 +174,7 @@ class ResourcesDialog(ContentDialogView[ResourcesForm]):
         self._editing = _Editing(request, provider)
         resources = request.resources
         content = self.content
-        content.notice.text = T("On {machine}, with {environment}.").format(
+        content.notice.text = self.tr("On {machine}, with {environment}.").format(
             machine=request.machine, environment=request.environment
         )
         content.threads.value = resources.threads
@@ -187,7 +187,7 @@ class ResourcesDialog(ContentDialogView[ResourcesForm]):
         """Return the request with the resources shown, or why the machine can't run it."""
         editing = self._editing
         if editing is None:  # pragma: no cover (the dialog opens from ``edit`` only)
-            return T("No run to change.")
+            return self.tr("No run to change.")
         resources = self.content.resources()
         if isinstance(resources, str):
             return resources
@@ -195,7 +195,7 @@ class ResourcesDialog(ContentDialogView[ResourcesForm]):
         try:
             editing.provider.check(request)
         except (RequestRefusedError, UnsupportedResourcesError) as error:
-            return T("This run can't start: {error}").format(error=error)
+            return self.tr("This run can't start: {error}").format(error=error)
         return request
 
     def _check(self) -> Optional[str]:

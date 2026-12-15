@@ -21,7 +21,6 @@ from composeui.core.view import (
     ConsoleView,
     HorizontalView,
     LabelView,
-    ListSource,
     SourceTableView,
     T,
     TextRole,
@@ -42,6 +41,7 @@ from composeui_hpc.app.jobs import (
     stream_log,
 )
 from composeui_hpc.app.records import RunRecord
+from composeui_hpc.app.views.texts import RowSource
 from composeui_hpc.app.views.transfers import size_text
 from composeui_hpc.runner.bookings import cores_wanted
 from composeui_hpc.runner.model import ConnectionState, ExecutionState, RunState, TransferState
@@ -205,8 +205,8 @@ class RunTable(VerticalView):
     cancel_clicked: Signal[str] = Factory(Signal[str])
     retrieve_clicked: Signal[str] = Factory(Signal[str])
     #: the rows' source, kept typed: the table's field holds any source
-    _source: ListSource[RunRow] = attrs.field(
-        factory=lambda: ListSource(RunRow, _HEADERS, id_field="id"),
+    _source: RowSource[RunRow] = attrs.field(
+        factory=lambda: RowSource(RunRow, _HEADERS, id_field="id"),
         init=False,
         repr=False,
         eq=False,
@@ -235,7 +235,7 @@ class RunTable(VerticalView):
     def show(self, records: Iterable[RunRecord]) -> None:
         """Show ``records``, a row each, in their order; the selection stays on its run."""
         self._records = {record.run.id: record for record in records}
-        self._source.records = [RunRow.of(record) for record in self._records.values()]
+        self._source.show(map(RunRow.of, self._records.values()), self.tr)
         self._update_buttons()
 
     def show_progress(self, run_id: str, done: int, total: int) -> None:
@@ -247,10 +247,16 @@ class RunTable(VerticalView):
         text = T("{state}: {done} / {total}").format(
             state=label, done=size_text(done), total=size_text(max(total, done))
         )
-        self._source.records = [
+        rows = [
             attrs.evolve(row, transfer=text) if row.id == run_id else row
             for row in self._source.records
         ]
+        self._source.show(rows, self.tr)
+
+    @override
+    def retranslate(self) -> None:
+        """Show the rows in the language set."""
+        self._source.show(self._source.records, self.tr)
 
     def _update_buttons(self) -> None:
         run_id = self.selected_run
@@ -312,7 +318,7 @@ class RunLog(VerticalView):
         elif isinstance(event, LogGone):
             # not a failure: the run folder was removed, and no copy of its log is here
             self.notice.role = TextRole.BODY
-            self.notice.text = T(
+            self.notice.text = self.tr(
                 "No more log: the run folder is gone from the machine, "
                 "and no copy of its log is on this computer."
             )
@@ -324,7 +330,7 @@ class RunLog(VerticalView):
         state = event.state
         if state is ConnectionState.reconnecting or state is ConnectionState.lost:
             self.notice.role = TextRole.WARNING
-            self.notice.text = T("Connection lost, reconnecting…")
+            self.notice.text = self.tr("Connection lost, reconnecting…")
             self.notice.is_visible = True
         elif state is ConnectionState.connected:
             self.notice.is_visible = False
@@ -335,5 +341,5 @@ class RunLog(VerticalView):
         if isinstance(error, JobCanceledError):
             return  # stopped, or replaced by another run's log
         self.notice.role = TextRole.ERROR
-        self.notice.text = T("The log stopped: {error}").format(error=error)
+        self.notice.text = self.tr("The log stopped: {error}").format(error=error)
         self.notice.is_visible = True

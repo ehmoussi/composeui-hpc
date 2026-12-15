@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 import sys
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Optional, Union
+from typing import TYPE_CHECKING, Callable, Optional, Union
 
 import attrs
 import pytest
@@ -42,7 +42,7 @@ from composeui_hpc.runner.model import (
 from tests.app.runs import DEADLINE_S, App, request
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterator, Mapping
 
     from composeui_hpc.app import RunRecordTable
     from composeui_hpc.runner.model import RunRequest
@@ -509,3 +509,79 @@ def test_a_memory_shown_reads_back_the_same(mb: int) -> None:
 def test_a_time_limit_shown_reads_back_the_same(seconds: int) -> None:
     """The text that a field shows gives back its time limit, to the second."""
     assert duration_value(time_text(seconds)) == seconds
+
+
+# ---------------------------------------------------------------------------------------------
+# In the app's language
+
+
+def test_the_choice_of_a_machine_shows_in_the_app_s_language(
+    main_view: ChoiceMainView,
+    machines: tuple[Machine, ...],
+    monkeypatch: pytest.MonkeyPatch,
+    speak_french: Callable[[MainView, Mapping[str, str]], None],
+) -> None:
+    """Each state with its reason, each note, the title and the refusal; the cells follow it."""
+    monkeypatch.setenv("FAKE_SSH_FAIL", "host_unknown")
+    catalog = {
+        "SSH": "Par SSH",
+        "Not reachable: {reason}": "Injoignable : {reason}",
+        "the host is unknown": "hôte inconnu",
+        "Environments on {machine}": "Environnements sur {machine}",
+        "{name} — version unknown": "{name} — version inconnue",
+        "Test the connection to read its version.": "Testez la connexion.",
+        "{machine} doesn't answer: check again once it can be reached.": (
+            "{machine} ne répond pas."
+        ),
+    }
+    speak_french(main_view, catalog)
+    selector = main_view.selector
+
+    selector.choose(machines)
+    main_view.jobs.wait(DEADLINE_S, until=lambda: not selector.checking.is_running)
+    content = selector.content
+    content.machines.selected_rows = [1]
+    content.machines.selection_changed.emit([1])
+
+    assert content.machines.rows[1] == ["server", "Par SSH", "Injoignable : hôte inconnu"]
+    assert content.title.text == "Environnements sur server"
+    assert content.environments.rows == [["dev — version inconnue", "Testez la connexion."]]
+    assert _refusal(selector) == "- server ne répond pas."
+    main_view.set_language("en")
+    assert content.machines.rows[1][2] == "Not reachable: the host is unknown"
+
+
+def test_the_preview_and_the_resources_show_in_the_app_s_language(
+    preview_app: App, speak_french: Callable[[MainView, Mapping[str, str]], None]
+) -> None:
+    """What each dialog says of the run, and why it is refused."""
+    catalog = {
+        "run.sh on {machine}. The run's ID and its folder are drawn again when it starts.": (
+            "run.sh sur {machine}."
+        ),
+        "This run can't start: {error}": "Ce calcul ne peut pas démarrer : {error}",
+        "The machine refuses this run.": "La machine refuse ce calcul.",
+        "On {machine}, with {environment}.": "Sur {machine}, avec {environment}.",
+        "Write the memory as 8 GB or 512 MB.": "Écrivez la mémoire comme 8 GB ou 512 MB.",
+        "Give the threads and the MPI ranks.": "Donnez les threads et les rangs MPI.",
+    }
+    assert isinstance(preview_app.main_view, ChoiceMainView)
+    speak_french(preview_app.main_view, catalog)
+    preview, dialog = preview_app.main_view.preview, preview_app.main_view.resources
+    provider = preview_app.jobs.provider("server")
+
+    preview.preview(request(), provider)
+    assert preview.content.notice.text == "run.sh sur server."
+    preview.preview(attrs.evolve(request(), environment="missing"), provider)
+    assert preview.content.notice.text.startswith("Ce calcul ne peut pas démarrer : ")
+    preview.accept()
+    assert preview.log_view.log_message == "- La machine refuse ce calcul."
+
+    dialog.edit(request(), provider)
+    assert dialog.content.notice.text == "Sur server, avec dev."
+    dialog.content.memory.text = "8 GiB"
+    dialog.accept()
+    assert dialog.log_view.log_message == "- Écrivez la mémoire comme 8 GB ou 512 MB."
+    dialog.content.threads.value = None
+    dialog.accept()
+    assert dialog.log_view.log_message == "- Donnez les threads et les rangs MPI."

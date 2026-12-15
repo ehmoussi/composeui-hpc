@@ -6,12 +6,11 @@ solver, run for real on this computer.
 
 from __future__ import annotations
 
-import json
 import shutil
 import threading
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 import attrs
 import pytest
@@ -32,7 +31,7 @@ from composeui_hpc.runner.transfers import FileList, ListedFile, RemoteFile
 from tests.app.runs import DEADLINE_S, GATE, App, request
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterator, Mapping
 
     from composeui_hpc.app import RunRecordTable
     from composeui_hpc.runner.model import Attempt, Machine, RunRequest
@@ -465,13 +464,14 @@ FRENCH = {
 
 
 @pytest.fixture
-def french(views: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TransfersMainView:
-    """Return the main view with a French catalog, still in English."""
-    folder = tmp_path / "locales"
-    folder.mkdir()
-    (folder / "fr.json").write_text(json.dumps(FRENCH), encoding="utf-8")
-    monkeypatch.setattr(TransfersMainView, "translations_dir", folder)
-    return _main(views)
+def french(
+    views: App, speak_french: Callable[[MainView, Mapping[str, str]], None]
+) -> TransfersMainView:
+    """Return the main view with a French catalog, back in English."""
+    main_view = _main(views)
+    speak_french(main_view, FRENCH)
+    main_view.set_language("en")
+    return main_view
 
 
 # ComposeUI translates the text that a view holds when the language is set. Text written later
