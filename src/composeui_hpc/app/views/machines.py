@@ -599,6 +599,9 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
     While the machine has runs that hold it, its name, address and workspace can't change:
     their fields are disabled, and the dialog's text names the runs. Of the local machine, which
     the app gives, only the workspace, the cores and the environments can change.
+
+    Save checks the environments: a row being filled in shows no error before. Once Save is
+    refused for them, each change of the rows checks them again, until they pass.
     """
 
     form: MachineForm = Factory(MachineForm)
@@ -610,6 +613,11 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
     _taken: tuple[str, ...] = attrs.field(
         default=(), init=False, repr=False, eq=False, metadata={OMIT: True}
     )
+    #: why Save refused the environments, None while nothing is to correct. The dialog's check
+    #: gives it as it is: typing the machine's name runs that check too
+    _environments_error: Optional[str] = attrs.field(
+        default=None, init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
 
     @override
     def __attrs_post_init__(self) -> None:
@@ -617,7 +625,18 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
         super().__attrs_post_init__()
         self.accept_text = T("Save")
         self.add_check(self._name_is_free, self.form.name.text_edited)
-        self.add_check(self._environments_are_valid)
+        self.add_check(lambda: self._environments_error)
+        # the tab's own handlers run first: its rows have changed
+        environments = self.form.environments
+        environments.table.cell_edit_applied.connect(self._correct_environments)
+        environments.buttons.add.clicked.connect(self._correct_environments)
+        environments.buttons.remove.clicked.connect(self._correct_environments)
+
+    @override
+    def check(self) -> None:
+        """Run every check now, the environments' included."""
+        self._environments_error = self._check_environments()
+        super().check()
 
     @property
     def editing(self) -> Optional[Machine]:
@@ -707,6 +726,9 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
         filled: Union[Machine, SharedMachine],
     ) -> None:
         self.title, self.text, self._editing = title, text, editing
+        # without the errors of the machine shown before
+        self._taken, self._environments_error = (), None
+        self.validate()
         self._taken = tuple(name for name in taken if editing is None or name != editing.name)
         for field in (self.form.workspace, *self._app_fields):
             field.is_enabled = True
@@ -719,7 +741,13 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
             return T("Another machine is named {name}.").format(name=name)
         return None
 
-    def _environments_are_valid(self) -> Optional[str]:
+    def _correct_environments(self, *_args: object) -> None:
+        """Check the environments again, once Save refused them."""
+        if self._environments_error is not None:
+            self._environments_error = self._check_environments()
+            self.validate()
+
+    def _check_environments(self) -> Optional[str]:
         names: set[str] = set()
         for environment in self.form.environments.environments():
             if not environment.name:

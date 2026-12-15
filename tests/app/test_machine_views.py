@@ -399,6 +399,93 @@ def test_an_environment_with_a_relative_folder_is_refused(machines_app: Machines
     assert "The folder of the environment dev starts with /." in screen.editor.log_view.log_message
 
 
+def _add_an_empty_environment(screen: MachinesScreen) -> EnvironmentsTab:
+    """Open the dialog on a new machine, complete but for an environment's empty row."""
+    screen.machine_buttons.add.clicked.emit()
+    _fill(screen, name="cluster", address="server", workspace="/w", cores="all")
+    environments = screen.editor.form.environments
+    environments.buttons.add.clicked.emit()
+    return environments
+
+
+def test_an_environment_corrected_after_a_refused_save_lets_the_machine_be_saved(
+    machines_app: MachinesApp,
+) -> None:
+    """The message follows each edit of the row, and goes with the last mistake."""
+    editor = machines_app.screen.editor
+    environments = _add_an_empty_environment(machines_app.screen)
+    editor.accept()
+    assert "needs a name" in editor.log_view.log_message
+    assert not editor.can_accept
+
+    environments.table.edit_cell(0, 0, "dev")
+    assert "The folder of the environment dev starts with /." in editor.log_view.log_message
+    environments.table.edit_cell(0, 1, "/opt/dev")
+
+    assert editor.log_view.log_message == ""
+    assert editor.can_accept
+    editor.accept()
+    assert machines_app.machines()[-1].environments == (
+        Environment(name="dev", path=PurePosixPath("/opt/dev")),
+    )
+
+
+def test_an_environment_removed_after_a_refused_save_lets_the_machine_be_saved(
+    machines_app: MachinesApp,
+) -> None:
+    """The message goes with the row at fault; a row added next shows none until Save."""
+    editor = machines_app.screen.editor
+    environments = _add_an_empty_environment(machines_app.screen)
+    editor.accept()
+    assert not editor.can_accept
+
+    environments.buttons.remove.clicked.emit()
+    assert editor.log_view.log_message == ""
+    assert editor.can_accept
+
+    environments.buttons.add.clicked.emit()
+    assert editor.log_view.log_message == ""
+    assert editor.can_accept
+
+
+def test_an_environment_being_filled_in_shows_no_error_before_save(
+    machines_app: MachinesApp,
+) -> None:
+    """Neither its edits nor the machine's name judge it, even while that name is refused."""
+    editor = machines_app.screen.editor
+    environments = _add_an_empty_environment(machines_app.screen)
+    assert editor.can_accept
+    environments.table.edit_cell(0, 0, "dev")
+    assert editor.can_accept
+    _fill(machines_app.screen, name="cluster-2")
+    assert editor.can_accept
+    assert editor.log_view.log_message == ""
+
+    _fill(machines_app.screen, name="local")
+    environments.buttons.add.clicked.emit()
+
+    assert editor.log_view.log_message == "- Another machine is named local."
+
+
+def test_the_dialog_opened_again_after_a_refused_save_shows_no_earlier_error(
+    machines_app: MachinesApp,
+) -> None:
+    """The errors of the dialog closed, a name taken and an environment, go with it."""
+    editor = machines_app.screen.editor
+    _add_an_empty_environment(machines_app.screen)
+    _fill(machines_app.screen, name="local")
+    editor.accept()
+    assert "Another machine is named local." in editor.log_view.log_message
+    assert "needs a name" in editor.log_view.log_message
+    editor.reject()
+
+    _select(machines_app.screen, "server")
+    machines_app.screen.machine_buttons.edit.clicked.emit()
+
+    assert editor.log_view.log_message == ""
+    assert not editor.has_failing_check
+
+
 def test_an_edited_environment_keeps_its_version_until_its_folder_changes(
     machines_app: MachinesApp, server: Machine, local: Machine
 ) -> None:
