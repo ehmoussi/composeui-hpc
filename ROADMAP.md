@@ -1416,6 +1416,9 @@ composeui-hpc retrieve <run-id>
 It reads the same machine files. Its runs show in the app's records. `check` masks secrets in
 its report.
 
+Until this command exists, an app's own command line can call `run_check_command`: it prints the
+steps of Test connection with the app's hooks, and returns the exit code. It masks nothing.
+
 ### Other schedulers, per-person accounts
 
 - PBS, LSF or Flux through PSI/J, and Submitit for Python functions, only when a user asks and

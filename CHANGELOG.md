@@ -29,6 +29,9 @@ release until version 1.0.
   the app, and writes there what it did for the run on its machine: the checks of its start, its
   send, launch, cancel and retrieval. A `LoggingTransport` that can't write its file no longer
   fails the command.
+- **Test a machine from a terminal:** `run_check_command(machines, name, hooks)` runs Test
+  connection for the command line of your app. It prints each step as it ends, and returns the exit
+  code.
 - `ssh_failure_label`, in `composeui_hpc.app.views`, says in a few words why `ssh` failed, in the
   app's language.
 - A big retrieval or copy no longer slows the window down: its bytes are reported a few times a

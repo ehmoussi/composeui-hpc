@@ -6,6 +6,7 @@ that lacks something, and ``FAKE_SSH_FAIL`` a login that fails as OpenSSH does.
 
 from __future__ import annotations
 
+import io
 import os
 import sys
 from pathlib import Path, PurePosixPath
@@ -24,10 +25,11 @@ from composeui_hpc.runner.check import (
     CheckWarning,
     check_machine,
     found_versions,
+    run_check_command,
 )
 from composeui_hpc.runner.cores import parse_cores
 from composeui_hpc.runner.hooks import ExtraCheck, HelpLine, Message
-from composeui_hpc.runner.model import SSH, Command, Environment, Local, Machine
+from composeui_hpc.runner.model import SSH, WSL, Command, Environment, Local, Machine
 from composeui_hpc.runner.transport import LocalTransport, SSHTransport
 from tests.conftest import remote_path
 
@@ -691,3 +693,86 @@ def test_a_step_that_doesn_t_answer_ends_the_checks(reach: tuple[Machine, Transp
         "server didn't answer within 1 s.",
         "dev",
     )
+
+
+# ---------------------------------------------------------------------------------------------
+# The command of a terminal
+
+
+def test_the_command_shows_each_step_and_its_help(
+    reach: tuple[Machine, Transport], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A machine with a warning is ready: the code is 0. A step that fails gives 1."""
+    machine, _ = reach
+    workspace = Path(machine.workspace.as_posix())
+    workspace.mkdir()
+    workspace.chmod(0o755)
+    other = attrs.evolve(machine, name="other")
+    check = ExtraCheck(
+        "solver",
+        Command("sh", ("-c", "echo no licence; echo ask; exit 1")),
+        help=(HelpLine("Install the solver.\nIts licence too."),),
+    )
+
+    assert run_check_command([other, machine], "server", Hooks()) == 0
+    ready = capsys.readouterr()
+    assert run_check_command([other, machine], "server", Hooks(checks=[check])) == 1
+    failed = capsys.readouterr()
+
+    assert "\nok       server runs Linux, with the tools it needs.\n" in f"\n{ready.out}"
+    assert "\nwarning  Other accounts can open the workspace" in ready.out
+    assert (
+        f"\n         Make the workspace private:\n         $ chmod 700 {workspace}\nok       "
+    ) in ready.out
+    assert ready.out.endswith("\nok       ready: 2 cores, dev — fake solver 1.0\n")
+    assert failed.out.endswith(
+        "\nFAILED   The check solver failed on server.\n"
+        "         Install the solver.\n"
+        "         Its licence too.\n"
+        "         Output:\n"
+        "           no licence\n"
+        "           ask\n"
+    )
+    assert (ready.err, failed.err) == ("", "")
+
+
+def test_the_command_writes_each_step_as_it_ends_in_any_encoding(
+    reach: tuple[Machine, Transport], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Through a pipe too, the steps show while the next one runs. An old console can't fail it."""
+    machine, _ = reach
+    written = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(written, encoding="ascii"))
+    seen: list[bytes] = []
+
+    class Watching(Hooks):
+        @override
+        def version_probe(self, environment: Environment) -> Optional[Command]:
+            seen.append(written.getvalue())
+            return super().version_probe(environment)
+
+    assert run_check_command([machine], "server", Watching()) == 0
+
+    (before_the_environment,) = seen
+    assert b"The tmpdir" in before_the_environment.splitlines()[-1]
+    assert written.getvalue().endswith(b"ready: 2 cores, dev \\u2014 fake solver 1.0\n")
+
+
+@pytest.mark.parametrize(
+    ("name", "said"),
+    [
+        ("sever", "No machine is named 'sever'. The machines: here, wsl.\n"),
+        ("wsl", "The machine 'wsl' is a WSL machine, which this version can't reach yet.\n"),
+    ],
+)
+def test_a_command_that_can_t_start_the_test_says_why(
+    capsys: pytest.CaptureFixture[str], name: str, said: str
+) -> None:
+    """The code isn't that of a step that failed, and the standard output stays empty."""
+    folder = PurePosixPath("/tmp/app")  # noqa: S108 (never used: nothing runs)
+    here = Machine(name="here", kind=Local(), workspace=folder, tmpdir=folder, environments=())
+    wsl = attrs.evolve(here, name="wsl", kind=WSL(address="Ubuntu", cores=(0,)))
+
+    assert run_check_command([here, wsl], name) == 2
+
+    assert capsys.readouterr() == ("", said)

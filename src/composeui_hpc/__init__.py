@@ -24,6 +24,7 @@ _EXPORTS = {
         "CheckWarning",
         "check_machine",
         "found_versions",
+        "run_check_command",
     ),
     "composeui_hpc.runner.cores": ("CoreListError", "format_cores", "parse_cores"),
     "composeui_hpc.runner.hooks": ("CheckHooks", "ExtraCheck", "HelpLine", "Message"),
@@ -141,6 +142,7 @@ if TYPE_CHECKING:
         CheckWarning,
         check_machine,
         found_versions,
+        run_check_command,
     )
     from composeui_hpc.runner.cores import CoreListError, format_cores, parse_cores
     from composeui_hpc.runner.hooks import CheckHooks, ExtraCheck, HelpLine, Message
@@ -338,6 +340,7 @@ __all__ = [
     "new_run_id",
     "next_transfers",
     "parse_cores",
+    "run_check_command",
     "save_machines",
     "to_json",
     "transport_for",

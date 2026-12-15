@@ -150,6 +150,48 @@ A study saves the version with its choice. Of the local machine, `machines.json`
 versions of the user's environments only, own or edited: keep the versions of the app's in your
 app, if it needs them.
 
+## Test a machine from a terminal
+
+`run_check_command` runs Test connection without a window, such as for an administrator or on a
+computer without a display. Call it from the command line of your app, with your machines and your
+hooks:
+
+```python
+import sys
+
+sys.exit(hpc.run_check_command(machines, "server", SolverHooks()))
+```
+
+It prints each step as it ends, with the help and the output of a problem. A line that starts with
+`$` is a command to copy:
+
+```text
+ok       The ssh command is installed.
+ok       Logged in to server.
+ok       server runs Linux, with the tools it needs.
+ok       The cores 0-15 exist on server.
+warning  Other accounts can open the workspace /scratch/user/my-app (mode 755), 812.4 GB free. The run folders stay private, but their names can be read.
+         Make the workspace private:
+         $ chmod 700 /scratch/user/my-app
+ok       The tmpdir /tmp can be written to, 41.0 GB free.
+ok       The environment stable is ready, version fake solver 1.0.
+FAILED   The check solver failed on server.
+         Install the solver in the environment's bin folder.
+```
+
+It returns the exit code of the command, for a script:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | The machine is ready, with warnings or not |
+| 1 | A step failed |
+| 2 | The test couldn't start: no machine has this name, or this version can't reach it. The reason is on the error output |
+
+- **The texts are in English.** They don't follow the app's language.
+- **The output of a command that failed is shown as it is.** If a setup line or a check of yours
+  prints a secret, the terminal shows it: read the text before you send it to someone.
+- **The versions found aren't saved.** To save them, use `check_machine` and `found_versions`.
+
 ## Translate the texts
 
 `TestConnection` shows the messages and the help in the app's language. The text of a catalog

@@ -705,6 +705,10 @@ Done: `runner/check.py` and `runner/hooks.py`.
   `version_probe(environment) -> Optional[Command]` and `extra_checks(machine) ->
   Sequence[ExtraCheck]`. An `ExtraCheck(name, command, environment, help)` passes when its command
   exits with 0. The example's probe is the fake solver's `--version`.
+- `run_check_command(machines, name, hooks=None) -> int` (done) is the check of an app's command
+  line. It prints each result of `check_machine` as it ends, and returns 0 for a machine that is
+  ready, 1 for a step that failed, and 2 for a test that can't start. A text that the terminal
+  can't encode is escaped: a `UnicodeEncodeError` would stop the test.
 - Left for later: caching the versions, the tools and the memory cap with the machine (§7) is
   the app's (step 12). `run.sh` without `systemd-run` where the cap doesn't work comes with the
   provenance (§6).
@@ -750,8 +754,9 @@ fake tool first on `PATH` plays a machine that isn't fit: another system, a `tai
 `PATH` without one program plays a missing tool. `FAKE_SSH_FAIL` plays each failed login, with
 the Linux and the Windows samples (`FAKE_SSH_SYSTEM=windows`), and `hang` a login that doesn't
 answer. Other tests cover the cores, the workspace, the environments, the app's checks, and a
-command past its timeout. `tests/test_transport.py` checks the 127 of a missing program on both
-transports.
+command past its timeout. Those of `run_check_command` cover its text, its codes, and a stream in
+ASCII that must hold each step before the next one starts. `tests/test_transport.py` checks the
+127 of a missing program on both transports.
 
 ### Step 8: sending and retrieving (§11)
 

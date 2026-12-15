@@ -12,13 +12,14 @@ import re
 import shlex
 import shutil
 import sys
-from typing import TYPE_CHECKING, Optional, Union
+from typing import TYPE_CHECKING, Optional, TextIO, Union
 
 import attrs
 from typing_extensions import assert_never
 
 from composeui_hpc.runner.cores import CoreListError, format_cores, parse_cores
 from composeui_hpc.runner.hooks import HelpLine, Message
+from composeui_hpc.runner.machines import MachinesError, transport_for
 from composeui_hpc.runner.model import ALL_CORES, SSH, WSL, Local, Machine
 from composeui_hpc.runner.transport import (
     CommandTimeoutError,
@@ -230,6 +231,61 @@ def found_versions(results: Iterable[CheckResult]) -> dict[str, str]:
         and result.subject is not None
         and result.found is not None
     }
+
+
+def run_check_command(
+    machines: Iterable[Machine], name: str, hooks: Optional[CheckHooks] = None
+) -> int:
+    """Check the machine ``name`` of ``machines`` from a terminal, and return the exit code.
+
+    For the command line of an app: it prints each step of ``check_machine`` as it ends, with
+    the help and the output of a problem. The code is 0 for a machine that is ready, with
+    warnings or not, and 1 when a step failed. It is 2 when the test can't start: no machine has
+    this name, or this version can't reach it. The reason then goes to the error output.
+    """
+    known = {machine.name: machine for machine in machines}
+    machine = known.get(name)
+    if machine is None:
+        names = ", ".join(known) or "none"
+        _print(f"No machine is named {name!r}. The machines: {names}.", sys.stderr)
+        return 2
+    try:
+        transport = transport_for(machine)
+    except MachinesError as error:
+        _print(str(error), sys.stderr)
+        return 2
+    failed = False
+    for result in check_machine(machine, transport, hooks):
+        _print(_report(result), sys.stdout)
+        failed = isinstance(result, CheckFailed)
+    return 1 if failed else 0
+
+
+def _report(result: CheckResult) -> str:
+    """Return the lines that tell ``result`` in a terminal, each one after the first indented."""
+    texts: list[str] = [result.message]
+    if isinstance(result, CheckSucceeded):
+        label = "ok"
+    elif isinstance(result, CheckWarning):
+        label = "warning"
+    elif isinstance(result, CheckFailed):
+        label = "FAILED"
+    else:
+        assert_never(result)
+    if not isinstance(result, CheckSucceeded):
+        texts += [f"$ {line.text}" if line.is_command else line.text for line in result.help]
+        if result.output:
+            texts += ["Output:", *(f"  {line}" for line in result.output.splitlines())]
+    # an app's help or a version can have several lines: none may look like another step
+    first, *others = "\n".join(texts).splitlines()
+    return "\n".join([f"{label:<8} {first}", *(f"         {line}" for line in others)])
+
+
+def _print(text: str, stream: TextIO) -> None:
+    """Write ``text`` now, even to a pipe; what the stream can't encode is escaped."""
+    encoding = stream.encoding or "utf-8"
+    stream.write(text.encode(encoding, "backslashreplace").decode(encoding) + "\n")
+    stream.flush()
 
 
 def _uses_ssh(machine: Machine) -> bool:
