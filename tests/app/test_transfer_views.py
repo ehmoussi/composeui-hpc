@@ -6,6 +6,7 @@ solver, run for real on this computer.
 
 from __future__ import annotations
 
+import json
 import shutil
 import threading
 from datetime import datetime, timezone
@@ -441,3 +442,107 @@ def test_retrieve_in_the_table_asks_for_the_choice_of_an_ended_run_only(views: A
     assert table.table.rows(0, 2)[1][1][6] == "Choose the files: 40.0 KB / 120.0 KB"
     (views.folder(going_on) / GATE).touch()
     views.wait_for(going_on, ExecutionState.completed)
+
+
+# ---------------------------------------------------------------------------------------------
+# In the app's language
+
+FRENCH = {
+    "bytes": "octets",
+    "KB": "Ko",
+    "Yes": "Oui",
+    "{size} to send to {machine}. The biggest files:": "{size} à envoyer à {machine} :",
+    "{size} to send to {machine}, {kept} once the files unticked are left out.": (
+        "{size} à envoyer à {machine}, {kept} sans les fichiers décochés."
+    ),
+    "{size} of {total} ticked.": "{size} cochés sur {total}.",
+    "Reading the files…": "Lecture des fichiers…",
+    "Tick the files to retrieve.": "Cochez les fichiers à récupérer.",
+    "Files of {run} on {machine}": "Fichiers de {run} sur {machine}",
+    "The run's folder is no longer on the machine.": "Le dossier du calcul n'existe plus.",
+    "Remove the copies of {run}?": "Supprimer les copies de {run} ?",
+}
+
+
+@pytest.fixture
+def french(views: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TransfersMainView:
+    """Return the main view with a French catalog, still in English."""
+    folder = tmp_path / "locales"
+    folder.mkdir()
+    (folder / "fr.json").write_text(json.dumps(FRENCH), encoding="utf-8")
+    monkeypatch.setattr(TransfersMainView, "translations_dir", folder)
+    return _main(views)
+
+
+# ComposeUI translates the text that a view holds when the language is set. Text written later
+# is the view's to translate: each test writes it in both orders.
+both_orders = pytest.mark.parametrize("first", [True, False], ids=["language", "text"])
+
+
+@both_orders
+def test_the_confirmation_of_a_send_shows_in_the_app_s_language(
+    french: TransfersMainView,
+    tmp_path: Path,
+    first: bool,  # noqa: FBT001 (pytest parameter)
+) -> None:
+    """The total and each size, whether the language is set before or after the dialog opens."""
+    if first:
+        french.set_language("fr")
+    french.send.confirm(request(), _inputs(tmp_path, {"mesh": 2048, "case": 10}))
+    french.set_language("fr")
+
+    content = french.send.content
+    assert content.total.text == "2.0 Ko à envoyer à server :"
+    assert [cells[2] for cells in content.files.rows] == ["2.0 Ko", "10 octets"]
+    content.files.edit_cell(0, 0, "False")
+    assert content.total.text == (
+        "2.0 Ko à envoyer à server, 10 octets sans les fichiers décochés."
+    )
+
+
+def test_the_choice_of_the_results_shows_in_the_app_s_language(
+    views: App, french: TransfersMainView
+) -> None:
+    """The notice while it reads, the total, and why "Retrieve" is refused."""
+    french.set_language("fr")
+    run_id = _choose(views)
+    dialog = french.choice
+
+    _open_choice(views, run_id)
+    assert dialog.content.total.text == "Lecture des fichiers…"
+    views.wait(lambda: not dialog.reading.is_running)
+    for row in range(len(dialog.content.files.records)):
+        dialog.content.files.edit_cell(row, 0, "False")
+
+    assert dialog.content.total.text.startswith("0 octets cochés sur ")
+    assert _refusal(dialog) == "- Cochez les fichiers à récupérer."
+
+
+@both_orders
+def test_the_files_of_a_run_show_in_the_app_s_language(
+    views: App,
+    french: TransfersMainView,
+    tmp_path: Path,
+    first: bool,  # noqa: FBT001 (pytest parameter)
+) -> None:
+    """The title, the rows, the question before the copies go, and the notice of a run gone."""
+    if first:
+        french.set_language("fr")
+    run_id = views.run("--steps", "1")
+    views.wait_for_transfer(run_id, TransferState.retrieved)
+    files = french.files
+    record, provider = views.records.get(run_id), views.jobs.provider("server")
+    files.read(record, provider, [tmp_path / "copies" / "2026-12-10T09-00-00"])
+    _files(views)
+    french.set_language("fr")
+
+    assert files.title.text == f"Fichiers de {run_id} sur server"
+    rows = [cells for _, cells in files.files.rows(0, 100)]
+    assert [cells[0] for cells in rows] == ["log", "result.json"]
+    assert all(cells[1].endswith(" octets") and cells[2] == "Oui" for cells in rows)
+    files.buttons.remove_copies.clicked.emit()
+    assert files.confirm.title == f"Supprimer les copies de {run_id} ?"
+    shutil.rmtree(views.folder(run_id))
+    files.read(record, provider)
+    _files(views)
+    assert files.notice.text == "Le dossier du calcul n'existe plus."

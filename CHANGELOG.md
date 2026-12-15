@@ -7,6 +7,9 @@ release until version 1.0.
 
 - The sizes of a machine's **Transfers** tab show their unit, MB or GB, in the field instead of
   in its label. An app's catalogs can translate the units.
+- **The views of the transfers follow the app's language:** the texts that `SendDialog`,
+  `RetrieveDialog` and `RemoteFiles` write as they open, and the units of the sizes: `bytes`, `KB`,
+  `MB`, `GB` and `TB`. `size_text` returns a `TranslatedText`, which is a `str`.
 - **A fake `ssh` for an app's tests:** `composeui_hpc.testing.fake_ssh` plays an SSH machine in a
   folder, without a server, and fails as OpenSSH does when a test asks for it.
 - **Follow a study that moved:** `RunJobs.relocate(run_id, folder)` changes the input folder of a

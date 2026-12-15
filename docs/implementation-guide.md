@@ -1248,6 +1248,12 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
 - Pitfall: a read of the stored runs that the user left, by another selection, can still end
   with an error. `read_stored_runs` raises `JobCanceledError` when its job was canceled, whatever
   the outcome: the view then shows nothing of it.
+- Pitfall: ComposeUI translates a `T()` text that a view holds when `set_language` runs, not one
+  written later. A text that a view writes after it is built goes through `self.tr`, or
+  `T(...).format(...).translated(self.tr)` when a value is a text to translate too, such as a
+  size. `SourceTableView` doesn't translate its cells: `RemoteFiles.retranslate` writes them
+  again. A test sets the language before the text is written: set after, it passes without the
+  fix.
 - Pitfall: a list of a `ListView` is not study data. The help's command fields are editable
   `InputView`s there: ComposeUI has no field that can be selected and not edited (§2).
 - Tests: `tests/app/test_machine_views.py`, with the app of `tests/app/machines.py`, runs the

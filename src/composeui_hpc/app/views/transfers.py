@@ -9,13 +9,14 @@ records and the ``RunJobs``, and wires them (see "Structure an app" in ComposeUI
 
 from __future__ import annotations
 
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Optional
 
 import attrs
 from attrs import Factory
 from composeui.core.jobs import JobCanceledError, Task
 from composeui.core.signal import Signal
+from composeui.core.translation import TranslatedText, join_text
 from composeui.core.view import (
     OMIT,
     Align,
@@ -55,7 +56,6 @@ from composeui_hpc.runner.transfers import FileList, ListedFile, RemoteFile
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from pathlib import PurePosixPath
 
     from composeui_hpc.runner.model import RunRef
     from composeui_hpc.runner.providers.plain import PlainProvider
@@ -71,20 +71,21 @@ __all__ = [
 ]
 
 _MB = 1024 * 1024
-_UNITS = ("bytes", "KB", "MB", "GB", "TB")
+_UNITS = (T("bytes"), T("KB"), T("MB"), T("GB"), T("TB"))
 _KB = 1024
 #: the biggest files that the confirmation before a send shows, each with its box
 _SHOWN = 10
 
 
-def size_text(size: int) -> str:
-    """Return ``size``, in bytes, as the views show it, such as ``1.2 GB``."""
-    value = float(size)
-    for unit in _UNITS[:-1]:
-        if value < _KB:
-            return f"{size} bytes" if unit == "bytes" else f"{value:.1f} {unit}"
-        value /= _KB
-    return f"{value:.1f} {_UNITS[-1]}"
+def size_text(size: int) -> TranslatedText:
+    """Return ``size``, in bytes, as the views show it, such as ``1.2 GB``.
+
+    Its unit follows the language of the view that keeps it.
+    """
+    value, power = float(size), 0
+    while value >= _KB and power < len(_UNITS) - 1:
+        value, power = value / _KB, power + 1
+    return join_text(" ", (f"{value:.1f}" if power else str(size), _UNITS[power]))
 
 
 def confirms_send(machine: Machine, files: FileList) -> bool:
@@ -106,7 +107,8 @@ def _choice_table(header: str) -> RecordTableView[FileRow]:
         columns=[
             Column("chosen", header, editable=True, widget=CellWidget.check_box(check_all=True)),
             Column("name", T("File")),
-            Column("size", T("Size")),
+            # a column's text follows the language; a field shown alone doesn't
+            Column("size", T("Size"), text=lambda size: size),
         ]
     )
 
@@ -178,17 +180,14 @@ class SendDialog(ContentDialogView[SendChoice]):
     def _show_total(self) -> None:
         total = self._files.total
         kept = self.kept().total
+        machine = "" if self._request is None else self._request.machine
         text = T("{size} to send to {machine}. The biggest files:").format(
-            size=size_text(total), machine="" if self._request is None else self._request.machine
+            size=size_text(total), machine=machine
         )
         if kept != total:
             text = T("{size} to send to {machine}, {kept} once the files unticked are left out.")
-            text = text.format(
-                size=size_text(total),
-                machine="" if self._request is None else self._request.machine,
-                kept=size_text(kept),
-            )
-        self.content.total.text = text
+            text = text.format(size=size_text(total), machine=machine, kept=size_text(kept))
+        self.content.total.text = text.translated(self.tr)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -268,7 +267,7 @@ class RetrieveDialog(ContentDialogView[RetrieveChoice]):
         self.content.files.records = []
         self.content.files.cell_styles = {}
         self.content.into.text = str(into)
-        self.content.total.text = T("Reading the files…")
+        self.content.total.text = self.tr("Reading the files…")
         self.is_accept_enabled = False
         self.reading.start_latest(provider, record.ref)
         self.open()
@@ -304,25 +303,28 @@ class RetrieveDialog(ContentDialogView[RetrieveChoice]):
     def _failed(self, error: Exception) -> None:
         if isinstance(error, JobCanceledError):
             return  # closed, or another run chosen
-        self.content.total.text = T("The files couldn't be read: {error}").format(error=error)
+        self.content.total.text = self.tr("The files couldn't be read: {error}").format(error=error)
 
     def _show_total(self) -> None:
         if not self._files:
-            self.content.total.text = T("Every file of the run is retrieved.")
+            self.content.total.text = self.tr("Every file of the run is retrieved.")
             return
-        self.content.total.text = T("{size} of {total} ticked.").format(
+        text = T("{size} of {total} ticked.").format(
             size=size_text(sum(file.size for file in self.chosen())),
             total=size_text(sum(file.size for file in self._files)),
         )
+        self.content.total.text = text.translated(self.tr)
 
     def _check(self) -> Optional[str]:
         # the dialog may show a run before its last change, as on the web
         if self._record is None or not can_retrieve(self._record):
-            return T("The run can't be retrieved now: another computer holds it, or it is gone.")
+            return self.tr(
+                "The run can't be retrieved now: another computer holds it, or it is gone."
+            )
         if not self.chosen():
-            return T("Tick the files to retrieve.")
+            return self.tr("Tick the files to retrieve.")
         if not self.content.into.text.strip():
-            return T("Choose the folder to retrieve into.")
+            return self.tr("Choose the folder to retrieve into.")
         return None
 
 
@@ -390,7 +392,8 @@ class RemoteFiles(VerticalView):
         eq=False,
         metadata={OMIT: True},
     )
-    #: the run shown, the computer that reads it, its files by name, and its copies
+    #: the run shown, the computer that reads it, its files by name, those retrieved
+    #: here, and its copies
     _record: Optional[RunRecord] = attrs.field(
         default=None, init=False, repr=False, eq=False, metadata={OMIT: True}
     )
@@ -399,6 +402,9 @@ class RemoteFiles(VerticalView):
     )
     _files: dict[str, RemoteFile] = attrs.field(
         factory=dict, init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
+    _retrieved: frozenset[PurePosixPath] = attrs.field(
+        default=frozenset(), init=False, repr=False, eq=False, metadata={OMIT: True}
     )
     _copies: tuple[Path, ...] = attrs.field(
         default=(), init=False, repr=False, eq=False, metadata={OMIT: True}
@@ -438,10 +444,10 @@ class RemoteFiles(VerticalView):
         if self._record is None or self._record.run.id != record.run.id:
             self._show_files(())
         self._record, self._computer, self._copies = record, provider.computer, tuple(copies)
-        self.title.text = T("Files of {run} on {machine}").format(
+        self.title.text = self.tr("Files of {run} on {machine}").format(
             run=record.run.id, machine=record.run.request.machine
         )
-        self._show_notice(T("Reading the files…"), TextRole.BODY)
+        self._show_notice(self.tr("Reading the files…"), TextRole.BODY)
         self.reading.start_latest(provider, record.ref)
         self._update_buttons()
 
@@ -459,30 +465,39 @@ class RemoteFiles(VerticalView):
         retrieved = results.retrieved_by(self._computer)
         self._show_files(results.files, retrieved)
         if not results.files:
-            self._show_notice(T("The run wrote no file."), TextRole.BODY)
+            self._show_notice(self.tr("The run wrote no file."), TextRole.BODY)
 
     def _show_files(
         self, files: Sequence[RemoteFile], retrieved: frozenset[PurePosixPath] = frozenset()
     ) -> None:
         self._files = {str(file.name): file for file in files}
+        self._retrieved = retrieved
+        self._show_rows()
+        self._update_buttons()
+
+    def _show_rows(self) -> None:
         self._source.records = [
             RemoteFileRow(
-                name=str(file.name),
-                size=size_text(file.size),
-                retrieved=T("Yes") if file.name in retrieved else "",
+                name=name,
+                size=size_text(file.size).translated(self.tr),
+                retrieved=self.tr("Yes") if file.name in self._retrieved else "",
             )
-            for file in files
+            for name, file in self._files.items()
         ]
-        self._update_buttons()
+
+    @override
+    def retranslate(self) -> None:
+        """Write the rows again: the table doesn't translate the text of its source."""
+        self._show_rows()
 
     def _failed(self, error: Exception) -> None:
         if isinstance(error, JobCanceledError):
             return  # another run shown, or read again
         if isinstance(error, RemoteCopyGoneError):
             self._show_files(())
-            text = T("The run's folder is no longer on the machine.")
+            text = self.tr("The run's folder is no longer on the machine.")
         else:
-            text = T("The files couldn't be read: {error}").format(error=error)
+            text = self.tr("The files couldn't be read: {error}").format(error=error)
         self._show_notice(text, TextRole.ERROR)
 
     def _show_notice(self, text: str, role: TextRole) -> None:
@@ -519,9 +534,9 @@ class RemoteFiles(VerticalView):
         if record is None or not copies or can_copy(record):
             return
         run_id = record.run.id
-        self.confirm.title = T("Remove the copies of {run}?").format(run=run_id)
-        self.confirm.text = T(
+        self.confirm.title = self.tr("Remove the copies of {run}?").format(run=run_id)
+        self.confirm.text = self.tr(
             "The {count} folders of copies are deleted from your computer, in {folder}."
         ).format(count=len(copies), folder=copies[0].parent)
-        self.confirm.accept_text = T("Remove copies")
+        self.confirm.accept_text = self.tr("Remove copies")
         self.confirm.ask(lambda: self.remove_copies_clicked.emit(run_id))
