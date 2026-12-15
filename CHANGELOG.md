@@ -21,6 +21,8 @@ release until version 1.0.
   folder, without a server, and fails as OpenSSH does when a test asks for it.
 - **Follow a study that moved:** `RunJobs.relocate(run_id, folder)` changes the input folder of a
   recorded run. Its next retrievals, its copies, its log and its retries then use the new folder.
+- **Confirm a send without boxes:** `SendDialog.confirm(request, files, choosable=False)` shows the
+  total and the biggest files, for a run that needs each of its files.
 - `ssh_failure_label`, in `composeui_hpc.app.views`, says in a few words why `ssh` failed, in the
   app's language.
 - A big retrieval or copy no longer slows the window down: its bytes are reported a few times a

@@ -142,6 +142,33 @@ def test_the_files_unticked_before_a_send_are_left_out_and_the_total_follows(
     assert sorted(str(file.name) for file in kept.files) == sorted(set(sizes) - {"part11"})
 
 
+def test_a_send_confirmed_without_boxes_sends_every_file(views: App, tmp_path: Path) -> None:
+    """No box shows, so no file can be left out; the next confirmation has its boxes again."""
+    files = _inputs(tmp_path, {"case": 1000, "mesh": 2048})
+    dialog = _main(views).send
+    sent: list[FileList] = []
+    dialog.send_clicked.connect(lambda _run, kept: sent.append(kept))
+    dialog.confirm(request(), files)
+    with_boxes = dialog.content.files.headers
+    assert dialog.content.files.edit_cell(0, 0, "False")
+    dialog.reject()
+
+    dialog.confirm(request(), files, choosable=False)
+
+    table = dialog.content.files
+    assert table.headers == ["File", "Size"]
+    assert table.rows == [["mesh", "2.0 KB"], ["case", "1000 bytes"]]
+    assert table.editable_columns == []
+    assert dialog.content.total.text == "3.0 KB to send to server. The biggest files:"
+    dialog.accept()
+    assert sent == [files]
+
+    dialog.confirm(request(), files)
+
+    assert table.headers == with_boxes == ["Send", "File", "Size"]
+    assert table.editable_columns == [0]
+
+
 def test_the_choice_shows_the_files_not_retrieved_here_and_keeps_those_always_wanted(
     views: App,
 ) -> None:

@@ -720,7 +720,9 @@ main_view.files.remove_copies_clicked.connect(jobs.remove_copies)
 
 - **`SendDialog` comes before a send above the machine's `send_confirm_mb`.** It shows the total
   and the 10 biggest files, each ticked. The user unticks the files to leave out: the total
-  follows. "Send" emits `send_clicked` with the request and the files kept.
+  follows. "Send" emits `send_clicked` with the request and the files kept. When a run needs each
+  of its files, call `confirm(request, inputs, choosable=False)`: the files have no box, and all
+  of them go.
 
 | Web | Qt | Textual |
 | --- | --- | --- |

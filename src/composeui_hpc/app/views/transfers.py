@@ -103,14 +103,18 @@ class FileRow:
     size: str
 
 
+def _file_columns() -> list[Column]:
+    return [Column("name", T("File")), text_column("size", T("Size"))]
+
+
+def _choice_columns(header: str) -> list[Column]:
+    """Return the columns of the files, each file with its box under ``header``."""
+    box = Column("chosen", header, editable=True, widget=CellWidget.check_box(check_all=True))
+    return [box, *_file_columns()]
+
+
 def _choice_table(header: str) -> RecordTableView[FileRow]:
-    return RecordTableView[FileRow](
-        columns=[
-            Column("chosen", header, editable=True, widget=CellWidget.check_box(check_all=True)),
-            Column("name", T("File")),
-            text_column("size", T("Size")),
-        ]
-    )
+    return RecordTableView[FileRow](columns=_choice_columns(header))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -119,7 +123,7 @@ def _choice_table(header: str) -> RecordTableView[FileRow]:
 
 @define_view
 class SendChoice(VerticalView):
-    """The total to send, and the biggest files, each with its box."""
+    """The total to send, and the biggest files, each with its box when they can be left out."""
 
     total: LabelView = Factory(LabelView)
     files: RecordTableView[FileRow] = Factory(lambda: _choice_table(T("Send")))
@@ -130,8 +134,9 @@ class SendDialog(ContentDialogView[SendChoice]):
     """The confirmation before a send above the machine's ``send_confirm_mb``.
 
     ``confirm`` shows the total and the biggest files. The user unticks the files to leave
-    out of this run: the total follows. "Send" emits ``send_clicked`` with the request and the
-    files kept; the app starts the run with them (``RunJobs.run``).
+    out of this run: the total follows. With ``choosable=False``, the files have no box, and
+    all of them go. "Send" emits ``send_clicked`` with the request and the files kept; the app
+    starts the run with them (``RunJobs.run``).
     """
 
     content: SendChoice = Factory(SendChoice)
@@ -156,10 +161,14 @@ class SendDialog(ContentDialogView[SendChoice]):
         self.content.files.cell_edit_applied.connect(lambda *_: self._show_total())
         self.accepting.connect(self._send)
 
-    def confirm(self, request: RunRequest, files: FileList) -> None:
-        """Ask before ``files`` of ``request`` are sent: open the dialog with every box ticked."""
+    def confirm(self, request: RunRequest, files: FileList, *, choosable: bool = True) -> None:
+        """Ask before ``files`` of ``request`` are sent: open the dialog with every box ticked.
+
+        Without ``choosable``, the files have no box: for a run that needs each of its files.
+        """
         self._request, self._files = request, files
         self._shown = files.biggest(_SHOWN)
+        self.content.files.columns = _choice_columns(T("Send")) if choosable else _file_columns()
         self.content.files.records = [
             FileRow(chosen=True, name=str(file.name), size=size_text(file.size))
             for file in self._shown
