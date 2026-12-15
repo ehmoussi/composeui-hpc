@@ -1189,13 +1189,13 @@ def test_a_run_is_sent_while_big_results_come_back(
 
     def held_retrieve(provider: PlainProvider, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401 (retrieve's own)
         arrived.set()
-        assert release.wait(DEADLINE_S)
+        release.wait()  # no deadline: at its end, a run that waits in line would be sent
         retrieve(provider, *args, **kwargs)
 
     monkeypatch.setattr(PlainProvider, "retrieve", held_retrieve)
-    first = app.run()
-    app.wait(arrived.is_set)
     try:
+        first = app.run()
+        app.wait(arrived.is_set)
         second = app.run(inputs=mesh)
 
         assert app.records.get(first).transfer is TransferState.retrieving
