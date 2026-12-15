@@ -108,7 +108,8 @@ preview, prevents it. In its thread, the job does these steps:
    Any other error, such as too little free space, fails the run at once. A failed send removes
    the run folder, if the machine still answers.
 4. It launches the run. A run whose cores aren't free is `waiting_for_cores`. A launch that
-   fails leaves the run sent, not failed.
+   fails leaves the run sent, not failed. Once a check has read the launched run,
+   `record.cores` gives the cores that it got, such as `8-15`.
 
 
 **The run gets the inputs of the click on Run.** A send can wait, and the user can change the case

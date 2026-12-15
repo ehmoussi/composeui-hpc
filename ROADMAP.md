@@ -628,6 +628,10 @@ overlapping, across all their apps and computers:
   - The run folder says it waits: it is `sent`, without a `launched` file. So the queue comes
     back after Open, and another computer sees it. A launch that booked, then didn't start
     `run.sh`, leaves a `cores` file: the run still waits, and books again.
+- The app's record keeps the cores that a run got, in `taskset` syntax, so that a view can show
+  "cores 8-15". They are read from the run's `cores` file, in the command that reads the states:
+  also for a run taken over, or whose launch a drop cut. Before `launched`, the run can be booked
+  again on other cores: none are read. Once read, they stay in the record after the folder is gone.
 - On `local`, the runs are booked as on a remote machine, among all the cores of the computer
   by default (`all`). Two apps of one user never run on the same cores there either.
 

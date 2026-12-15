@@ -20,7 +20,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Callable, Union
+from typing import TYPE_CHECKING, Callable, Optional, Union
 
 import attrs
 import pytest
@@ -252,6 +252,11 @@ def _wait_for_log(ref: RunRef, text: str) -> None:
         time.sleep(0.02)
 
 
+def _booked(ref: RunRef) -> str:
+    """Return the cores that the run's booking wrote for ``run.sh``."""
+    return (_folder(ref) / "cores").read_text().strip()
+
+
 def _wait_for_state(provider: PlainProvider, ref: RunRef, *wanted: ExecutionState) -> RunState:
     """Wait until the run is in one of ``wanted``, and its folder has written all of it.
 
@@ -304,7 +309,9 @@ def test_a_run_s_log_is_followed_live_until_it_ends(provider: PlainProvider) -> 
     assert first + rest == (_folder(ref) / "run" / "log").read_bytes()
     assert rest.decode().splitlines()[-1] == "done, exit code 0"
     assert provider.states([ref]) == {
-        ref: RunState(ExecutionState.completed, OBSERVED_AT, native="ended", exit_code=0)
+        ref: RunState(
+            ExecutionState.completed, OBSERVED_AT, native="ended", exit_code=0, cores=_booked(ref)
+        )
     }
 
 
@@ -730,10 +737,12 @@ def test_a_run_booked_and_never_launched_waits_and_starts_on_its_cores(
     assert booking.cores == (core,)
     ref = RunRef("server", attempt.folder)
 
-    assert pinned.states([ref])[ref].execution is ExecutionState.waiting_for_cores
+    waiting = pinned.states([ref])[ref]
+    assert waiting.execution is ExecutionState.waiting_for_cores
+    assert waiting.cores is None  # its launch can still book others
 
     pinned.launch(attempt)
-    _wait_for_state(pinned, ref, ExecutionState.completed)
+    assert _wait_for_state(pinned, ref, ExecutionState.completed).cores == str(core)
     assert (_folder(ref) / "run" / "log").read_text().splitlines()[0].endswith(f"cores {core}")
 
 
@@ -883,9 +892,26 @@ def test_states_reads_each_run_apart(
             OBSERVED_AT,
             reason="The remote copy no longer exists (perhaps retrieved from another computer).",
         ),
-        good: RunState(ExecutionState.completed, OBSERVED_AT, native="ended", exit_code=0),
+        good: RunState(
+            ExecutionState.completed, OBSERVED_AT, native="ended", exit_code=0, cores=_booked(good)
+        ),
     }
     assert "x y" in caplog.text
+
+
+@pytest.mark.parametrize("cores", ["", "-", "3-1", "x\ty\n", None])
+def test_cores_that_can_t_be_read_leave_the_run_s_state(
+    provider: PlainProvider, cores: Optional[str]
+) -> None:
+    """A ``cores`` file damaged or missing hides the cores alone: the run's end still shows."""
+    ref = _start(provider)
+    ended = _wait_for_state(provider, ref, ExecutionState.completed)
+    if cores is None:
+        (_folder(ref) / "cores").unlink()
+    else:
+        (_folder(ref) / "cores").write_text(cores)
+
+    assert provider.states([ref]) == {ref: attrs.evolve(ended, cores=None)}
 
 
 @pytest.mark.parametrize("call", ["states", "stored_runs"])
@@ -1006,7 +1032,13 @@ def test_a_cancel_ends_the_run_before_it_returns(
     provider.cancel(ref)
 
     assert provider.states([ref]) == {
-        ref: RunState(ExecutionState.canceled, OBSERVED_AT, native="ended", exit_code=exit_code)
+        ref: RunState(
+            ExecutionState.canceled,
+            OBSERVED_AT,
+            native="ended",
+            exit_code=exit_code,
+            cores=_booked(ref),
+        )
     }
     assert not _session_alive(ref)
     assert not (_folder(ref) / "run" / "result.json").exists()
@@ -1020,7 +1052,7 @@ def test_a_cancel_during_a_blocking_setup_line_ends_canceled(provider: PlainProv
     provider.cancel(ref)
 
     assert provider.states([ref])[ref] == RunState(
-        ExecutionState.canceled, OBSERVED_AT, native="ended", exit_code=137
+        ExecutionState.canceled, OBSERVED_AT, native="ended", exit_code=137, cores=_booked(ref)
     )
 
 
@@ -1142,7 +1174,7 @@ def test_a_run_whose_run_sh_alone_was_killed_runs_until_its_session_ends(
     provider.cancel(ref)
 
     assert provider.states([ref])[ref] == RunState(
-        ExecutionState.canceled, OBSERVED_AT, native="ended", exit_code=137
+        ExecutionState.canceled, OBSERVED_AT, native="ended", exit_code=137, cores=_booked(ref)
     )
     assert not _session_alive(ref)
 
@@ -1397,7 +1429,13 @@ def test_stored_runs_reads_each_run_folder_of_the_workspace(provider: PlainProvi
                 attempt=_attempt(provider, run_id="run-1"),
                 computer="laptop",
                 holder="laptop",
-                state=RunState(ExecutionState.completed, OBSERVED_AT, native="ended", exit_code=0),
+                state=RunState(
+                    ExecutionState.completed,
+                    OBSERVED_AT,
+                    native="ended",
+                    exit_code=0,
+                    cores=_booked(ended),
+                ),
                 retrieved=(
                     Retrieval(
                         computer="desktop",

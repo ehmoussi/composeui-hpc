@@ -471,13 +471,18 @@ class ConnectionState(enum.Enum):
 
 @attrs.frozen
 class RunState:
-    """One observation of a run's execution: the normalized state and what the provider read."""
+    """One observation of a run's execution: the normalized state and what the provider read.
+
+    ``cores`` are those that the run got, in ``taskset`` syntax, such as ``8-15``: ``None`` until
+    its launch, or when the provider couldn't read them.
+    """
 
     execution: ExecutionState
     observed_at: datetime
     native: Optional[str] = None
     reason: Optional[str] = None
     exit_code: Optional[int] = None
+    cores: Optional[str] = None
 
 
 def new_run_id(now: datetime, label: Optional[str] = None) -> str:

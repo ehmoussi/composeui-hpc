@@ -83,6 +83,15 @@ class RunRecord:
         """Return where the attempt is on its machine."""
         return RunRef(machine=self.attempt.request.machine, folder=self.attempt.folder)
 
+    @property
+    def cores(self) -> Optional[str]:
+        """Return the cores that the attempt got, in ``taskset`` syntax, such as ``8-15``.
+
+        ``None`` until a provider has read them, once the attempt is launched. They stay known
+        once its folder is gone from the machine.
+        """
+        return None if self.execution is None else self.execution.cores
+
 
 @attrs.frozen
 class _Row:
@@ -102,6 +111,7 @@ class _Row:
     native: Optional[str]
     reason: Optional[str]
     exit_code: Optional[int]
+    cores: Optional[str]
 
 
 # each attempt of each run, with its states
@@ -109,7 +119,8 @@ _SELECT = """
 SELECT runs.id, runs.computer, runs.request,
        attempts.number, attempts.request AS attempt_request, attempts.folder,
        states.transfer, states.transfer_reason, states.connection,
-       states.execution, states.observed_at, states.native, states.reason, states.exit_code
+       states.execution, states.observed_at, states.native, states.reason, states.exit_code,
+       states.cores
 FROM runs
 JOIN attempts ON attempts.run_id = runs.id
 JOIN states ON states.run_id = attempts.run_id AND states.number = attempts.number
@@ -119,7 +130,8 @@ _LAST = (
     "attempts.number = (SELECT MAX(last.number) FROM attempts AS last WHERE last.run_id = runs.id)"
 )
 
-_STATES = """
+# the table from version 2 to version 5: the migration from version 1 makes it
+_STATES_2 = """
 CREATE TABLE states (
     run_id TEXT NOT NULL,
     number INTEGER NOT NULL,
@@ -137,13 +149,14 @@ CREATE TABLE states (
     CHECK ((execution IS NULL) = (observed_at IS NULL))
 );
 """
+_STATES = _STATES_2.replace("exit_code INTEGER,", "exit_code INTEGER,\n    cores TEXT,")
 
 
 def _attempt_states(db: sqlite3.Connection) -> None:
     """Give each run's states to its attempt: before version 2, every run had one attempt."""
     # one statement at a time: executescript would commit, and the migration is one transaction
     db.execute("ALTER TABLE states RENAME TO states_1")
-    db.execute(_STATES)
+    db.execute(_STATES_2)
     db.execute(
         """
         INSERT INTO states (run_id, number, transfer, transfer_reason, connection, execution,
@@ -171,6 +184,11 @@ def _abandoned_state(_db: sqlite3.Connection) -> None:
 
 def _send_canceled_state(_db: sqlite3.Connection) -> None:
     """Change nothing: version 5 adds the transfer state ``send_canceled``, as version 3 did."""
+
+
+def _cores(db: sqlite3.Connection) -> None:
+    """Give each attempt the cores that it got, from version 6: none is known yet."""
+    db.execute("ALTER TABLE states ADD COLUMN cores TEXT")
 
 
 class RunRecordTable(SqliteTable):
@@ -422,24 +440,27 @@ class RunRecordTable(SqliteTable):
 
         An observation older than the stored one is dropped: a check that started before a
         cancel can answer after it. An ended state is final, and an unchanged one isn't
-        written again.
+        written again. A state read without the run's cores, such as once its folder is gone,
+        keeps those read before.
         """
         with self.connection() as db:
             stored = _stored(db, attempt)
             if stored is not None:
                 if state.observed_at < stored.observed_at or stored.execution.ended:
                     return
+                state = attrs.evolve(state, cores=state.cores or stored.cores)
                 if attrs.evolve(state, observed_at=stored.observed_at) == stored:
                     return
             db.execute(
                 "UPDATE states SET execution = ?, observed_at = ?, native = ?, reason = ?,"
-                " exit_code = ? WHERE run_id = ? AND number = ?",
+                " exit_code = ?, cores = ? WHERE run_id = ? AND number = ?",
                 (
                     state.execution.value,
                     _time(state.observed_at),
                     state.native,
                     state.reason,
                     state.exit_code,
+                    state.cores,
                     attempt.run_id,
                     attempt.number,
                 ),
@@ -584,12 +605,13 @@ class RunRecords(SqliteDatabase):
     """
 
     records = table(RunRecordTable)
-    schema_version: ClassVar[int] = 5
+    schema_version: ClassVar[int] = 6
     migrations: ClassVar[Mapping[int, Callable[[sqlite3.Connection], None]]] = {
         1: _attempt_states,
         2: _abandoned_state,
         3: _ahead,
         4: _send_canceled_state,
+        5: _cores,
     }
 
 
@@ -637,7 +659,7 @@ def _event(db: sqlite3.Connection, attempt: Attempt, at: datetime, kind: str, va
 def _stored(db: sqlite3.Connection, attempt: Attempt) -> Optional[RunState]:
     """Return the attempt's stored execution state; raise ``KeyError`` if it isn't recorded."""
     row = db.execute(
-        "SELECT execution, observed_at, native, reason, exit_code FROM states"
+        "SELECT execution, observed_at, native, reason, exit_code, cores FROM states"
         " WHERE run_id = ? AND number = ?",
         (attempt.run_id, attempt.number),
     ).fetchone()
@@ -646,12 +668,13 @@ def _stored(db: sqlite3.Connection, attempt: Attempt) -> Optional[RunState]:
     return _run_state(*row)
 
 
-def _run_state(
+def _run_state(  # noqa: PLR0913, PLR0917 (a column each)
     execution: Optional[str],
     observed_at: Optional[str],
     native: Optional[str],
     reason: Optional[str],
     exit_code: Optional[int],
+    cores: Optional[str],
 ) -> Optional[RunState]:
     """Return the execution state of a ``states`` row, ``None`` before the first observation."""
     # the table's CHECK sets the two together
@@ -663,6 +686,7 @@ def _run_state(
         native=native,
         reason=reason,
         exit_code=exit_code,
+        cores=cores,
     )
 
 
@@ -679,5 +703,7 @@ def _record(row: _Row) -> RunRecord:
         transfer=TransferState(row.transfer),
         transfer_reason=row.transfer_reason,
         connection=ConnectionState(row.connection),
-        execution=_run_state(row.execution, row.observed_at, row.native, row.reason, row.exit_code),
+        execution=_run_state(
+            row.execution, row.observed_at, row.native, row.reason, row.exit_code, row.cores
+        ),
     )

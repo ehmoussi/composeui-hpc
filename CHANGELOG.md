@@ -23,6 +23,8 @@ release until version 1.0.
   recorded run. Its next retrievals, its copies, its log and its retries then use the new folder.
 - **Confirm a send without boxes:** `SendDialog.confirm(request, files, choosable=False)` shows the
   total and the biggest files, for a run that needs each of its files.
+- **The cores that a run got:** `RunRecord.cores` and `RunState.cores`, in `taskset` syntax, such as
+  `8-15`, and `None` until the run is launched. A run that ended before this version has none.
 - `ssh_failure_label`, in `composeui_hpc.app.views`, says in a few words why `ssh` failed, in the
   app's language.
 - A big retrieval or copy no longer slows the window down: its bytes are reported a few times a

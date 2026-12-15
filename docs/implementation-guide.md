@@ -148,7 +148,8 @@ Done: `runner/model.py` and `runner/serialization.py`.
   - `RunRef`: `machine`, `folder`, and for a scheduler `job_id` and `submitted_at`.
 - The states are `enum.Enum`s with string values: `ExecutionState`, `TransferState`,
   `ConnectionState`. A `RunState` is one observation of the execution by a provider:
-  `execution`, `observed_at`, then `native`, `reason` and `exit_code`, which may be `None`.
+  `execution`, `observed_at`, then `native`, `reason`, `exit_code` and `cores`, which may be
+  `None`.
 - `new_run_id(now)` gives run IDs a time prefix, such as `20261128-142501-3f9a2c7e`: they sort
   in order and are readable in a folder listing. The caller gives the time, so tests set it.
   The 8 random hex digits make a collision rare, even in a sweep. A collision is still possible,
@@ -494,11 +495,13 @@ Done: `runner/providers/`, and the fake solver `examples/solver.py`.
     `ProviderError` when `run.sh` didn't start, such as without `setsid`, and keeps the
     folder: `run.sh` may still start.
   - `states(refs)`: one command for all runs. It prints one line per run folder:
-    `<index>\tfolder\t<state>\t<exit_code>\t<cancel_requested>\t<canceled>\t<pid written>\t<alive>\t<launched>`,
+    `<index>\tfolder\t<state>\t<exit_code>\t<cancel_requested>\t<canceled>\t<pid written>\t<alive>\t<launched>\t<cores>`,
     or
     `<index>\tmissing`. A line that doesn't parse leaves its run out, and is logged: its last
     known state stays (the same rule as for `squeue`, §9). A command that fails, such as
     without `sh`, raises `ProviderError`: no run is left out in silence.
+    The cores are those of the run's `cores` file once it is launched. A `cores` file that can't
+    be read leaves them out, and keeps the run's state.
   - `wait(ref, *, poll, timeout)`: calls `states` every `poll` seconds until the run has ended
     (`ExecutionState.ended`) or is `unknown`, and returns that state. It never launches a run
     that waits for its cores. After `timeout`, it raises `TimeoutError` with the last state
@@ -1162,6 +1165,10 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   checking round also reads the record again before it launches a waiting run. The records'
   `schema_version` 3 changes no table: an older app then refuses records it can't read. Nor does
   5, for `send_canceled`.
+- `RunRecord.cores` (done): the cores that the attempt got, from the last `RunState`. `observe`
+  keeps the cores read before when a state comes without them. `schema_version` 6 adds their column.
+  The migration from version 1 makes the table of version 2, not today's: a later migration would
+  add a column that is there already.
 - `RunJobs.log(run_id)` and `stream_log` (done): the run's `LogStream`, and the function of the
   job that streams it with `Job.run_process`. It reports `LogText` and `LogConnection` values.
   After each stop, it reads the run's state: an ended run ends the stream; a state read that

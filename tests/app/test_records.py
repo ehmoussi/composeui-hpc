@@ -94,6 +94,29 @@ def test_an_observation_older_than_the_stored_one_is_dropped(records: RunRecordT
     assert records.get(run.id).execution == later
 
 
+def test_the_cores_of_a_run_stay_known_once_read(records: RunRecordTable) -> None:
+    """None before the launch; then a state read without them, as of a folder gone, keeps them."""
+    run, attempt = _run("r1")
+    records.add(run, attempt, T0)
+    assert records.get(run.id).cores is None
+    records.observe(attempt, RunState(ExecutionState.waiting_for_cores, T0))
+    assert records.get(run.id).cores is None
+
+    # the state is the same: the cores alone are written
+    records.observe(attempt, RunState(ExecutionState.unknown, T0 + timedelta(minutes=1)))
+    records.observe(
+        attempt, RunState(ExecutionState.unknown, T0 + timedelta(minutes=2), cores="8-15")
+    )
+    assert records.get(run.id).cores == "8-15"
+
+    records.observe(
+        attempt, RunState(ExecutionState.unknown, T0 + timedelta(minutes=3), reason="gone")
+    )
+    record = records.get(run.id)
+    assert record.execution is not None
+    assert (record.execution.reason, record.cores) == ("gone", "8-15")
+
+
 def test_an_ended_execution_state_is_final(records: RunRecordTable) -> None:
     """A later observation never brings an ended run back, such as a ``pid`` reused."""
     run, attempt = _run("r1")
@@ -489,5 +512,8 @@ def test_records_of_version_1_give_their_states_to_each_run_s_first_attempt(
     assert record.attempt == attempt
     assert (record.transfer, record.connection) == (TransferState.retrieved, ConnectionState.lost)
     assert record.execution == RunState(ExecutionState.failed, T0, exit_code=3)
-    records.add_attempt(_second(attempt), T0)
+    later = _second(attempt)
+    records.add_attempt(later, T0)
+    records.observe(later, RunState(ExecutionState.running, T0, cores="0-3"))
     assert records.get(run.id).attempt.number == 2
+    assert [record.cores for record in records.attempts(run.id)] == [None, "0-3"]

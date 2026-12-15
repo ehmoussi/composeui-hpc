@@ -152,6 +152,7 @@ PARIS_WINTER = timezone(timedelta(hours=1))
             native="OUT_OF_MEMORY",
             reason="memory cap of 4 GB reached",
             exit_code=137,
+            cores="0-3,8",
         ),
         RunState(
             execution=ExecutionState.running,

@@ -28,6 +28,7 @@ from composeui_hpc.runner.bookings import (
     cores_wanted,
     count_cores,
 )
+from composeui_hpc.runner.cores import CoreListError, format_cores, parse_cores
 from composeui_hpc.runner.model import (
     ALL_CORES,
     Attempt,
@@ -155,10 +156,11 @@ done
 
 # One line per run folder, in the order of the arguments, with its index first:
 #   <index> folder <state or -> <exit_code or -> <cancel_requested 0/1> <canceled 0/1>
-#     <pid 0/1> <alive 0/1> <launched 0/1>
+#     <pid 0/1> <alive 0/1> <launched 0/1> <cores or ->
 #   <index> missing
 # "alive" is read before exit_code: run.sh writes exit_code before it ends, so a process
-# found gone has either written exit_code by then, or never will. Tabs and newlines in a file
+# found gone has either written exit_code by then, or never will. cores is read after launched:
+# until the launch, the run can be booked again, on other cores. Tabs and newlines in a file
 # become spaces: a line never spills into the next.
 _STATES = (
     ALIVE
@@ -178,8 +180,9 @@ for d do
     asked=0; [ -e "$d/cancel_requested" ] && asked=1
     canceled=0; [ -e "$d/canceled" ] && canceled=1
     launched=0; [ -e "$d/launched" ] && launched=1
-    printf '%s\tfolder\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-      "$i" "$state" "$code" "$asked" "$canceled" "$started" "$alive" "$launched"
+    cores=$(tr '\t\n' '  ' 2>/dev/null < "$d/cores") || cores=-
+    printf '%s\tfolder\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "$i" "$state" "$code" "$asked" "$canceled" "$started" "$alive" "$launched" "$cores"
   else
     printf '%s\tmissing\n' "$i"
   fi
@@ -1078,7 +1081,8 @@ _LINE = re.compile(
     r"\t *(?P<state>-|" + "|".join(state.value for state in FolderState) + r") *"
     r"\t *(?P<exit_code>-|[0-9]+) *"
     r"\t(?P<cancel_requested>[01])\t(?P<canceled>[01])\t(?P<started>[01])\t(?P<alive>[01])"
-    r"\t(?P<launched>[01]))"
+    # any text: cores that can't be read don't hide the run's state
+    r"\t(?P<launched>[01])\t(?P<cores>[^\t]*))"
 )
 
 
@@ -1129,7 +1133,16 @@ def _parse_line(
         alive=match["alive"] == "1",
         launched=match["launched"] == "1",
     )
-    return ref, _folder_state(folder, observed_at)
+    cores = _cores(match["cores"]) if folder.launched else None
+    return ref, attrs.evolve(_folder_state(folder, observed_at), cores=cores)
+
+
+def _cores(text: str) -> Optional[str]:
+    """Return the cores that a ``cores`` file holds, or ``None`` when they can't be read."""
+    try:
+        return format_cores(parse_cores(text))
+    except CoreListError:
+        return None
 
 
 def _folder_state(folder: _FolderLine, observed_at: datetime) -> RunState:

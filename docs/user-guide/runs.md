@@ -227,6 +227,8 @@ In an app, a ComposeUI job that checks the runs of a machine at an interval is b
 
 - **`observed_at`** is the time before the command ran. So an observation that crosses a cancel
   counts as the older one.
+- **`cores`** are the cores that the run got, in `taskset` syntax, such as `8-15`. They are `None`
+  until its launch.
 - **A failed command raises.** A transport error is raised as it is. `ProviderError` says that
   the states command itself failed. Neither changes a run's execution state: the app changes
   its connection state, and tries again later (see
