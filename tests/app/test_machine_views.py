@@ -7,6 +7,7 @@ a temporary folder, the records of the test, and a machine on this computer or o
 
 from __future__ import annotations
 
+import json
 import sys
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -25,6 +26,7 @@ from composeui.core.view import (
 
 from composeui_hpc.app.views.connection import CheckView
 from composeui_hpc.runner.check import CheckStep
+from composeui_hpc.runner.hooks import ExtraCheck, HelpLine, Message
 from composeui_hpc.runner.machines import export_machine, load_machines, save_machines
 from composeui_hpc.runner.model import (
     ALL_CORES,
@@ -50,7 +52,6 @@ if TYPE_CHECKING:
     from composeui_hpc.app import RunRecordTable
     from composeui_hpc.app.views import MachinesScreen, TestConnection
     from composeui_hpc.app.views.machines import EnvironmentsTab
-    from composeui_hpc.runner.hooks import ExtraCheck
 
 pytestmark = [
     pytest.mark.skipif(
@@ -64,11 +65,11 @@ VERSION_PROBE = Command(sys.executable, (str(SOLVER), "--version"))
 
 
 class Hooks:
-    """The example's hooks: the fake solver's version, and no check of the app's own."""
+    """The example's hooks: the fake solver's version, and the app's own checks given."""
 
-    def __init__(self, probe: Command = VERSION_PROBE) -> None:
-        """Give ``probe`` as the version probe of each environment."""
-        self.probe = probe
+    def __init__(self, probe: Command = VERSION_PROBE, checks: Sequence[ExtraCheck] = ()) -> None:
+        """Give ``probe`` as the version probe of each environment, and ``checks``."""
+        self.probe, self.checks = probe, checks
 
     def version_probe(self, environment: Environment) -> Optional[Command]:
         """Return the probe given."""
@@ -76,9 +77,9 @@ class Hooks:
         return self.probe
 
     def extra_checks(self, machine: Machine) -> Sequence[ExtraCheck]:
-        """Return no check."""
+        """Return the checks given."""
         del machine
-        return ()
+        return self.checks
 
 
 @pytest.fixture
@@ -216,6 +217,57 @@ def test_a_failure_ends_the_test_with_its_help_and_output(
     assert [line.text for line in view.help.item_views if isinstance(line, LabelView)]
     assert not view.output.is_visible  # the script says nothing: the folder is missing
     assert not connection.versions.is_visible
+
+
+def test_the_steps_and_the_app_s_check_show_in_the_app_s_language(
+    machines_app: MachinesApp, server: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The catalog holds the templates: the values go in their translation, a command stays.
+
+    The language is set before the test starts: each text is written in it.
+    """
+    Path(server.workspace.as_posix()).chmod(0o755)
+    catalog = {
+        "{step}: {message}": "{step} : {message}",
+        "Login": "Connexion",
+        "Logged in to {machine}.": "Connecté à {machine}.",
+        "Make the workspace private:": "Rendez l'espace de travail privé :",
+        "Check {name}": "Vérification {name}",
+        "{program} in {environment}": "{program} dans {environment}",
+        "The check {name} failed on {machine}.": "La vérification {name} a échoué sur {machine}.",
+        "Install {program}.": "Installez {program}.",
+        "Then test again.": "Puis testez à nouveau.",
+        "make install": "a command is never translated",
+    }
+    (tmp_path / "fr.json").write_text(json.dumps(catalog), encoding="utf-8")
+    monkeypatch.setattr(MachinesMainView, "translations_dir", tmp_path)
+    machines_app.main_view.set_language("fr")
+    check = ExtraCheck(
+        Message("{program} in {environment}", program="solver", environment="dev"),
+        Command("false"),
+        help=(
+            HelpLine(Message("Install {program}.", program="solver")),
+            HelpLine("make install", is_command=True),
+            HelpLine("Then test again."),
+        ),
+    )
+
+    machines_app.main_view.connection.start(server, Hooks(checks=[check]))
+    connection = _test(machines_app)
+
+    views = _views(connection)
+    assert views[CheckStep.login].message.text == "Connexion : Connecté à server."
+    private, _ = views[CheckStep.workspace].help.item_views
+    assert isinstance(private, LabelView)
+    assert private.text == "Rendez l'espace de travail privé :"
+    failed = "La vérification solver dans dev a échoué sur server."
+    assert connection.outcome.text == failed
+    extra = views[CheckStep.extra]
+    assert extra.message.text == f"Vérification solver dans dev : {failed}"
+    texts = [
+        line.text for line in extra.help.item_views if isinstance(line, (LabelView, InputView))
+    ]
+    assert texts == ["Installez solver.", "make install", "Puis testez à nouveau."]
 
 
 def test_stop_ends_the_test_once_the_step_that_runs_has_ended(

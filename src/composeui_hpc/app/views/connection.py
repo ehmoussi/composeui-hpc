@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Optional
 from attrs import Factory
 from composeui.core.jobs import JobCanceledError, Task
 from composeui.core.signal import Signal
+from composeui.core.translation import TranslatedText, join_text
 from composeui.core.view import (
     Align,
     ButtonView,
@@ -37,13 +38,28 @@ from composeui_hpc.runner.check import (
     CheckWarning,
     found_versions,
 )
-from composeui_hpc.runner.hooks import HelpLine
+from composeui_hpc.runner.hooks import HelpLine, Message
 
 if TYPE_CHECKING:
     from composeui_hpc.runner.hooks import CheckHooks
     from composeui_hpc.runner.model import Machine
 
 __all__ = ["TestConnection"]
+
+
+def translatable(text: str) -> TranslatedText:
+    """Return a text of the runner or of the app's checks as one that follows the language.
+
+    The catalogs hold the template of a ``Message``. Its values stay as they are, unless they
+    are messages too.
+    """
+    if not isinstance(text, Message) or not text.values:
+        return T(text)
+    values = {
+        name: translatable(value) if isinstance(value, Message) else value
+        for name, value in text.values.items()
+    }
+    return T(text.template).format(**values)
 
 
 # one branch per step, so that mypy refuses a new step without its text
@@ -65,7 +81,7 @@ def step_label(result: CheckResult) -> str:  # noqa: C901, PLR0911
     if step is CheckStep.environment:
         return T("Environment {name}").format(name=result.subject)
     if step is CheckStep.extra:
-        return T("Check {name}").format(name=result.subject)
+        return T("Check {name}").format(name=translatable(result.subject or ""))
     if step is CheckStep.memory_cap:
         return T("Memory cap")
     if step is CheckStep.ready:
@@ -97,7 +113,7 @@ class HelpLines(ListView[tuple[int, HelpLine]]):
         _, line = item
         if line.is_command:
             return InputView(text=line.text)
-        return LabelView(text=line.text)
+        return LabelView(text=translatable(line.text))
 
 
 @define_view
@@ -110,7 +126,9 @@ class CheckView(VerticalView):
 
     def show(self, result: CheckResult) -> None:
         """Show ``result``; a success has no help and no output."""
-        self.message.text = f"{step_label(result)}: {result.message}"
+        self.message.text = T("{step}: {message}").format(
+            step=step_label(result), message=translatable(result.message)
+        )
         self.message.role = result_role(result)
         if isinstance(result, CheckSucceeded):
             self.help.items = []
@@ -188,9 +206,9 @@ class TestConnection(VerticalView):
     def start(self, machine: Machine, hooks: Optional[CheckHooks] = None) -> None:
         """Test ``machine`` with the app's ``hooks``, in place of the test shown."""
         self.machine = machine
-        self.title.text = T("Test connection: {name}").format(name=machine.name)
+        self.title.text = self.tr("Test connection: {name}").format(name=machine.name)
         self.outcome.role = TextRole.BODY
-        self.outcome.text = T("Testing…")
+        self.outcome.text = self.tr("Testing…")
         self.steps.items = []
         self.versions.is_visible = False
         self.task.start_latest(machine, hooks)
@@ -205,7 +223,7 @@ class TestConnection(VerticalView):
     def _passed_or_not(self, results: tuple[CheckResult, ...]) -> None:
         last = results[-1]
         self.outcome.role = result_role(last)
-        self.outcome.text = last.message
+        self.outcome.text = translatable(last.message).translated(self.tr)
         machine = self.machine
         if machine is None or last.step is not CheckStep.ready:
             return
@@ -218,7 +236,9 @@ class TestConnection(VerticalView):
             if environment.version is not None
             and found.get(environment.name, environment.version) != environment.version
         ]
-        self.versions.text = "\n".join([T("Versions changed since the last test:"), *changes])
+        self.versions.text = join_text(
+            "\n", [T("Versions changed since the last test:"), *changes]
+        ).translated(self.tr)
         self.versions.is_visible = bool(changes)
         if found:
             self.versions_found.emit(machine.name, found)
@@ -226,7 +246,7 @@ class TestConnection(VerticalView):
     def _failed(self, error: Exception) -> None:
         if isinstance(error, JobCanceledError):
             self.outcome.role = TextRole.BODY
-            self.outcome.text = T("Test stopped.")
+            self.outcome.text = self.tr("Test stopped.")
             return
         self.outcome.role = TextRole.ERROR
-        self.outcome.text = T("Test connection couldn't run: {error}").format(error=error)
+        self.outcome.text = self.tr("Test connection couldn't run: {error}").format(error=error)

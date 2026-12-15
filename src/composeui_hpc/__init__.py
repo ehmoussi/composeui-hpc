@@ -26,7 +26,7 @@ _EXPORTS = {
         "found_versions",
     ),
     "composeui_hpc.runner.cores": ("CoreListError", "format_cores", "parse_cores"),
-    "composeui_hpc.runner.hooks": ("CheckHooks", "ExtraCheck", "HelpLine"),
+    "composeui_hpc.runner.hooks": ("CheckHooks", "ExtraCheck", "HelpLine", "Message"),
     "composeui_hpc.runner.machines": (
         "ChoiceMatch",
         "EnvironmentChoice",
@@ -143,7 +143,7 @@ if TYPE_CHECKING:
         found_versions,
     )
     from composeui_hpc.runner.cores import CoreListError, format_cores, parse_cores
-    from composeui_hpc.runner.hooks import CheckHooks, ExtraCheck, HelpLine
+    from composeui_hpc.runner.hooks import CheckHooks, ExtraCheck, HelpLine, Message
     from composeui_hpc.runner.machines import (
         ChoiceMatch,
         EnvironmentChoice,
@@ -282,6 +282,7 @@ __all__ = [
     "MachineChoice",
     "MachineKind",
     "MachinesError",
+    "Message",
     "NewerFormatError",
     "NotEnoughSpaceError",
     "PartlyRetrievedError",

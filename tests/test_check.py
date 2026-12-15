@@ -26,7 +26,7 @@ from composeui_hpc.runner.check import (
     found_versions,
 )
 from composeui_hpc.runner.cores import parse_cores
-from composeui_hpc.runner.hooks import ExtraCheck, HelpLine
+from composeui_hpc.runner.hooks import ExtraCheck, HelpLine, Message
 from composeui_hpc.runner.model import SSH, Command, Environment, Local, Machine
 from composeui_hpc.runner.transport import LocalTransport, SSHTransport
 from tests.conftest import remote_path
@@ -352,6 +352,19 @@ def test_a_missing_tool_is_named(
     assert "administrator" in _failed(results[-1]).help[0].text
 
 
+def test_the_tools_missing_are_all_named(
+    reach: tuple[Machine, Transport], without: Callable[[str], None]
+) -> None:
+    """One message names them all: the administrator installs them at once."""
+    machine, transport = reach
+    without("flock")
+    without("python3")
+
+    results = _results(machine, transport)
+
+    assert results[-1].message == "server lacks these tools: flock, python3."
+
+
 @pytest.mark.parametrize(
     ("fake", "step", "message"),
     [
@@ -625,6 +638,11 @@ def test_an_app_check_that_fails_shows_its_help(reach: tuple[Machine, Transport]
         (CheckStep.extra, CheckFailed),
     ]
     assert (results[-1].subject, _failed(results[-1]).help) == ("missing", help_lines)
+
+
+def test_a_text_without_values_keeps_its_braces() -> None:
+    """A plain text of an app is no template: ``${HOME}`` in it is shown as it is."""
+    assert Message("Set ${HOME} first.") == "Set ${HOME} first."
 
 
 def test_an_app_check_in_an_environment_the_machine_lacks_fails(

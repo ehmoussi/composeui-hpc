@@ -46,7 +46,8 @@ A `CheckResult` is one of three classes, one for each outcome of a step:
 They all have:
 
 - **`step`**, a `CheckStep`.
-- **`message`**, which names the machine, the environment or the check.
+- **`message`**, which names the machine, the environment or the check. It is a `Message`, a `str`
+  that a view can translate (see [Translate the texts](#translate-the-texts)).
 - **`subject`**, the environment or the app's check of the step.
 
 A warning and a failure also have:
@@ -148,6 +149,31 @@ hpc.update_machines(path, local, change)
 A study saves the version with its choice. Of the local machine, `machines.json` keeps the
 versions of the user's environments only, own or edited: keep the versions of the app's in your
 app, if it needs them.
+
+## Translate the texts
+
+`TestConnection` shows the messages and the help in the app's language. The text of a catalog
+can't hold a machine's name or a version, so a `Message` remembers its template and its values:
+
+```python
+message = hpc.Message("The check {name} passed.", name="solver")
+print(message)  # The check solver passed.
+print(message.template)  # The check {name} passed.
+```
+
+Put the templates in your app's catalogs, such as `fr.json`:
+
+```json
+{
+  "The check {name} passed.": "La vérification {name} a réussi."
+}
+```
+
+- **Give the texts of your own checks in the same way.** A name or a help line with values is a
+  `Message`: `hpc.HelpLine(hpc.Message("No solver in {folder}.", folder=folder))`. A text without
+  values can stay a plain `str`. An f-string can't be translated: its values are already in it.
+- **A value that is a `Message` is translated too.** Other values stay as they are.
+- **A command of the help is never translated,** nor is the `output` of a command.
 
 ## SSH failures and their help
 

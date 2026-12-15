@@ -24,6 +24,7 @@ from composeui_hpc.app.views.machines import kind_label
 from composeui_hpc.app.views.runs import connection_label, execution_label, transfer_label
 from composeui_hpc.app.views.selector import ssh_failure_label
 from composeui_hpc.runner.check import CheckFailed, CheckStep, CheckSucceeded, CheckWarning
+from composeui_hpc.runner.hooks import Message
 from composeui_hpc.runner.model import (
     ALL_CORES,
     SSH,
@@ -137,7 +138,8 @@ def test_each_state_of_a_run_shows_in_a_column_of_its_own(records: RunRecordTabl
         pytest.param([transfer_label(state) for state in TransferState], id="transfer"),
         pytest.param([connection_label(state) for state in ConnectionState], id="connection"),
         pytest.param(
-            [step_label(CheckSucceeded(step, "", subject="dev")) for step in CheckStep], id="step"
+            [step_label(CheckSucceeded(step, Message(""), subject="dev")) for step in CheckStep],
+            id="step",
         ),
         pytest.param([ssh_failure_label(kind) for kind in SSHErrorKind], id="ssh_failure"),
         pytest.param(
@@ -151,9 +153,9 @@ def test_each_state_of_a_run_shows_in_a_column_of_its_own(records: RunRecordTabl
             [
                 result_role(result).name
                 for result in (
-                    CheckSucceeded(CheckStep.login, ""),
-                    CheckWarning(CheckStep.login, ""),
-                    CheckFailed(CheckStep.login, ""),
+                    CheckSucceeded(CheckStep.login, Message("")),
+                    CheckWarning(CheckStep.login, Message("")),
+                    CheckFailed(CheckStep.login, Message("")),
                 )
             ],
             id="status",

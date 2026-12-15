@@ -68,7 +68,7 @@ from composeui_hpc.app.views import (
     TestConnection,
     confirms_send,
 )
-from composeui_hpc.runner.hooks import ExtraCheck, HelpLine
+from composeui_hpc.runner.hooks import ExtraCheck, HelpLine, Message
 from composeui_hpc.runner.machines import (
     EnvironmentChoice,
     MachineChoice,
@@ -166,9 +166,11 @@ def install_help(machine: Machine, environment: Environment) -> tuple[HelpLine, 
     bin_folder = environment.path / "bin"
     solver = bin_folder / SOLVER_NAME
     if isinstance(machine.kind, Local):
-        return (HelpLine(f"Start the app again: it installs the fake solver as {solver}."),)
+        text = "Start the app again: it installs the fake solver as {path}."
+        return (HelpLine(Message(text, path=solver)),)
     if isinstance(machine.kind, WSL):
-        return (HelpLine(f"Copy {SOLVER} to {solver}, then make it executable."),)
+        text = "Copy {source} to {path}, then make it executable."
+        return (HelpLine(Message(text, source=SOLVER, path=solver)),)
     address = machine.kind.address
 
     def on_machine(*argv: str) -> str:
@@ -197,7 +199,9 @@ class Hooks:
         """Return a check per environment that the fake solver is installed there."""
         return [
             ExtraCheck(
-                name=f"{SOLVER_NAME} in {environment.name}",
+                name=Message(
+                    "{program} in {environment}", program=SOLVER_NAME, environment=environment.name
+                ),
                 command=Command("sh", ("-c", f"command -v {SOLVER_NAME}")),
                 environment=environment.name,
                 help=install_help(machine, environment),

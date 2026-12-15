@@ -674,6 +674,10 @@ Done: `runner/check.py` and `runner/hooks.py`.
     `environment`, `extra`, `memory_cap`, then `ready`. `subject` names the environment or the
     app's check.
   - `found_versions(results)` gives the versions found, by environment name.
+  - `message` is a `Message` (`runner/hooks.py`): a `str` that remembers its template and its
+    values, so that `TestConnection` translates it. The runner can't use ComposeUI's `T` (§4).
+    The field's type makes mypy refuse an f-string. Write whole sentences: a translator can't use
+    a piece of one, such as ", version {version}".
 - `windows` chooses the help for this computer's system: `ssh-copy-id` or its PowerShell
   equivalent, `chmod 600` or `icacls`, and the agent's service.
 - The steps of §8, in order:

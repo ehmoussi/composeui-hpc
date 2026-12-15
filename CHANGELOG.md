@@ -10,6 +10,10 @@ release until version 1.0.
 - **The views of the transfers follow the app's language:** the texts that `SendDialog`,
   `RetrieveDialog` and `RemoteFiles` write as they open, and the units of the sizes: `bytes`, `KB`,
   `MB`, `GB` and `TB`. `size_text` returns a `TranslatedText`, which is a `str`.
+- **Test connection follows the app's language:** its messages and its help are texts with their
+  values apart, `hpc.Message`, which is a `str`. An app gives the name and the help of an
+  `ExtraCheck` in the same way. A `CheckSucceeded`, `CheckWarning` or `CheckFailed` that your code
+  or your tests build takes a `Message`.
 - **A fake `ssh` for an app's tests:** `composeui_hpc.testing.fake_ssh` plays an SSH machine in a
   folder, without a server, and fails as OpenSSH does when a test asks for it.
 - **Follow a study that moved:** `RunJobs.relocate(run_id, folder)` changes the input folder of a
