@@ -355,6 +355,12 @@ chpc_on_signal() {
   fi
 }
 trap chpc_on_signal TERM INT HUP
+chpc_wait() {
+  wait "$chpc_child"; chpc_code=$?
+  while kill -0 "$chpc_child" 2>/dev/null; do wait "$chpc_child"; chpc_code=$?; done
+  wait "$chpc_child" 2>/dev/null; chpc_again=$?
+  [ "$chpc_again" -eq 127 ] || chpc_code=$chpc_again
+}
 chpc_put boot_id "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
 chpc_put pid $$
 cd "$chpc_dir/run" || { chpc_finish 90; exit 90; }
@@ -379,8 +385,7 @@ timeout --kill-after=30 3600 \
 chpc_child=$!
 chpc_limit_at=$(($(cut -d. -f1 /proc/uptime) + 3600))
 [ -z "$chpc_cancel" ] || kill -TERM "$chpc_child" 2>/dev/null
-wait "$chpc_child"; chpc_code=$?
-while kill -0 "$chpc_child" 2>/dev/null; do wait "$chpc_child"; chpc_code=$?; done
+chpc_wait
 chpc_ended=1
 chpc_finish "$chpc_code"
 ```
@@ -401,6 +406,12 @@ Why it looks like this:
   with `143`, and the command never starts.
 - **A trapped signal interrupts `wait`.** The loop waits again while the command lives, so that
   `exit_code` is the command's code, not the signal's.
+- **The shell can reap the command during the trap.** The trap runs commands of its own, such as
+  `touch`. If the command ends during one of them, `dash` reaps both. `kill -0` then fails, the
+  loop doesn't run, and the code stays the signal's, `143`. So `chpc_wait` waits once more after
+  the loop: the shell still gives the code of a child that it has reaped. `127` means that the
+  shell has forgotten the child, as `bash` does as `sh` once a `wait` gave its code. The code
+  already read is then the right one.
 - **Every file goes through `.tmp` and `mv`**, so a reader never sees an empty file. `boot_id`
   is written before `pid`, and both before `state=running`: a reader that finds `pid` finds
   the boot it belongs to, and a reader that sees `running` finds both.

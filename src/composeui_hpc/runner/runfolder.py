@@ -283,6 +283,16 @@ def run_script(
         "  fi",
         "}",
         "trap chpc_on_signal TERM INT HUP",
+        # A trapped signal interrupts wait, which then gives the signal's code: wait again until
+        # the child has ended. The shell can reap it during the handler's own commands: kill
+        # fails then, and only one more wait gives its code. 127 says that the shell has
+        # forgotten the child, as bash does once a wait gave its code: that code is the right one.
+        "chpc_wait() {",
+        '  wait "$chpc_child"; chpc_code=$?',
+        '  while kill -0 "$chpc_child" 2>/dev/null; do wait "$chpc_child"; chpc_code=$?; done',
+        '  wait "$chpc_child" 2>/dev/null; chpc_again=$?',
+        '  [ "$chpc_again" -eq 127 ] || chpc_code=$chpc_again',
+        "}",
         # pid is written under the run folder's lock, which a removal holds: the removal finds
         # pid, or run.sh finds the folder gone and starts nothing. Without command, a lock file
         # that can't be opened, in a folder gone, would end sh with its own code.
@@ -329,9 +339,7 @@ def run_script(
         "chpc_child=$!",
         *limit_at,
         '[ -z "$chpc_cancel" ] || kill -TERM "$chpc_child" 2>/dev/null',
-        # A trapped signal interrupts wait: wait again until the command has ended.
-        'wait "$chpc_child"; chpc_code=$?',
-        'while kill -0 "$chpc_child" 2>/dev/null; do wait "$chpc_child"; chpc_code=$?; done',
+        "chpc_wait",
         "chpc_ended=1",
         'chpc_finish "$chpc_code"',
     ]
@@ -365,8 +373,7 @@ def _copy_lines(attempt: Attempt) -> list[str]:
         '  cp -R -P --reflink=auto -- "$1/run/$2" "$3" &',
         "  chpc_child=$!",
         '  [ -z "$chpc_cancel" ] || kill -TERM "$chpc_child" 2>/dev/null',
-        '  wait "$chpc_child"; chpc_code=$?',
-        '  while kill -0 "$chpc_child" 2>/dev/null; do wait "$chpc_child"; chpc_code=$?; done',
+        "  chpc_wait",
         "  chpc_child=",
         '  return "$chpc_code"',
         "}",

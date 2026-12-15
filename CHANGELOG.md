@@ -9,6 +9,8 @@ release until version 1.0.
   in its label.
 - **A fake `ssh` for an app's tests:** `composeui_hpc.testing.fake_ssh` plays an SSH machine in a
   folder, without a server, and fails as OpenSSH does when a test asks for it.
+- A run that ends just as it is canceled, by itself or at its time limit, keeps its own exit
+  code. It could get `143`, and a completed run then showed as failed.
 
 ### The first features
 

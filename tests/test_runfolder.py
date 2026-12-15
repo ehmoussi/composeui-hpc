@@ -102,6 +102,12 @@ chpc_on_signal() {{
   fi
 }}
 trap chpc_on_signal TERM INT HUP
+chpc_wait() {{
+  wait "$chpc_child"; chpc_code=$?
+  while kill -0 "$chpc_child" 2>/dev/null; do wait "$chpc_child"; chpc_code=$?; done
+  wait "$chpc_child" 2>/dev/null; chpc_again=$?
+  [ "$chpc_again" -eq 127 ] || chpc_code=$chpc_again
+}}
 command exec 9>> "$chpc_dir/lock" && flock 9 && [ -e "$chpc_dir/request.json" ] || exit 90
 chpc_put boot_id "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
 chpc_put pid $$
@@ -128,8 +134,7 @@ timeout --kill-after=30 3600 \\
 chpc_child=$!
 chpc_limit_at=$(($(cut -d. -f1 /proc/uptime) + 3600))
 [ -z "$chpc_cancel" ] || kill -TERM "$chpc_child" 2>/dev/null
-wait "$chpc_child"; chpc_code=$?
-while kill -0 "$chpc_child" 2>/dev/null; do wait "$chpc_child"; chpc_code=$?; done
+chpc_wait
 chpc_ended=1
 chpc_finish "$chpc_code"
 """
@@ -523,6 +528,27 @@ def test_a_cancel_after_the_time_limit_leaves_the_run_to_timeout(runs: _Runs) ->
 
     assert run.read("terms") == "TERM\n"
     assert run.read("exit_code") == "124\n"
+    assert not (run.folder / "canceled").exists()
+
+
+@linux_only
+def test_a_command_that_ends_while_run_sh_handles_a_cancel_keeps_its_code(runs: _Runs) -> None:
+    """The cancel interrupts ``wait``, then the command ends: its code is kept, not ``143``."""
+    waiting = 'wait() { : > ../waiting; command wait "$@"; }'
+    # the handler's touch lets the command end, and returns once the shell has reaped it
+    ending = (
+        'touch() { command touch "$@"; : > ../go; '
+        'while kill -0 "$chpc_child" 2>/dev/null; do sleep 0.01; done; }'
+    )
+    command = Command("sh", ("-c", "while [ ! -e ../go ]; do sleep 0.01; done; exit 3"))
+    run = runs.make_and_start(command, setup=(waiting, ending))
+    _wait_for(run.folder / "waiting", run.folder)
+
+    os.kill(run.process.pid, signal.SIGTERM)
+    run.wait_for_end()
+
+    assert run.read("exit_code") == "3\n"
+    assert (run.folder / "cancel_requested").exists()
     assert not (run.folder / "canceled").exists()
 
 
