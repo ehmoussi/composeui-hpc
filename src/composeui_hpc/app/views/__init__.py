@@ -8,7 +8,13 @@ from composeui_hpc.app.views.machines import MachineDialog, MachineRow, Machines
 from composeui_hpc.app.views.preview import SubmissionPreview
 from composeui_hpc.app.views.resources import ResourcesDialog
 from composeui_hpc.app.views.runs import RunLog, RunRow, RunTable
-from composeui_hpc.app.views.selector import EnvironmentRow, MachineSelector, ReachRow, is_tested
+from composeui_hpc.app.views.selector import (
+    EnvironmentRow,
+    MachineSelector,
+    ReachRow,
+    is_tested,
+    ssh_failure_label,
+)
 from composeui_hpc.app.views.transfers import (
     FileRow,
     RemoteFileRow,
@@ -43,4 +49,5 @@ __all__ = [
     "confirms_send",
     "is_tested",
     "size_text",
+    "ssh_failure_label",
 ]

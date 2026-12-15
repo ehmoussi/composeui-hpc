@@ -17,12 +17,11 @@ import pytest
 from attrs import Factory
 from composeui.core.view import MainView, TextRole, define_view
 
-from composeui_hpc.app.views import RunDetails, RunLog, RunTable
+from composeui_hpc.app.views import RunDetails, RunLog, RunTable, ssh_failure_label
 from composeui_hpc.app.views.connection import result_role, step_label
 from composeui_hpc.app.views.details import DetailRow, detail_rows, duration_text
 from composeui_hpc.app.views.machines import kind_label
 from composeui_hpc.app.views.runs import connection_label, execution_label, transfer_label
-from composeui_hpc.app.views.selector import ssh_failure_label
 from composeui_hpc.runner.check import CheckFailed, CheckStep, CheckSucceeded, CheckWarning
 from composeui_hpc.runner.hooks import Message
 from composeui_hpc.runner.model import (

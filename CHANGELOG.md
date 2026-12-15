@@ -21,6 +21,8 @@ release until version 1.0.
   folder, without a server, and fails as OpenSSH does when a test asks for it.
 - **Follow a study that moved:** `RunJobs.relocate(run_id, folder)` changes the input folder of a
   recorded run. Its next retrievals, its copies, its log and its retries then use the new folder.
+- `ssh_failure_label`, in `composeui_hpc.app.views`, says in a few words why `ssh` failed, in the
+  app's language.
 - A run that ends just as it is canceled, by itself or at its time limit, keeps its own exit
   code. It could get `143`, and a completed run then showed as failed.
 

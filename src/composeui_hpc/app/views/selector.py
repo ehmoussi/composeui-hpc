@@ -46,7 +46,7 @@ if TYPE_CHECKING:
     from composeui_hpc.runner import machines as saved
     from composeui_hpc.runner.model import Environment
 
-__all__ = ["EnvironmentRow", "MachineSelector", "ReachRow", "is_tested"]
+__all__ = ["EnvironmentRow", "MachineSelector", "ReachRow", "is_tested", "ssh_failure_label"]
 
 
 def is_tested(version: str, tested: Sequence[str]) -> bool:
@@ -59,7 +59,11 @@ def is_tested(version: str, tested: Sequence[str]) -> bool:
 
 # one branch per kind, so that mypy refuses a new kind without its text
 def ssh_failure_label(kind: SSHErrorKind) -> str:  # noqa: C901, PLR0911
-    """Return why ``ssh`` failed, in a few words: Test connection tells what to do."""
+    """Return why ``ssh`` failed, in a few words, such as "it didn't answer".
+
+    ``kind`` is that of a ``ConnectionFailedError``. The text follows the language of the view
+    that keeps it. Test connection tells what to do.
+    """
     if kind is SSHErrorKind.login_refused:
         return T("the login was refused")
     if kind is SSHErrorKind.key_locked:

@@ -597,6 +597,9 @@ main_view.details.attempt_selected.connect(show_log)
   "Reachable", or "Not reachable" with its reason. A machine that doesn't answer is grayed, and
   "Choose" refuses it: "Check again" checks all the machines again. A machine still checked can
   be chosen: Run checks it again. Closing the dialog stops the checks.
+- **`ssh_failure_label(error.kind)` gives the same reason to your own dialogs,** such as "it
+  didn't answer", in the app's language. `error` is the `ConnectionFailedError` that fails a run
+  whose machine doesn't answer.
 - **The environments of the machine selected show their version,** such as `stable — 18.1.4`,
   as Test connection read it. `tested` holds the versions that your app was tested with, as
   patterns: `*` stands for any text. A version that no pattern matches shows "Not tested with
