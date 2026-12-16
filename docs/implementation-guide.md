@@ -204,7 +204,8 @@ Done: `runner/cores.py` and `runner/machines.py`.
 - `parse_cores("0-7,32-39") -> tuple[int, ...]`, and the reverse `format_cores`, in
   `runner/cores.py`: `serialization.py` needs them, and `machines.py` imports
   `serialization.py`. Reject duplicates, reversed ranges, empty lists and items, and cores above
-  `MAX_CORE` (a typo such as `0-150000000`), with `CoreListError`. `machines.json` stores
+  `MAX_CORE` (a typo such as `0-150000000`), with `CoreListError`. Its `message` and its `help`
+  are `Message`s (`runner/hooks.py`), which the machine's dialog translates. `machines.json` stores
   the cores of a machine's kind as this text, which is easy to edit by hand (§7). The fields
   of the kind sit beside the machine's own in the file, as a user writes them: a hook of
   `serialization.py` reads them into the kind's class, and its errors name the field's path,

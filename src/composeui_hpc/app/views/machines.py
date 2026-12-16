@@ -48,6 +48,7 @@ from composeui.core.view import (
 from typing_extensions import assert_never, override
 
 from composeui_hpc.app.jobs import read_stored_runs
+from composeui_hpc.app.views.connection import translatable
 from composeui_hpc.app.views.runs import execution_label
 from composeui_hpc.app.views.texts import RowSource
 from composeui_hpc.runner.cores import CoreListError, format_cores, parse_cores
@@ -575,7 +576,8 @@ class MachineForm(FormView):
         try:
             parse_cores(text)
         except CoreListError as error:
-            return str(error)
+            texts = [translatable(text) for text in (error.message, error.help) if text]
+            return join_text(" ", texts).translated(self.tr)
         return None
 
 

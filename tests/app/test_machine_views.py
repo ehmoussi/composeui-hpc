@@ -1157,6 +1157,8 @@ def test_the_machine_s_dialog_shows_in_the_app_s_language(
         "A number of 0 or more is required.": "Un nombre positif est requis.",
         "Another machine is named {name}.": "Une autre machine s'appelle {name}.",
         "Each environment needs a name.": "Chaque environnement a un nom.",
+        "{item} is not a core or a range of cores.": "{item} n'est pas un cœur.",
+        "Write cores as taskset does, such as 0-7,32-39.": "Écrivez par exemple 0-7,32-39.",
     }
     speak_french(machines_app.main_view, catalog)
     screen = machines_app.screen
@@ -1167,13 +1169,14 @@ def test_the_machine_s_dialog_shows_in_the_app_s_language(
     assert (editor.title, editor.text) == ("Modifier local", "L'app fournit cette machine.")
     editor.reject()
     _add_an_empty_environment(screen)
-    _fill(screen, name="local", address="", tmpdir="tmp")
+    _fill(screen, name="local", address="", tmpdir="tmp", cores="a")
     form.send_confirm_mb.value = None
     editor.accept()
 
     assert form.address.log_message == "Obligatoire."
     assert form.tmpdir.log_message == "Un dossier commence par /."
     assert form.send_confirm_mb.log_message == "Un nombre positif est requis."
+    assert form.cores.log_message == "'a' n'est pas un cœur. Écrivez par exemple 0-7,32-39."
     assert editor.log_view.log_message.splitlines()[-2:] == [
         "- Une autre machine s'appelle local.",
         "- Chaque environnement a un nom.",

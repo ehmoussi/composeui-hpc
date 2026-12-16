@@ -327,4 +327,7 @@ hpc.format_cores([0, 1, 2, 8])  # "0-2,8"
 ```
 
 `parse_cores` raises `CoreListError` for an empty list, a reversed range such as `7-0`, a core
-listed twice, or a core above `MAX_CORE` (65535). The message says what to fix.
+listed twice, or a core above `MAX_CORE` (65535). The error says what to fix: its `message` says
+what is wrong, and its `help` how to write a core list. `help` is empty when the message is enough.
+Both can be translated, as [the texts of Test connection](test-connection.md#translate-the-texts)
+are.

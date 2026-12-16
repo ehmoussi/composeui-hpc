@@ -1100,8 +1100,8 @@ that a backend draws wrong is a report to ComposeUI's maintainer (section 2).
   imports them: nothing is registered or discovered.
 - **Their text is translated by the companion's catalogs**, through ComposeUI's "Catalogs of a
   library" item. Until it lands, an app that is translated puts the companion's text in its own
-  catalogs. The runner, which has no ComposeUI, gives Test connection's texts as a template and
-  its values (`Message`): the view translates them.
+  catalogs. The runner, which has no ComposeUI, gives Test connection's texts, and why a core
+  list is refused, as a template and its values (`Message`): the view translates them.
 - **A new widget, which no composition can build, is ComposeUI's work**, through its "A renderer
   extension contract" item. The only candidate here is the workflow graph of section 19, which
   ComposeUI's "A workflow diagram" item covers.
