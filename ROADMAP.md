@@ -860,7 +860,8 @@ the inputs. Their content depends on the attempt: its folder on the machine, its
   the folder `results` another name. This folder is never sent with a later run.
 - **A copy of a run that goes on:** "Fetch a copy" gets the files as they are now into
   `results/<run ID>/copies/<local time>/`. It isn't a retrieval: `retrieved` doesn't change. The
-  copies stay until the user removes them, with "Remove copies".
+  copies stay until the user removes them, with "Remove copies", also while the run goes on. A
+  copy and a removal of the copies never overlap in one session.
 - **Destination gone:** if the app's folder was moved or deleted since the run started, nothing
   is retrieved automatically: "Retrieve into…" picks where. The remote copy is kept until then.
 - **A study moved:** "Retrieve into…" serves one retrieval only. `RunJobs.relocate` writes the
@@ -1085,8 +1086,9 @@ Compositions of ComposeUI's views, in `composeui_hpc.app.views`, behind the `ui`
   from its retrieved copy once the run folder is gone.
 - **`TransferDialogs`**: the size confirmation before sending, and the file choice before
   retrieving.
-- **`RemoteFiles`**: the files left on the machine, with "Retrieve", and "Fetch a copy" for a
-  running run.
+- **`RemoteFiles`**: the files left on the machine, each with a box, with "Retrieve", and "Fetch a
+  copy" for a running run. "Remove copies" deletes the copies from the user's computer, "Remove
+  from the machine…" the run folder of an ended run.
 - **`ResourcesDialog`**: the resources of a request before it runs, checked by its machine: after
   "Run again on…" and the choice of a machine, and for Retry.
 - **`SubmissionPreview`**: `run.sh` or the `sbatch` script before it is sent.

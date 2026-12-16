@@ -32,8 +32,6 @@ from composeui.core.view import (
     LabelRowFolderPathInputView,
     LabelView,
     RecordTableView,
-    SelectionMode,
-    SourceTableView,
     T,
     TextRole,
     VerticalView,
@@ -49,9 +47,9 @@ from composeui_hpc.app.jobs import (
     read_results,
 )
 from composeui_hpc.app.records import RunRecord
-from composeui_hpc.app.views.texts import RowSource, text_column
+from composeui_hpc.app.views.texts import text_column
 from composeui_hpc.runner.model import Attempt, Machine, RunRequest
-from composeui_hpc.runner.providers.base import RemoteCopyGoneError, RunResults
+from composeui_hpc.runner.providers.base import RemoteCopyGoneError, RunResults, StoredRun
 from composeui_hpc.runner.transfers import FileList, ListedFile, RemoteFile
 
 if TYPE_CHECKING:
@@ -343,14 +341,27 @@ class RetrieveDialog(ContentDialogView[RetrieveChoice]):
 
 @attrs.frozen
 class RemoteFileRow:
-    """A file of a run on its machine, as its table shows it."""
+    """A file of a run on its machine, with its box; ``size`` is in bytes."""
 
+    chosen: bool
     name: str
-    size: str
-    retrieved: str
+    size: int
+    retrieved: bool
 
 
-_REMOTE_HEADERS = {"name": T("File"), "size": T("Size"), "retrieved": T("Retrieved")}
+def _remote_columns() -> list[Column]:
+    # no text above the boxes: they serve both "Fetch a copy" and "Retrieve"
+    box = Column("chosen", "", editable=True, widget=CellWidget.check_box(check_all=True))
+    return [
+        box,
+        Column("name", T("File"), sortable=True),
+        Column("size", T("Size"), sortable=True, text=size_text),
+        Column("retrieved", T("Retrieved"), sortable=True, text=_yes_text),
+    ]
+
+
+def _yes_text(value: bool) -> str:  # noqa: FBT001 (a column's text gets the value alone)
+    return T("Yes") if value else ""
 
 
 @define_view
@@ -365,6 +376,12 @@ class RemoteFileButtons(HorizontalView):
     remove_copies: ButtonView = child(
         ButtonView, text=T("Remove copies"), variant=ButtonVariant.DANGER, is_enabled=False
     )
+    remove_run: ButtonView = child(
+        ButtonView,
+        text=T("Remove from the machine…"),
+        variant=ButtonVariant.DANGER,
+        is_enabled=False,
+    )
 
 
 @define_view
@@ -374,17 +391,21 @@ class RemoteFiles(VerticalView):
     Give it a run with ``read``: it reads the files in a job. The app does the work that its
     signals ask for:
 
-    - ``retrieve_clicked`` gives the run's attempt and the files selected, once it has ended:
+    - ``retrieve_clicked`` gives the run's attempt and the files ticked, once it has ended:
       the app calls ``RunJobs.retrieve``.
     - ``copy_clicked`` gives them while the run goes on: the app calls ``RunJobs.copy``.
-    - ``remove_copies_clicked`` gives the run's ID, once the user confirms: the app calls
-      ``RunJobs.remove_copies``.
+    - ``remove_copies_clicked`` gives the run's ID, once the user confirms, also while the run
+      goes on: the app calls ``RunJobs.remove_copies``, then ``read`` with the copies left.
+    - ``remove_run_clicked`` gives the ended run whose folder to remove from its machine, with
+      every file, once the user confirms: the app calls ``RunJobs.remove([run])``, then ``read``.
     - ``files_wanted`` gives the run's ID to read again, from Refresh.
     """
 
     title: LabelView = child(LabelView, role=TextRole.SUBTITLE)
     notice: LabelView = child(LabelView, is_visible=False)
-    files: SourceTableView = child(SourceTableView, selection_mode=SelectionMode.MULTIPLE)
+    files: RecordTableView[RemoteFileRow] = Factory(
+        lambda: RecordTableView[RemoteFileRow](columns=_remote_columns())
+    )
     buttons: RemoteFileButtons = Factory(RemoteFileButtons)
     confirm: DialogView = child(DialogView, kind=DialogKind.CONFIRM, is_destructive=True)
     retrieve_clicked: Signal[Attempt, tuple[RemoteFile, ...]] = Factory(
@@ -392,15 +413,8 @@ class RemoteFiles(VerticalView):
     )
     copy_clicked: Signal[str, tuple[RemoteFile, ...]] = Factory(Signal[str, tuple[RemoteFile, ...]])
     remove_copies_clicked: Signal[str] = Factory(Signal[str])
+    remove_run_clicked: Signal[StoredRun] = Factory(Signal[StoredRun])
     files_wanted: Signal[str] = Factory(Signal[str])
-    #: the rows' source, kept typed: the table's field holds any source
-    _source: RowSource[RemoteFileRow] = attrs.field(
-        factory=lambda: RowSource(RemoteFileRow, _REMOTE_HEADERS, id_field="name"),
-        init=False,
-        repr=False,
-        eq=False,
-        metadata={OMIT: True},
-    )
     #: the run shown, the computer that reads it, its files by name, and its copies
     _record: Optional[RunRecord] = attrs.field(
         default=None, init=False, repr=False, eq=False, metadata={OMIT: True}
@@ -417,15 +431,15 @@ class RemoteFiles(VerticalView):
 
     @override
     def __attrs_post_init__(self) -> None:
-        """Give the table its source, connect the buttons, and build the reading task."""
+        """Follow the boxes, connect the buttons, and build the reading task."""
         super().__attrs_post_init__()
-        self.files.source = self._source
-        self.files.selection_changed.connect(self._update_buttons)
+        self.files.cell_edit_applied.connect(lambda *_: self._update_buttons())
         buttons = self.buttons
         buttons.refresh.clicked.connect(self._refresh)
         buttons.retrieve.clicked.connect(self._retrieve)
         buttons.copy.clicked.connect(self._copy)
         buttons.remove_copies.clicked.connect(self._remove_copies)
+        buttons.remove_run.clicked.connect(self._remove_run)
         task: Task[RunResults, [PlainProvider, RunRef], None] = self.build_task(
             read_results, debounce=0
         )
@@ -438,13 +452,14 @@ class RemoteFiles(VerticalView):
 
     @property
     def selected_files(self) -> tuple[RemoteFile, ...]:
-        """Return the files selected."""
-        return tuple(self._files[str(n)] for n in self.files.selected_ids if n in self._files)
+        """Return the files ticked."""
+        rows = self.files.records
+        return tuple(self._files[r.name] for r in rows if r.chosen and r.name in self._files)
 
     def read(self, record: RunRecord, provider: PlainProvider, copies: Sequence[Path] = ()) -> None:
         """Read the files of ``record``'s run, in place of those shown; ``copies`` are its copies.
 
-        The files stay while the same run is read again.
+        The files and their ticks stay while the same run is read again.
         """
         if self._record is None or self._record.run.id != record.run.id:
             self._show_files(())
@@ -475,22 +490,18 @@ class RemoteFiles(VerticalView):
     def _show_files(
         self, files: Sequence[RemoteFile], retrieved: frozenset[PurePosixPath] = frozenset()
     ) -> None:
+        ticked = {file.name for file in self.selected_files}
         self._files = {str(file.name): file for file in files}
-        rows = [
+        self.files.records = [
             RemoteFileRow(
+                chosen=file.name in ticked,
                 name=str(file.name),
-                size=size_text(file.size),
-                retrieved=T("Yes") if file.name in retrieved else "",
+                size=file.size,
+                retrieved=file.name in retrieved,
             )
             for file in files
         ]
-        self._source.show(rows, self.tr)
         self._update_buttons()
-
-    @override
-    def retranslate(self) -> None:
-        """Show the rows in the language set."""
-        self._source.show(self._source.records, self.tr)
 
     def _failed(self, error: Exception) -> None:
         if isinstance(error, JobCanceledError):
@@ -512,9 +523,12 @@ class RemoteFiles(VerticalView):
         buttons.refresh.is_enabled = record is not None
         buttons.retrieve.is_enabled = record is not None and selected and can_retrieve(record)
         buttons.copy.is_enabled = record is not None and selected and can_copy(record)
-        buttons.remove_copies.is_enabled = (
-            record is not None and bool(self._copies) and not can_copy(record)
-        )
+        buttons.remove_copies.is_enabled = record is not None and bool(self._copies)
+        buttons.remove_run.is_enabled = record is not None and self._can_remove(record)
+
+    def _can_remove(self, record: RunRecord) -> bool:
+        """Return whether the run's folder can go: files are there, and no work uses them."""
+        return bool(self._files) and can_retrieve(record)
 
     def _refresh(self) -> None:
         if self._record is not None:
@@ -533,7 +547,7 @@ class RemoteFiles(VerticalView):
 
     def _remove_copies(self) -> None:
         record, copies = self._record, self._copies
-        if record is None or not copies or can_copy(record):
+        if record is None or not copies:
             return
         run_id = record.run.id
         self.confirm.title = self.tr("Remove the copies of {run}?").format(run=run_id)
@@ -542,3 +556,25 @@ class RemoteFiles(VerticalView):
         ).format(count=len(copies), folder=copies[0].parent)
         self.confirm.accept_text = self.tr("Remove copies")
         self.confirm.ask(lambda: self.remove_copies_clicked.emit(run_id))
+
+    def _remove_run(self) -> None:
+        record = self._record
+        if record is None or not self._can_remove(record):
+            return
+        run = StoredRun(ref=record.ref, attempt=record.attempt, computer=record.run.computer)
+        left = sum(not row.retrieved for row in self.files.records)
+        machine = record.run.request.machine
+        self.confirm.title = self.tr("Remove {run} from {machine}?").format(
+            run=record.run.id, machine=machine
+        )
+        text = self.tr(
+            "Every file of the run is deleted from {machine}. All of them are retrieved."
+        )
+        if left:
+            text = self.tr(
+                "Every file of the run is deleted from {machine}. "
+                "Files not retrieved, lost for good: {count}."
+            )
+        self.confirm.text = text.format(machine=machine, count=left)
+        self.confirm.accept_text = self.tr("Remove from the machine")
+        self.confirm.ask(lambda: self.remove_run_clicked.emit(run))

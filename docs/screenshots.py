@@ -350,16 +350,24 @@ def _details(driver: Driver, study: Study) -> None:
 
 def _files(driver: Driver, study: Study) -> None:
     driver.select(study.partly, 2)
-    files = driver.main_view.pages.runs.tabs.files.files
-    files.files.selected_ids = ["fields/displacement.vtu", "fields/stress.vtu"]
-    files.files.selection_changed.emit(files.files.selected_ids)
+    _tick(driver, "fields/displacement.vtu", "fields/stress.vtu")
 
 
 def _copies(driver: Driver, study: Study) -> None:
     driver.select(study.going_on, 2)
+    _tick(driver, "log")
+
+
+def _tick(driver: Driver, *names: str) -> None:
+    """Tick files of the run selected, once its read that goes on ends."""
     files = driver.main_view.pages.runs.tabs.files.files
-    files.files.selected_ids = ["log"]
-    files.files.selection_changed.emit(files.files.selected_ids)
+
+    def tick(_results: object) -> None:
+        for row, record in enumerate(files.files.records):
+            if record.name in names:
+                files.files.edit_cell(row, 0, "True")
+
+    files.reading.finished.connect(tick)
 
 
 def _send(driver: Driver, study: Study) -> None:

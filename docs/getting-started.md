@@ -327,9 +327,10 @@ table shows the run's states apart: its **Execution**, the **Transfer** of its f
 
 ![The run table, and the log of the run selected](images/runs-web.png)
 
-While the run goes on, the **Files** tab lists its files on the machine. Select a file, then
-click **Fetch a copy**. The app copies it into `results/<run ID>/copies/`, in a folder named
-after the time. A file that the run still writes can come incomplete.
+While the run goes on, the **Files** tab lists its files on the machine. Tick the files to
+copy, then click **Fetch a copy**. The app copies them into `results/<run ID>/copies/`, in a
+folder named after the time. A file that the run still writes can come incomplete. **Remove
+copies** deletes these copies from your computer.
 
 ![The files of a run that goes on](images/copies-web.png)
 

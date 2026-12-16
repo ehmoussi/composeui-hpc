@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 
     from composeui_hpc.app import RunRecordTable
     from composeui_hpc.runner.model import Attempt, Machine, RunRequest
-    from composeui_hpc.runner.providers import RunResults
+    from composeui_hpc.runner.providers import RunResults, StoredRun
 
 
 @define_view
@@ -305,16 +305,17 @@ def _files(app: App) -> list[list[str]]:
     """Wait for the files' read; return each row's name and whether it is retrieved."""
     files = _main(app).files
     app.wait(lambda: not files.reading.is_running)
-    return [[cells[0], cells[2]] for _, cells in files.files.rows(0, 100)]
+    return [[name, retrieved] for _, name, _, retrieved in files.files.rows]
 
 
-def _select(files: RemoteFiles, *names: str) -> None:
-    files.files.selected_ids = list(names)
-    files.files.selection_changed.emit(list(names))
+def _tick(files: RemoteFiles, name: str) -> None:
+    """Tick the box of a file, as the user does."""
+    (row,) = (row for row, record in enumerate(files.files.records) if record.name == name)
+    files.files.edit_cell(row, 0, "True")
 
 
 def test_the_files_of_a_run_that_goes_on_can_be_copied_not_retrieved(views: App) -> None:
-    """Fetch a copy gives the files selected; Retrieve and Remove copies wait for the end.
+    """Fetch a copy gives the files ticked, and the copies can go; the run itself can't.
 
     A click from a button shown before the run ended does nothing, once the view has it.
     """
@@ -323,38 +324,48 @@ def test_the_files_of_a_run_that_goes_on_can_be_copied_not_retrieved(views: App)
     views.wait((views.folder(run_id) / "run" / "log").exists)
     files = _main(views).files
     copied: list[tuple[str, tuple[RemoteFile, ...]]] = []
+    removed: list[str] = []
+    files.remove_copies_clicked.connect(removed.append)
     files.copy_clicked.connect(lambda run, chosen: copied.append((run, chosen)))
     copy = views.jobs.results_folder(views.records.get(run_id)) / "copies" / "2026-12-10T09-00-00"
 
+    files.read(views.records.get(run_id), views.jobs.provider("server"))
+    _files(views)
+    assert not files.buttons.remove_copies.is_enabled
     files.read(views.records.get(run_id), views.jobs.provider("server"), [copy])
     assert files.title.text == f"Files of {run_id} on server"
     assert _files(views) == [["log", ""]]
     buttons = files.buttons
     assert not buttons.copy.is_enabled
-    _select(files, "log")
+    _tick(files, "log")
 
     enabled = (buttons.copy.is_enabled, buttons.retrieve.is_enabled)
     assert enabled == (True, False)
-    assert not buttons.remove_copies.is_enabled
+    assert not buttons.remove_run.is_enabled
     buttons.retrieve.clicked.emit()
-    buttons.remove_copies.clicked.emit()
-    buttons.copy.clicked.emit()
-    assert copied == [(run_id, files.selected_files)]
+    buttons.remove_run.clicked.emit()
     assert not files.confirm.is_visible
+    buttons.copy.clicked.emit()
+    assert [(run, [str(file.name) for file in chosen]) for run, chosen in copied] == [
+        (run_id, ["log"])
+    ]
+    assert buttons.remove_copies.is_enabled
+    buttons.remove_copies.clicked.emit()
+    files.confirm.accept()
+    assert removed == [run_id]
     (views.folder(run_id) / GATE).touch()
     views.wait_for_transfer(run_id, TransferState.retrieved)
     files.read(views.records.get(run_id), views.jobs.provider("server"), [copy])
     buttons.copy.clicked.emit()  # still enabled on a backend that hasn't drawn the change yet
     assert len(copied) == 1
-    assert buttons.remove_copies.is_enabled
 
 
 def test_the_files_of_an_ended_run_say_which_came_here_and_the_copies_go_on_demand(
     views: App,
 ) -> None:
-    """Retrieve gives the files selected; Refresh asks for them again; the copies go once confirmed.
+    """Retrieve gives the files ticked; Refresh asks for them again; the copies go once confirmed.
 
-    Read again, the same run keeps its rows; another run, or none, empties them.
+    Read again, the same run keeps its rows and their ticks; another run, or none, empties them.
     """
     run_id = _choose(views)
     provider = views.jobs.provider("server")
@@ -380,13 +391,14 @@ def test_the_files_of_an_ended_run_say_which_came_here_and_the_copies_go_on_dema
     assert _files(views) == [["log", "Yes"], ["result.json", ""]]
     files.read(record, provider)
     assert files.notice.text == "Reading the files…"
-    assert files.files.row_count == 2
+    assert len(files.files.records) == 2
     _files(views)
     files.buttons.refresh.clicked.emit()
-    _select(files, "result.json")
+    _tick(files, "result.json")
     files.buttons.retrieve.clicked.emit()
     files.read(record, provider, [copies / "2026-12-10T09-00-00"])
     _files(views)
+    assert files.selected_files == (result,)
     files.buttons.remove_copies.clicked.emit()
 
     assert wanted == [run_id]
@@ -399,12 +411,55 @@ def test_the_files_of_an_ended_run_say_which_came_here_and_the_copies_go_on_dema
     files.confirm.accept()
     assert removed == [run_id]
     files.clear()
-    assert files.files.row_count == 0
+    assert files.files.records == []
     assert files.title.text == ""
     assert not files.buttons.refresh.is_enabled
     for button in (files.buttons.refresh, files.buttons.retrieve, files.buttons.remove_copies):
         button.clicked.emit()
     assert (wanted, len(retrieved), removed) == ([run_id], 1, [run_id])
+
+
+@pytest.mark.parametrize(
+    ("retrieved", "lost"),
+    [
+        (1, "Files not retrieved, lost for good: 1."),
+        (2, "All of them are retrieved."),
+    ],
+)
+def test_an_ended_run_is_removed_from_its_machine_once_confirmed(
+    views: App, retrieved: int, lost: str
+) -> None:
+    """The question counts the files that would be lost; once the run is gone, nothing is left.
+
+    A click from a button shown before the run was removed asks nothing.
+    """
+    run_id = _choose(views)
+    provider = views.jobs.provider("server")
+    results = provider.results(views.records.get(run_id).ref).files
+    assert len(results) == 2
+    views.outcome(views.jobs.retrieve(views.records.get(run_id).attempt, results[:retrieved]))
+    files = _main(views).files
+    wanted: list[StoredRun] = []
+    files.remove_run_clicked.connect(wanted.append)
+    files.read(views.records.get(run_id), provider)
+    _files(views)
+
+    files.buttons.remove_run.clicked.emit()
+    assert files.confirm.title == f"Remove {run_id} from server?"
+    assert files.confirm.text == f"Every file of the run is deleted from server. {lost}"
+    files.confirm.reject()
+    assert wanted == []
+    files.buttons.remove_run.clicked.emit()
+    files.confirm.accept()
+    views.outcome(views.jobs.remove(wanted))
+
+    assert not views.folder(run_id).exists()
+    assert views.records.get(run_id).transfer is TransferState.removed
+    files.read(views.records.get(run_id), provider)
+    assert _files(views) == []
+    assert not files.buttons.remove_run.is_enabled
+    files.buttons.remove_run.clicked.emit()
+    assert not files.confirm.is_visible
 
 
 def test_the_files_of_a_run_gone_from_the_machine_say_so(views: App) -> None:
@@ -564,9 +619,9 @@ def test_the_files_of_a_run_show_in_the_app_s_language(
     french.set_language("fr")
 
     assert files.title.text == f"Fichiers de {run_id} sur server"
-    rows = [cells for _, cells in files.files.rows(0, 100)]
-    assert [cells[0] for cells in rows] == ["log", "result.json"]
-    assert all(cells[1].endswith(" octets") and cells[2] == "Oui" for cells in rows)
+    rows = files.files.rows
+    assert [cells[1] for cells in rows] == ["log", "result.json"]
+    assert all(cells[2].endswith(" octets") and cells[3] == "Oui" for cells in rows)
     files.buttons.remove_copies.clicked.emit()
     assert files.confirm.title == f"Supprimer les copies de {run_id} ?"
     shutil.rmtree(views.folder(run_id))

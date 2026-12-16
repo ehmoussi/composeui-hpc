@@ -438,7 +438,9 @@ jobs = RunJobs(main_view, model.runs.records, machines, add_to_study, transfer_e
 A run that goes on can be copied: `jobs.copy(run_id, files)` copies its files as they are now
 into `results/<run ID>/copies/<local time>/`. The copy isn't a retrieval: the run and its folder
 are not changed. `jobs.copies(run_id)` lists the copies, and `jobs.remove_copies(run_id)` removes
-them, and nothing else of `copies/`.
+them, and nothing else of `copies/`, also while the run goes on. A copy and a removal of the copies
+never overlap: during a copy, `remove_copies` raises `RequestRefusedError`, and during a removal,
+`copy` returns `None`.
 
 ## Follow a run's log
 
@@ -746,6 +748,7 @@ main_view.choice.rejected.connect(retrying.clear)
 main_view.files.retrieve_clicked.connect(jobs.retrieve)
 main_view.files.copy_clicked.connect(jobs.copy)
 main_view.files.remove_copies_clicked.connect(jobs.remove_copies)
+main_view.files.remove_run_clicked.connect(lambda run: jobs.remove([run]))
 ```
 
 - **`SendDialog` comes before a send above the machine's `send_confirm_mb`.** It shows the total
@@ -770,9 +773,14 @@ main_view.files.remove_copies_clicked.connect(jobs.remove_copies)
 
 - **`RemoteFiles.read(record, provider, copies)` shows the run's files on its machine,** with
   "Yes" for those that this computer retrieved. Give it `jobs.copies(run_id)`. "Fetch a copy"
-  acts on a run that goes on, "Retrieve" on an ended run, both on the files selected.
-  "Remove copies" asks first. "Refresh" emits `files_wanted`: read the run again. A run folder
-  that is gone shows "The run's folder is no longer on the machine." `clear()` shows no run.
+  acts on a run that goes on, "Retrieve" on an ended run, both on the files ticked. The ticks stay
+  when the same run is read again. "Refresh" emits `files_wanted`: read the run again. Read it
+  again too once a copy or a removal ends: the buttons follow the last read. A run folder that is
+  gone shows "The run's folder is no longer on the machine." `clear()` shows no run.
+- **`RemoteFiles` has two removals, and both ask first.** "Remove copies" deletes the copies from
+  your computer, also while the run goes on. "Remove from the machine…" deletes the folder of an
+  ended run from its machine, with every file, ticked or not. Its question counts the files that
+  aren't retrieved: they are lost. What this computer retrieved stays.
 
 The files of an ended run, two of them not retrieved yet:
 

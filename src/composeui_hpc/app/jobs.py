@@ -1114,8 +1114,9 @@ class RunJobs:
 
         Call it on the main thread. The job's result is the copy's folder, in
         ``results_folder``'s ``copies/``, named after the local time. Return ``None`` while
-        a copy of the run goes on. Raise ``RequestRefusedError`` for a run that ``can_copy``
-        refuses. A file that the run writes meanwhile can come incomplete.
+        a copy of the run goes on, or the removal of its copies. Raise ``RequestRefusedError``
+        for a run that ``can_copy`` refuses. A file that the run writes meanwhile can come
+        incomplete.
         """
         record = self._records.get(run_id)
         if not can_copy(record):
@@ -1144,10 +1145,20 @@ class RunJobs:
         """Remove the folders of the run's copies in a job; on the main thread.
 
         Only the folders that ``copy`` names are removed, with what they hold. The
-        ``copies/`` folder goes too once it is empty.
+        ``copies/`` folder goes too once it is empty. The run can go on. Raise
+        ``RequestRefusedError`` while this ``RunJobs`` copies its files, or removes its copies.
         """
         folder = self.results_folder(self._records.get(run_id)) / COPIES_FOLDER
-        return self._main_view.jobs.start(_remove_copies, folder)
+        with self._transfers_lock:
+            if run_id in self._copying:
+                msg = (
+                    f"The copies of the run {run_id} can't be removed while its files are copied "
+                    "or its copies removed: wait for the end."
+                )
+                raise RequestRefusedError(msg)
+            # held until the removal ends: it would delete the folder of a copy started meanwhile
+            self._copying.add(run_id)
+        return self._main_view.jobs.start(self._remove_copies, run_id, folder)
 
     def remove(self, runs: Sequence[StoredRun]) -> Job[None, None]:
         """Remove the folders of ``runs`` from their machines in a job; on the main thread.
@@ -1977,6 +1988,20 @@ class RunJobs:
             with self._transfers_lock:
                 self._copying.discard(record.run.id)
 
+    def _remove_copies(self, _job: Job[None, None], run_id: str, folder: Path) -> None:
+        """Remove the folders of the copies in ``folder``, then ``folder`` once it is empty."""
+        try:
+            if not folder.is_dir():
+                return
+            for path in folder.iterdir():
+                if _is_copy(path):
+                    shutil.rmtree(path)
+            with contextlib.suppress(OSError):  # it holds something else: it stays
+                folder.rmdir()
+        finally:
+            with self._transfers_lock:
+                self._copying.discard(run_id)
+
     @contextlib.contextmanager
     def _slot(
         self,
@@ -2038,14 +2063,3 @@ def _remove_if_empty(destination: Path, into: Optional[Path]) -> None:
 def _is_copy(path: Path) -> bool:
     """Return whether ``path`` is the folder of a copy: ``copy`` named it."""
     return path.is_dir() and _COPY_PATTERN.fullmatch(path.name) is not None
-
-
-def _remove_copies(_job: Job[None, None], folder: Path) -> None:
-    """Remove the folders of the copies in ``folder``, then ``folder`` once it is empty."""
-    if not folder.is_dir():
-        return
-    for path in folder.iterdir():
-        if _is_copy(path):
-            shutil.rmtree(path)
-    with contextlib.suppress(OSError):  # it holds something else: it stays
-        folder.rmdir()

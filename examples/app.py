@@ -513,6 +513,7 @@ class ExampleApp:
         files.retrieve_clicked.connect(self.retrieve_files)
         files.copy_clicked.connect(self.copy)
         files.remove_copies_clicked.connect(self.remove_copies)
+        files.remove_run_clicked.connect(self.remove_run)
         self.main_view.case.run.clicked.connect(self.start)
         self.main_view.loaded.connect(self.opened)
 
@@ -574,12 +575,27 @@ class ExampleApp:
     def copy(self, run_id: str, files: tuple[RemoteFile, ...]) -> None:
         """Copy the files chosen of a run that goes on."""
         with self.refusals_shown():
-            self._on_failure(self.jobs.copy(run_id, files))
+            self._then_read_files(run_id, self.jobs.copy(run_id, files))
 
     def remove_copies(self, run_id: str) -> None:
         """Remove the copies of a run's files."""
         with self.refusals_shown():
-            self._on_failure(self.jobs.remove_copies(run_id))
+            self._then_read_files(run_id, self.jobs.remove_copies(run_id))
+
+    def remove_run(self, run: StoredRun) -> None:
+        """Remove the folder of an ended run from its machine."""
+        with self.refusals_shown():
+            self._then_read_files(run.attempt.run_id, self.jobs.remove([run]))
+
+    def _then_read_files(self, run_id: str, job: Optional[Job[Any, Any]]) -> None:
+        """Read the run's files again once the job ended, if they still show."""
+        self._on_failure(job)
+        if job is not None:
+            job.finished.connect(lambda _result: self._read_files_again(run_id))
+
+    def _read_files_again(self, run_id: str) -> None:
+        if self.runs_page.runs.selected_run == run_id:
+            self.read_files(run_id)
 
     def opened(self) -> None:
         """Follow the runs of the study just opened, and show them."""

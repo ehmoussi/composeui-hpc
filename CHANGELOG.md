@@ -5,6 +5,14 @@ release until version 1.0.
 
 ## Unreleased
 
+- **`RemoteFiles` has a box for each file,** and one that ticks them all. "Fetch a copy" and
+  "Retrieve" act on the files ticked, which `selected_files` gives. Its `files` is now a
+  `RecordTableView`, without `selected_ids`. A `RemoteFileRow` has a `chosen` field, its `size` is
+  in bytes, and its `retrieved` is a `bool`.
+- **Remove a run from its machine in `RemoteFiles`:** "Remove from the machine…" deletes the folder
+  of an ended run, once the user confirms. Connect `remove_run_clicked` to `RunJobs.remove`.
+- **"Remove copies" works while the run goes on.** `RunJobs.remove_copies` raises
+  `RequestRefusedError` while the run's files are copied.
 - The sizes of a machine's **Transfers** tab show their unit, MB or GB, in the field instead of
   in its label. An app's catalogs can translate the units.
 - **The views of the transfers follow the app's language:** the texts that `SendDialog`,

@@ -1289,7 +1289,9 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
 - `SendDialog`, `RetrieveDialog` and `RemoteFiles` (done, in `app/views/transfers.py`), and
   Retrieve… in `RunTable`. The dialogs are ComposeUI `ContentDialogView`s: a check refuses a
   stale run, and `accepting` emits the signal. The files of a choice are a `RecordTableView`
-  with a check box column; the always-retrieved rows are disabled by `cell_styles`. "Remove all
+  with a check box column; the always-retrieved rows are disabled by `cell_styles`. The files of
+  `RemoteFiles` have the same boxes. Its "Remove from the machine…" gives a `StoredRun`, for
+  `RunJobs.remove`, and `can_retrieve` says when it can: no work uses the folder then. "Remove all
   retrieved" on the Machines screen takes `RunRecordTable.retrieved`.
 - Tests: `tests/app/test_transfer_views.py` runs the dialogs and the files on the fake solver's
   runs; `tests/app/test_machine_views.py` owns "Remove all retrieved".

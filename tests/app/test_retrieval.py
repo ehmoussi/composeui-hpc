@@ -662,6 +662,65 @@ def test_a_copy_of_a_run_that_goes_on_lands_in_a_folder_of_its_own(app: App) -> 
         app.jobs.copy(run_id, files)
 
 
+def test_a_copy_and_the_removal_of_the_copies_never_overlap(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The removal would delete the folder that the copy fills: the second one is refused."""
+    run_id = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(run_id, ExecutionState.running)
+    app.wait((app.folder(run_id) / "run" / "log").exists)
+    files = _results(app, run_id).files
+    entered, release = threading.Event(), threading.Event()
+    copy, rmtree = PlainProvider.copy, shutil.rmtree
+
+    def held_copy(
+        provider: PlainProvider,
+        ref: RunRef,
+        files: Sequence[RemoteFile],
+        destination: Path,
+        *,
+        progress: Optional[Callable[[int], None]] = None,
+    ) -> None:
+        entered.set()
+        assert release.wait(DEADLINE_S)
+        copy(provider, ref, files, destination, progress=progress)
+
+    def held_removal(path: Path) -> None:
+        entered.set()
+        assert release.wait(DEADLINE_S)
+        rmtree(path)
+
+    monkeypatch.setattr(PlainProvider, "copy", held_copy)
+    job = app.jobs.copy(run_id, files)
+    try:
+        assert entered.wait(DEADLINE_S)
+        with pytest.raises(RequestRefusedError, match="can't be removed while"):
+            app.jobs.remove_copies(run_id)
+    finally:
+        release.set()
+    _outcome(app, job)
+    (copied,) = app.jobs.copies(run_id)
+    assert [path.name for path in copied.iterdir()] == ["log"]
+
+    entered.clear()
+    release.clear()
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "rmtree", held_removal)
+        removal = app.jobs.remove_copies(run_id)
+        try:
+            assert entered.wait(DEADLINE_S)
+            assert app.jobs.copy(run_id, files) is None
+            with pytest.raises(RequestRefusedError, match="can't be removed while"):
+                app.jobs.remove_copies(run_id)
+        finally:
+            release.set()
+        _outcome(app, removal)
+
+    assert app.jobs.copies(run_id) == ()
+    _outcome(app, app.jobs.copy(run_id, files))
+    assert len(app.jobs.copies(run_id)) == 1  # the run's copies are free again
+
+
 @pytest.mark.parametrize("moved", ["retrieved", "copied"])
 def test_a_big_transfer_reports_its_first_and_last_bytes_and_few_between(
     app: App, monkeypatch: pytest.MonkeyPatch, moved: str
