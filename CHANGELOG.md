@@ -45,6 +45,9 @@ release until version 1.0.
   `str` still gives both.
 - The dialog of a machine no longer opens with the errors of the machine shown before, which kept
   Save disabled. It also refuses an empty workspace.
+- The errors of the workspace, the temporary folder and the cores, in the dialog of a machine,
+  follow a change of the app's language. They stayed in the previous language until the user typed
+  again.
 - `ssh_failure_label`, in `composeui_hpc.app.views`, says in a few words why `ssh` failed, in the
   app's language.
 - A big retrieval or copy no longer slows the window down: its bytes are reported a few times a

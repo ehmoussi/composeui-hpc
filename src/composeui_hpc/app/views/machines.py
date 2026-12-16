@@ -561,7 +561,8 @@ class MachineForm(FormView):
             text = row.text.strip()
             # a field that the dialog locks keeps the machine's value
             if row.is_enabled and text and not _is_folder(text, local=self._local):
-                return self.tr("A folder on the machine starts with /.")
+                # a change of language checks the row again before it reaches the form
+                return row.tr("A folder on the machine starts with /.")
             return None
 
         return check
@@ -577,7 +578,8 @@ class MachineForm(FormView):
             parse_cores(text)
         except CoreListError as error:
             texts = [translatable(text) for text in (error.message, error.help) if text]
-            return join_text(" ", texts).translated(self.tr)
+            # a change of language checks the row again before it reaches the form
+            return join_text(" ", texts).translated(self.cores.tr)
         return None
 
 

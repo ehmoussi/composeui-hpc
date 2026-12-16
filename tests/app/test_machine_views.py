@@ -1143,7 +1143,8 @@ def test_the_machine_s_dialog_shows_in_the_app_s_language(
 ) -> None:
     """Its title, its text, and why a field or an environment is refused.
 
-    The dialog keeps the refusal of the environments until they pass: it follows too.
+    Each error follows a change of language. The dialog keeps the refusal of the environments
+    until they pass: it follows too.
     """
     gives = (
         "The app gives this machine: only its workspace, its cores and its environments can "
@@ -1169,11 +1170,12 @@ def test_the_machine_s_dialog_shows_in_the_app_s_language(
     assert (editor.title, editor.text) == ("Modifier local", "L'app fournit cette machine.")
     editor.reject()
     _add_an_empty_environment(screen)
-    _fill(screen, name="local", address="", tmpdir="tmp", cores="a")
+    _fill(screen, name="local", address="", workspace="runs", tmpdir="tmp", cores="a")
     form.send_confirm_mb.value = None
     editor.accept()
 
     assert form.address.log_message == "Obligatoire."
+    assert form.workspace.log_message == "Un dossier commence par /."
     assert form.tmpdir.log_message == "Un dossier commence par /."
     assert form.send_confirm_mb.log_message == "Un nombre positif est requis."
     assert form.cores.log_message == "'a' n'est pas un cœur. Écrivez par exemple 0-7,32-39."
@@ -1182,5 +1184,12 @@ def test_the_machine_s_dialog_shows_in_the_app_s_language(
         "- Chaque environnement a un nom.",
     ]
     machines_app.main_view.set_language("en")
+    assert form.address.log_message == "Required."
+    assert form.workspace.log_message == "A folder on the machine starts with /."
+    assert form.tmpdir.log_message == "A folder on the machine starts with /."
+    assert form.send_confirm_mb.log_message == "A number of 0 or more is required."
+    assert form.cores.log_message == (
+        "'a' is not a core or a range of cores. Write cores as taskset does, such as 0-7,32-39."
+    )
     _fill(screen, name="local")  # the dialog writes its refusal at its next check
     assert "- Each environment needs a name." in editor.log_view.log_message
