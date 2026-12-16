@@ -1493,7 +1493,8 @@ Pitfalls:
 - **One local machine.** `_split` refuses two, and runs `check_machines` on the local machine
   edited before it merges: a merge by name would hide two environments of the same name.
 - **A locked field passes its check.** The local machine has no address; `_required` skips a
-  field that the dialog disables.
+  field that the dialog disables. Lock the fields before the dialog opens: ComposeUI's `open` runs
+  again the checks that show an error.
 
 - **A version read of an app's environment.** The selector asks to test the connection for a
   version unknown: on the local machine, the version read must then stay. `_LocalSettings.versions`

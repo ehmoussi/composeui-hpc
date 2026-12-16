@@ -392,6 +392,7 @@ def test_a_machine_added_is_saved_then_tested(
 
 _BROKEN = [
     pytest.param({"name": ""}, "Required.", id="no-name"),
+    pytest.param({"workspace": ""}, "Required.", id="no-workspace"),
     pytest.param({"workspace": "scratch"}, "starts with /", id="relative-workspace"),
     pytest.param({"cores": "3-1"}, "3-1", id="cores"),
     pytest.param({"name": "local"}, "Another machine is named local.", id="name-taken"),
@@ -416,6 +417,30 @@ def test_the_dialog_keeps_a_machine_that_breaks_a_rule(
     messages.append(screen.editor.log_view.log_message)
     assert any(message in text for text in messages)
     assert len(machines_app.machines()) == 2
+
+
+@pytest.mark.parametrize("name", ["server", "local"])
+def test_a_machine_edited_after_a_refused_one_opens_without_its_errors(
+    machines_app: MachinesApp, name: str
+) -> None:
+    """The errors of the last opening go with its values, and Save is possible.
+
+    The local machine has no address, and its field is locked: the user couldn't correct it.
+    """
+    screen = machines_app.screen
+    editor, form = screen.editor, screen.editor.form
+    screen.machine_buttons.add.clicked.emit()
+    _fill(screen, cores="")
+    editor.accept()
+    assert form.address.log_message == "Required."
+    editor.reject()
+
+    _select(screen, name)
+    screen.machine_buttons.edit.clicked.emit()
+
+    rows = (form.name, form.address, form.workspace, form.cores)
+    assert [row.log_message for row in rows] == [""] * 4
+    assert editor.can_accept
 
 
 @pytest.mark.parametrize(

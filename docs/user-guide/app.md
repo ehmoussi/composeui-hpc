@@ -861,8 +861,9 @@ main_view.connection.versions_found.connect(save_versions)  # with with_versions
 ```
 
 - **Add, Edit and Import open one dialog.** Import fills it with the shared settings of the
-  file; the user fills in the user name, workspace and cores. OK checks the fields: a name,
-  folders that start with `/`, a core list, environments with a name and a folder each. Then
+  file; the user fills in the user name, workspace and cores. OK checks the fields: a name, an
+  address, a workspace, folders that start with `/`, a core list, environments with a name and a
+  folder each. Then
   the screen emits `machine_saved`. After an add or an import, start Test connection on the new
   machine.
 - **The dialog has a tab per topic.** Connection holds the name, the address, the folders and

@@ -32,6 +32,8 @@ release until version 1.0.
 - **Test a machine from a terminal:** `run_check_command(machines, name, hooks)` runs Test
   connection for the command line of your app. It prints each step as it ends, and returns the exit
   code.
+- The dialog of a machine no longer opens with the errors of the machine shown before, which kept
+  Save disabled. It also refuses an empty workspace.
 - `ssh_failure_label`, in `composeui_hpc.app.views`, says in a few words why `ssh` failed, in the
   app's language.
 - A big retrieval or copy no longer slows the window down: its bytes are reported a few times a

@@ -448,9 +448,10 @@ class MachineForm(FormView):
     def __attrs_post_init__(self) -> None:
         """Check each field as the user types."""
         super().__attrs_post_init__()
-        for row in (self.name, self.address, self.workspace):
+        for row in (self.name, self.address):
             row.set_validator(_required(row), row.text_edited)
-        self.workspace.set_validator(self._absolute(self.workspace), self.workspace.text_edited)
+        # a row keeps one validator
+        self.workspace.set_validator(self._check_workspace, self.workspace.text_edited)
         self.tmpdir.set_validator(self._absolute(self.tmpdir), self.tmpdir.text_edited)
         self.cores.set_validator(self._check_cores, self.cores.text_edited)
         for number in (self.send_confirm_mb, self.retrieve_choose_mb, self.workspace_warn_gb):
@@ -564,6 +565,9 @@ class MachineForm(FormView):
 
         return check
 
+    def _check_workspace(self) -> Optional[str]:
+        return _required(self.workspace)() or self._absolute(self.workspace)()
+
     def _check_cores(self) -> Optional[str]:
         text = self.cores.text.strip()
         if text == _ALL:
@@ -646,10 +650,12 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
 
     def add(self, taken: Iterable[str]) -> None:
         """Open the dialog for a new machine, among the machines named ``taken``."""
+        self._lock()
         self._open(self.tr("Add a machine"), "", None, taken, _NEW_MACHINE)
 
     def import_shared(self, shared: SharedMachine, taken: Iterable[str]) -> None:
         """Open the dialog for an imported machine: the user fills in the personal settings."""
+        self._lock()
         self._open(
             self.tr("Import a machine"),
             self.tr("Add your user name to the address, then fill in the workspace and the cores."),
@@ -676,6 +682,10 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
                     "on or aren't retrieved: {runs}."
                 ).format(runs=", ".join(holding))
             )
+        self._lock(
+            *(self._app_fields if isinstance(machine.kind, Local) else ()),
+            *((self.form.name, self.form.address, self.form.workspace) if holding else ()),
+        )
         self._open(
             self.tr("Edit {name}").format(name=machine.name),
             join_text(" ", texts).translated(self.tr),
@@ -683,11 +693,6 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
             taken,
             machine,
         )
-        for row in (self.form.name, self.form.address, self.form.workspace):
-            row.is_enabled = not holding
-        if isinstance(machine.kind, Local):
-            for field in self._app_fields:
-                field.is_enabled = False
 
     def machine(self) -> Machine:
         """Return the machine of the fields, once the form's checks pass.
@@ -735,10 +740,21 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
         self._taken, self._environments_error = (), None
         self.validate()
         self._taken = tuple(name for name in taken if editing is None or name != editing.name)
-        for field in (self.form.workspace, *self._app_fields):
-            field.is_enabled = True
         self.form.fill(filled)
         self.open()
+
+    def _lock(
+        self, *fields: Union[LabelRowInputView, LabelRowIntInputView, LabelRowCheckBoxView]
+    ) -> None:
+        """Disable ``fields`` and no other.
+
+        Call it before the dialog opens: the opening runs again the checks that failed, and they
+        pass a locked field.
+        """
+        for field in (self.form.workspace, *self._app_fields):
+            field.is_enabled = True
+        for field in fields:
+            field.is_enabled = False
 
     def _name_is_free(self) -> Optional[str]:
         name = self.form.name.text.strip()
