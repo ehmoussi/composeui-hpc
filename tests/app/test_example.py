@@ -14,11 +14,12 @@ import sys
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Callable
 
+import attrs
 import pytest
 from composeui.core.study import open_study, save_study
 
 from composeui_hpc.runner.check import CheckFailed, CheckStep, CheckSucceeded
-from composeui_hpc.runner.machines import save_machines
+from composeui_hpc.runner.machines import load_machines, save_machines
 from composeui_hpc.runner.model import (
     ALL_CORES,
     SSH,
@@ -177,6 +178,33 @@ def test_a_run_past_its_time_limit_is_tried_again_without_it(
     assert (second.attempt.number, second.attempt.request.resources.time_limit_s) == (2, None)
     assert record.execution is not None
     assert record.execution.execution is ExecutionState.completed
+
+
+def test_the_files_of_a_run_are_read_again_once_the_last_ones_are_retrieved(
+    open_app: Callable[[], Example], home: Path, machine: str
+) -> None:
+    """The machine removes the folder then: no row, nor a removal that would count lost files."""
+    app = open_app()
+    if machine == "local":
+        app.app.local = attrs.evolve(app.app.local, retrieve_choose_mb=0)
+    else:
+        local = example.local_machine(home)
+        (server,) = (m for m in load_machines(home / "machines.json", local) if m.name == machine)
+        save_machines(home / "machines.json", local, [attrs.evolve(server, retrieve_choose_mb=0)])
+    run_id = app.run(machine, steps=1)
+    app.wait_for_transfer(run_id, TransferState.waiting_for_choice)
+    app.select(run_id)
+    files = app.main_view.pages.runs.tabs.files.files
+    app.wait(lambda: len(files.files.records) == 2)
+
+    for row in range(2):
+        files.files.edit_cell(row, 0, "True")
+    files.buttons.retrieve.clicked.emit()
+
+    app.wait(lambda: files.files.records == [])
+    assert app.record(run_id).removed_after_retrieval
+    assert files.notice.text == "The run's folder is no longer on the machine."
+    assert not files.buttons.remove_run.is_enabled
 
 
 def test_a_study_opened_again_finds_its_run_and_retrieves_it(

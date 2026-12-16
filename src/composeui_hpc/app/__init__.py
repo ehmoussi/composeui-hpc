@@ -36,6 +36,7 @@ from composeui_hpc.app.records import (
     RunRecords,
     RunRecordTable,
     holds_machine,
+    removed_from_machine,
 )
 
 __all__ = [
@@ -66,5 +67,6 @@ __all__ = [
     "holds_machine",
     "read_results",
     "read_stored_runs",
+    "removed_from_machine",
     "stream_log",
 ]

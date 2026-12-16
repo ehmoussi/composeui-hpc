@@ -246,8 +246,10 @@ lost its connection. So a run has four states, each with its own values:
 - `machine_stopped`: the process is gone and no exit code was written, such as after a reboot.
 - `taken_over`: another computer took the run over (section 10). It retrieves the results; this
   computer doesn't, and it is no failure.
-- `removed`: the user removed the run folder from the machine, from the Machines screen. Nothing
-  is left to retrieve.
+- `removed`: the user removed the run folder from the machine, from the Machines screen or the
+  run's files. Nothing is left to retrieve.
+- A run folder removed after its retrieval (section 11) leaves the transfer `retrieved`: the
+  results are here, which is what an app asks. The record notes the removal apart.
 - `abandoned`: the user stopped following the run, such as one whose machine no longer answers.
   Its execution state stays the last one read, never `failed`: nobody knows how the run ended.
   Nothing is done on the machine, where its folder stays. The run no longer holds its machine,
@@ -883,8 +885,9 @@ the inputs. Their content depends on the attempt: its folder on the machine, its
 - A failure: 3 retries, then "Ended, results not retrieved", with the reason and "Retrieve
   again". The remote copy is kept.
 - **The remote copy is removed once every file came to this computer,** when the machine's
-  `remove_after_retrieval` says so. A partial choice keeps it; "Remove all retrieved" on the
-  Machines screen removes the retrieved runs' folders later.
+  `remove_after_retrieval` says so. The record notes it, and the transfer stays `retrieved`. A
+  partial choice keeps the copy; "Remove all retrieved" on the Machines screen removes the
+  retrieved runs' folders later.
 - **The app's work after a transfer:** once an attempt's transfer ends as `retrieved`,
   `partly_retrieved`, `failed`, `send_canceled`, `destination_missing` or `taken_over`, `RunJobs`
   calls the app's
@@ -1049,6 +1052,7 @@ command that started in another folder than on a server.
 | The app stopped while retrieving | On Open, the run is listed again, and the files not retrieved yet come |
 | The user removes the run folder while it is retrieved | The transfer stays `removed`: the retrieval's end never writes over it |
 | The run folder is gone before its retrieval | Transfer `failed`, with the reason; its log says that no copy of it is left, without an error |
+| The app stops between the removal of a retrieved run's folder and its record | The run stays `retrieved`, its removal not noted. A view that reads its files finds the folder gone, and says so without an error |
 | The destination folder is gone | Transfer `destination_missing`; "Retrieve into…", or `RunJobs.relocate` to the study's new folder, then retrieve again |
 | The app crashed | The local record and the run folders are on disk; Open finds the runs again |
 | A run from a newer app | "Started by a newer version", left alone; it can't be taken over |

@@ -570,7 +570,7 @@ class ExampleApp:
     def retrieve_files(self, attempt: Attempt, files: tuple[RemoteFile, ...]) -> None:
         """Retrieve the files chosen in the run's files."""
         with self.refusals_shown():
-            self._on_failure(self.jobs.retrieve(attempt, files))
+            self._then_read_files(attempt.run_id, self.jobs.retrieve(attempt, files))
 
     def copy(self, run_id: str, files: tuple[RemoteFile, ...]) -> None:
         """Copy the files chosen of a run that goes on."""
@@ -737,7 +737,7 @@ class ExampleApp:
     ) -> None:
         """Retrieve the files chosen; a retry that waited for them edits its resources next."""
         with self.refusals_shown():
-            self._on_failure(self.jobs.retrieve(attempt, files, into))
+            self._then_read_files(attempt.run_id, self.jobs.retrieve(attempt, files, into))
         run_id, self.retrying = self.retrying, None
         if run_id is not None:
             with self.refusals_shown():

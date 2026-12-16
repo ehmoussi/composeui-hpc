@@ -11,6 +11,14 @@ release until version 1.0.
   in bytes, and its `retrieved` is a `bool`.
 - **Remove a run from its machine in `RemoteFiles`:** "Remove from the machine…" deletes the folder
   of an ended run, once the user confirms. Connect `remove_run_clicked` to `RunJobs.remove`.
+- **Know whether a run's folder is removed from its machine:** `removed_from_machine(record)`, in
+  `composeui_hpc.app`, is true once the folder is removed after the retrieval of every file, or
+  by the user. The transfer state stays `retrieved` in the first case, as before.
+  `can_retrieve` refuses both. A folder removed after its retrieval by an older version isn't
+  noted.
+- The records move to version 7 as they open. An app with an older ComposeUI HPC then refuses them.
+- `RemoteFiles` no longer logs an error for a run whose folder is gone from its machine. It says so
+  in the view.
 - **"Remove copies" works while the run goes on.** `RunJobs.remove_copies` raises
   `RequestRefusedError` while the run's files are copied.
 - The sizes of a machine's **Transfers** tab show their unit, MB or GB, in the field instead of

@@ -431,12 +431,14 @@ def test_each_attempt_of_a_run_keeps_its_own_states(records: RunRecordTable) -> 
     records.add_attempt(second, T0 + timedelta(minutes=1))
     records.observe(second, RunState(ExecutionState.running, T0 + timedelta(minutes=2)))
     records.set_transfer(first, TransferState.retrieved, T0 + timedelta(minutes=3))
+    records.set_removed_after_retrieval(first)
 
     last = records.get(run.id)
     assert (last.attempt, last.transfer) == (second, TransferState.waiting_to_send)
     assert [record.attempt for record in records.attempts(run.id)] == [first, second]
     earlier = records.attempts(run.id)[0]
     assert (earlier.execution, earlier.transfer) == (out_of_memory, TransferState.retrieved)
+    assert (earlier.removed_after_retrieval, last.removed_after_retrieval) == (True, False)
     assert [record.attempt for record in records.unfinished("server")] == [second]
     assert [record.attempt for record in records.ended("server")] == [first]
     # by the names of their folders, for "Remove all retrieved"
@@ -512,6 +514,7 @@ def test_records_of_version_1_give_their_states_to_each_run_s_first_attempt(
     assert record.attempt == attempt
     assert (record.transfer, record.connection) == (TransferState.retrieved, ConnectionState.lost)
     assert record.execution == RunState(ExecutionState.failed, T0, exit_code=3)
+    assert not record.removed_after_retrieval
     later = _second(attempt)
     records.add_attempt(later, T0)
     records.observe(later, RunState(ExecutionState.running, T0, cores="0-3"))

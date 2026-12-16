@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional, Union
 import attrs
 import pytest
 
-from composeui_hpc.app import RunJobs, RunRecordTable
+from composeui_hpc.app import RunJobs, RunRecordTable, removed_from_machine
 from composeui_hpc.app import jobs as jobs_module
 from composeui_hpc.app.jobs import (
     LogConnection,
@@ -1224,6 +1224,7 @@ def test_a_canceled_send_says_that_its_folder_may_stay_on_a_machine_that_doesn_t
     assert record.transfer is TransferState.send_canceled
     assert record.transfer_reason is not None
     assert record.transfer_reason.startswith("Its folder may still be on the machine: ")
+    assert not removed_from_machine(record)  # nobody knows
 
 
 @pytest.mark.parametrize("machine", ["ssh"], indirect=True)

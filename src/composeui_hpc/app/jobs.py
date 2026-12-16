@@ -26,6 +26,7 @@ from composeui_hpc.app.records import (
     AttemptTakenError,
     RunIdTakenError,
     holds_machine,
+    removed_from_machine,
     waits_for_cores,
 )
 from composeui_hpc.runner.bookings import BookingError, cores_wanted
@@ -566,8 +567,10 @@ def _retrieves(transfer: TransferState) -> bool:
 def can_retrieve(record: RunRecord) -> bool:
     """Return whether the user can retrieve files of the run: it has ended, and isn't retrieved now.
 
-    A run that another computer took over, or whose folder the user removed, can't.
+    A run that another computer took over, or whose folder is removed, can't.
     """
+    if removed_from_machine(record):
+        return False
     if record.execution is None or not record.execution.execution.ended:
         return False
     transfer = record.transfer
@@ -1958,8 +1961,8 @@ class RunJobs:
         """Remove the run folder once this computer has all its results, if the machine says so.
 
         The machine's ``remove_after_retrieval`` says so, unless the run's request keeps it on
-        the machine (``keep_on_machine``). A removal that fails leaves the folder: the run stays
-        retrieved.
+        the machine (``keep_on_machine``). The run stays ``retrieved``, and its record notes the
+        removal. A removal that fails leaves the folder.
         """
         if not provider.machine.remove_after_retrieval or record.attempt.request.keep_on_machine:
             return
@@ -1969,6 +1972,7 @@ class RunJobs:
             retrieved = results.retrieved_by(provider.computer)
             if all(file.name in retrieved for file in results.files):
                 provider.remove(record.ref)
+                self._records.set_removed_after_retrieval(record.attempt)
         except (TransportError, ProviderError, UnreadableError) as error:
             _LOGGER.warning("The run folder %s is kept: %s", record.ref.folder, error)
 

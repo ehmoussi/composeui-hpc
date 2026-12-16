@@ -20,7 +20,7 @@ import pytest
 from composeui.core.jobs import JobCanceledError
 from composeui.core.view import MainView
 
-from composeui_hpc.app import RunJobs
+from composeui_hpc.app import RunJobs, can_retrieve, removed_from_machine
 from composeui_hpc.app import jobs as jobs_module
 from composeui_hpc.runner.model import ExecutionState, LocalPath, Resources, TransferState
 from composeui_hpc.runner.providers import PlainProvider, RequestRefusedError
@@ -115,6 +115,7 @@ def test_an_ended_run_is_retrieved_into_its_own_folder_and_removed_from_the_mach
     assert sorted(path.name for path in destination.iterdir()) == ["log", "result.json"]
     assert "step 2/2" in (destination / "log").read_text()
     assert _events(app, run_id)[3:] == ["waiting_to_retrieve", "retrieving", "retrieved"]
+    assert removed_from_machine(record)
     size = sum(path.stat().st_size for path in destination.iterdir())
     assert progress[-1] == (run_id, size, size)
 
@@ -130,7 +131,9 @@ def test_a_run_kept_on_the_machine_stays_there_once_retrieved(app: App) -> None:
 
     app.wait(lambda: any(name == run_id for name, _ in app.ended))
 
-    assert app.records.get(run_id).transfer is TransferState.retrieved
+    record = app.records.get(run_id)
+    assert record.transfer is TransferState.retrieved
+    assert not removed_from_machine(record)
     assert (app.folder(run_id) / "run" / "result.json").is_file()
 
 
@@ -205,12 +208,17 @@ def test_big_results_wait_for_the_user_s_choice_and_stay_until_all_are_retrieved
     assert app.records.get(run_id).transfer is TransferState.retrieved
     assert [path.name for path in destination.iterdir()] == ["log"]
     assert app.folder(run_id).exists()
+    assert not removed_from_machine(app.records.get(run_id))
     assert _results(app, run_id).retrieved_by("laptop") == {log.name}
 
     _outcome(app, app.jobs.retrieve(app.records.get(run_id).attempt, [result]))
 
     assert sorted(path.name for path in destination.iterdir()) == ["log", "result.json"]
     assert not app.folder(run_id).exists()
+    record = app.records.get(run_id)
+    assert record.transfer is TransferState.retrieved  # as before: every file is here
+    assert removed_from_machine(record)
+    assert not can_retrieve(record)
 
 
 def test_a_retry_right_after_the_choice_of_files_is_accepted(

@@ -1177,6 +1177,11 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   keeps the cores read before when a state comes without them. `schema_version` 6 adds their column.
   The migration from version 1 makes the table of version 2, not today's: a later migration would
   add a column that is there already.
+- `RunRecord.removed_after_retrieval` and `removed_from_machine(record)` (done): the run folder is
+  removed once every file came here (§11). `schema_version` 7 adds the column. It isn't a transfer
+  state: each app that tests `retrieved` would miss most of its runs, as machines remove them by
+  default. `removed_from_machine` leaves out `send_canceled`, whose folder can stay on a machine
+  that doesn't answer.
 - `RunJobs(remote_log=...)` (done): the `remote.log` of each attempt (§11). `_held` keeps the
   commands of a provider in a `HeldTransport`, and `_logged` writes them to the attempt's file, then
   logs there. The checks of a start are held until the run is recorded; the launch of a waiting run
@@ -1293,6 +1298,8 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   `RemoteFiles` have the same boxes. Its "Remove from the machine…" gives a `StoredRun`, for
   `RunJobs.remove`, and `can_retrieve` says when it can: no work uses the folder then. "Remove all
   retrieved" on the Machines screen takes `RunRecordTable.retrieved`.
+- Pitfall: ComposeUI logs each job that fails. So the job that reads the files of `RemoteFiles`
+  returns `None` for a folder gone, and the view shows it. `read_results` still raises.
 - Tests: `tests/app/test_transfer_views.py` runs the dialogs and the files on the fake solver's
   runs; `tests/app/test_machine_views.py` owns "Remove all retrieved".
 - `MachineSelector`, `SubmissionPreview` (done, in `app/views/selector.py` and

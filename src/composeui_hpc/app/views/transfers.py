@@ -46,7 +46,7 @@ from composeui_hpc.app.jobs import (
     can_retrieve,
     read_results,
 )
-from composeui_hpc.app.records import RunRecord
+from composeui_hpc.app.records import RunRecord, removed_from_machine
 from composeui_hpc.app.views.texts import text_column
 from composeui_hpc.runner.model import Attempt, Machine, RunRequest
 from composeui_hpc.runner.providers.base import RemoteCopyGoneError, RunResults, StoredRun
@@ -55,6 +55,8 @@ from composeui_hpc.runner.transfers import FileList, ListedFile, RemoteFile
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import PurePosixPath
+
+    from composeui.core.jobs import Job
 
     from composeui_hpc.runner.model import RunRef
     from composeui_hpc.runner.providers.plain import PlainProvider
@@ -364,6 +366,22 @@ def _yes_text(value: bool) -> str:  # noqa: FBT001 (a column's text gets the val
     return T("Yes") if value else ""
 
 
+def _read_files(
+    job: Job[Optional[RunResults], None], provider: PlainProvider, ref: RunRef
+) -> Optional[RunResults]:
+    """Return the results as ``read_results``, or ``None`` when the run folder is gone.
+
+    A folder gone, such as one removed after its retrieval, is an outcome to show: ComposeUI
+    logs each job that fails as an error.
+    """
+    try:
+        return provider.results(ref)
+    except RemoteCopyGoneError:
+        return None
+    finally:
+        job.raise_if_canceled()
+
+
 @define_view
 class RemoteFileButtons(HorizontalView):
     """The actions on the files of the run shown."""
@@ -440,8 +458,8 @@ class RemoteFiles(VerticalView):
         buttons.copy.clicked.connect(self._copy)
         buttons.remove_copies.clicked.connect(self._remove_copies)
         buttons.remove_run.clicked.connect(self._remove_run)
-        task: Task[RunResults, [PlainProvider, RunRef], None] = self.build_task(
-            read_results, debounce=0
+        task: Task[Optional[RunResults], [PlainProvider, RunRef], None] = self.build_task(
+            _read_files, debounce=0
         )
         task.finished.connect(self._show)
         task.failed.connect(self._failed)
@@ -459,7 +477,8 @@ class RemoteFiles(VerticalView):
     def read(self, record: RunRecord, provider: PlainProvider, copies: Sequence[Path] = ()) -> None:
         """Read the files of ``record``'s run, in place of those shown; ``copies`` are its copies.
 
-        The files and their ticks stay while the same run is read again.
+        The files and their ticks stay while the same run is read again. A run whose folder is
+        removed (``removed_from_machine``) has none: its machine isn't asked.
         """
         if self._record is None or self._record.run.id != record.run.id:
             self._show_files(())
@@ -467,6 +486,10 @@ class RemoteFiles(VerticalView):
         self.title.text = self.tr("Files of {run} on {machine}").format(
             run=record.run.id, machine=record.run.request.machine
         )
+        if removed_from_machine(record):
+            self.reading.cancel()
+            self._show(None)
+            return
         self._show_notice(self.tr("Reading the files…"), TextRole.BODY)
         self.reading.start_latest(provider, record.ref)
         self._update_buttons()
@@ -480,7 +503,12 @@ class RemoteFiles(VerticalView):
         self.notice.is_visible = False
         self._update_buttons()
 
-    def _show(self, results: RunResults) -> None:
+    def _show(self, results: Optional[RunResults]) -> None:
+        if results is None:
+            self._show_files(())
+            text = self.tr("The run's folder is no longer on the machine.")
+            self._show_notice(text, TextRole.BODY)
+            return
         self.notice.is_visible = False
         retrieved = results.retrieved_by(self._computer)
         self._show_files(results.files, retrieved)
@@ -506,11 +534,7 @@ class RemoteFiles(VerticalView):
     def _failed(self, error: Exception) -> None:
         if isinstance(error, JobCanceledError):
             return  # another run shown, or read again
-        if isinstance(error, RemoteCopyGoneError):
-            self._show_files(())
-            text = self.tr("The run's folder is no longer on the machine.")
-        else:
-            text = self.tr("The files couldn't be read: {error}").format(error=error)
+        text = self.tr("The files couldn't be read: {error}").format(error=error)
         self._show_notice(text, TextRole.ERROR)
 
     def _show_notice(self, text: str, role: TextRole) -> None:

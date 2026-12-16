@@ -6,6 +6,7 @@ solver, run for real on this computer.
 
 from __future__ import annotations
 
+import logging
 import shutil
 import threading
 from datetime import datetime, timezone
@@ -456,14 +457,18 @@ def test_an_ended_run_is_removed_from_its_machine_once_confirmed(
     assert not views.folder(run_id).exists()
     assert views.records.get(run_id).transfer is TransferState.removed
     files.read(views.records.get(run_id), provider)
+    assert not files.reading.is_running  # known from the record: the machine isn't asked
+    assert files.notice.text == "The run's folder is no longer on the machine."
     assert _files(views) == []
     assert not files.buttons.remove_run.is_enabled
     files.buttons.remove_run.clicked.emit()
     assert not files.confirm.is_visible
 
 
-def test_the_files_of_a_run_gone_from_the_machine_say_so(views: App) -> None:
-    """The folder was removed: no row, and a notice in place of an error's text."""
+def test_the_files_of_a_run_gone_from_the_machine_say_so(
+    views: App, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The folder was removed: no row, and a notice. The read is no failed job in the log."""
     run_id = views.run("--steps", "1")
     views.wait_for_transfer(run_id, TransferState.retrieved)
     files = _main(views).files
@@ -475,7 +480,29 @@ def test_the_files_of_a_run_gone_from_the_machine_say_so(views: App) -> None:
 
     assert _files(views) == []
     assert files.notice.text == "The run's folder is no longer on the machine."
-    assert files.notice.role is TextRole.ERROR
+    assert files.notice.role is TextRole.BODY
+    assert [entry for entry in caplog.records if entry.levelno >= logging.ERROR] == []
+
+
+def test_the_files_of_a_run_removed_after_its_retrieval_say_so_without_asking_its_machine(
+    views: App, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The machine removes a run once every file came: the record says so, and no job fails."""
+    views.machine = attrs.evolve(views.machine, remove_after_retrieval=True)
+    run_id = views.run("--steps", "1")
+    views.wait(lambda: views.records.get(run_id).removed_after_retrieval)
+    record = views.records.get(run_id)
+    files = _main(views).files
+
+    files.read(record, views.jobs.provider("server"))
+
+    assert not files.reading.is_running
+    assert record.transfer is TransferState.retrieved
+    assert files.files.records == []
+    assert files.notice.text == "The run's folder is no longer on the machine."
+    buttons = files.buttons
+    assert not any(b.is_enabled for b in (buttons.retrieve, buttons.copy, buttons.remove_run))
+    assert [entry for entry in caplog.records if entry.levelno >= logging.ERROR] == []
 
 
 def test_the_files_that_can_t_be_read_say_why_and_a_run_with_none_says_so(views: App) -> None:

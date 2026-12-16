@@ -322,6 +322,11 @@ checking task reads the end, after a cancel, and after Open.
   `keep_on_machine=True`, such as for a later run that takes its files
   ([Take a file from an earlier run](transfers.md#take-a-file-from-an-earlier-run)). A folder
   whose `request.json` is gone is kept, and a warning is logged.
+- **The transfer state stays `retrieved` then,** and `removed_from_machine(record)` becomes true.
+  It is true too for a run that the user removed, whose transfer state is `removed`. Use it to hide
+  what your app shows of the run's folder, such as its files. False doesn't prove that the folder
+  is there: another computer can have removed it. Nor is a removal after the retrieval noted when
+  the app stops just after it.
 - **The other end states say why nothing, or not everything, came:** `destination_missing` when
   the input folder is gone, `partly_retrieved` when a move into place failed, `taken_over` when
   another computer holds the run. Retrieve again, with `into=` for another folder:
@@ -775,8 +780,9 @@ main_view.files.remove_run_clicked.connect(lambda run: jobs.remove([run]))
   "Yes" for those that this computer retrieved. Give it `jobs.copies(run_id)`. "Fetch a copy"
   acts on a run that goes on, "Retrieve" on an ended run, both on the files ticked. The ticks stay
   when the same run is read again. "Refresh" emits `files_wanted`: read the run again. Read it
-  again too once a copy or a removal ends: the buttons follow the last read. A run folder that is
-  gone shows "The run's folder is no longer on the machine." `clear()` shows no run.
+  again too once a retrieval, a copy or a removal ends: the files and the buttons follow the last
+  read. A run folder that is gone shows "The run's folder is no longer on the machine." The
+  machine isn't asked when `removed_from_machine(record)` is true. `clear()` shows no run.
 - **`RemoteFiles` has two removals, and both ask first.** "Remove copies" deletes the copies from
   your computer, also while the run goes on. "Remove from the machine…" deletes the folder of an
   ended run from its machine, with every file, ticked or not. Its question counts the files that

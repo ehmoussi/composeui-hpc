@@ -40,6 +40,7 @@ __all__ = [
     "RunRecordTable",
     "RunRecords",
     "holds_machine",
+    "removed_from_machine",
 ]
 
 
@@ -69,6 +70,9 @@ class RunRecord:
 
     ``execution`` is ``None`` until a provider has read the run's state once.
     ``transfer_reason`` says why the transfer is in its state, such as why it failed.
+    ``removed_after_retrieval``: this computer had every file of the run, and removed its folder
+    from the machine, whose ``remove_after_retrieval`` says so. The transfer stays ``retrieved``.
+    ``removed_from_machine`` also counts the folder that the user removed.
     """
 
     run: Run
@@ -77,6 +81,7 @@ class RunRecord:
     connection: ConnectionState
     execution: Optional[RunState] = None
     transfer_reason: Optional[str] = None
+    removed_after_retrieval: bool = False
 
     @property
     def ref(self) -> RunRef:
@@ -112,6 +117,7 @@ class _Row:
     reason: Optional[str]
     exit_code: Optional[int]
     cores: Optional[str]
+    removed_after_retrieval: int
 
 
 # each attempt of each run, with its states
@@ -120,7 +126,7 @@ SELECT runs.id, runs.computer, runs.request,
        attempts.number, attempts.request AS attempt_request, attempts.folder,
        states.transfer, states.transfer_reason, states.connection,
        states.execution, states.observed_at, states.native, states.reason, states.exit_code,
-       states.cores
+       states.cores, states.removed_after_retrieval
 FROM runs
 JOIN attempts ON attempts.run_id = runs.id
 JOIN states ON states.run_id = attempts.run_id AND states.number = attempts.number
@@ -149,7 +155,12 @@ CREATE TABLE states (
     CHECK ((execution IS NULL) = (observed_at IS NULL))
 );
 """
-_STATES = _STATES_2.replace("exit_code INTEGER,", "exit_code INTEGER,\n    cores TEXT,")
+_STATES = _STATES_2.replace(
+    "exit_code INTEGER,",
+    """exit_code INTEGER,
+    cores TEXT,
+    removed_after_retrieval INTEGER NOT NULL DEFAULT 0,""",
+)
 
 
 def _attempt_states(db: sqlite3.Connection) -> None:
@@ -189,6 +200,11 @@ def _send_canceled_state(_db: sqlite3.Connection) -> None:
 def _cores(db: sqlite3.Connection) -> None:
     """Give each attempt the cores that it got, from version 6: none is known yet."""
     db.execute("ALTER TABLE states ADD COLUMN cores TEXT")
+
+
+def _removed_after_retrieval(db: sqlite3.Connection) -> None:
+    """Note each removal after a retrieval, from version 7: those before aren't known."""
+    db.execute("ALTER TABLE states ADD COLUMN removed_after_retrieval INTEGER NOT NULL DEFAULT 0")
 
 
 class RunRecordTable(SqliteTable):
@@ -484,6 +500,17 @@ class RunRecordTable(SqliteTable):
         skip = tuple(transfer.value for transfer in unless)
         self._set(attempt, "transfer", at, skip, transfer=state.value, transfer_reason=reason)
 
+    def set_removed_after_retrieval(self, attempt: Attempt) -> None:
+        """Note that the attempt's folder was removed from its machine, once all retrieved.
+
+        Its transfer state stays as it is: ``retrieved``, or what the user asked meanwhile.
+        """
+        with self.connection() as db:
+            db.execute(
+                "UPDATE states SET removed_after_retrieval = 1 WHERE run_id = ? AND number = ?",
+                (attempt.run_id, attempt.number),
+            )
+
     def set_connection(self, attempt: Attempt, state: ConnectionState, at: datetime) -> None:
         """Write whether the app reaches the attempt's machine, if it changed.
 
@@ -597,6 +624,38 @@ def holds_machine(record: RunRecord) -> bool:
     assert_never(transfer)
 
 
+def removed_from_machine(record: RunRecord) -> bool:
+    """Return whether this computer removed the folder of ``record``'s run from its machine.
+
+    It did once it had every file of the run, or as the user asked: nothing is left there to show
+    or retrieve. ``False`` doesn't prove that the folder is there: another computer, or someone
+    on the machine, can have removed it. Nor is it known for a canceled send, whose folder can
+    stay on a machine that doesn't answer.
+    """
+    if record.removed_after_retrieval:
+        return True
+    transfer = record.transfer
+    if transfer is TransferState.removed:
+        return True
+    if (
+        transfer is TransferState.waiting_to_send
+        or transfer is TransferState.sending
+        or transfer is TransferState.sent
+        or transfer is TransferState.send_canceled
+        or transfer is TransferState.waiting_for_choice
+        or transfer is TransferState.waiting_to_retrieve
+        or transfer is TransferState.retrieving
+        or transfer is TransferState.retrieved
+        or transfer is TransferState.partly_retrieved
+        or transfer is TransferState.failed
+        or transfer is TransferState.destination_missing
+        or transfer is TransferState.taken_over
+        or transfer is TransferState.abandoned
+    ):
+        return False
+    assert_never(transfer)
+
+
 class RunRecords(SqliteDatabase):
     """The database of the run records, shared by every study and session of an app.
 
@@ -605,13 +664,14 @@ class RunRecords(SqliteDatabase):
     """
 
     records = table(RunRecordTable)
-    schema_version: ClassVar[int] = 6
+    schema_version: ClassVar[int] = 7
     migrations: ClassVar[Mapping[int, Callable[[sqlite3.Connection], None]]] = {
         1: _attempt_states,
         2: _abandoned_state,
         3: _ahead,
         4: _send_canceled_state,
         5: _cores,
+        6: _removed_after_retrieval,
     }
 
 
@@ -706,4 +766,5 @@ def _record(row: _Row) -> RunRecord:
         execution=_run_state(
             row.execution, row.observed_at, row.native, row.reason, row.exit_code, row.cores
         ),
+        removed_after_retrieval=bool(row.removed_after_retrieval),
     )
