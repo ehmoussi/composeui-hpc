@@ -50,9 +50,10 @@ for folder in sorted(sizes.folders, key=lambda folder: folder.size, reverse=True
   read.
 - **`complete` is `False` when a part can't be read.** `total` is then a minimum, and `folders`
   leaves out each folder that wasn't read whole.
-- **It can be slow.** The machine reads the size of every file. On a large workspace, the read
-  can pass the provider's `timeout` and raise `CommandTimeoutError`. Call it apart from
-  `stored_runs`, which stays fast.
+- **It can be slow.** The machine reads the size of every file. Call it apart from
+  `stored_runs`, which stays fast. It has a timeout of its own, longer than the provider's: 5
+  minutes by default. Past it, it raises `CommandTimeoutError`. Set another one with
+  `stored_sizes(timeout=900)`.
 
 The Machines screen shows the sizes once the runs show. Above the machine's `workspace_warn_gb`,
 it warns that the workspace is large. It removes nothing by itself. When the sizes can't be

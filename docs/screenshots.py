@@ -453,7 +453,8 @@ def _files_read(v: example.ExampleMainView) -> bool:
 
 
 def _machines_read(v: example.ExampleMainView) -> bool:
-    return not v.pages.machines.machines.reading.is_running
+    screen = v.pages.machines.machines
+    return not screen.reading.is_running and not screen.sizing.is_running
 
 
 MACHINES = example.MachinesPage.route

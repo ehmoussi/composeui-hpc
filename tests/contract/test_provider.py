@@ -1609,13 +1609,22 @@ def test_a_read_of_the_sizes_past_its_timeout_leaves_no_du_on_the_machine(
     if shutil.which("bash") is not None:
         on_path("sh", 'exec bash "$@"\n')  # unlike dash, it becomes its last command
     _make_folder(provider)
-    slow = _other(provider, "laptop", timeout=2)
 
     with pytest.raises(CommandTimeoutError):
-        slow.stored_sizes()
+        provider.stored_sizes(timeout=2)
 
     _wait_for_file(reached)
     _wait_for_gone(Path("/proc") / pid.read_text().strip())
+
+
+def test_the_sizes_may_take_longer_than_the_other_commands(
+    provider: PlainProvider, on_path: Callable[[str, str], None]
+) -> None:
+    """A large workspace is slow to read: the provider's timeout doesn't bound it."""
+    _make_folder(provider)
+    on_path("du", 'sleep 1.5; echo "5 $3"\n')
+
+    assert _other(provider, "laptop", timeout=1).stored_sizes().total == 5 * _KB
 
 
 def test_an_empty_workspace_or_none_uses_no_space(provider: PlainProvider) -> None:

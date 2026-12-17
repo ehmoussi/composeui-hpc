@@ -378,7 +378,7 @@ run's next attempt starts on the same machine, with the case folder as it is now
 ### 8. Add a server
 
 On the **Machines** page, the table lists your machines. Below it, **Runs on** lists the run
-folders stored on the machine selected.
+folders stored on the machine selected, with the disk space that each one uses.
 
 ![The Machines page](images/machines-web.png)
 

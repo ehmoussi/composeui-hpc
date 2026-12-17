@@ -1277,6 +1277,8 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   `StoredRuns.unreadable` in their place by time, with a "Problem" column.
 - The screen reads the sizes in a second task, `sizing`, which starts once the runs show. Its
   failure changes only the line of the total. Another machine selected cancels it.
+- Pitfall: a canceled task doesn't stop its `du` on the machine. So runs read again while the
+  sizes are read, as after a removal, start no second `du`: the sizes are read again after it.
 - Pitfall: a table sorts text as text, and "800.0 MB" comes after "1.2 GB". `StoredRow.size_mb`
   is a number, with its unit in the column's header.
 - `CheckResult` is split by outcome: `CheckSucceeded`, `CheckWarning` and `CheckFailed`.

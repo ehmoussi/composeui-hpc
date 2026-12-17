@@ -32,7 +32,7 @@ Each method blocks until the machine has answered, and each command it runs has 
 | `wait(ref, poll, timeout)` | Reads the state until the run has ended, and returns it |
 | `follow_log(ref, offset)` | Gives the command that streams the run's log until the run ends. It ends with `LOG_GONE` once the run folder no longer exists |
 | `stored_runs()` | Lists the run folders of the machine's workspace, with their states |
-| `stored_sizes()` | Reads the disk space that the workspace uses, and that of each of its folders |
+| `stored_sizes(timeout)` | Reads the disk space that the workspace uses, and that of each of its folders |
 | `take_over(ref)` | Makes your computer hold a run that another computer started or held |
 | `results(ref)` | Lists the files of the run's working folder, with its holder and the files retrieved by each computer |
 | `retrieve(ref, files, destination, progress)` | Retrieves the results of a run that your computer holds |
@@ -81,7 +81,8 @@ also `systemd-run --user`. Nothing is installed there: no service, no daemon, no
 
 - **`computer`** names your computer in `request.json` and in the bookings. By default,
   `platform.node()`.
-- **`timeout`** bounds each command, and the wait for `run.sh` to start (30 s by default).
+- **`timeout`** bounds each command, and the wait for `run.sh` to start (30 s by default). Only
+  `stored_sizes` has its own.
 - **`cancel_grace`** is the time between `TERM` and `KILL` in a cancel (30 s by default).
 - **`clock`** gives the time of each observation and of each new run ID. By default, the UTC
   time now. A test gives a fixed time.

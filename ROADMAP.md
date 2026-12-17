@@ -512,7 +512,7 @@ class Provider(Protocol):
     def cancel(self, ref: RunRef) -> None: ...
     def follow_log(self, ref: RunRef, offset: int = 0) -> tuple[str, ...]: ...  # an argv
     def stored_runs(self) -> StoredRuns: ...  # the workspace's run folders, read or not
-    def stored_sizes(self) -> StoredSizes: ...  # the disk space of each, and the total
+    def stored_sizes(self, *, timeout=300) -> StoredSizes: ...  # each folder's disk space
     def take_over(self, ref: RunRef) -> Attempt: ...  # this computer holds the run now
     def retrieve(
         self, ref: RunRef, files: Sequence[RemoteFile], destination: Path, progress=None
@@ -753,8 +753,8 @@ nothing proves that the companion made it, so the companion never removes it.
   `run.sh` finds the folder gone and starts nothing.
 - **Sizes.** The size of each folder, also one that can't be read, and the workspace's total,
   with a warning past the machine's `workspace_warn_gb`. They are read in a command of their
-  own, after the list: on a large workspace it can be slow or pass its timeout, and the list
-  must stay usable without them. Nothing is deleted without a click.
+  own, after the list: on a large workspace it can be slow or pass its timeout, 5 minutes,
+  and the list must stay usable without them. Nothing is deleted without a click.
 - **The remote copy** is removed once everything is retrieved, if the machine says so. Otherwise
   "Remove remote copy". It is always kept while something isn't retrieved.
 - A remote copy that is gone shows "The remote copy no longer exists (perhaps retrieved from

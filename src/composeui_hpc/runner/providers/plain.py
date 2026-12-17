@@ -43,6 +43,7 @@ from composeui_hpc.runner.model import (
 )
 from composeui_hpc.runner.providers.base import (
     LOG_GONE,
+    SIZES_TIMEOUT_S,
     EarlierRunGoneError,
     FolderSize,
     ProviderError,
@@ -1020,17 +1021,16 @@ class PlainProvider:
             unreadable=tuple(folder for folder in folders if isinstance(folder, UnreadableFolder)),
         )
 
-    def stored_sizes(self) -> StoredSizes:
+    def stored_sizes(self, *, timeout: float = SIZES_TIMEOUT_S) -> StoredSizes:
         """Return the disk space that the workspace uses, and that of each folder, in one command.
 
-        ``du`` reads every file's size: on a large workspace, it may pass the provider's
-        ``timeout``, a ``CommandTimeoutError``. Raise ``ProviderError`` when the workspace can't
-        be read.
+        ``du`` reads every file's size, so ``timeout`` is longer than the provider's. Past it,
+        raise ``CommandTimeoutError``. Raise ``ProviderError`` when the workspace can't be read.
         """
         workspace = self.machine.workspace
-        limit = str(math.ceil(self.timeout) + 1)  # once this computer has given up
+        limit = str(math.ceil(timeout) + 1)  # once this computer has given up
         completed = self.transport.run(
-            ["sh", "-c", _LIMITED, "sh", limit, _SIZES, str(workspace)], timeout=self.timeout
+            ["sh", "-c", _LIMITED, "sh", limit, _SIZES, str(workspace)], timeout=timeout
         )
         if completed.returncode != 0:
             msg = f"The sizes in {workspace} couldn't be read: {decode_output(completed.stderr)}"

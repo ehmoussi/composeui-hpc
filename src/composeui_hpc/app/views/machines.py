@@ -884,7 +884,7 @@ class MachinesScreen(VerticalView):
     stored: SourceTableView = child(
         SourceTableView,
         selection_mode=SelectionMode.MULTIPLE,
-        column_formats={"size_mb": ",.1f"},
+        column_formats={"size_mb": ",.2f"},
     )
     stored_notice: LabelView = child(LabelView, is_visible=False)
     stored_buttons: StoredButtons = Factory(StoredButtons)
@@ -938,6 +938,10 @@ class MachinesScreen(VerticalView):
     )
     _sizes: Union[StoredSizes, Exception, None] = attrs.field(
         default=None, init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
+    #: whether the runs were read again while the sizes were: the sizes are then read again too
+    _sizes_outdated: bool = attrs.field(
+        default=False, init=False, repr=False, eq=False, metadata={OMIT: True}
     )
 
     @override
@@ -1124,13 +1128,22 @@ class MachinesScreen(VerticalView):
         self.stored_notice.is_visible = not stored.runs and not stored.unreadable
         # after the runs, over the connection that they opened; a machine that doesn't answer
         # says so once
-        if self._provider is not None:  # pragma: no branch (without one, the read is canceled)
+        self._read_sizes()
+
+    def _read_sizes(self) -> None:
+        """Read the sizes, after the read that goes on, if any.
+
+        A ``du`` canceled here still runs on the machine: two would slow each other.
+        """
+        self._sizes_outdated = self.sizing.is_running
+        if self._provider is not None and not self._sizes_outdated:
             self.sizing.start_latest(self._provider)
+        self._show_total()
 
     def _clear_stored(self) -> None:
         """Show no runs and no sizes: those shown are another machine's."""
         self.sizing.cancel()
-        self._sizes = None
+        self._sizes, self._sizes_outdated = None, False
         self._show_runs(StoredRuns())
         self._show_total()
 
@@ -1138,6 +1151,8 @@ class MachinesScreen(VerticalView):
         self._sizes = sizes
         self._show_runs(self._stored_runs)
         self._show_total()
+        if self._sizes_outdated:
+            self._read_sizes()
 
     def _sizes_failed(self, error: Exception) -> None:
         if isinstance(error, JobCanceledError):
@@ -1147,8 +1162,14 @@ class MachinesScreen(VerticalView):
     def _show_total(self) -> None:
         """Show what the workspace holds, with a warning above the machine's limit."""
         machine, sizes = self._machines.get(self._stored_machine or ""), self._sizes
-        self.stored_total.is_visible = machine is not None and sizes is not None
-        if machine is None or sizes is None:
+        self.stored_total.is_visible = machine is not None and (
+            sizes is not None or self.sizing.is_running
+        )
+        if machine is None:
+            return
+        if sizes is None:
+            self.stored_total.role = TextRole.MUTED
+            self.stored_total.text = self.tr("Reading the sizes…")
             return
         if isinstance(sizes, Exception):
             self.stored_total.role = TextRole.MUTED

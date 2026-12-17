@@ -1120,7 +1120,7 @@ def test_the_sizes_show_by_folder_with_a_warning_above_the_machine_s_limit(
     _stored(machines_app)
     machines_app.wait(lambda: not screen.sizing.is_running)
 
-    assert _sizes(screen) == {"a-big": "10.0", "b-small": "2.0"}
+    assert _sizes(screen) == {"a-big": "10.00", "b-small": "2.00"}
     assert screen.stored_total.text == "Your workspace on server holds 12.0 MB."
     roles = [screen.stored_total.role]
     screen.stored.sort_column = "size_mb"
@@ -1174,7 +1174,8 @@ def test_the_runs_stay_usable_while_the_sizes_are_read_and_once_they_fail(
         machines_app.wait(reached.exists)
         assert screen.sizing.is_running
         assert [row[0] for row in rows] == ["run"]
-        assert not screen.stored_total.is_visible
+        assert screen.stored_total.is_visible
+        assert screen.stored_total.text == "Reading the sizes…"
         _select_runs(screen, "run")
     finally:
         gate.touch()
@@ -1186,6 +1187,35 @@ def test_the_runs_stay_usable_while_the_sizes_are_read_and_once_they_fail(
     assert screen.stored_total.is_visible
     assert screen.stored_total.text.startswith("The sizes couldn't be read: ")
     assert "no disk" in screen.stored_total.text
+
+
+def test_the_runs_read_again_while_the_sizes_are_read_start_no_second_read(
+    machines_app: MachinesApp,
+    server: Machine,
+    tmp_path: Path,
+    on_path: Callable[[str, str], None],
+) -> None:
+    """One ``du`` at a time; the sizes are read again after it, as a run may have gone."""
+    gate, calls = tmp_path / "gate", tmp_path / "calls"
+    on_path(
+        "du",
+        f"echo call >> {calls}; n=$(wc -l < {calls})\n"
+        f"while [ ! -e {gate} ]; do sleep 0.02; done; echo $((n * 1024))\n",
+    )
+    _fill_folder(server, "run", 1)
+    screen = machines_app.screen
+    try:
+        _stored(machines_app)
+        machines_app.wait(calls.exists)
+        _stored(machines_app)
+        _stored(machines_app)
+        assert calls.read_text().splitlines() == ["call"]
+    finally:
+        gate.touch()
+    machines_app.wait(lambda: _sizes(screen) == {"run": "2.00"})
+
+    assert calls.read_text().splitlines() == ["call", "call"]
+    assert not screen.sizing.is_running
 
 
 def test_the_sizes_of_a_machine_left_never_show_under_the_next_one(

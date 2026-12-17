@@ -25,6 +25,9 @@ LOG_GONE = 77
 No more log comes: the folder was removed, such as after its retrieval.
 """
 
+SIZES_TIMEOUT_S = 300
+"""How long ``stored_sizes`` waits: ``du`` reads each file of the workspace, and can be slow."""
+
 
 @attrs.frozen
 class StoredRun:
@@ -339,10 +342,11 @@ class Provider(Protocol):
         """
         ...
 
-    def stored_sizes(self) -> StoredSizes:
+    def stored_sizes(self, *, timeout: float = SIZES_TIMEOUT_S) -> StoredSizes:
         """Return the disk space that the machine's workspace uses, and that of each folder.
 
         It reads every file's size, which can take long on a large workspace: call it apart
-        from ``stored_runs``. A workspace that doesn't exist yet uses none.
+        from ``stored_runs``. It waits for ``timeout`` seconds at most. A workspace that doesn't
+        exist yet uses none.
         """
         ...
