@@ -172,12 +172,32 @@ docs/              # the implementation guide; later the user guide
 - Put imports only needed for typing under `if TYPE_CHECKING:`.
 - Match the existing comment density: brief docstrings, comments explain *why*.
 
+## Questions to the user
+
+A question must make sense on its own, without the code open. Before a design question, write in
+this order, in the same message as the question:
+
+1. **The situation,** as the app's user sees it: who does what, on which computer.
+2. **The problem,** with one concrete example: real paths, a real run, what goes wrong. Say who
+   needs the change, and what happens if we do nothing.
+3. **The choices,** each as what it changes for the user or the app's developer. For an API, show
+   the calling code before and after.
+4. **Your recommendation,** its reason and its cost.
+
+- Ask one question at a time. Don't list the later ones.
+- Explain a class, a state or a function before you use its name.
+- Repeat what the question needs: don't write "point 3" or "option B" alone.
+- If the user doesn't understand, don't rephrase the choices. Start again from the situation, and
+  check that the question is still needed.
+
 ## Permission for documentation and tests
 
 - Ask the user for explicit permission before creating, editing, moving, or deleting
   documentation or tests.
 - Permission to implement a feature or fix a bug does not authorize documentation or test
   changes. Ask first when those changes are needed by the rules below.
+- A plan or a fix that the user approves covers its tests and documentation, when the proposal
+  names them. Ask again only for a change that the proposal did not name.
 
 ## Testing
 
@@ -228,6 +248,8 @@ skill. It holds the writing rules, which document owns what, and the checks.
 
 ## Commits
 
+- Before you say that a change is done, read its whole diff again with the skills that fit it, and
+  fix what you find. Then ask once: "Commit and push?", with the commit's subject.
 - A branch's name uses hyphens, not slashes (`step-3-transports`). A commit's message is its
   subject alone: short, imperative, capitalized, no trailing period (`Add the domain model`).
 - Never add AI attribution or signatures anywhere: no `Co-Authored-By` or "Generated with"
@@ -238,6 +260,9 @@ skill. It holds the writing rules, which document owns what, and the checks.
 
 ## Pull requests
 
+- **Until the first release on PyPI,** commit on `main`, without a branch per step or a pull
+  request. Ask the user before each commit and each push: one question can cover both. From that
+  release on, every change goes through a pull request, and the rules below apply.
 - Push a branch or open a pull request only when the user asks.
 - One step of the implementation guide, one branch, one pull request, with its tests. Don't
   start step N+1 while step N's contract tests fail. Start the branch from an up-to-date
