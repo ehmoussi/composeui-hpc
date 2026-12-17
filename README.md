@@ -10,17 +10,9 @@ script or command line can use it. ComposeUI comes in only with the app layer: t
 the jobs that start, follow, cancel, retry and retrieve the runs, and the views of the runs and
 the machines are built.
 
-> **Status:** early. The runner layer is built and tested: machines, transports, Test
-> connection, runs on a plain machine, sending and retrieving, core bookings, and the stored
-> runs of a machine. On ComposeUI, the app layer records the runs, starts them, follows them,
-> also after Open, cancels them, tries them again with other resources, and retrieves their
-> results. It shows them in a table, a run's details and log as it comes, and its files; it
-> asks before a big send or retrieval, and lets the user choose the machine and the resources.
-> Its Machines screen edits the machines, tests them, and removes or takes over the runs stored
-> on them. The reference app, `examples/app.py`, runs the fake solver through all of it, on
-> your computer or over SSH. WSL, SLURM and the `composeui-hpc` command are planned.
-> [The changelog](CHANGELOG.md) lists the changes that users see.
-> The API can change in any release.
+> **Status:** early. You can run computations on a Linux server over SSH or on your computer,
+> with or without ComposeUI. WSL, SLURM and the `composeui-hpc` command are planned. The API can
+> change in any release: see [the changelog](CHANGELOG.md).
 
 ## Installation
 
