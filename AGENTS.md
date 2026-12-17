@@ -187,6 +187,9 @@ this order, in the same message as the question:
 - Ask one question at a time. Don't list the later ones.
 - Explain a class, a state or a function before you use its name.
 - Repeat what the question needs: don't write "point 3" or "option B" alone.
+- When a request goes against a written rule (`ROADMAP.md`, the guide, this file), say so first.
+  Recall the rule in plain words, in the user's language: what it allows today, its reason if
+  one is written, and what would change. A quote or a "§N" alone is not enough.
 - If the user doesn't understand, don't rephrase the choices. Start again from the situation, and
   check that the question is still needed.
 
