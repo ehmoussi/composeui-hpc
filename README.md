@@ -4,11 +4,15 @@ Send long computations to a server, and get the results back later. A computatio
 detached, on a Linux server over SSH or on your computer: the program that started it can close,
 and find the run again later.
 
+![The example app: the table of the runs, and the log of the run that goes on](docs/images/runs-web.png)
+
+*The [example app](docs/examples-guide.md), on the web. The same app also runs on the desktop (Qt)
+and in a terminal (Textual).*
+
 ComposeUI HPC is made for [ComposeUI](https://github.com/ehmoussi/composeui) apps, but you don't
 need ComposeUI to use it. Its runner layer depends only on `attrs` and `cattrs`: any Python app,
-script or command line can use it. ComposeUI comes in only with the app layer: the run records,
-the jobs that start, follow, cancel, retry and retrieve the runs, and the views of the runs and
-the machines are built.
+script or command line can use it. With ComposeUI, the app layer adds ready-made views of the runs
+and the machines.
 
 > **Status:** early. You can run computations on a Linux server over SSH or on your computer,
 > with or without ComposeUI. WSL, SLURM and the `composeui-hpc` command are planned. The API can
