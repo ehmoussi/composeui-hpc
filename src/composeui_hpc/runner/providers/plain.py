@@ -46,6 +46,7 @@ from composeui_hpc.runner.providers.base import (
     SIZES_TIMEOUT_S,
     EarlierRunGoneError,
     FolderSize,
+    ObservedRun,
     ProviderError,
     RemoteCopyGoneError,
     RequestRefusedError,
@@ -160,7 +161,7 @@ done
 
 # One line per run folder, in the order of the arguments, with its index first:
 #   <index> folder <state or -> <exit_code or -> <cancel_requested 0/1> <canceled 0/1>
-#     <pid 0/1> <alive 0/1> <launched 0/1> <cores or ->
+#     <pid 0/1> <alive 0/1> <launched 0/1> <cores or -> <holder, empty when missing>
 #   <index> missing
 # "alive" is read before exit_code: run.sh writes exit_code before it ends, so a process
 # found gone has either written exit_code by then, or never will. cores is read after launched:
@@ -185,8 +186,9 @@ for d do
     canceled=0; [ -e "$d/canceled" ] && canceled=1
     launched=0; [ -e "$d/launched" ] && launched=1
     cores=$(tr '\t\n' '  ' 2>/dev/null < "$d/cores") || cores=-
-    printf '%s\tfolder\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-      "$i" "$state" "$code" "$asked" "$canceled" "$started" "$alive" "$launched" "$cores"
+    holder=$(tr '\t\n' '  ' 2>/dev/null < "$d/holder")
+    printf '%s\tfolder\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$i" "$state" "$code" \
+      "$asked" "$canceled" "$started" "$alive" "$launched" "$cores" "$holder"
   else
     printf '%s\tmissing\n' "$i"
   fi
@@ -195,18 +197,33 @@ done
 """
 )
 
+# The exit codes of the commands below that the provider tells apart
+_BUSY = 75  # flock -E: the lock wasn't taken in time
+_HELD_ELSEWHERE = 76  # another computer holds the run
+_GONE = LOG_GONE  # the run folder no longer exists
+_NOT_THIS_FORMAT = 78  # request.json is missing, or not in this version's format
+_GOES_ON = 79  # the run goes on, or run.sh may still start
+
 # A run that has ended, or whose session is gone, is left as it is. Otherwise mark the cancel,
 # then TERM run.sh, which forwards it to the command, and writes canceled if the cancel came
 # before the command's end; without run.sh, TERM goes to its session. Whatever is left in the
 # session after the grace gets KILL; canceled and exit_code are then written here, as run.sh
 # can't. Without a pid, run.sh hasn't trapped TERM yet: it reads cancel_requested before the
 # command starts. It may write pid and pass that read before the mark: pid is read again.
-# $1: the run folder; $2: the grace, in tenths of a second; $3: the wait after KILL, the same.
+# A run that another computer holds is refused first, before any mark. That check doesn't take
+# the run folder's lock: the copy of a run that goes on holds it until its stream ends, and a
+# cancel can't wait for it. A takeover between the check and TERM gets a canceled run, as one
+# just after the cancel does.
+# $1: the run folder; $2: the grace, in tenths of a second; $3: the wait after KILL, the same;
+# $4: this computer.
 _CANCEL = (
     ALIVE
     + f"""umask 077
 d=$1
 [ -d "$d" ] || exit 0
+holder=$(cat "$d/holder" 2>/dev/null)
+[ -z "$holder" ] || [ "$holder" = "$4" ] ||
+  {{ printf '%s\\n' "$holder" >&2; exit {_HELD_ELSEWHERE}; }}
 [ -e "$d/exit_code" ] && exit 0
 if ! pid=$(cat "$d/pid" 2>/dev/null); then
   touch "$d/cancel_requested" || exit 1
@@ -294,13 +311,6 @@ done
 # the shell from becoming timeout itself, which the kill would end before du.
 _LIMITED = 'timeout "$1" sh -c "$2" sh "$3"; exit $?'
 
-
-# The exit codes of the commands under the run folder's lock
-_BUSY = 75  # flock -E: the lock wasn't taken in time
-_HELD_ELSEWHERE = 76  # another computer holds the run
-_GONE = LOG_GONE  # the run folder no longer exists
-_NOT_THIS_FORMAT = 78  # request.json is missing, or not in this version's format
-_GOES_ON = 79  # the run goes on, or run.sh may still start
 
 # Run the command that follows under the run folder's lock, once the folder is there. The lock
 # is the kernel's: it ends with the processes that hold it, so a dropped connection never
@@ -710,6 +720,13 @@ class PlainProvider:
         A run whose line can't be read is left out, and logged: its last known state stays.
         Raise ``ProviderError`` when the command itself fails, such as without ``sh``.
         """
+        return {ref: observed.state for ref, observed in self.observe(refs).items()}
+
+    def observe(self, refs: Sequence[RunRef]) -> dict[RunRef, ObservedRun]:
+        """Return the state of each run as ``states`` does, with the computer that holds it.
+
+        One command reads both. A run that another computer took over names that computer.
+        """
         # the time before the command: an observation that crosses a cancel is the older one
         observed_at = self._clock()
         completed = self.transport.run(
@@ -720,14 +737,14 @@ class PlainProvider:
             # the script itself ends with 0: a failure leaves every run's state unknown
             msg = f"The states of the runs couldn't be read: {decode_output(completed.stderr)}"
             raise ProviderError(msg)
-        states: dict[RunRef, RunState] = {}
+        runs: dict[RunRef, ObservedRun] = {}
         for line in completed.stdout.decode(errors="replace").splitlines():
             parsed = _parse_line(line, refs, observed_at)
             if parsed is None:
                 _LOGGER.warning("Skipped a line of the run states: %r", line)
             else:
-                states[parsed[0]] = parsed[1]
-        return states
+                runs[parsed[0]] = parsed[1]
+        return runs
 
     def wait(self, ref: RunRef, *, poll: float = 1, timeout: Optional[float] = None) -> RunState:
         """Read the run's state every ``poll`` seconds, and return it once the run has ended.
@@ -759,7 +776,9 @@ class PlainProvider:
 
         A run that has ended, whose session is gone, or whose folder is gone, stays as it is.
         Before ``run.sh`` has written its ``pid``, the cancel is only marked: the run is then
-        ``canceled``, and ``run.sh``, if it starts, ends before the command starts.
+        ``canceled``, and ``run.sh``, if it starts, ends before the command starts. Raise
+        ``RunTakenOverError`` when another computer holds the run, which is left as it is: take
+        it over to cancel it. A run that no computer holds can be canceled.
         """
         grace = _tenths(self.cancel_grace)
         completed = self.transport.run(
@@ -771,9 +790,12 @@ class PlainProvider:
                 str(ref.folder),
                 str(grace),
                 str(_tenths(_AFTER_KILL_S)),
+                self.computer,
             ],
             timeout=self.timeout + self.cancel_grace + _AFTER_KILL_S,
         )
+        if completed.returncode == _HELD_ELSEWHERE:
+            raise RunTakenOverError(ref, decode_output(completed.stderr).strip())
         if completed.returncode != 0:
             msg = f"The run in {ref.folder} couldn't be canceled: "
             raise ProviderError(msg + decode_output(completed.stderr))
@@ -1133,7 +1155,7 @@ _LINE = re.compile(
     r"\t *(?P<exit_code>-|[0-9]+) *"
     r"\t(?P<cancel_requested>[01])\t(?P<canceled>[01])\t(?P<started>[01])\t(?P<alive>[01])"
     # any text: cores that can't be read don't hide the run's state
-    r"\t(?P<launched>[01])\t(?P<cores>[^\t]*))"
+    r"\t(?P<launched>[01])\t(?P<cores>[^\t]*)\t(?P<holder>[^\t]*))"
 )
 
 
@@ -1163,18 +1185,15 @@ def _count(output: bytes) -> Optional[int]:
 
 def _parse_line(
     line: str, refs: Sequence[RunRef], observed_at: datetime
-) -> Optional[tuple[RunRef, RunState]]:
+) -> Optional[tuple[RunRef, ObservedRun]]:
     """Read one line of the states command, or return ``None`` when it doesn't parse."""
     match = _LINE.fullmatch(line)
     if match is None or int(match["index"]) >= len(refs):
         return None
     ref = refs[int(match["index"])]
     if match["missing"]:
-        return ref, RunState(
-            ExecutionState.unknown,
-            observed_at,
-            reason="The remote copy no longer exists (perhaps retrieved from another computer).",
-        )
+        reason = "The remote copy no longer exists (perhaps retrieved from another computer)."
+        return ref, ObservedRun(RunState(ExecutionState.unknown, observed_at, reason=reason))
     folder = _FolderLine(
         state=None if match["state"] == "-" else FolderState(match["state"]),
         exit_code=None if match["exit_code"] == "-" else int(match["exit_code"]),
@@ -1185,7 +1204,8 @@ def _parse_line(
         launched=match["launched"] == "1",
     )
     cores = _cores(match["cores"]) if folder.launched else None
-    return ref, attrs.evolve(_folder_state(folder, observed_at), cores=cores)
+    state = attrs.evolve(_folder_state(folder, observed_at), cores=cores)
+    return ref, ObservedRun(state, holder=match["holder"].strip() or None)
 
 
 def _cores(text: str) -> Optional[str]:

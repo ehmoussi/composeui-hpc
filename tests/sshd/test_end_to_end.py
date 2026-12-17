@@ -274,8 +274,10 @@ def test_the_run_s_temporary_folder_is_the_machine_s(
     assert f"tmpdir={provider.machine.tmpdir}\n" in _log(provider, ref)
 
 
-def test_a_second_app_follows_and_cancels_a_run(provider: PlainProvider, tmp_path: Path) -> None:
-    """Another app, on another connection, reads the run folder and cancels the run."""
+def test_a_second_app_cancels_a_run_once_it_took_it_over(
+    provider: PlainProvider, tmp_path: Path
+) -> None:
+    """Another app, on another connection, follows the run; its cancel needs the takeover."""
     attempt = _attempt(provider, _solver("--wait-for", f"../{GATE}"), Resources())
     ref = _start(provider, attempt, tmp_path / "case")
     _wait_for_log(provider, ref, "waiting for")
@@ -284,6 +286,9 @@ def test_a_second_app_follows_and_cancels_a_run(provider: PlainProvider, tmp_pat
     )
 
     assert other.states([ref])[ref].execution is ExecutionState.running
+    with pytest.raises(RunTakenOverError, match="laptop"):
+        other.cancel(ref)
+    other.take_over(ref)
     other.cancel(ref)
 
     state = _wait_for_state(provider, ref, *_ENDED)

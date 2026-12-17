@@ -29,6 +29,7 @@ Each method blocks until the machine has answered, and each command it runs has 
 | `send(attempt, inputs, progress)` | Makes the run folder and sends the inputs, without starting the run. A failure removes the run folder, if the machine still answers |
 | `launch(attempt)` | Starts a run whose inputs are sent. On a plain machine, it books the run's cores first: call it again for a run that waits for them |
 | `states(refs)` | Reads the states of many runs in one command |
+| `observe(refs)` | Reads the same states, each with the computer that holds the run |
 | `wait(ref, poll, timeout)` | Reads the state until the run has ended, and returns it |
 | `follow_log(ref, offset)` | Gives the command that streams the run's log until the run ends. It ends with `LOG_GONE` once the run folder no longer exists |
 | `stored_runs()` | Lists the run folders of the machine's workspace, with their states |
@@ -38,7 +39,7 @@ Each method blocks until the machine has answered, and each command it runs has 
 | `retrieve(ref, files, destination, progress)` | Retrieves the results of a run that your computer holds |
 | `copy(ref, files, destination, progress)` | Copies the files of a run that goes on, as they are now. Records no retrieval |
 | `remove(ref)` | Removes the run folder of a run that your computer holds and that has ended |
-| `cancel(ref)` | Stops the run, and returns once it has ended |
+| `cancel(ref)` | Stops a run that your computer holds, and returns once it has ended |
 
 The `Provider` protocol declares these methods. Annotate with `hpc.Provider` the code that
 works with any provider.

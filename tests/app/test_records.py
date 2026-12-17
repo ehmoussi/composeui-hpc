@@ -219,7 +219,6 @@ _HOLD = [
     (TransferState.partly_retrieved, ExecutionState.completed, True),
     (TransferState.destination_missing, ExecutionState.completed, True),
     (TransferState.failed, ExecutionState.failed, True),  # a failed retrieval
-    (TransferState.taken_over, ExecutionState.running, True),  # it still runs there
     # nothing left there that this computer needs
     (TransferState.failed, None, False),  # a failed send: the run never started
     (TransferState.retrieved, ExecutionState.completed, False),
@@ -229,6 +228,8 @@ _HOLD = [
     (TransferState.abandoned, ExecutionState.running, False),
     (TransferState.abandoned, ExecutionState.completed, False),
     (TransferState.abandoned, None, False),  # a cut send
+    # so did a takeover, also while the run goes on: the other computer needs the machine now
+    (TransferState.taken_over, ExecutionState.running, False),
 ]
 
 
@@ -268,7 +269,7 @@ def test_a_machine_s_line_puts_the_runs_moved_ahead_first_the_last_moved_first(
 ) -> None:
     """Then the others as they were made. A run that doesn't wait for its cores isn't moved.
 
-    Such as one running, one abandoned, or one of another machine's line.
+    Such as one running, one abandoned, one taken over, or one of another machine's line.
     """
     attempts: dict[str, Attempt] = {}
     for minutes, (run_id, machine, execution) in enumerate(
@@ -279,6 +280,7 @@ def test_a_machine_s_line_puts_the_runs_moved_ahead_first_the_last_moved_first(
             ("d", "server", ExecutionState.running),
             ("e", "server", ExecutionState.waiting_for_cores),
             ("f", "cluster", ExecutionState.waiting_for_cores),
+            ("g", "server", ExecutionState.waiting_for_cores),
         ]
     ):
         run, attempt = _run(run_id, machine)
@@ -286,12 +288,14 @@ def test_a_machine_s_line_puts_the_runs_moved_ahead_first_the_last_moved_first(
         records.observe(attempt, RunState(execution, T0))
         attempts[run_id] = attempt
     records.set_transfer(attempts["e"], TransferState.abandoned, T0)
+    records.set_transfer(attempts["g"], TransferState.taken_over, T0)
     changes = _count_changes(records)
 
     assert records.move_ahead(attempts["c"])
     assert records.move_ahead(attempts["b"])
     assert not records.move_ahead(attempts["d"])
     assert not records.move_ahead(attempts["e"])
+    assert not records.move_ahead(attempts["g"])
 
     assert [record.run.id for record in records.waiting("server")] == ["b", "c", "a"]
     assert [can_start_next(records.get(run_id)) for run_id in "ade"] == [True, False, False]

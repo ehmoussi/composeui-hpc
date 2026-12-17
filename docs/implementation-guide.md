@@ -970,7 +970,7 @@ Done: `tests/sshd/`.
   - a run past its memory cap ends with 137. The image must cap it: the test fails there
     without `systemd-run --user`, and skips only on a machine of `COMPOSEUI_HPC_SSHD_CONFIG`;
   - `TMPDIR` is the machine's `tmpdir`;
-  - a second app, on another connection, follows the run and cancels it.
+  - a second app, on another connection, follows the run, takes it over and cancels it.
 - `tests/test_runfolder.py` also checks the cap on the computer that runs the tests, where
   `systemd-run --user` works.
 
@@ -1048,6 +1048,11 @@ Done: `PlainProvider.stored_runs`, `stored_sizes`, `take_over`, `retrieve` and `
   `ProviderError`, "cancel it first". A folder gone already stays so.
 - `states()` gives a folder that is gone the reason of §10: "The remote copy no longer exists
   (perhaps retrieved from another computer)."
+- `PlainProvider.observe(refs)` gives an `ObservedRun` per run: its `RunState` and its `holder`,
+  read in the same command. `states()` keeps the `RunState`s alone: the holder is no part of a
+  run's execution state, and a record that compares two states must not see it.
+- `PlainProvider.cancel(ref)` raises `RunTakenOverError` when another computer holds the run. A
+  folder without `holder` is nobody else's: its run can be canceled.
 - `TransferState.taken_over` is the transfer state of a run that another computer took over.
 - `transfers.retrieve` is no longer in the package's namespace: it doesn't check the holder.
 
@@ -1063,6 +1068,9 @@ Pitfalls:
   its state isn't read, as its files may mean something else.
 - **The holder check and the `tar` are one command.** Checked in a command of its own, the
   holder could change before the `tar` starts: two computers would retrieve the run.
+- **A cancel checks the holder before it writes `cancel_requested`.** A mark left by a refused
+  cancel would stop a run that `run.sh` starts later. The check takes no lock: a copy of the
+  running run holds it for as long as its stream.
 - **A lock file, not a lock folder or a marker.** `flock` holds the lock in the kernel, for the
   processes that hold its file open. A dropped connection ends them, and frees the lock: there
   is never a stale lock to clean up. A marker file would outlive a crashed app.
@@ -1104,7 +1112,9 @@ with spaces, line breaks, quotes and a dash, and `request.json` files that are v
 hold a NUL or come from a newer version: each folder is listed once, with its own file read.
 A second app finds a held run, takes it over, retrieves it and removes it; the first app's
 retrieval is refused and writes nothing, then the first app reads the remote copy gone. The
-last of two takeovers holds the run. A folder without `holder` is retrieved once taken over.
+last of two takeovers holds the run. A folder without `holder` is retrieved once taken over, and
+its run can be canceled. The first computer's cancel of a run taken over is refused and leaves no
+mark, also before `pid` is written; the new holder's cancel ends the run.
 With the lock held by the test, a takeover, a retrieval and a removal raise `RunBusyError` and
 change nothing. A takeover during a retrieval's stream, held by a result bigger than the pipes,
 is refused. A fake `flock` removes the folder just before the real one: the takeover and the
@@ -1150,7 +1160,7 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   apart (§13). A dropped connection retries the send from the start, `SEND_RETRIES` times; any
   other error fails it at once.
 - One checking job per machine: a ComposeUI `Task` with `every` (§2), in `RunJobs.checks`. It
-  calls `provider.states(...)` for `records.unfinished(machine)`, writes only the states that
+  calls `provider.observe(...)` for `records.unfinished(machine)`, writes only the states that
   changed, and launches the runs that wait for cores, in their order. A failure changes
   `ConnectionState` only, and the task's backoff slows the next read. It stops once no run of
   the machine goes on.
@@ -1159,7 +1169,15 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   removed; a run cut between the send and the launch gets `unknown`, which the check reads.
 - `RunJobs.cancel(run_id)` (done): a job that calls `provider.cancel`, then reads the run's state
   and records it. One cancel per run at a time: a second returns `None`. `can_cancel(record)`
-  refuses an ended run and an abandoned one.
+  refuses an ended run, an abandoned one, and one taken over.
+- A run that another computer holds (done): the check, or the refused cancel, writes `taken_over`
+  and calls `transfer_ended`. `let_go(transfer)` in `app/records.py` names the two states,
+  `taken_over` and `abandoned`, that end the checks, the launches and the cancels of a run whose
+  last execution state still says that it goes on.
+- Pitfall: a check can read the old holder, then write after this app took the run back. Nothing
+  would read the run again. `RunJobs` counts the takeovers that it starts and ends: a holder read
+  across one of them, or during the takeover of this run, is dropped. It doesn't see the takeover
+  of another session of the app: take the run over again then.
 - A cancel during a send (done): the job that sends the run owns it until the launch is over.
   `cancel` only marks its `_Send` (`asked`) and wakes the job, which stops, removes the folder and
   writes `send_canceled`. After the launch, the job reads the mark once more under the lock, and

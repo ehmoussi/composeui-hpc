@@ -147,6 +147,11 @@ for another reason, such as cores taken out of the machine, holds no other back:
 with its error after the others. The task stops once none of the machine's runs goes on, and
 this app sends none to the machine.
 
+The same command reads which computer holds each run. A run that another computer took over
+becomes `taken_over` at the next read, before it ends, and the app's `transfer_ended` is called.
+The task no longer checks or launches the run, and it can't be canceled here. The run goes on for
+the other computer.
+
 **Start a waiting run next.** `jobs.start_next(run_id)` moves a run that waits for its cores to
 the front of its machine's line:
 
@@ -290,6 +295,9 @@ if job is not None:
 - **Call `jobs.cancel`, not `cancel` of the job that `jobs.run` returns:** that one is for the
   app's stop. It refuses a run still checked, fails one that waits for its turn, and leaves a
   send that goes on.
+- **The cancel of a run that another computer took over fails,** with `RunTakenOverError`: the run
+  goes on, and its transfer state here is `taken_over`. The checking task often says so first:
+  `can_cancel` is then false.
 - **A cancel that the connection cuts fails.** The run's state stays as it was: cancel it again.
 
 ## Retrieve the results
@@ -426,7 +434,7 @@ jobs = RunJobs(main_view, model.runs.records, machines, add_to_study, transfer_e
   failed retrieval retrieved again: `failed`, then `retrieved`.
 - **`waiting_for_choice` gets no call:** the files come once the user chooses. Nor do `removed`
   and `abandoned`: the user asked for them, in this session or another one.
-- **It runs in a job's thread,** at the end of the job that wrote the state, as `add_to_study`
+- **It runs in a job's thread,** after the state is written, as `add_to_study`
   does. Write to a ComposeUI database there, never to a view. Two calls can run at once, in two
   jobs. A transfer that Open drops still calls it when it ends.
 - **`follow` calls it again,** in a job, for each attempt of the study whose transfer has ended,
@@ -828,8 +836,8 @@ def show_machines() -> None:
 ```
 
 `RunRecordTable.holding(name)` returns the IDs of the machine's runs that go on, wait, or
-aren't completely retrieved, unless the user abandoned them. `holds_machine(record)` tells it
-for one record.
+aren't completely retrieved, unless the user abandoned them or another computer took them over.
+`holds_machine(record)` tells it for one record.
 `RunRecordTable.retrieved(name)` returns the names of the machine's attempts whose results are
 retrieved: their folders' names, `Attempt.name`, such as `<run ID>` or `<run ID>.2`.
 

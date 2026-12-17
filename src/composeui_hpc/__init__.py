@@ -72,6 +72,7 @@ _EXPORTS = {
     ),
     "composeui_hpc.runner.providers": (
         "LOG_GONE",
+        "ObservedRun",
         "PlainProvider",
         "Provider",
         "ProviderError",
@@ -194,6 +195,7 @@ if TYPE_CHECKING:
         LOG_GONE,
         EarlierRunGoneError,
         FolderSize,
+        ObservedRun,
         PlainProvider,
         Provider,
         ProviderError,
@@ -292,6 +294,7 @@ __all__ = [
     "Message",
     "NewerFormatError",
     "NotEnoughSpaceError",
+    "ObservedRun",
     "PartlyRetrievedError",
     "PlainProvider",
     "Provider",

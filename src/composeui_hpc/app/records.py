@@ -331,8 +331,8 @@ class RunRecordTable(SqliteTable):
     def unfinished(self, machine: str) -> tuple[RunRecord, ...]:
         """Return the attempts on ``machine`` whose execution goes on, for its checking job.
 
-        An attempt is there once a provider has read its state, and until that state has ended
-        or the user abandons it.
+        An attempt is there once a provider has read its state, and until that state has ended,
+        the user abandons it, or another computer takes it over.
         """
         records = self._on(machine)
         return tuple(
@@ -340,7 +340,7 @@ class RunRecordTable(SqliteTable):
             for record in records
             if record.execution is not None
             and not record.execution.execution.ended
-            and record.transfer is not TransferState.abandoned
+            and not let_go(record.transfer)
         )
 
     def ended(self, machine: str) -> tuple[RunRecord, ...]:
@@ -386,7 +386,7 @@ class RunRecordTable(SqliteTable):
                 WHERE run_id = ? AND number = ? AND EXISTS (
                     SELECT 1 FROM states
                     WHERE states.run_id = attempts.run_id AND states.number = attempts.number
-                    AND states.execution = ? AND states.transfer != ?
+                    AND states.execution = ? AND states.transfer NOT IN (?, ?)
                 )
                 """,
                 (
@@ -394,6 +394,7 @@ class RunRecordTable(SqliteTable):
                     attempt.number,
                     ExecutionState.waiting_for_cores.value,
                     TransferState.abandoned.value,
+                    TransferState.taken_over.value,
                 ),
             )
             return moved.rowcount == 1
@@ -557,14 +558,40 @@ def _relocated(request: str, input_folder: LocalPath) -> str:
     return serialization.to_json(attrs.evolve(stored, input_folder=input_folder))
 
 
+def let_go(transfer: TransferState) -> bool:
+    """Return whether this computer no longer follows a run in ``transfer``, whatever its state.
+
+    The user abandoned the run, or another computer took it over. Its execution state stays the
+    last one read here, which can still say that it goes on.
+    """
+    if transfer is TransferState.abandoned or transfer is TransferState.taken_over:
+        return True
+    if (
+        transfer is TransferState.waiting_to_send
+        or transfer is TransferState.sending
+        or transfer is TransferState.sent
+        or transfer is TransferState.send_canceled
+        or transfer is TransferState.waiting_for_choice
+        or transfer is TransferState.waiting_to_retrieve
+        or transfer is TransferState.retrieving
+        or transfer is TransferState.retrieved
+        or transfer is TransferState.partly_retrieved
+        or transfer is TransferState.failed
+        or transfer is TransferState.destination_missing
+        or transfer is TransferState.removed  # its folder is gone: the check reads so
+    ):
+        return False
+    assert_never(transfer)
+
+
 def waits_for_cores(record: RunRecord) -> bool:
     """Return whether the attempt of ``record`` waits for its app to launch it on its cores.
 
-    An attempt that the user abandoned doesn't: its app no longer launches it. The same rule is
-    in ``RunRecordTable.move_ahead``'s statement.
+    An attempt that the user abandoned, or that another computer took over, doesn't: its app no
+    longer launches it. The same rule is in ``RunRecordTable.move_ahead``'s statement.
     """
     # one branch per state, so that mypy refuses a new state without its answer
-    if record.execution is None or record.transfer is TransferState.abandoned:
+    if record.execution is None or let_go(record.transfer):
         return False
     execution = record.execution.execution
     if execution is ExecutionState.waiting_for_cores:
@@ -590,12 +617,13 @@ def holds_machine(record: RunRecord) -> bool:
     """Return whether the run of ``record`` holds its machine: it goes on, or isn't retrieved.
 
     A run whose send failed or was canceled never started. A run retrieved, removed from the
-    machine, or taken over by another computer leaves nothing that this computer still needs
-    there. Nor does a run that the user abandoned, whatever its last state: this computer let
+    machine leaves nothing that this computer still needs there. Nor does a run that the user
+    abandoned, or that another computer took over, whatever its last state: this computer let
     its machine go.
     """
     transfer = record.transfer
-    if transfer is TransferState.abandoned:
+    # as let_go says: named here, so that mypy leaves them out below
+    if transfer is TransferState.abandoned or transfer is TransferState.taken_over:
         return False
     execution = record.execution
     if execution is not None and not execution.execution.ended:
@@ -617,7 +645,6 @@ def holds_machine(record: RunRecord) -> bool:
     if (
         transfer is TransferState.retrieved
         or transfer is TransferState.removed
-        or transfer is TransferState.taken_over
         or transfer is TransferState.send_canceled
     ):
         return False

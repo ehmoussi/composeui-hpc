@@ -225,6 +225,9 @@ state = provider.wait(ref, poll=5, timeout=3600)
 In an app, a ComposeUI job that checks the runs of a machine at an interval is better than a
 `wait` per run: one `states` command reads them all.
 
+- **`observe` also gives the computer that holds each run,** in the same command. It returns an
+  `ObservedRun` per run, with its `state` and its `holder`. See
+  [Take a run over](stored-runs.md#take-a-run-over).
 - **`observed_at`** is the time before the command ran. So an observation that crosses a cancel
   counts as the older one.
 - **`cores`** are the cores that the run got, in `taskset` syntax, such as `8-15`. They are `None`
@@ -274,6 +277,8 @@ provider.cancel(ref)
   cancel at the end of a run leaves its exit code: `0` stays `completed`.
 - **A cancel before `run.sh` has written its `pid`** only marks the run. The run is then
   `canceled`. If `run.sh` starts later, it ends before the command starts.
+- **Only the computer that holds the run cancels it.** When another computer took the run over,
+  `cancel` raises `RunTakenOverError`, and the run goes on. Take it over first.
 - **Killing the local `ssh` doesn't stop the remote run.** Only `cancel` does.
 
 ## Caps on time, memory and cores
@@ -307,6 +312,7 @@ The calls of a provider raise these errors. None of them changes a run's executi
 | `RunFolderError` | `start` | The run folder couldn't be made |
 | `WaitingForCoresError` | `start`, `launch` | The run is sent, and its cores aren't free: launch it later |
 | `BookingError` | `start`, `launch` | The bookings script failed, such as without `python3` or `flock`, or for a run that has started already |
+| `RunTakenOverError` | `cancel` | Another computer holds the run: it goes on |
 | `ProviderError` | `start`, `launch`, `states`, `cancel` | A command of the provider failed on the machine |
 | `TransportError` | every call | The transport couldn't bring a command to its end |
 

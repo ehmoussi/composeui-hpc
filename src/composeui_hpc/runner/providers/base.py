@@ -48,6 +48,17 @@ class StoredRun:
 
 
 @attrs.frozen
+class ObservedRun:
+    """What one read of a run folder says: the run's ``state``, and the computer that holds it.
+
+    ``holder`` is ``None`` when no computer does, or when the folder is gone.
+    """
+
+    state: RunState
+    holder: Optional[str] = None
+
+
+@attrs.frozen
 class UnreadableFolder:
     """A folder of a machine's workspace whose ``request.json`` can't be read, left alone.
 
@@ -124,16 +135,20 @@ class ProviderError(Exception):
 
 
 class RunTakenOverError(ProviderError):
-    """Another computer holds the run: it took the run over. Only it retrieves or removes it."""
+    """Another computer holds the run: it took the run over.
+
+    Only that computer retrieves, cancels or removes the run.
+    """
 
     def __init__(self, ref: RunRef, holder: str) -> None:
         """Keep where the run is, and the computer that holds it: ``""`` for none."""
-        held = (
-            f"The computer {holder} holds the run in {ref.folder}: it took the run over."
+        super().__init__(
+            f"The computer {holder} holds the run in {ref.folder}: it took the run over. "
+            "Take the run over to retrieve or cancel it here."
             if holder
-            else f"No computer holds the run in {ref.folder}."
+            else f"No computer holds the run in {ref.folder}. "
+            "Take the run over to retrieve it here."
         )
-        super().__init__(f"{held} Take the run over to retrieve it here.")
         self.ref = ref
         self.holder = holder
 
@@ -255,6 +270,10 @@ class Provider(Protocol):
         """
         ...
 
+    def observe(self, refs: Sequence[RunRef]) -> dict[RunRef, ObservedRun]:
+        """Return the state of each run as ``states`` does, with the computer that holds it."""
+        ...
+
     def wait(self, ref: RunRef, *, poll: float = 1, timeout: Optional[float] = None) -> RunState:
         """Return the run's state once it has ended, or ``unknown``, reading it every ``poll`` s.
 
@@ -263,7 +282,10 @@ class Provider(Protocol):
         ...
 
     def cancel(self, ref: RunRef) -> None:
-        """Stop the run, and return once it has ended. A run that has ended stays as it is."""
+        """Stop the run, and return once it has ended. A run that has ended stays as it is.
+
+        Raise ``RunTakenOverError`` when another computer holds the run: it goes on.
+        """
         ...
 
     def follow_log(self, ref: RunRef, offset: int = 0) -> tuple[str, ...]:

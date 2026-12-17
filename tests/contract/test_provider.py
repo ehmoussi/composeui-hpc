@@ -850,7 +850,10 @@ sys.stdin.read()  # the app stays open until the test kills it
 
 
 def test_a_second_provider_finds_the_run_from_its_folder_alone(provider: PlainProvider) -> None:
-    """Another app, on another computer, follows and cancels a run from its machine and folder."""
+    """Another app, on another computer, follows a run from its machine and folder.
+
+    It cancels the run once it has taken it over.
+    """
     _start_held(provider)
     other = PlainProvider(provider.machine, _transport(provider.machine), computer="desktop")
     ref = RunRef("server", provider.machine.workspace / "run-1")
@@ -860,6 +863,7 @@ def test_a_second_provider_finds_the_run_from_its_folder_alone(provider: PlainPr
     offset = log.stat().st_size
     stream = subprocess.Popen(other.follow_log(ref, offset), stdout=subprocess.PIPE)  # noqa: S603 (the provider's argv)
     try:
+        other.take_over(ref)
         other.cancel(ref)
         assert stream.stdout is not None
         followed = stream.stdout.read()  # to the end of the stream: the run's end
@@ -1778,6 +1782,39 @@ def test_a_run_taken_over_is_retrieved_by_its_new_holder_alone(
     )
     with pytest.raises(RemoteCopyGoneError):
         provider.retrieve(ref, files, laptop_study)
+
+
+def test_a_run_taken_over_is_canceled_by_its_new_holder_alone(provider: PlainProvider) -> None:
+    """The states name the new holder; a cancel of the first computer leaves no mark.
+
+    Nor on a run whose ``run.sh`` hasn't written its ``pid``: the mark would stop it later.
+    """
+    running, sent = _start_held(provider), _make_folder(provider, run_id="run-2")
+    assert [run.holder for run in provider.observe([running, sent]).values()] == ["laptop"] * 2
+    desktop = _other(provider, "desktop")
+    for ref in (running, sent):
+        desktop.take_over(ref)
+
+        with pytest.raises(RunTakenOverError) as raised:
+            provider.cancel(ref)
+
+        assert raised.value.holder == "desktop"
+        assert not (_folder(ref) / "cancel_requested").exists()
+    observed = provider.observe([running])[running]
+    assert (observed.holder, observed.state.execution) == ("desktop", ExecutionState.running)
+    desktop.cancel(running)
+    assert provider.states([running])[running].execution is ExecutionState.canceled
+
+
+def test_a_run_that_no_computer_holds_can_be_canceled(provider: PlainProvider) -> None:
+    """Such as one whose ``holder`` is lost: nobody else follows it."""
+    ref = _start_held(provider)
+    (_folder(ref) / "holder").unlink()
+
+    provider.cancel(ref)
+
+    observed = provider.observe([ref])[ref]
+    assert (observed.holder, observed.state.execution) == (None, ExecutionState.canceled)
 
 
 def test_a_labelled_run_in_format_2_is_listed_taken_over_and_removed(

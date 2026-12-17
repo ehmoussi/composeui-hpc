@@ -76,9 +76,9 @@ don't need it.
 
 ## Take a run over
 
-One computer holds each run: the one that started it, at first. Only the computer that holds a
-run retrieves it. To retrieve on your desktop a run that your laptop started, take it over
-from the desktop:
+One computer holds each run: the one that started it, at first. Only the computer that holds a run
+retrieves it, cancels it or removes it. To retrieve on your desktop a run that your laptop
+started, take it over from the desktop:
 
 ```python
 from pathlib import Path
@@ -96,14 +96,14 @@ desktop.retrieve(run.ref, files, Path("/home/user/studies/plate"))
 `take_over` returns the run's attempt, read from its `request.json`: record it, as for a run
 that you started. Taking over a run that your computer holds changes nothing.
 
-- **Any computer still follows and cancels the run.** `states`, `wait`, `follow_log` and
-  `cancel` don't depend on the holder.
-- **The computer that held the run sees its retrieval refused.** The laptop's `retrieve` raises
-  `RunTakenOverError`, with `holder == "desktop"`, and writes nothing. It isn't a failed
-  transfer: its transfer state is `taken_over`. To retrieve the run on the laptop, take it over
-  again.
+- **Any computer still follows the run.** `states`, `wait` and `follow_log` don't depend on the
+  holder. `observe` reads the holder with the state.
+- **The computer that held the run sees its cancel and its retrieval refused.** The laptop's
+  `cancel` and `retrieve` raise `RunTakenOverError`, with `holder == "desktop"`. The run goes on,
+  and nothing is written. It isn't a failed transfer: its transfer state is `taken_over`. To cancel
+  or retrieve the run on the laptop, take it over again.
 - **The last takeover holds the run.** When two computers take a run over, the second one
-  holds it. The other one finds it out at its next retrieval.
+  holds it. The other one finds it out at its next `observe`, cancel or retrieval.
 
 ### One action at a time
 

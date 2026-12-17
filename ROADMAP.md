@@ -244,8 +244,9 @@ lost its connection. So a run has four states, each with its own values:
 - `pending` is a scheduler's queue. `waiting_for_cores` is the companion's own queue on a plain
   machine (section 9).
 - `machine_stopped`: the process is gone and no exit code was written, such as after a reboot.
-- `taken_over`: another computer took the run over (section 10). It retrieves the results; this
-  computer doesn't, and it is no failure.
+- `taken_over`: another computer took the run over (section 10). It follows the run and retrieves
+  the results; this computer doesn't, and it is no failure. The execution state stays the last one
+  read here, such as `running`, and the run no longer holds its machine here.
 - `removed`: the user removed the run folder from the machine, from the Machines screen or the
   run's files. Nothing is left to retrieve.
 - A run folder removed after its retrieval (section 11) leaves the transfer `retrieved`: the
@@ -509,7 +510,8 @@ class Provider(Protocol):
     #                 removes the folder
     def launch(self, attempt: Attempt) -> RunRef: ...  # a sent run, such as one that waited
     def states(self, refs: Sequence[RunRef]) -> dict[RunRef, RunState]: ...  # one call for all
-    def cancel(self, ref: RunRef) -> None: ...
+    def observe(self, refs: Sequence[RunRef]) -> dict[RunRef, ObservedRun]: ...  # and its holder
+    def cancel(self, ref: RunRef) -> None: ...  # only by the computer that holds the run
     def follow_log(self, ref: RunRef, offset: int = 0) -> tuple[str, ...]: ...  # an argv
     def stored_runs(self) -> StoredRuns: ...  # the workspace's run folders, read or not
     def stored_sizes(self, *, timeout=300) -> StoredSizes: ...  # each folder's disk space
@@ -736,9 +738,16 @@ nothing proves that the companion made it, so the companion never removes it.
 - **Take over** a run started from another computer of the same user: follow it, cancel it, and
   retrieve it into a folder the user chooses. It is then recorded on this computer too.
 - **One computer holds a run at a time**, named in `holder`: the one that started it, or the
-  last one that took it over. Only it retrieves the run, or removes it. Any computer of the
-  user still follows or cancels it. The computer that held the run before sees its retrieval
-  refused, "held by <computer>": its transfer state is `taken_over`, not `failed`.
+  last one that took it over. Only it retrieves the run, cancels it, or removes it: a late click
+  on another computer never stops the run that this one follows. Any computer of the user can
+  still read the run's state and log.
+- **The computer that held the run before** learns it at its next check, which reads `holder` with
+  the state, or when its cancel or retrieval is refused, "held by <computer>". Its transfer state
+  is then `taken_over`, not `failed`. It no longer checks the run, nor launches it once its cores
+  are free. To act on the run, it takes it over again.
+- **A cancel checks `holder` without the run folder's lock,** in the command that stops the run.
+  The copy of a run that goes on holds the lock until its stream ends, and a cancel can't wait for
+  it. A takeover between the check and the `TERM` gets a canceled run.
 - **The run folder's lock.** A takeover, a retrieval for the whole of its `tar` stream, and
   the record in `retrieved` run under `flock` on the folder's `lock`. The check of `holder` is
   in the same command as the `tar`. So no takeover happens during a retrieval, and two
@@ -989,7 +998,8 @@ resources change. Its send doesn't wait for the retrieval of the earlier attempt
 - Once the run folder is gone, such as removed after its retrieval, the log comes from its
   retrieved copy. Without a copy, the view says so: it isn't an error.
 - One checking job per machine reads the states of its unfinished runs in one command: `state`,
-  `exit_code`, and whether `pid` is alive. On a scheduler, `squeue` and `sacct`.
+  `exit_code`, whether `pid` is alive, and `holder`: a run that another computer took over is no
+  longer followed here (section 10). On a scheduler, `squeue` and `sacct`.
 - It writes only the states that changed. Each command has a timeout. A failed check changes the
   connection state, never the execution state.
 
@@ -1063,6 +1073,8 @@ command that started in another folder than on a server.
 | The destination folder is gone | Transfer `destination_missing`; "Retrieve into…", or `RunJobs.relocate` to the study's new folder, then retrieve again |
 | The app crashed | The local record and the run folders are on disk; Open finds the runs again |
 | A run from a newer app | "Started by a newer version", left alone; it can't be taken over |
+| Another computer took the run over while it goes on | The next check, or a refused cancel, says so: transfer `taken_over`, and the run goes on for the other computer |
+| This computer takes a run back while a check reads it | The holder that the check read may be the one before: it is dropped, and the next check reads it again |
 | Another computer took the run over | Retrieving refused, "held by <computer>"; transfer `taken_over`. Take it over again to retrieve it here |
 | Another computer tried the run again first | The folder of the attempt exists: the retry is refused, and its record forgotten here. Take the other computer's attempt over to follow it |
 | Two apps take over or retrieve one run at once | One at a time, under the run folder's lock; the last takeover holds the run. A retrieval in progress refuses a takeover |

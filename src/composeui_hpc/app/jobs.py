@@ -26,6 +26,7 @@ from composeui_hpc.app.records import (
     AttemptTakenError,
     RunIdTakenError,
     holds_machine,
+    let_go,
     removed_from_machine,
     waits_for_cores,
 )
@@ -181,7 +182,7 @@ def can_start_next(record: RunRecord) -> bool:
 def can_cancel(record: RunRecord) -> bool:
     """Return whether the run of ``record`` can be canceled: it is being sent, or goes on.
 
-    A run that has ended can't, nor one that the user abandoned.
+    A run that has ended can't, nor one that the user abandoned or another computer took over.
     """
     if record.execution is None:
         return _interrupted(record.transfer) or _launch_cut(record.transfer)
@@ -189,11 +190,11 @@ def can_cancel(record: RunRecord) -> bool:
 
 
 def _goes_on(record: RunRecord) -> bool:
-    """Return whether the run of ``record`` was read on its machine, and hasn't ended."""
+    """Return whether the run was read on its machine, hasn't ended, and is followed here."""
     return (
         record.execution is not None
         and not record.execution.execution.ended
-        and record.transfer is not TransferState.abandoned
+        and not let_go(record.transfer)
     )
 
 
@@ -790,7 +791,7 @@ class RunJobs:
     ``transfer_ended`` is called with an attempt's record, in a job's thread, once its transfer
     has ended: ``retrieved``, ``partly_retrieved``, ``failed`` (a send or a retrieval; a send
     has no ``execution``), ``send_canceled``, ``destination_missing`` or ``taken_over``. It is
-    called at the end of the job that wrote the state, and again by ``follow`` for each such
+    called by the job that wrote the state, once written, and again by ``follow`` for each such
     attempt, such as after Open: make its work such that a second call does no harm. Calls can
     run at once, in several jobs. A transfer that Open drops still calls it when it ends. The
     app's closing can cut a call, or stop those of ``follow``: the next Open calls it again.
@@ -865,6 +866,9 @@ class RunJobs:
         # the runs that a job of this process takes over now, with their machines: nothing of
         # them is retrieved, copied or tried again until the app has added them to its study
         self._taking: dict[str, str] = {}
+        # how many of these jobs started or ended: a holder read across one of them may be the
+        # one before it (``_taken_over``)
+        self._takeovers = 0
         self._sending_lock = threading.Lock()
         # the runs that a job of this process cancels now: a second cancel waits for the first
         self._canceling: set[str] = set()
@@ -1029,12 +1033,14 @@ class RunJobs:
 
         Raise ``RequestRefusedError`` for a run that ``can_cancel`` refuses, and for a run that
         another session of the app sends, or whose send was cut. A cancel that the connection
-        cuts fails, and leaves the run's state as it was.
+        cuts fails, and leaves the run's state as it was. The cancel of a run that another
+        computer took over fails with ``RunTakenOverError``: the run goes on, and is
+        ``taken_over`` here.
         """
         with self._sending_lock:
             record = self._records.get(run_id)
             if not can_cancel(record):
-                msg = f"The run {run_id} can't be canceled: it has ended, or it is abandoned."
+                msg = f"The run {run_id} can't be canceled: it has ended, or isn't followed here."
                 raise RequestRefusedError(msg)
             send = self._sending.get(record.attempt.name)
             if send is not None and not send.launched:
@@ -1146,7 +1152,10 @@ class RunJobs:
         """
         record = self._records.get(run_id)
         if not can_copy(record):
-            msg = f"The run {run_id} can't be copied: it is being sent, or it has ended."
+            msg = (
+                f"The run {run_id} can't be copied: it is being sent, it has ended, or it isn't "
+                "followed here."
+            )
             raise RequestRefusedError(msg)
         with self._sending_lock, self._transfers_lock:
             if run_id in self._copying or run_id in self._taking:
@@ -1226,6 +1235,7 @@ class RunJobs:
         with self._sending_lock, self._transfers_lock:
             self._check_folder_free(run_id)
             self._taking[run_id] = run.ref.machine
+            self._takeovers += 1
         job = self._main_view.jobs.start(
             self._take_over, run, LocalPath(str(folder)), add_to_study or self._add_to_study
         )
@@ -1625,14 +1635,17 @@ class RunJobs:
         """Read the states of the machine's runs that go on, and launch the waiting ones.
 
         Return how many runs go on. A failed read changes the connection state only, also when
-        the machine can't be reached at all, such as one removed from the list of machines.
+        the machine can't be reached at all, such as one removed from the list of machines. A
+        run that another computer holds now is ``taken_over``: it isn't launched here, and the
+        next round leaves it out.
         """
         going_on = self._records.unfinished(machine)
         if not going_on:
             return 0
+        takeovers = self._takeovers
         try:
             provider = self.provider(machine)
-            states = provider.states([record.ref for record in going_on])
+            runs = provider.observe([record.ref for record in going_on])
         except (ProviderError, TransportError, RequestRefusedError, MachinesError):
             for record in going_on:
                 self._records.set_connection(record.attempt, ConnectionState.lost, self._clock())
@@ -1640,15 +1653,21 @@ class RunJobs:
         waits: set[str] = set()  # read waiting now: a run launched last round is read running
         for record in going_on:
             self._records.set_connection(record.attempt, ConnectionState.connected, self._clock())
-            state = states.get(record.ref)
-            if state is not None:
-                self._records.observe(record.attempt, state)
-                if state.execution is ExecutionState.waiting_for_cores:
-                    waits.add(record.attempt.name)
+            observed = runs.get(record.ref)
+            if observed is None:
+                continue
+            self._records.observe(record.attempt, observed.state)
+            # a folder without a holder is nobody else's: its run is still followed
+            if observed.holder is not None and observed.holder != provider.computer:
+                error = RunTakenOverError(record.ref, observed.holder)
+                self._taken_over(record.attempt, error, takeovers)
+                self._ended(record.attempt)
+            elif observed.state.execution is ExecutionState.waiting_for_cores:
+                waits.add(record.attempt.name)
         # the line is read again once the states are written: a run moved ahead during the read
         # keeps its place. The first error that isn't a wait fails the round, after the
         # launches. A run that the user abandoned since the read stays as it is
-        error = _launch_line(
+        refusal = _launch_line(
             lambda attempt: self._launch_waiting(provider, attempt),
             [
                 record.attempt
@@ -1656,9 +1675,28 @@ class RunJobs:
                 if record.attempt.name in waits and self._follows(record)
             ],
         )
-        if error is not None:
-            raise error
+        if refusal is not None:
+            raise refusal
         return len(going_on)
+
+    def _taken_over(self, attempt: Attempt, error: RunTakenOverError, takeovers: int) -> None:
+        """Record that another computer holds a run that goes on, as ``error`` says.
+
+        ``takeovers`` is ``_takeovers`` before the holder was read. If this app took a run over
+        since then, or takes this one over now, the holder read may be the one before: nothing
+        is written, and the next check or cancel reads it again. Nor is anything written over
+        another transfer state, such as a removal.
+        """
+        with self._sending_lock:
+            if attempt.run_id in self._taking or self._takeovers != takeovers:
+                return
+            self._records.set_transfer(
+                attempt,
+                TransferState.taken_over,
+                self._clock(),
+                reason=str(error),
+                unless=_other_than(TransferState.sent),
+            )
 
     def _launch_waiting(
         self, provider: PlainProvider, attempt: Attempt
@@ -1681,7 +1719,7 @@ class RunJobs:
         """Return whether this app still follows the attempt of ``record``, as recorded now."""
         attempt = record.attempt
         now = self._records.attempt(attempt.run_id, attempt.number)
-        return now.transfer is not TransferState.abandoned
+        return not let_go(now.transfer)
 
     def _follow_again(self, _job: Job[str, None], run_id: str, records: Sequence[RunRecord]) -> str:
         """Follow the abandoned attempts again, once their folders are read; in a job's thread."""
@@ -1729,11 +1767,20 @@ class RunJobs:
         finally:
             with self._canceling_lock:
                 self._canceling.discard(record.run.id)
+            self._ended(record.attempt)  # a run that another computer took over
 
     def _cancel_launched(self, provider: PlainProvider, attempt: Attempt) -> None:
-        """Cancel a launched attempt, then record the state it ended in."""
+        """Cancel a launched attempt, then record the state it ended in.
+
+        Raise ``RunTakenOverError``, once recorded, for a run that another computer holds.
+        """
         ref = RunRef(machine=provider.machine.name, folder=attempt.folder)
-        provider.cancel(ref)
+        takeovers = self._takeovers
+        try:
+            provider.cancel(ref)
+        except RunTakenOverError as error:
+            self._taken_over(attempt, error, takeovers)
+            raise
         # the cancel returns once the run has ended: its end, or a crossing exit code
         state = provider.states([ref]).get(ref)
         if state is not None:
@@ -1790,6 +1837,7 @@ class RunJobs:
         finally:
             with self._sending_lock:
                 del self._taking[run_id]
+                self._takeovers += 1
         return run_id
 
     def _record_taken(self, run: StoredRun, attempt: Attempt, folder: LocalPath) -> None:

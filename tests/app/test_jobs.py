@@ -54,10 +54,12 @@ from composeui_hpc.runner.model import (
 )
 from composeui_hpc.runner.providers import (
     EarlierRunGoneError,
+    ObservedRun,
     PlainProvider,
     ProviderError,
     RemoteCopyGoneError,
     RequestRefusedError,
+    RunTakenOverError,
     StoredRun,
     WaitingForCoresError,
 )
@@ -401,24 +403,24 @@ def test_a_run_started_next_is_launched_first_also_when_moved_during_a_read(
             app.jobs.start_next("never-recorded")
         # the first run ends during a read of the states, and the user starts the third run next
         # before that read returns: no round before it can find the first run's core free
-        states = PlainProvider.states
+        observe = PlainProvider.observe
         moved: list[None] = []
 
-        def read(provider: PlainProvider, refs: Sequence[RunRef]) -> dict[RunRef, RunState]:
+        def read(provider: PlainProvider, refs: Sequence[RunRef]) -> dict[RunRef, ObservedRun]:
             if moved:
-                return states(provider, refs)
+                return observe(provider, refs)
             (app.folder(first) / GATE).touch()
             deadline = time.monotonic() + DEADLINE_S
             while (app.folder(first) / "state").read_text().strip() != "ended":
                 assert time.monotonic() < deadline, "the first run didn't end"
                 time.sleep(0.01)
-            found = states(provider, refs)
+            found = observe(provider, refs)
             # from the checking job's thread: its record's write is all that it does
             app.jobs.start_next(third)
             moved.append(None)
             return found
 
-        monkeypatch.setattr(PlainProvider, "states", read)
+        monkeypatch.setattr(PlainProvider, "observe", read)
 
         app.wait_for(third, ExecutionState.running)
         waiting = app.records.get(second).execution
@@ -522,14 +524,14 @@ def test_a_small_run_that_passes_a_waiting_one_uses_up_the_cores_free_at_its_wai
         for run_id in (big, small, last):
             app.wait_for(run_id, ExecutionState.waiting_for_cores)
         # a round is counted by its read. The second held run ends once small is launched
-        states, launch = PlainProvider.states, PlainProvider.launch
+        observe, launch = PlainProvider.observe, PlainProvider.launch
         rounds: list[None] = []
         ended_in: list[int] = []
         last_tried_in: list[int] = []
 
-        def read(provider: PlainProvider, refs: Sequence[RunRef]) -> dict[RunRef, RunState]:
+        def read(provider: PlainProvider, refs: Sequence[RunRef]) -> dict[RunRef, ObservedRun]:
             rounds.append(None)
-            return states(provider, refs)
+            return observe(provider, refs)
 
         def launched(provider: PlainProvider, attempt: Attempt) -> RunRef:
             if attempt.run_id == last:
@@ -540,7 +542,7 @@ def test_a_small_run_that_passes_a_waiting_one_uses_up_the_cores_free_at_its_wai
                 ended_in.append(len(rounds))
             return ref
 
-        monkeypatch.setattr(PlainProvider, "states", read)
+        monkeypatch.setattr(PlainProvider, "observe", read)
         monkeypatch.setattr(PlainProvider, "launch", launched)
         # one core frees up: big waits for two, and small takes it
         (app.folder(held[0]) / GATE).touch()
@@ -1400,6 +1402,7 @@ _CANCEL = [
     (None, TransferState.abandoned, False, False),
     (ExecutionState.running, TransferState.sent, True, True),
     (ExecutionState.running, TransferState.abandoned, False, False),
+    (ExecutionState.running, TransferState.taken_over, False, False),
     (ExecutionState.completed, TransferState.sent, False, False),
 ]
 
@@ -1498,20 +1501,21 @@ def test_the_log_comes_whole_as_it_is_written_until_the_run_ends(app: App) -> No
 def test_a_dropped_log_stream_goes_on_from_the_byte_it_reached(
     app: App, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Each try reads 40 bytes, then drops: the text comes whole, once, its characters whole.
+    """Each try reads 64 bytes, then drops: the text comes whole, once, its characters whole.
 
     The run has ended: the rest of its log is read at once, without waiting.
     """
-    run_id = app.run()
+    run_id = app.run("--steps", "10")
     app.wait_for(run_id, ExecutionState.completed)
-    monkeypatch.setenv("FAKE_SSH_FAIL", "drop_after=40")
+    # more than the line of the run's state, which comes through the same ssh
+    monkeypatch.setenv("FAKE_SSH_FAIL", "drop_after=64")
 
     log = Log(app, app.jobs.log(run_id))
     app.wait(lambda: bool(log.outcome))
 
     assert log.outcome == [None]
     expected = _log_file(app, run_id)
-    assert len(expected.encode()) > 3 * 40
+    assert len(expected.encode()) > 3 * 64
     assert "·" in expected  # two bytes in UTF-8: a drop may cut it
     assert log.text == expected
     assert log.connections == []
@@ -1794,6 +1798,167 @@ def test_a_run_taken_back_keeps_its_record(
     # sent again, then nothing more to retrieve: retrieved again
     assert app.wait_for_transfer(run_id, TransferState.retrieved) == first
     assert _stored(app)[run_id].holder == "laptop"
+
+
+def _take_elsewhere(app: App, run_id: str) -> None:
+    """Make the computer "desktop" hold the run, as its app does, without following it there."""
+    desktop = PlainProvider(app.machine, app.jobs.provider("server").transport, computer="desktop")
+    desktop.take_over(app.records.get(run_id).ref)
+
+
+def test_a_run_taken_over_while_it_goes_on_is_let_go_at_the_next_check(app: App) -> None:
+    """It is ``taken_over`` before it ends, and the app is told; the run goes on."""
+    run_id = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(run_id, ExecutionState.running)
+
+    _take_elsewhere(app, run_id)
+
+    record = app.wait_for_transfer(run_id, TransferState.taken_over)
+    assert record.transfer_reason is not None
+    assert "desktop" in record.transfer_reason
+    app.wait(lambda: "server" not in app.jobs.checks)
+    assert app.ended == [(run_id, TransferState.taken_over)]
+    assert app.records.get(run_id).execution == record.execution
+    assert record.execution is not None
+    assert record.execution.execution is ExecutionState.running
+    assert not (app.folder(run_id) / "exit_code").exists()
+    (app.folder(run_id) / GATE).touch()
+
+
+def test_a_run_whose_state_can_t_be_read_keeps_its_last_one(app: App) -> None:
+    """A damaged file leaves only its run out of the round: the other's end is recorded."""
+    damaged, other = (app.run("--wait-for", f"../{GATE}") for _ in range(2))
+    app.wait_for(damaged, ExecutionState.running)
+    app.wait_for(other, ExecutionState.running)
+    exit_code = app.folder(damaged) / "exit_code"
+    exit_code.write_text("not a code\n")
+
+    (app.folder(other) / GATE).touch()
+    app.wait_for(other, ExecutionState.completed)
+
+    record = app.records.get(damaged)
+    assert record.execution is not None
+    assert record.execution.execution is ExecutionState.running
+    assert (record.transfer, record.connection) == (TransferState.sent, ConnectionState.connected)
+    exit_code.unlink()
+    (app.folder(damaged) / GATE).touch()
+    app.wait_for(damaged, ExecutionState.completed)
+
+
+def test_a_waiting_run_taken_over_isn_t_launched_here(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The round that finds it held elsewhere finds its core free too: the launch isn't ours."""
+    app.machine = _with_cores(app.machine, (max(os.sched_getaffinity(0)),))
+    first = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(first, ExecutionState.running)
+    second = app.run()
+    app.wait_for(second, ExecutionState.waiting_for_cores)
+    observe = PlainProvider.observe
+    taken: list[None] = []
+
+    def taken_before_read(
+        provider: PlainProvider, refs: Sequence[RunRef]
+    ) -> dict[RunRef, ObservedRun]:
+        if not taken:
+            _end(app, first)
+            _take_elsewhere(app, second)
+            taken.append(None)
+        return observe(provider, refs)
+
+    monkeypatch.setattr(PlainProvider, "observe", taken_before_read)
+
+    record = app.wait_for_transfer(second, TransferState.taken_over)
+    app.wait(lambda: "server" not in app.jobs.checks)
+
+    assert record.execution is not None
+    assert record.execution.execution is ExecutionState.waiting_for_cores
+    assert not (app.folder(second) / "launched").exists()
+
+
+def test_the_cancel_of_a_run_taken_over_fails_and_leaves_it_to_its_holder(app: App) -> None:
+    """The user clicks Cancel before a check sees the takeover: the run goes on to its end."""
+    run_id = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(run_id, ExecutionState.running)
+    app.jobs.checks["server"].cancel()  # no check reads the new holder first
+    app.main_view.jobs.wait(DEADLINE_S)
+    _take_elsewhere(app, run_id)
+
+    outcome = app.outcome(app.jobs.cancel(run_id))
+
+    assert isinstance(outcome, RunTakenOverError)
+    assert outcome.holder == "desktop"
+    assert app.records.get(run_id).transfer is TransferState.taken_over
+    assert app.ended == [(run_id, TransferState.taken_over)]
+    (app.folder(run_id) / GATE).touch()
+    _wait_for_file(app.folder(run_id) / "exit_code")
+    assert (app.folder(run_id) / "exit_code").read_text().strip() == "0"
+
+
+def test_a_holder_read_before_the_run_is_taken_back_changes_nothing(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check read ``desktop``, then this computer took the run back: it is still followed."""
+    assert app.case is not None
+    run_id = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(run_id, ExecutionState.running)
+    observe = PlainProvider.observe
+    read, taken_back = threading.Event(), threading.Event()
+
+    def slow(provider: PlainProvider, refs: Sequence[RunRef]) -> dict[RunRef, ObservedRun]:
+        if read.is_set():
+            return observe(provider, refs)
+        _take_elsewhere(app, run_id)
+        found = observe(provider, refs)
+        read.set()
+        assert taken_back.wait(DEADLINE_S)
+        return found
+
+    monkeypatch.setattr(PlainProvider, "observe", slow)
+    app.wait(read.is_set)
+    try:
+        assert app.outcome(app.jobs.take_over(_stored(app)[run_id], app.case)) == run_id
+    finally:
+        taken_back.set()
+    (app.folder(run_id) / GATE).touch()
+
+    app.wait_for_transfer(run_id, TransferState.retrieved)
+    assert app.ended == [(run_id, TransferState.retrieved)]
+
+
+def test_a_holder_read_while_the_run_is_taken_back_changes_nothing(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check reads ``desktop`` during the takeover, which hasn't reached the machine yet."""
+    assert app.case is not None
+    run_id = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(run_id, ExecutionState.running)
+    stored = _stored(app)[run_id]
+    observe, take_over = PlainProvider.observe, PlainProvider.take_over
+    rounds: list[None] = []
+
+    def counted(provider: PlainProvider, refs: Sequence[RunRef]) -> dict[RunRef, ObservedRun]:
+        rounds.append(None)
+        return observe(provider, refs)
+
+    def after_two_rounds(provider: PlainProvider, ref: RunRef) -> Attempt:
+        if provider.computer == "laptop":
+            take_over(PlainProvider(provider.machine, provider.transport, computer="desktop"), ref)
+            # the third round from here starts once the second, which read "desktop", has ended
+            before, deadline = len(rounds), time.monotonic() + DEADLINE_S
+            while len(rounds) < before + 3:
+                assert time.monotonic() < deadline, "the checks stopped"
+                time.sleep(0.01)
+        return take_over(provider, ref)
+
+    monkeypatch.setattr(PlainProvider, "observe", counted)
+    monkeypatch.setattr(PlainProvider, "take_over", after_two_rounds)
+
+    assert app.outcome(app.jobs.take_over(stored, app.case)) == run_id
+
+    (app.folder(run_id) / GATE).touch()
+    app.wait_for_transfer(run_id, TransferState.retrieved)
+    assert app.ended == [(run_id, TransferState.retrieved)]
 
 
 def test_a_run_taken_over_whose_state_can_t_be_read_is_left_to_the_check(
@@ -2354,26 +2519,26 @@ def test_a_run_abandoned_between_the_read_and_the_launch_isn_t_launched(
     app.wait_for(first, ExecutionState.running)
     second = app.run()
     app.wait_for(second, ExecutionState.waiting_for_cores)
-    read, launch = PlainProvider.states, PlainProvider.launch
+    read, launch = PlainProvider.observe, PlainProvider.launch
     abandoned = threading.Event()
     tried_after: list[str] = []
 
     def abandoned_after_read(provider: PlainProvider, refs: Sequence[RunRef]) -> Any:  # noqa: ANN401 (the provider's own result)
-        states = read(provider, refs)
+        runs = read(provider, refs)
         if not abandoned.is_set():
             # the user abandons the waiting run between this round's read and its launch
             app.records.set_transfer(
                 _attempt_of(app, second), TransferState.abandoned, datetime.now(timezone.utc)
             )
             abandoned.set()
-        return states
+        return runs
 
     def tried(provider: PlainProvider, attempt: Attempt) -> None:
         if abandoned.is_set():
             tried_after.append(attempt.run_id)
         launch(provider, attempt)
 
-    monkeypatch.setattr(PlainProvider, "states", abandoned_after_read)
+    monkeypatch.setattr(PlainProvider, "observe", abandoned_after_read)
     monkeypatch.setattr(PlainProvider, "launch", tried)
     app.wait(abandoned.is_set)
     (app.folder(first) / GATE).touch()
@@ -2407,6 +2572,35 @@ def test_a_run_taken_over_while_abandoned_isn_t_followed_again(
     for task in elsewhere.jobs.checks.values():
         task.cancel()
     elsewhere.main_view.jobs.wait(DEADLINE_S)
+
+
+def test_a_run_abandoned_during_the_read_that_finds_it_taken_over_stays_abandoned(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user's choice came first: the check never writes ``taken_over`` over it."""
+    run_id = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(run_id, ExecutionState.running)
+    observe = PlainProvider.observe
+    abandoned = threading.Event()
+
+    def abandoned_after_read(
+        provider: PlainProvider, refs: Sequence[RunRef]
+    ) -> dict[RunRef, ObservedRun]:
+        _take_elsewhere(app, run_id)
+        found = observe(provider, refs)
+        app.records.set_transfer(
+            _attempt_of(app, run_id), TransferState.abandoned, datetime.now(timezone.utc)
+        )
+        abandoned.set()
+        return found
+
+    monkeypatch.setattr(PlainProvider, "observe", abandoned_after_read)
+    app.wait(abandoned.is_set)
+    app.wait(lambda: "server" not in app.jobs.checks)
+
+    assert app.records.get(run_id).transfer is TransferState.abandoned
+    assert app.ended == []
+    (app.folder(run_id) / GATE).touch()
 
 
 def test_a_run_whose_folder_is_gone_stays_abandoned(app: App) -> None:
