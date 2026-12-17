@@ -7,6 +7,7 @@ a temporary folder, the records of the test, and a machine on this computer or o
 
 from __future__ import annotations
 
+import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -62,6 +63,7 @@ pytestmark = [
 ]
 
 T0 = datetime(2026, 12, 10, 9, 0, tzinfo=timezone.utc)
+_MB = 1024 * 1024
 VERSION_PROBE = Command(sys.executable, (str(SOLVER), "--version"))
 
 
@@ -119,6 +121,7 @@ def machines_app(
     for task in app.jobs.checks.values():
         task.cancel()
     app.screen.reading.cancel()
+    app.screen.sizing.cancel()
     app.main_view.connection.stop()
     app.main_view.jobs.wait()
 
@@ -868,7 +871,7 @@ def _stored(app: MachinesApp, name: str = "server") -> list[list[str]]:
     else:
         screen.refresh()
     app.wait(lambda: not screen.reading.is_running)
-    return [[cells[0], cells[1], cells[5], cells[7]] for _, cells in screen.stored.rows(0, 100)]
+    return [[cells[0], cells[1], cells[5], cells[8]] for _, cells in screen.stored.rows(0, 100)]
 
 
 def _select_runs(screen: MachinesScreen, *folders: str) -> None:
@@ -1096,6 +1099,124 @@ def test_a_machine_left_while_its_runs_are_read_shows_no_error(
     assert screen.stored_title.text == ""
 
 
+def _sizes(screen: MachinesScreen) -> dict[str, str]:
+    """Return the size in MB that each row shows, by folder."""
+    return {cells[0]: cells[7] for _, cells in screen.stored.rows(0, 100)}
+
+
+def _fill_folder(machine: Machine, name: str, megabytes: int) -> None:
+    folder = Path(machine.workspace.as_posix()) / name
+    folder.mkdir()
+    (folder / "results").write_bytes(os.urandom(megabytes * _MB))
+
+
+def test_the_sizes_show_by_folder_with_a_warning_above_the_machine_s_limit(
+    machines_app: MachinesApp, server: Machine
+) -> None:
+    """The table sorts the folders by size; a new limit of the machine applies at once."""
+    _fill_folder(server, "a-big", 10)
+    _fill_folder(server, "b-small", 2)
+    screen = machines_app.screen
+    _stored(machines_app)
+    machines_app.wait(lambda: not screen.sizing.is_running)
+
+    assert _sizes(screen) == {"a-big": "10.0", "b-small": "2.0"}
+    assert screen.stored_total.text == "Your workspace on server holds 12.0 MB."
+    roles = [screen.stored_total.role]
+    screen.stored.sort_column = "size_mb"
+    assert [cells[0] for _, cells in screen.stored.rows(0, 100)] == ["b-small", "a-big"]
+
+    save_machines(
+        machines_app.path, machines_app.local, [attrs.evolve(server, workspace_warn_gb=0)]
+    )
+    machines_app.show()
+
+    roles.append(screen.stored_total.role)
+    assert roles == [TextRole.MUTED, TextRole.WARNING]
+    assert screen.stored_total.text.startswith(
+        "Your workspace on server holds 12.0 MB, more than 0 GB."
+    )
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads every folder")
+def test_a_size_that_can_t_be_read_shows_empty_and_the_total_as_a_minimum(
+    machines_app: MachinesApp, server: Machine
+) -> None:
+    """The folder still shows; the total counts what could be read."""
+    _fill_folder(server, "closed", 2)
+    closed = Path(server.workspace.as_posix()) / "closed" / "private"
+    closed.mkdir(mode=0)
+    screen = machines_app.screen
+    try:
+        _stored(machines_app)
+        machines_app.wait(lambda: not screen.sizing.is_running)
+    finally:
+        closed.chmod(0o700)
+
+    assert _sizes(screen) == {"closed": ""}
+    assert screen.stored_total.text == "Your workspace on server holds at least 2.0 MB."
+
+
+def test_the_runs_stay_usable_while_the_sizes_are_read_and_once_they_fail(
+    machines_app: MachinesApp,
+    server: Machine,
+    tmp_path: Path,
+    on_path: Callable[[str, str], None],
+) -> None:
+    """The rows and the selection stay as they are; only the line of the total says why."""
+    gate, reached = tmp_path / "gate", tmp_path / "reached"
+    on_path("du", f"touch {reached}; while [ ! -e {gate} ]; do sleep 0.02; done; exit 1\n")
+    on_path("timeout", 'shift; "$@"; echo "no disk" >&2; exit 3\n')
+    _fill_folder(server, "run", 1)
+    screen = machines_app.screen
+    try:
+        rows = _stored(machines_app)
+        machines_app.wait(reached.exists)
+        assert screen.sizing.is_running
+        assert [row[0] for row in rows] == ["run"]
+        assert not screen.stored_total.is_visible
+        _select_runs(screen, "run")
+    finally:
+        gate.touch()
+    machines_app.wait(lambda: not screen.sizing.is_running)
+
+    assert _sizes(screen) == {"run": ""}
+    assert screen.stored.selected_ids == ["run"]
+    assert not screen.stored_notice.is_visible
+    assert screen.stored_total.is_visible
+    assert screen.stored_total.text.startswith("The sizes couldn't be read: ")
+    assert "no disk" in screen.stored_total.text
+
+
+def test_the_sizes_of_a_machine_left_never_show_under_the_next_one(
+    machines_app: MachinesApp,
+    server: Machine,
+    tmp_path: Path,
+    on_path: Callable[[str, str], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """They come late, while the next machine's runs are still read: its total isn't theirs."""
+    gate, reached = tmp_path / "gate", tmp_path / "reached"
+    on_path("du", f"touch {reached}; while [ ! -e {gate} ]; do sleep 0.02; done; echo 5\n")
+    _fill_folder(server, "run", 1)
+    screen = machines_app.screen
+    try:
+        _stored(machines_app)
+        machines_app.wait(reached.exists)
+        assert screen.sizing.is_running
+        hang = PlainProvider(machines_app.local, SSHTransport("server"), timeout=1)
+        monkeypatch.setenv("FAKE_SSH_FAIL", "hang")
+        screen.stored_runs_wanted.disconnect()  # the test reads
+        _select(screen, "local")
+        screen.read_stored(hang)
+    finally:
+        gate.touch()
+    machines_app.wait(lambda: not screen.sizing.is_running and not screen.reading.is_running)
+
+    assert screen.stored_title.text == "Runs on local"
+    assert not screen.stored_total.is_visible
+
+
 # ---------------------------------------------------------------------------------------------
 # In the app's language
 
@@ -1115,6 +1236,8 @@ def test_the_machines_and_their_runs_show_in_the_app_s_language(
         "Completed": "Terminé",
         "Runs on {name}": "Calculs sur {name}",
         "Reading the runs…": "Lecture des calculs…",
+        "Your workspace on {name} holds {size}.": "Votre espace sur {name} occupe {size}.",
+        "KB": "Ko",
         "Remove {count} runs from {name}?": "Supprimer {count} calculs de {name} ?",
         "Remove {name}?": "Supprimer {name} ?",
     }
@@ -1127,6 +1250,10 @@ def test_the_machines_and_their_runs_show_in_the_app_s_language(
     assert screen.stored_notice.text == "Lecture des calculs…"
     assert _stored(machines_app) == [[run_id, run_id, "Terminé", ""]]
     assert screen.machines.rows(0, 1)[0][1][1] == "Cet ordinateur"
+    machines_app.wait(lambda: not screen.sizing.is_running)
+    assert screen.stored_total.text.startswith("Votre espace sur server occupe ")
+    assert screen.stored_total.text.endswith(" Ko.")
+    assert _sizes(screen)[run_id] != ""
     _select_runs(screen, run_id)
     screen.stored_buttons.remove.clicked.emit()
     assert screen.confirm.title == "Supprimer 1 calculs de server ?"

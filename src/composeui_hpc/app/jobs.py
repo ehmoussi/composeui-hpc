@@ -76,7 +76,7 @@ if TYPE_CHECKING:
     from composeui_hpc.runner.check import CheckResult
     from composeui_hpc.runner.hooks import CheckHooks
     from composeui_hpc.runner.model import Attempt, Machine, Resources, RunRequest
-    from composeui_hpc.runner.providers.base import RunResults, StoredRun, StoredRuns
+    from composeui_hpc.runner.providers.base import RunResults, StoredRun, StoredRuns, StoredSizes
     from composeui_hpc.runner.transfers import ListedFile, RemoteFile
     from composeui_hpc.runner.transport import Transport
 
@@ -99,6 +99,7 @@ __all__ = [
     "check_reachable",
     "read_results",
     "read_stored_runs",
+    "read_stored_sizes",
     "stream_log",
 ]
 
@@ -447,6 +448,17 @@ def read_stored_runs(job: Job[StoredRuns, None], provider: PlainProvider) -> Sto
     """
     try:
         return provider.stored_runs()
+    finally:
+        job.raise_if_canceled()
+
+
+def read_stored_sizes(job: Job[StoredSizes, None], provider: PlainProvider) -> StoredSizes:
+    """Return the disk space of the workspace of the provider's machine: the function of a job.
+
+    A read canceled meanwhile raises ``JobCanceledError``, as ``read_stored_runs`` does.
+    """
+    try:
+        return provider.stored_sizes()
     finally:
         job.raise_if_canceled()
 

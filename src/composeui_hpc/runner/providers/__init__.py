@@ -5,6 +5,7 @@ from __future__ import annotations
 from composeui_hpc.runner.providers.base import (
     LOG_GONE,
     EarlierRunGoneError,
+    FolderSize,
     Provider,
     ProviderError,
     RemoteCopyGoneError,
@@ -14,6 +15,7 @@ from composeui_hpc.runner.providers.base import (
     RunTakenOverError,
     StoredRun,
     StoredRuns,
+    StoredSizes,
     UnreadableFolder,
     WaitingForCoresError,
 )
@@ -22,6 +24,7 @@ from composeui_hpc.runner.providers.plain import PlainProvider
 __all__ = [
     "LOG_GONE",
     "EarlierRunGoneError",
+    "FolderSize",
     "PlainProvider",
     "Provider",
     "ProviderError",
@@ -32,6 +35,7 @@ __all__ = [
     "RunTakenOverError",
     "StoredRun",
     "StoredRuns",
+    "StoredSizes",
     "UnreadableFolder",
     "WaitingForCoresError",
 ]

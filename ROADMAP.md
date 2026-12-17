@@ -512,6 +512,7 @@ class Provider(Protocol):
     def cancel(self, ref: RunRef) -> None: ...
     def follow_log(self, ref: RunRef, offset: int = 0) -> tuple[str, ...]: ...  # an argv
     def stored_runs(self) -> StoredRuns: ...  # the workspace's run folders, read or not
+    def stored_sizes(self) -> StoredSizes: ...  # the disk space of each, and the total
     def take_over(self, ref: RunRef) -> Attempt: ...  # this computer holds the run now
     def retrieve(
         self, ref: RunRef, files: Sequence[RemoteFile], destination: Path, progress=None
@@ -750,8 +751,10 @@ nothing proves that the companion made it, so the companion never removes it.
   companion's format. A run canceled before `run.sh` wrote its `pid` is removed at once.
   `run.sh` writes its `pid` under the same lock: either the removal finds `pid` and refuses, or
   `run.sh` finds the folder gone and starts nothing.
-- The workspace's total size, with a warning past the machine's `workspace_warn_gb`. Nothing is
-  deleted without a click.
+- **Sizes.** The size of each folder, also one that can't be read, and the workspace's total,
+  with a warning past the machine's `workspace_warn_gb`. They are read in a command of their
+  own, after the list: on a large workspace it can be slow or pass its timeout, and the list
+  must stay usable without them. Nothing is deleted without a click.
 - **The remote copy** is removed once everything is retrieved, if the machine says so. Otherwise
   "Remove remote copy". It is always kept while something isn't retrieved.
 - A remote copy that is gone shows "The remote copy no longer exists (perhaps retrieved from
@@ -1078,7 +1081,8 @@ Compositions of ComposeUI's views, in `composeui_hpc.app.views`, behind the `ui`
 
 - **`MachinesScreen`**: the machines, add (step by step), edit with its rules, remove, test,
   export, import, and the runs stored on each machine, in one table sorted by folder, with
-  Remove and Take over. A folder that can't be read shows its reason. Until ComposeUI's wizard
+  Remove and Take over. A folder that can't be read shows its reason. The table shows each
+  folder's size and, above it, the workspace's total with its warning. Until ComposeUI's wizard
   comes, one form dialog adds, edits and imports.
 - **`TestConnection`**: the checks and their help, with copy buttons. Until ComposeUI's copy
   button comes, each command is in a field to select. A successful test gives the versions

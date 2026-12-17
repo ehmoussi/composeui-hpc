@@ -54,6 +54,7 @@ from composeui_hpc.runner.providers import (
     RunTakenOverError,
     StoredRun,
     StoredRuns,
+    StoredSizes,
     UnreadableFolder,
     WaitingForCoresError,
 )
@@ -83,6 +84,7 @@ from composeui_hpc.runner.transfers import (
     list_results,
 )
 from composeui_hpc.runner.transport import (
+    CommandTimeoutError,
     ConnectionFailedError,
     LocalTransport,
     SSHErrorKind,
@@ -1529,6 +1531,101 @@ def test_a_workspace_that_doesn_t_exist_holds_no_runs(provider: PlainProvider) -
     assert fresh.stored_runs() == StoredRuns()
 
 
+_KB = 1024
+
+
+def _fill(folder: Path, kilobytes: int) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "data").write_bytes(os.urandom(kilobytes * _KB))  # no file system compresses it
+
+
+def test_stored_sizes_gives_each_folder_and_the_whole_workspace(provider: PlainProvider) -> None:
+    """The total also counts a folder that isn't a run, a removal's leftover and a plain file.
+
+    A link isn't followed: what it leads to isn't in the workspace.
+    """
+    workspace = Path(provider.machine.workspace.as_posix())
+    run = _make_folder(provider)
+    _fill(_folder(run) / "run" / "deep", 3000)
+    _fill(workspace / "not a run", 1000)
+    _fill(workspace / ".run-0.removed", 500)
+    (workspace / "notes.txt").write_bytes(os.urandom(500 * _KB))
+    _fill(workspace.parent / "elsewhere", 4000)
+    (workspace / "link").symlink_to(workspace.parent / "elsewhere")
+
+    stored = provider.stored_sizes()
+
+    slack = 100 * _KB  # the folders themselves, and the blocks that end the files
+    assert [folder.ref.folder.name for folder in stored.folders] == ["not a run", "run-1"]
+    assert stored.folders[1].ref == run
+    other, filled = (folder.size for folder in stored.folders)
+    assert 0 <= other - 1000 * _KB < slack
+    assert 0 <= filled - 3000 * _KB < slack
+    assert 0 <= stored.total - 5000 * _KB < 2 * slack
+    assert stored.complete
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads every folder")
+def test_a_folder_not_read_whole_has_no_size_and_the_total_is_a_minimum(
+    provider: PlainProvider,
+) -> None:
+    """A size too small would mislead: the folder is left out, the others keep theirs."""
+    workspace = Path(provider.machine.workspace.as_posix())
+    _fill(workspace / "closed", 1000)
+    _fill(workspace / "open", 1000)
+    (workspace / "closed" / "private").mkdir(mode=0)
+    try:
+        stored = provider.stored_sizes()
+    finally:
+        (workspace / "closed" / "private").chmod(0o700)
+
+    assert [folder.ref.folder.name for folder in stored.folders] == ["open"]
+    assert not stored.complete
+    assert stored.total >= 2000 * _KB
+
+
+def test_a_folder_removed_while_the_sizes_are_read_is_left_out(
+    provider: PlainProvider, on_path: Callable[[str, str], None]
+) -> None:
+    """Another app removes it: the sizes of what is left are still complete."""
+    workspace = Path(provider.machine.workspace.as_posix())
+    _fill(workspace / "gone", 10)
+    _fill(workspace / "kept", 10)
+    on_path("du", 'case $3 in */gone) rm -r "$3"; exit 1;; esac; echo "12 $3"\n')
+
+    stored = provider.stored_sizes()
+
+    assert [folder.ref.folder.name for folder in stored.folders] == ["kept"]
+    assert stored.complete
+    assert stored.total == 12 * _KB
+
+
+def test_a_read_of_the_sizes_past_its_timeout_leaves_no_du_on_the_machine(
+    provider: PlainProvider, tmp_path: Path, on_path: Callable[[str, str], None]
+) -> None:
+    """Else each new read of a slow workspace would add one, and slow it more."""
+    pid, reached = tmp_path / "pid", tmp_path / "reached"
+    on_path("du", f"echo $$ > {pid}; touch {reached}; exec sleep 60\n")
+    if shutil.which("bash") is not None:
+        on_path("sh", 'exec bash "$@"\n')  # unlike dash, it becomes its last command
+    _make_folder(provider)
+    slow = _other(provider, "laptop", timeout=2)
+
+    with pytest.raises(CommandTimeoutError):
+        slow.stored_sizes()
+
+    _wait_for_file(reached)
+    _wait_for_gone(Path("/proc") / pid.read_text().strip())
+
+
+def test_an_empty_workspace_or_none_uses_no_space(provider: PlainProvider) -> None:
+    """A new machine, before its first run: no sizes, and no error."""
+    assert provider.stored_sizes() == StoredSizes()
+    fresh = _in_workspace(provider, provider.machine.workspace / "new")
+
+    assert fresh.stored_sizes() == StoredSizes()
+
+
 # names that the shell and the listing could split: spaces, line breaks, tabs, quotes, a dash
 _FOLDER_NAMES = st.text(alphabet=" \n\t'\"\\$-ab", min_size=1, max_size=6)
 # what each folder's request.json holds: a run's, a broken text, a NUL, a newer format's
@@ -1555,7 +1652,7 @@ def _request_text(provider: PlainProvider, name: str, content: str) -> str:
 def test_stored_runs_lists_each_folder_whatever_its_name_and_files(
     provider: PlainProvider, folders: dict[str, str]
 ) -> None:
-    """Each folder is listed once, under its own name, with its own request.json read."""
+    """Each folder is listed once, under its own name, with its own request.json and size read."""
     workspace = Path(provider.machine.workspace.as_posix())
     for old in workspace.iterdir():
         shutil.rmtree(old)
@@ -1567,6 +1664,9 @@ def test_stored_runs_lists_each_folder_whatever_its_name_and_files(
 
     listed: tuple[StoredRun | UnreadableFolder, ...] = (*stored.runs, *stored.unreadable)
     assert sorted(folder.ref.folder.name for folder in listed) == sorted(folders)
+    assert {folder.ref for folder in listed} == {
+        folder.ref for folder in provider.stored_sizes().folders
+    }
     for run in stored.runs:
         assert folders[run.ref.folder.name] == "run"
         assert run.problem is None

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import math
 import os
 import platform
 import re
@@ -43,6 +44,7 @@ from composeui_hpc.runner.model import (
 from composeui_hpc.runner.providers.base import (
     LOG_GONE,
     EarlierRunGoneError,
+    FolderSize,
     ProviderError,
     RemoteCopyGoneError,
     RequestRefusedError,
@@ -51,6 +53,7 @@ from composeui_hpc.runner.providers.base import (
     RunTakenOverError,
     StoredRun,
     StoredRuns,
+    StoredSizes,
     UnreadableFolder,
     WaitingForCoresError,
 )
@@ -268,6 +271,27 @@ done
 # the formats of request.json that this version reads, as a message names them: "1, 2 or 3"
 _FORMATS = ", ".join(map(str, range(FORMAT_VERSION, REQUEST_FORMAT))) + f" or {REQUEST_FORMAT}"
 _STORED_FIELDS = 4  # the name, then request.json, holder and retrieved
+
+# The disk space of each entry of the workspace: "+" when du read it whole, else "-", its size in
+# KB, a space, its name when _STORED lists it, and a NUL. An entry that goes meanwhile is left
+# out. $1: the workspace.
+_SIZES = r"""[ -d "$1" ] || exit 0
+for e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+  [ -e "$e" ] || [ -L "$e" ] || continue
+  read=+
+  s=$(du -sk -- "$e" 2>/dev/null) || { [ -e "$e" ] || continue; read=-; }
+  s=${s%%[!0-9]*}
+  n=${e##*/}
+  case $n in .*) n= ;; esac
+  { [ -d "$e" ] && [ ! -L "$e" ]; } || n=
+  printf '%s%s %s\0' "$read" "${s:-0}" "$n"
+done
+"""
+
+# Run $2 on the workspace $3 for $1 seconds at most. du writes nothing until it ends, so it
+# outlives a lost connection, or the kill of this shell: timeout then stops it. The exit keeps
+# the shell from becoming timeout itself, which the kill would end before du.
+_LIMITED = 'timeout "$1" sh -c "$2" sh "$3"; exit $?'
 
 
 # The exit codes of the commands under the run folder's lock
@@ -995,6 +1019,33 @@ class PlainProvider:
             runs=tuple(attrs.evolve(run, state=states.get(run.ref)) for run in runs),
             unreadable=tuple(folder for folder in folders if isinstance(folder, UnreadableFolder)),
         )
+
+    def stored_sizes(self) -> StoredSizes:
+        """Return the disk space that the workspace uses, and that of each folder, in one command.
+
+        ``du`` reads every file's size: on a large workspace, it may pass the provider's
+        ``timeout``, a ``CommandTimeoutError``. Raise ``ProviderError`` when the workspace can't
+        be read.
+        """
+        workspace = self.machine.workspace
+        limit = str(math.ceil(self.timeout) + 1)  # once this computer has given up
+        completed = self.transport.run(
+            ["sh", "-c", _LIMITED, "sh", limit, _SIZES, str(workspace)], timeout=self.timeout
+        )
+        if completed.returncode != 0:
+            msg = f"The sizes in {workspace} couldn't be read: {decode_output(completed.stderr)}"
+            raise ProviderError(msg)
+        total, complete, folders = 0, True, list[FolderSize]()
+        for entry in completed.stdout.split(b"\0")[:-1]:
+            amount, _, name = entry.partition(b" ")
+            size, whole = int(amount[1:]) * _BYTES_PER_KB, amount.startswith(b"+")
+            total += size
+            complete = complete and whole
+            if name and whole:
+                ref = RunRef(machine=self.machine.name, folder=workspace / os.fsdecode(name))
+                folders.append(FolderSize(ref=ref, size=size))
+        folders.sort(key=lambda folder: folder.ref.folder)
+        return StoredSizes(total=total, folders=tuple(folders), complete=complete)
 
     def _remove_quietly(self, folder: PurePosixPath) -> None:
         """Remove a run folder that ``run.sh`` never started in, if the machine answers."""

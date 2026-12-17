@@ -68,6 +68,28 @@ class StoredRuns:
 
 
 @attrs.frozen
+class FolderSize:
+    """The disk space that a folder of a machine's workspace uses, in bytes."""
+
+    ref: RunRef
+    size: int
+
+
+@attrs.frozen
+class StoredSizes:
+    """The disk space that a machine's workspace uses, in bytes, and that of each folder.
+
+    ``total`` counts all that the workspace holds, also the folders that aren't runs and what
+    a removal left. When a part can't be read, ``complete`` is false: ``total`` counts what
+    could be read, and ``folders`` leaves out each folder not read whole.
+    """
+
+    total: int = 0
+    folders: tuple[FolderSize, ...] = ()
+    complete: bool = True
+
+
+@attrs.frozen
 class RunResults:
     """The results of a run on its machine: the files of its working folder, read now.
 
@@ -314,5 +336,13 @@ class Provider(Protocol):
         A folder whose ``request.json`` can't be read is in ``unreadable``, with its
         ``problem``. Each list is sorted by name. A workspace that doesn't exist yet holds no
         runs.
+        """
+        ...
+
+    def stored_sizes(self) -> StoredSizes:
+        """Return the disk space that the machine's workspace uses, and that of each folder.
+
+        It reads every file's size, which can take long on a large workspace: call it apart
+        from ``stored_runs``. A workspace that doesn't exist yet uses none.
         """
         ...

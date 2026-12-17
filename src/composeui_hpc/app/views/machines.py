@@ -47,10 +47,11 @@ from composeui.core.view import (
 )
 from typing_extensions import assert_never, override
 
-from composeui_hpc.app.jobs import read_stored_runs
+from composeui_hpc.app.jobs import read_stored_runs, read_stored_sizes
 from composeui_hpc.app.views.connection import translatable
 from composeui_hpc.app.views.runs import execution_label
 from composeui_hpc.app.views.texts import RowSource
+from composeui_hpc.app.views.transfers import size_text
 from composeui_hpc.runner.cores import CoreListError, format_cores, parse_cores
 from composeui_hpc.runner.machines import (
     MachinesError,
@@ -67,7 +68,13 @@ from composeui_hpc.runner.model import (
     Machine,
     MachineKind,
 )
-from composeui_hpc.runner.providers.base import StoredRun, StoredRuns, UnreadableFolder
+from composeui_hpc.runner.providers.base import (
+    StoredRun,
+    StoredRuns,
+    StoredSizes,
+    UnreadableFolder,
+)
+from composeui_hpc.runner.providers.plain import PlainProvider
 from composeui_hpc.runner.serialization import UnreadableError
 
 if TYPE_CHECKING:
@@ -75,10 +82,10 @@ if TYPE_CHECKING:
 
     from composeui.core.view import UploadedFile
 
-    from composeui_hpc.runner.providers.plain import PlainProvider
-
 __all__ = ["MachineDialog", "MachineRow", "MachinesScreen", "StoredRow"]
 
+_MB = 1024 * 1024
+_GB = 1024 * _MB
 _ALL = "all"  # the cores field's text for ALL_CORES
 #: the settings that a new machine starts with: the machine's own temporary folder, which the
 #: user can change
@@ -168,6 +175,7 @@ class StoredRow:
     """A folder of a machine's workspace as its table shows it, read or not.
 
     A folder that can't be read has no run, environment or state: ``problem`` says why.
+    ``size_mb`` is ``None`` until its size is read. It is a number, so that the table sorts by it.
     """
 
     folder: str
@@ -177,10 +185,11 @@ class StoredRow:
     holder: str
     execution: str
     retrieved_by: str
+    size_mb: Optional[float]
     problem: str
 
     @classmethod
-    def of_run(cls, run: StoredRun) -> StoredRow:
+    def of_run(cls, run: StoredRun, size: Optional[int] = None) -> StoredRow:
         """Return the row of a run read from its folder."""
         return cls(
             folder=run.ref.folder.name,
@@ -190,11 +199,12 @@ class StoredRow:
             holder=run.holder or "",
             execution=execution_label(run.state),
             retrieved_by=", ".join(sorted({retrieval.computer for retrieval in run.retrieved})),
+            size_mb=_in_mb(size),
             problem="" if run.problem is None else str(run.problem),
         )
 
     @classmethod
-    def of_unreadable(cls, folder: UnreadableFolder) -> StoredRow:
+    def of_unreadable(cls, folder: UnreadableFolder, size: Optional[int] = None) -> StoredRow:
         """Return the row of a folder whose ``request.json`` can't be read, with the reason."""
         return cls(
             folder=folder.ref.folder.name,
@@ -204,8 +214,13 @@ class StoredRow:
             holder=folder.holder or "",
             execution="",
             retrieved_by=", ".join(sorted({retrieval.computer for retrieval in folder.retrieved})),
+            size_mb=_in_mb(size),
             problem=str(folder.problem),
         )
+
+
+def _in_mb(size: Optional[int]) -> Optional[float]:
+    return None if size is None else size / _MB
 
 
 _STORED_HEADERS = {
@@ -216,6 +231,7 @@ _STORED_HEADERS = {
     "holder": T("Held by"),
     "execution": T("Execution"),
     "retrieved_by": T("Retrieved by"),
+    "size_mb": T("Size (MB)"),
     "problem": T("Problem"),
 }
 
@@ -855,13 +871,21 @@ class MachinesScreen(VerticalView):
       ``remove_runs_clicked`` too, with the runs retrieved that this computer holds.
 
     A folder that can't be read shows with its reason, at its place: nothing acts on it.
+
+    The screen reads the sizes itself, once the runs show. It warns when the workspace holds
+    more than the machine's ``workspace_warn_gb``. Without the sizes, the runs stay usable.
     """
 
     machines: SourceTableView = Factory(SourceTableView)
     machine_buttons: MachineButtons = Factory(MachineButtons)
     notice: LabelView = child(LabelView, role=TextRole.ERROR, is_visible=False)
     stored_title: LabelView = child(LabelView, role=TextRole.SUBTITLE)
-    stored: SourceTableView = child(SourceTableView, selection_mode=SelectionMode.MULTIPLE)
+    stored_total: LabelView = child(LabelView, is_visible=False)
+    stored: SourceTableView = child(
+        SourceTableView,
+        selection_mode=SelectionMode.MULTIPLE,
+        column_formats={"size_mb": ",.1f"},
+    )
     stored_notice: LabelView = child(LabelView, is_visible=False)
     stored_buttons: StoredButtons = Factory(StoredButtons)
     editor: MachineDialog = Factory(MachineDialog)
@@ -903,12 +927,17 @@ class MachinesScreen(VerticalView):
     _runs: dict[str, StoredRun] = attrs.field(
         factory=dict, init=False, repr=False, eq=False, metadata={OMIT: True}
     )
-    #: the machine whose runs show, and the computer that reads them, as its provider says
-    _stored_machine: Optional[str] = attrs.field(
+    #: the provider of the machine whose runs show, or ``None`` when none is selected
+    _provider: Optional[PlainProvider] = attrs.field(
         default=None, init=False, repr=False, eq=False, metadata={OMIT: True}
     )
-    _computer: str = attrs.field(
-        default="", init=False, repr=False, eq=False, metadata={OMIT: True}
+    #: the runs shown, and the sizes on their machine: why they can't be read, or ``None``
+    #: until they are
+    _stored_runs: StoredRuns = attrs.field(
+        factory=StoredRuns, init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
+    _sizes: Union[StoredSizes, Exception, None] = attrs.field(
+        default=None, init=False, repr=False, eq=False, metadata={OMIT: True}
     )
 
     @override
@@ -940,6 +969,13 @@ class MachinesScreen(VerticalView):
         #: the task that reads the runs stored on a machine. Not a field: the state never
         #: saves it, and its type can't be read at run time on Python 3.9
         self.reading = task
+        sizing: Task[StoredSizes, [PlainProvider], None] = self.build_task(
+            read_stored_sizes, debounce=0
+        )
+        sizing.finished.connect(self._show_sizes)
+        sizing.failed.connect(self._sizes_failed)
+        #: the task that reads the sizes, apart: ``du`` can be slow, and the runs don't wait
+        self.sizing = sizing
 
     @property
     def selected_machine(self) -> Optional[Machine]:
@@ -951,6 +987,16 @@ class MachinesScreen(VerticalView):
     def selected_runs(self) -> tuple[StoredRun, ...]:
         """Return the runs selected that could be read; a folder that can't be read isn't."""
         return tuple(self._runs[str(f)] for f in self.stored.selected_ids if f in self._runs)
+
+    @property
+    def _stored_machine(self) -> Optional[str]:
+        """Return the name of the machine whose runs show."""
+        return None if self._provider is None else self._provider.machine.name
+
+    @property
+    def _computer(self) -> str:
+        """Return the computer that reads the runs shown, as its provider names it."""
+        return "" if self._provider is None else self._provider.computer
 
     def show(
         self,
@@ -970,6 +1016,7 @@ class MachinesScreen(VerticalView):
         self._machine_source.show(map(MachineRow.of, self._machines.values()), self.tr)
         self._machine_selected()
         self._update_stored_buttons()
+        self._show_total()  # the machine's workspace_warn_gb may have changed
 
     @override
     def retranslate(self) -> None:
@@ -986,8 +1033,8 @@ class MachinesScreen(VerticalView):
         """Read the runs stored on the provider's machine, in place of those shown."""
         name = provider.machine.name
         if name != self._stored_machine:
-            self._show_runs(StoredRuns())
-        self._stored_machine, self._computer = name, provider.computer
+            self._clear_stored()
+        self._provider = provider
         self.stored_title.text = self.tr("Runs on {name}").format(name=name)
         self.stored_notice.role = TextRole.BODY
         self.stored_notice.text = self.tr("Reading the runs…")
@@ -1015,8 +1062,8 @@ class MachinesScreen(VerticalView):
         if name == self._stored_machine:
             return
         self.reading.cancel()
-        self._stored_machine = None
-        self._show_runs(StoredRuns())
+        self._provider = None
+        self._clear_stored()
         self.stored_title.text = ""
         self.stored_notice.is_visible = False
         if name is not None:
@@ -1075,11 +1122,65 @@ class MachinesScreen(VerticalView):
         self.stored_notice.role = TextRole.BODY
         self.stored_notice.text = self.tr("No run on this machine.")
         self.stored_notice.is_visible = not stored.runs and not stored.unreadable
+        # after the runs, over the connection that they opened; a machine that doesn't answer
+        # says so once
+        if self._provider is not None:  # pragma: no branch (without one, the read is canceled)
+            self.sizing.start_latest(self._provider)
+
+    def _clear_stored(self) -> None:
+        """Show no runs and no sizes: those shown are another machine's."""
+        self.sizing.cancel()
+        self._sizes = None
+        self._show_runs(StoredRuns())
+        self._show_total()
+
+    def _show_sizes(self, sizes: Union[StoredSizes, Exception]) -> None:
+        self._sizes = sizes
+        self._show_runs(self._stored_runs)
+        self._show_total()
+
+    def _sizes_failed(self, error: Exception) -> None:
+        if isinstance(error, JobCanceledError):
+            return  # another machine selected, or read again
+        self._show_sizes(error)
+
+    def _show_total(self) -> None:
+        """Show what the workspace holds, with a warning above the machine's limit."""
+        machine, sizes = self._machines.get(self._stored_machine or ""), self._sizes
+        self.stored_total.is_visible = machine is not None and sizes is not None
+        if machine is None or sizes is None:
+            return
+        if isinstance(sizes, Exception):
+            self.stored_total.role = TextRole.MUTED
+            self.stored_total.text = self.tr("The sizes couldn't be read: {error}").format(
+                error=sizes
+            )
+            return
+        size = size_text(sizes.total)
+        if not sizes.complete:
+            size = T("at least {size}").format(size=size)
+        if sizes.total > machine.workspace_warn_gb * _GB:
+            self.stored_total.role = TextRole.WARNING
+            text = T(
+                "Your workspace on {name} holds {size}, more than {limit} GB. "
+                "Remove the runs that you no longer need."
+            )
+        else:
+            self.stored_total.role = TextRole.MUTED
+            text = T("Your workspace on {name} holds {size}.")
+        self.stored_total.text = text.format(
+            name=machine.name, size=size, limit=machine.workspace_warn_gb
+        ).translated(self.tr)
 
     def _show_runs(self, stored: StoredRuns) -> None:
+        self._stored_runs = stored
         self._runs = {run.ref.folder.name: run for run in stored.runs}
-        rows = [StoredRow.of_run(run) for run in stored.runs]
-        rows += [StoredRow.of_unreadable(folder) for folder in stored.unreadable]
+        known = self._sizes.folders if isinstance(self._sizes, StoredSizes) else ()
+        sizes = {folder.ref: folder.size for folder in known}
+        rows = [StoredRow.of_run(run, sizes.get(run.ref)) for run in stored.runs]
+        rows += [
+            StoredRow.of_unreadable(folder, sizes.get(folder.ref)) for folder in stored.unreadable
+        ]
         # the folders' names start with the time of the run: by name is by time
         self._stored_source.show(sorted(rows, key=lambda row: row.folder), self.tr)
         self._update_stored_buttons()

@@ -39,7 +39,7 @@ server = hpc.Machine(
 | `send_confirm_mb` | Above this size, the app asks before it sends the inputs | `2048` |
 | `retrieve_choose_mb` | Above this size, the user chooses the results to retrieve | `2048` |
 | `remove_after_retrieval` | Remove the remote copy once everything is retrieved | `True` |
-| `workspace_warn_gb` | Warn when the workspace grows past this size | `100` |
+| `workspace_warn_gb` | Above this size, the Machines screen warns that the workspace is large | `100` |
 | `environments` | The solver installations of the machine | `()` |
 
 The size settings are for the app's dialogs: the runner layer stores them, and the app applies

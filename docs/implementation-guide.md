@@ -1001,7 +1001,7 @@ Tests: the tests of `tests/sshd/` themselves. Run them with Docker, or with
 
 ### Step 11: stored runs and takeover (§10, §13)
 
-Done: `PlainProvider.stored_runs`, `take_over`, `retrieve` and `remove`.
+Done: `PlainProvider.stored_runs`, `stored_sizes`, `take_over`, `retrieve` and `remove`.
 
 - `create_run_folder` writes `holder`, the computer that holds the run, with `request.json`.
   The computer that starts a run holds it.
@@ -1016,6 +1016,14 @@ Done: `PlainProvider.stored_runs`, `take_over`, `retrieve` and `remove`.
   attempt or a state, and a readable one can't lack them. mypy checks it, not a test. Two lists,
   not one tuple of both types, so that a caller needs no `isinstance`. No caller needs the two
   kinds in one order; a view that shows them in one table sorts them again by `ref.folder`.
+- `PlainProvider.stored_sizes() -> StoredSizes` reads the disk space of each folder with `du`,
+  in a command apart from the list: the `total`, the `folders` and their `size`, and `complete`.
+- Pitfall: `du` prints a size and exits with 1 when it can't read a part of a folder. So `du`
+  runs once per folder: its exit code says which one wasn't read whole. `folders` leaves that
+  one out, and `total` is then a minimum.
+- Pitfall: `du -s` writes nothing until it ends, so a lost connection doesn't stop it. The
+  machine's own `timeout` does, under a shell: `LocalTransport` kills the command that it
+  started, and killing `timeout` itself would leave `du`.
 - `retrieved` is versioned JSON, `RetrievedFile` in `runner/runfolder.py`: each retrieval with
   its computer, its time and its files.
 - `PlainProvider.take_over(ref) -> Attempt` runs one command under `flock` on the folder's
@@ -1267,6 +1275,10 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   runs `check_connection` in a task, and emits `versions_found`.
 - The stored runs are one table, `StoredRow`, sorted by folder: `StoredRuns.runs` and
   `StoredRuns.unreadable` in their place by time, with a "Problem" column.
+- The screen reads the sizes in a second task, `sizing`, which starts once the runs show. Its
+  failure changes only the line of the total. Another machine selected cancels it.
+- Pitfall: a table sorts text as text, and "800.0 MB" comes after "1.2 GB". `StoredRow.size_mb`
+  is a number, with its unit in the column's header.
 - `CheckResult` is split by outcome: `CheckSucceeded`, `CheckWarning` and `CheckFailed`.
   `_Stop` takes a `CheckFailed` only.
 - The rule of edits is `check_change(old, new, runs)` (runner) with `RunRecordTable.holding`

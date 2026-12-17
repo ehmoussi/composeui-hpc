@@ -34,6 +34,30 @@ Each `StoredRun` holds:
 `stored_runs` reads the folders in two commands, whatever their number. A workspace that
 doesn't exist yet, before the first run, holds no runs.
 
+## Read the sizes
+
+`stored_sizes` reads the disk space that the workspace uses, and that of each of its folders, in
+bytes:
+
+```python
+sizes = provider.stored_sizes()
+print("in all:", sizes.total)
+for folder in sorted(sizes.folders, key=lambda folder: folder.size, reverse=True):
+    print(folder.ref.folder.name, folder.size)
+```
+
+- **`total` counts all that the workspace holds**, also the folders that `stored_runs` can't
+  read.
+- **`complete` is `False` when a part can't be read.** `total` is then a minimum, and `folders`
+  leaves out each folder that wasn't read whole.
+- **It can be slow.** The machine reads the size of every file. On a large workspace, the read
+  can pass the provider's `timeout` and raise `CommandTimeoutError`. Call it apart from
+  `stored_runs`, which stays fast.
+
+The Machines screen shows the sizes once the runs show. Above the machine's `workspace_warn_gb`,
+it warns that the workspace is large. It removes nothing by itself. When the sizes can't be
+read, it says why, and the runs stay usable.
+
 ## Folders that can't be read
 
 `stored_runs` lists every folder of the workspace, also those whose `request.json` it can't
