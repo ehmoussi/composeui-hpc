@@ -5,6 +5,11 @@ release until version 1.0.
 
 ## Unreleased
 
+- **Take a run over into a folder of yours:** `RunJobs.take_over(run, folder)` now needs the run's
+  input folder on this computer. Before, the results went to the folder of the computer that
+  started the run, or nowhere when it didn't exist here. Pass a function of yours to
+  `take_over_clicked`, in place of `jobs.take_over`. `add_to_study=` gives the call a function of
+  its own, as for `run`, called before anything is retrieved.
 - **`RemoteFiles` has a box for each file,** and one that ticks them all. "Fetch a copy" and
   "Retrieve" act on the files ticked, which `selected_files` gives. Its `files` is now a
   `RecordTableView`, without `selected_ids`. A `RemoteFileRow` has a `chosen` field, its `size` is

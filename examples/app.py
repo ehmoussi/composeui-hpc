@@ -828,8 +828,19 @@ class ExampleApp:
         self.machines_screen.read_stored(provider)
 
     def take_over(self, stored: StoredRun) -> None:
-        """Take over a run that another computer holds, and add it to the study."""
-        self._then_read(self.jobs.take_over(stored))
+        """Take over a run that another computer holds, and add it to the study.
+
+        Its results come into the case's folder: the folder of its request is a path of the
+        computer that started it.
+        """
+        folder = self.main_view.case.form.folder.path
+        if folder is None or not folder.is_dir():
+            self.machines_screen.show_error(
+                self.main_view.tr("Choose the case's folder first: the run's results go there.")
+            )
+            return
+        with self.refusals_shown():
+            self._then_read(self.jobs.take_over(stored, folder))
 
     def _then_read(self, job: Job[Any, Any]) -> None:
         job.finished.connect(lambda _result: self.machines_screen.refresh())

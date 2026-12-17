@@ -350,8 +350,8 @@ job = jobs.retrieve(record.attempt, files)  # into <new_folder>/results/<run ID>
 - **Only the record changes.** No file moves, and nothing is retrieved by the call. The external
   inputs keep their paths: a retry doesn't find those that moved too.
 - **It works during the run too,** while the run computes or waits for its cores. A run taken
-  over from another computer has that computer's path: give it a folder of yours the same way.
-- **`jobs.relocate` refuses a run that is being sent, retrieved or copied,** with
+  over from another computer gets its folder from [`jobs.take_over`](#the-runs-stored-on-a-machine).
+- **`jobs.relocate` refuses a run that is being sent, retrieved, copied or taken over,** with
   `RequestRefusedError`: wait for the end of the transfer. The refusal can last a moment after
   `transfer_ended` is called: the job ends after the call. `jobs.relocate` raises
   `DestinationMissingError` when the new folder doesn't exist, and `KeyError` for a run that
@@ -870,7 +870,7 @@ screen.machine_removed.connect(remove)  # check_change(old, None, ...), as in sa
 screen.test_clicked.connect(lambda machine: main_view.connection.start(machine, hooks))
 screen.stored_runs_wanted.connect(lambda name: screen.read_stored(jobs.provider(name)))
 screen.remove_runs_clicked.connect(jobs.remove)
-screen.take_over_clicked.connect(jobs.take_over)
+screen.take_over_clicked.connect(take_over)  # see "The runs stored on a machine", below
 main_view.connection.versions_found.connect(save_versions)  # with with_versions
 ```
 
@@ -935,9 +935,37 @@ machine's provider; it reads the runs in a job. Another machine selected cancels
   refuses, such as one taken over since the read, stays; the job fails with the first refusal,
   after it removes the others. The record of each removed run gets the transfer state
   `removed`.
-- **Take over** acts on one run that another computer holds. `jobs.take_over(run)` takes it
-  over, records it, reads its state and adds it to the study. A run that this computer recorded
-  before, such as one that it started, keeps its record; its transfer state is `sent` again.
+- **Take over** acts on one run that another computer holds. Connect `take_over_clicked` to a
+  function that gives the run a folder: see [Take a run over](#take-a-run-over).
 - **Remove all retrieved** acts on the runs shown that this computer can remove and whose
   results it retrieved. It asks first, then emits `remove_runs_clicked` with them.
 - Read the runs again with `screen.refresh()` once a job ends.
+
+#### Take a run over
+
+The run's request names the study's folder on the computer that started it. This path can be
+missing on your computer, or hold another study. So `jobs.take_over` needs a folder of yours, such
+as the open study's, or one that the user chooses:
+
+```python
+def take_over(run):
+    job = jobs.take_over(run, study_folder)  # its results: <study_folder>/results/<run ID>/
+    job.finished.connect(lambda run_id: screen.refresh())
+```
+
+The job takes the run over, records it with this folder, and calls `add_to_study`. Only then does
+it read the run's state, and retrieve the run once it has ended.
+
+- **`add_to_study=` gives the call a function of its own,** as for `jobs.run`. Write there what
+  your app keeps of a run: it ends before anything is retrieved, and before `transfer_ended` is
+  called.
+- **When `add_to_study` raises, the job fails and nothing is retrieved.** Your computer holds the
+  run then, so the screen no longer enables Take over for it: call `jobs.take_over` again with the
+  same run.
+- **`jobs.take_over` raises `DestinationMissingError`** when the folder doesn't exist, and
+  `RequestRefusedError` while the app sends, retrieves, copies or takes over the run. The other
+  computer then still holds the run.
+- **A run that your computer recorded before keeps its record,** such as one that it started. The
+  folder becomes the input folder of all its attempts, as with `jobs.relocate`. Its transfer state
+  is `sent` again. No file moves, and the files that your computer retrieved before don't come
+  again.

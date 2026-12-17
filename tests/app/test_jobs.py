@@ -64,6 +64,7 @@ from composeui_hpc.runner.providers import (
 from composeui_hpc.runner.runfolder import RequestFile, create_run_folder, run_script
 from composeui_hpc.runner.transfers import (
     SMALL_TRANSFER_BYTES,
+    DestinationMissingError,
     FileList,
     InputsError,
     ListedFile,
@@ -1757,14 +1758,14 @@ def test_a_removed_run_recorded_elsewhere_leaves_the_records_here_alone(
 
 
 def test_a_run_taken_over_is_recorded_here_held_and_followed_to_its_end(
-    app: App, other_records: RunRecordTable
+    app: App, other_records: RunRecordTable, tmp_path: Path
 ) -> None:
     """It joins the study, with the computer that started it; this app's check reads its end."""
     started_elsewhere = App(other_records, app.machine, computer="desktop")
     run_id = started_elsewhere.run("--wait-for", f"../{GATE}")
     started_elsewhere.wait_for(run_id, ExecutionState.running)
 
-    outcome = app.outcome(app.jobs.take_over(_stored(app)[run_id]))
+    outcome = app.outcome(app.jobs.take_over(_stored(app)[run_id], tmp_path))
 
     assert outcome == run_id
     assert app.study == [run_id]
@@ -1776,15 +1777,18 @@ def test_a_run_taken_over_is_recorded_here_held_and_followed_to_its_end(
     assert app.wait_for(run_id, *ENDED).execution is ExecutionState.completed
 
 
-def test_a_run_taken_back_keeps_its_record(app: App, other_records: RunRecordTable) -> None:
+def test_a_run_taken_back_keeps_its_record(
+    app: App, other_records: RunRecordTable, tmp_path: Path
+) -> None:
     """The computer that started the run takes it back: its record stays, held here again."""
+    assert app.case is not None
     run_id = app.run("--steps", "1")
     app.wait_for(run_id, ExecutionState.completed)
     first = app.wait_for_transfer(run_id, TransferState.retrieved)
     elsewhere = App(other_records, app.machine, computer="desktop")
-    elsewhere.outcome(elsewhere.jobs.take_over(_stored(elsewhere)[run_id]))
+    elsewhere.outcome(elsewhere.jobs.take_over(_stored(elsewhere)[run_id], tmp_path))
 
-    outcome = app.outcome(app.jobs.take_over(_stored(app)[run_id]))
+    outcome = app.outcome(app.jobs.take_over(_stored(app)[run_id], app.case))
 
     assert outcome == run_id
     # sent again, then nothing more to retrieve: retrieved again
@@ -1793,7 +1797,7 @@ def test_a_run_taken_back_keeps_its_record(app: App, other_records: RunRecordTab
 
 
 def test_a_run_taken_over_whose_state_can_t_be_read_is_left_to_the_check(
-    app: App, other_records: RunRecordTable, monkeypatch: pytest.MonkeyPatch
+    app: App, other_records: RunRecordTable, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A read that fails after the take over records ``unknown``: the checking task reads it."""
     started_elsewhere = App(other_records, app.machine, computer="desktop")
@@ -1811,11 +1815,147 @@ def test_a_run_taken_over_whose_state_can_t_be_read_is_left_to_the_check(
 
     monkeypatch.setattr(PlainProvider, "states", fails_once)
 
-    outcome = app.outcome(app.jobs.take_over(stored))
+    outcome = app.outcome(app.jobs.take_over(stored, tmp_path))
 
     assert outcome == run_id
     assert app.study == [run_id]
     assert app.wait_for(run_id, *ENDED).execution is ExecutionState.completed
+
+
+def _ended_elsewhere(app: App, records: RunRecordTable, case: Path) -> str:
+    """Run the solver to its end from a computer whose study is ``case``; nothing is retrieved."""
+    case.mkdir()
+    machine = attrs.evolve(app.machine, retrieve_choose_mb=0)
+    desktop = App(records, machine, computer="desktop", case=case)
+    run_id = desktop.run("--steps", "1")
+    desktop.wait_for_transfer(run_id, TransferState.waiting_for_choice)
+    return run_id
+
+
+def test_an_ended_run_taken_over_is_retrieved_into_the_folder_given(
+    app: App, other_records: RunRecordTable, tmp_path: Path
+) -> None:
+    """The folder of its request, another computer's, gets nothing, even when it exists here."""
+    old, here = tmp_path / "desktop", tmp_path / "here"
+    run_id = _ended_elsewhere(app, other_records, old)
+    here.mkdir()
+    seen: list[tuple[str, str, list[tuple[str, TransferState]]]] = []
+
+    def add_to_study(added: str) -> None:
+        folder = app.records.get(added).run.request.input_folder
+        seen.append((added, folder, list(app.ended)))
+
+    job = app.jobs.take_over(_stored(app)[run_id], here, add_to_study=add_to_study)
+
+    assert app.outcome(job) == run_id
+    app.wait(lambda: bool(app.ended))
+    assert app.ended == [(run_id, TransferState.retrieved)]
+    assert seen == [(run_id, str(here), [])]
+    assert app.study == []  # the call's function takes the place of the app's
+    assert (here / "results" / run_id / "log").is_file()
+    assert list(old.iterdir()) == []
+
+
+def test_nothing_of_a_run_is_retrieved_until_its_takeover_has_added_it(
+    app: App, tmp_path: Path
+) -> None:
+    """The machine's check reads the end of the run taken back meanwhile, also after an Open.
+
+    It goes on until the takeover ends, then retrieves the run. The run's other actions, which
+    would use its old folder, are refused.
+    """
+    here = tmp_path / "here"
+    here.mkdir()
+    run_id = app.run("--wait-for", f"../{GATE}", "--exit-code", "3")
+    app.wait_for(run_id, ExecutionState.running)
+    PlainProvider(app.machine, LocalTransport(), computer="desktop").take_over(
+        app.records.get(run_id).ref
+    )
+    stored = _stored(app)[run_id]
+    entered, release = threading.Event(), threading.Event()
+
+    def add_to_study(_run_id: str) -> None:
+        entered.set()
+        assert release.wait(DEADLINE_S)
+
+    app.jobs.take_over(stored, here, add_to_study=add_to_study)
+    try:
+        app.wait(entered.is_set)
+        assert app.jobs.copy(run_id, ()) is None
+        with pytest.raises(RequestRefusedError, match="taken over"):
+            app.jobs.relocate(run_id, tmp_path)
+        with pytest.raises(RequestRefusedError, match="taken over"):
+            app.jobs.take_over(stored, here)
+        (app.folder(run_id) / GATE).touch()
+        app.wait_for(run_id, ExecutionState.failed)
+        with pytest.raises(RequestRefusedError, match="taken over"):
+            app.jobs.retry(run_id, Resources())
+        app.main_view.jobs.drop()  # as Open does: the takeover goes on, its outcome is lost
+        app.jobs.follow([run_id])
+        rounds: list[int] = []
+        app.jobs.checks["server"].finished.connect(rounds.append)
+        app.wait(lambda: len(rounds) >= 2)
+        assert app.ended == []
+        assert not (here / "results").exists()
+    finally:
+        release.set()
+
+    app.wait_for_transfer(run_id, TransferState.retrieved)
+    assert (here / "results" / run_id / "log").is_file()
+
+
+def _full_study(_run_id: str) -> None:
+    msg = "the study's database is full"
+    raise OSError(msg)
+
+
+def test_a_takeover_that_can_t_add_the_run_retrieves_nothing_and_can_be_made_again(
+    app: App, other_records: RunRecordTable, tmp_path: Path
+) -> None:
+    """The results would come for a run that the app doesn't know."""
+    run_id = _ended_elsewhere(app, other_records, tmp_path / "desktop")
+    stored = _stored(app)[run_id]
+    here = tmp_path / "here"
+    here.mkdir()
+
+    error = app.outcome(app.jobs.take_over(stored, here, add_to_study=_full_study))
+
+    assert isinstance(error, OSError)
+    record = app.records.get(run_id)
+    assert (record.transfer, record.execution) == (TransferState.sent, None)
+    assert app.outcome(app.jobs.take_over(stored, here)) == run_id
+    app.wait_for_transfer(run_id, TransferState.retrieved)
+    assert app.study == [run_id]
+
+
+def test_open_goes_on_with_a_takeover_that_the_app_s_stop_cut(
+    app: App, other_records: RunRecordTable, tmp_path: Path
+) -> None:
+    """It isn't a send that was cut: the run's folder stays on the machine, to be retrieved."""
+    run_id = _ended_elsewhere(app, other_records, tmp_path / "desktop")
+    here = tmp_path / "here"
+    here.mkdir()
+    # it leaves the records as a stop in the app's function does
+    app.outcome(app.jobs.take_over(_stored(app)[run_id], here, add_to_study=_full_study))
+
+    app.jobs.follow([run_id])
+
+    app.wait(lambda: bool(app.ended))
+    assert app.ended == [(run_id, TransferState.retrieved)]
+    assert (here / "results" / run_id / "log").is_file()
+
+
+def test_a_takeover_into_a_folder_that_doesn_t_exist_is_refused_at_once(
+    app: App, other_records: RunRecordTable, tmp_path: Path
+) -> None:
+    """The other computer still holds the run, and nothing is recorded here."""
+    run_id = _ended_elsewhere(app, other_records, tmp_path / "desktop")
+
+    with pytest.raises(DestinationMissingError, match="nowhere"):
+        app.jobs.take_over(_stored(app)[run_id], tmp_path / "nowhere")
+
+    assert _stored(app)[run_id].holder == "desktop"
+    assert app.records.attempts(run_id) == ()
 
 
 # ---------------------------------------------------------------------------------------------
@@ -2250,14 +2390,14 @@ def _attempt_of(app: App, run_id: str) -> Attempt:
 
 
 def test_a_run_taken_over_while_abandoned_isn_t_followed_again(
-    app: App, other_records: RunRecordTable
+    app: App, other_records: RunRecordTable, tmp_path: Path
 ) -> None:
     """Another computer holds it now: it is ``taken_over`` here."""
     run_id = app.run("--wait-for", f"../{GATE}")
     app.wait_for(run_id, ExecutionState.running)
     app.jobs.abandon(run_id)
     elsewhere = App(other_records, app.machine, computer="desktop")
-    assert elsewhere.outcome(elsewhere.jobs.take_over(_stored(app)[run_id])) == run_id
+    assert elsewhere.outcome(elsewhere.jobs.take_over(_stored(app)[run_id], tmp_path)) == run_id
 
     assert app.outcome(app.jobs.follow_again(run_id)) == run_id
 

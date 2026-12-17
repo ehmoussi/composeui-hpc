@@ -349,7 +349,7 @@ def test_the_input_folder_of_a_run_can_t_change_while_a_job_holds_the_old_one(
     moved.mkdir()
 
     def refused(run_id: str) -> None:
-        with pytest.raises(RequestRefusedError, match="sent, retrieved or copied"):
+        with pytest.raises(RequestRefusedError, match="sent, retrieved, copied"):
             app.jobs.relocate(run_id, moved)
         assert app.records.get(run_id).run.request.input_folder == str(_case(app))
 

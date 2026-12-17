@@ -142,7 +142,7 @@ class MachinesApp:
         self.screen.read_stored(provider)
 
     def _take_over(self, run: StoredRun) -> None:
-        self._then_read(self.jobs.take_over(run))
+        self._then_read(self.jobs.take_over(run, self.path.parent))
 
     def _then_read(self, job: Job[Any, None]) -> None:
         """Read the runs again once ``job`` is over; show why it failed, if it did."""

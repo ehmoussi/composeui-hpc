@@ -872,6 +872,10 @@ the inputs. Their content depends on the attempt: its folder on the machine, its
   this session sends, retrieves or copies the run, because that job keeps the old folder. At
   Open, it comes before `follow`, which starts the retrievals. No file moves, external
   inputs keep their paths, and `request.json` on the machine stays as it was sent.
+- **A run taken over:** `request.json` names the input folder of the computer that started the
+  run. That path can be missing here, or hold another study. So `RunJobs.take_over` needs a
+  folder of this computer, and records the run with it. Nothing of the run is retrieved until the
+  app's `add_to_study` has returned, even when the machine's checking task runs already.
 - **Local space:** not enough refuses the retrieval, with "N GB needed, M GB free".
 - Written first into `.<run-id>.partial/`, then moved into place, so a failed download never
   leaves a half-filled folder. A move that fails, such as on a file that another program holds
@@ -1059,6 +1063,9 @@ command that started in another folder than on a server.
 | Another computer took the run over | Retrieving refused, "held by <computer>"; transfer `taken_over`. Take it over again to retrieve it here |
 | Another computer tried the run again first | The folder of the attempt exists: the retry is refused, and its record forgotten here. Take the other computer's attempt over to follow it |
 | Two apps take over or retrieve one run at once | One at a time, under the run folder's lock; the last takeover holds the run. A retrieval in progress refuses a takeover |
+| The app stops during a takeover, once the run is recorded | The run is `sent`, not a cut send: its folder stays on the machine. Open follows it if the study has it; else take it over again |
+| `add_to_study` fails during a takeover | The job fails, and this computer holds the run. Nothing is retrieved until it is taken over again |
+| Open during a takeover | The takeover goes on. If the study opened has the run, its machine is checked, and the run is retrieved once the takeover ends |
 | The connection drops during a takeover or a retrieval | The lock goes with the session. `holder` names one computer, whole; nothing is retrieved; try again |
 | Another app removes the run folder just before a takeover, a retrieval or a removal | The remote copy is gone: a takeover or a retrieval says so, a removal does nothing |
 | An input from an earlier run is gone, still runs, or holds a link out of it, at Run | Run refused before it is recorded, with the reason: `EarlierRunGoneError` for a folder gone, so that the app can send the file as an external input instead |

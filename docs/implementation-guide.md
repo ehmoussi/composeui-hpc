@@ -1209,7 +1209,7 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   moved. `RunRecordTable.relocate` writes it in the run's request and in each attempt's, in one
   transaction: `results_folder` reads the run's, and a retry starts from the attempt's.
   `add_attempt` gives a later attempt the run's input folder: one taken over names the folder
-  of the computer that made it.
+  of the computer that made it. `RunJobs.take_over(run, folder)` records the run with `folder`.
 - Pitfall: a transfer's job keeps the record that it started with, and the stored state can
   still be `sent` when it starts. So `RunJobs.relocate` reads its own jobs, under their locks.
   It doesn't read the stored state: `retrieving` is also what the app's stop leaves, and `follow`
@@ -1272,8 +1272,14 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
 - The rule of edits is `check_change(old, new, runs)` (runner) with `RunRecordTable.holding`
   (app). The dialog locks the fields, and the app checks again in `update_machines`: a run can
   start while the dialog is open.
-- `RunJobs.remove(runs)` and `RunJobs.take_over(run)`. A removed run gets the transfer state
-  `removed`, which holds no machine.
+- `RunJobs.remove(runs)` and `RunJobs.take_over(run, folder, add_to_study=...)`. A removed run
+  gets the transfer state `removed`, which holds no machine.
+- Pitfall: the machine's checking task can run already when a run is taken over. It would
+  retrieve the run before the app's `add_to_study` has returned. `RunJobs` keeps the runs that it
+  takes over in `_taking`: until the job ends, nothing of them is retrieved, copied, relocated or
+  tried again, and the machine's check goes on.
+- Pitfall: a new record is `waiting_to_send`. An app stopped during `add_to_study` would leave a
+  cut send, and `follow` removes the folder of one. So the record is `sent` at once.
 - Pitfall: a read of the stored runs that the user left, by another selection, can still end
   with an error. `read_stored_runs` raises `JobCanceledError` when its job was canceled, whatever
   the outcome: the view then shows nothing of it.

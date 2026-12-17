@@ -850,6 +850,9 @@ class RunJobs:
         self._sending: dict[str, _Send] = {}
         # the runs whose next attempt a job of this process starts now: one job each at a time
         self._retrying: set[str] = set()
+        # the runs that a job of this process takes over now, with their machines: nothing of
+        # them is retrieved, copied or tried again until the app has added them to its study
+        self._taking: dict[str, str] = {}
         self._sending_lock = threading.Lock()
         # the runs that a job of this process cancels now: a second cancel waits for the first
         self._canceling: set[str] = set()
@@ -935,17 +938,19 @@ class RunJobs:
         The attempt is the same run, on its machine, with its environment and command; only the
         resources change. Its send waits for the machine's other sends only, even while an
         earlier attempt is retrieved. Raise ``KeyError`` for a run that isn't recorded, and
-        ``RequestRefusedError`` for a run that ``can_retry`` refuses.
+        ``RequestRefusedError`` for a run that ``can_retry`` refuses, or that this ``RunJobs``
+        takes over now.
         """
         record = self._records.get(run_id)
         inputs = self._without_results(inputs)
         with self._sending_lock:
             if run_id in self._retrying:
                 return None
-            if not can_retry(record):
+            if run_id in self._taking or not can_retry(record):
                 msg = (
                     f"The run {run_id} can't be tried again: it goes on, it completed, another "
-                    "computer holds it, it is abandoned, or the choice of its files waits."
+                    "computer holds it, it is being taken over, it is abandoned, or the choice "
+                    "of its files waits."
                 )
                 raise RequestRefusedError(msg)
             self._retrying.add(run_id)
@@ -973,27 +978,33 @@ class RunJobs:
 
         Raise ``KeyError`` for a run that isn't recorded, ``DestinationMissingError`` when
         ``folder`` isn't a folder, and ``RequestRefusedError`` while this ``RunJobs``
-        sends, retrieves or copies an attempt of the run. Another session of the app, with its
-        own ``RunJobs``, can retrieve or copy it meanwhile: these files go to the old folder.
+        sends, retrieves or copies an attempt of the run, or takes it over. Another session of
+        the app, with its own ``RunJobs``, can retrieve or copy it meanwhile: these files go to
+        the old folder.
         """
         self._records.get(run_id)
-        names = {record.attempt.name for record in self._records.attempts(run_id)}
-        if not folder.is_dir():
-            msg = f"The new input folder of the run {run_id} doesn't exist: {folder}"
-            raise DestinationMissingError(msg)
+        _check_input_folder(run_id, folder)
         with self._sending_lock, self._transfers_lock:
-            # a job keeps the record that it started with: its files would go to the old folder
-            if (
-                run_id in self._retrying
-                or run_id in self._copying
-                or names & (set(self._sending) | self._retrieving)
-            ):
-                msg = (
-                    f"The input folder of the run {run_id} can't change while the run is sent, "
-                    "retrieved or copied: wait for the end of its transfer."
-                )
-                raise RequestRefusedError(msg)
+            self._check_folder_free(run_id)
             self._records.relocate(run_id, LocalPath(str(folder)))
+
+    def _check_folder_free(self, run_id: str) -> None:
+        """Refuse a new input folder while a job holds the old one; under the two locks.
+
+        A job keeps the record that it started with: its files would go to the old folder.
+        """
+        names = {record.attempt.name for record in self._records.attempts(run_id)}
+        if (
+            run_id in self._taking
+            or run_id in self._retrying
+            or run_id in self._copying
+            or names & (set(self._sending) | self._retrieving)
+        ):
+            msg = (
+                f"The input folder of the run {run_id} can't change while the run is sent, "
+                "retrieved, copied or taken over: wait for the end."
+            )
+            raise RequestRefusedError(msg)
 
     def cancel(self, run_id: str) -> Optional[Job[None, None]]:
         """Cancel the run ``run_id``; on the main thread.
@@ -1117,16 +1128,16 @@ class RunJobs:
 
         Call it on the main thread. The job's result is the copy's folder, in
         ``results_folder``'s ``copies/``, named after the local time. Return ``None`` while
-        a copy of the run goes on, or the removal of its copies. Raise ``RequestRefusedError``
-        for a run that ``can_copy`` refuses. A file that the run writes meanwhile can come
-        incomplete.
+        a copy of the run goes on, the removal of its copies, or its takeover. Raise
+        ``RequestRefusedError`` for a run that ``can_copy`` refuses. A file that the run writes
+        meanwhile can come incomplete.
         """
         record = self._records.get(run_id)
         if not can_copy(record):
             msg = f"The run {run_id} can't be copied: it is being sent, or it has ended."
             raise RequestRefusedError(msg)
-        with self._transfers_lock:
-            if run_id in self._copying:
+        with self._sending_lock, self._transfers_lock:
+            if run_id in self._copying or run_id in self._taking:
                 return None
             self._copying.add(run_id)
         job = self._main_view.jobs.start(self._copy, record, tuple(files))
@@ -1173,14 +1184,39 @@ class RunJobs:
         """
         return self._main_view.jobs.start(self._remove, tuple(runs))
 
-    def take_over(self, run: StoredRun) -> Job[str, None]:
+    def take_over(
+        self,
+        run: StoredRun,
+        folder: Path,
+        *,
+        add_to_study: Optional[Callable[[str], None]] = None,
+    ) -> Job[str, None]:
         """Make this computer hold ``run`` in a job, record it, and follow it; on the main thread.
 
-        The job's result is the run's ID, added to the study. A run that this computer
-        recorded before, such as one it started, keeps its record. Its machine's checking
-        task then follows it.
+        ``folder`` becomes the run's input folder here, as with ``relocate``: its results go
+        into its ``results`` folder. The folder in the run's request is a path of the computer
+        that started it. A run that this computer recorded before, such as one it started,
+        keeps its record, with ``folder`` as the input folder of all its attempts.
+
+        ``add_to_study`` takes the place of the function given to ``RunJobs``, for this run, as
+        in ``run``. It is called in the job's thread, once the run is recorded and before
+        anything of it is retrieved. When it raises, the job fails and nothing is retrieved:
+        this computer holds the run, and another ``take_over`` adds it.
+
+        The job's result is the run's ID. Its machine's checking task then follows the run, and
+        retrieves it once it has ended. Raise ``DestinationMissingError`` when ``folder`` isn't
+        a folder, and ``RequestRefusedError`` while this ``RunJobs`` sends, retrieves or copies
+        an attempt of the run, or takes it over: the machine isn't asked then. Files that this
+        computer retrieved before aren't retrieved again into ``folder``.
         """
-        job = self._main_view.jobs.start(self._take_over, run)
+        run_id = run.attempt.run_id
+        _check_input_folder(run_id, folder)
+        with self._sending_lock, self._transfers_lock:
+            self._check_folder_free(run_id)
+            self._taking[run_id] = run.ref.machine
+        job = self._main_view.jobs.start(
+            self._take_over, run, LocalPath(str(folder)), add_to_study or self._add_to_study
+        )
         job.finished.connect(self._started)
         return job
 
@@ -1230,8 +1266,8 @@ class RunJobs:
         for record in records:
             machine = record.run.request.machine
             with self._sending_lock:
-                if record.attempt.name in self._sending:
-                    # Open dropped its start's outcome: check its machine from here
+                if record.attempt.name in self._sending or record.run.id in self._taking:
+                    # Open dropped its job's outcome: check its machine from here
                     machines.add(machine)
                     continue
             if _interrupted(record.transfer):
@@ -1569,6 +1605,8 @@ class RunJobs:
         with self._sending_lock:
             if any(send.machine == machine for send in self._sending.values()):
                 return
+            if machine in self._taking.values():
+                return  # a run that has ended is retrieved once it is taken over
         self.checks.pop(machine).cancel()
 
     def _read_states(self, _job: Job[int, None], machine: str) -> int:
@@ -1716,29 +1754,51 @@ class RunJobs:
             if record.ref == run.ref:
                 self._records.set_transfer(record.attempt, TransferState.removed, self._clock())
 
-    def _take_over(self, _job: Job[str, None], run: StoredRun) -> str:
+    def _take_over(
+        self,
+        _job: Job[str, None],
+        run: StoredRun,
+        folder: LocalPath,
+        add_to_study: Callable[[str], None],
+    ) -> str:
         """Hold the run here, record it, and read its state; in a job's thread."""
-        provider = self.provider(run.ref.machine)
-        attempt = provider.take_over(run.ref)
-        run_id = attempt.run_id
+        run_id = run.attempt.run_id
+        try:
+            provider = self.provider(run.ref.machine)
+            attempt = provider.take_over(run.ref)
+            self._record_taken(run, attempt, folder)
+            add_to_study(run_id)
+            # only now: a run that can't be added to the study isn't retrieved
+            self._records.set_transfer(attempt, TransferState.sent, self._clock())
+            try:
+                state = provider.states([run.ref]).get(run.ref)
+            except (TransportError, ProviderError):
+                state = None  # the checking task reads it
+            self._records.observe(attempt, state or RunState(ExecutionState.unknown, self._clock()))
+        finally:
+            with self._sending_lock:
+                del self._taking[run_id]
+        return run_id
+
+    def _record_taken(self, run: StoredRun, attempt: Attempt, folder: LocalPath) -> None:
+        """Record the attempt taken over, with ``folder`` as its run's input folder."""
+        request = attrs.evolve(attempt.request, input_folder=folder)
+        attempt = attrs.evolve(attempt, request=request)
         try:
             self._records.add(
-                Run(id=run_id, request=attempt.request, computer=run.computer),
+                Run(id=attempt.run_id, request=request, computer=run.computer),
                 attempt,
                 self._clock(),
             )
         except RunIdTakenError:
             # another attempt of the run is recorded here, or this one, such as started here
-            with contextlib.suppress(AttemptTakenError):
+            self._records.relocate(attempt.run_id, folder)
+            try:
                 self._records.add_attempt(attempt, self._clock())
+            except AttemptTakenError:
+                return  # its states stay until the app has added the run to its study
+        # at once: Open takes a run that waits to be sent for a cut send, and removes its folder
         self._records.set_transfer(attempt, TransferState.sent, self._clock())
-        try:
-            state = provider.states([run.ref]).get(run.ref)
-        except (TransportError, ProviderError):
-            state = None  # the checking task reads it
-        self._records.observe(attempt, state or RunState(ExecutionState.unknown, self._clock()))
-        self._add_to_study(run_id)
-        return run_id
 
     def _end_cut_sends(self, _job: Job[None, None], interrupted: Sequence[RunRecord]) -> None:
         """Mark failed the runs whose send the app's stop cut, and remove their folders."""
@@ -1809,8 +1869,8 @@ class RunJobs:
         retry asked right after the choice finds it made, before the job's thread begins.
         """
         name = record.attempt.name
-        with self._transfers_lock:
-            if name in self._retrieving:
+        with self._sending_lock, self._transfers_lock:
+            if name in self._retrieving or record.run.id in self._taking:
                 return None
             self._retrieving.add(name)
         if files is not None:
@@ -2038,6 +2098,13 @@ class RunJobs:
             reason=None if reason is None else str(reason),
             unless=(TransferState.removed, TransferState.abandoned),
         )
+
+
+def _check_input_folder(run_id: str, folder: Path) -> None:
+    """Raise ``DestinationMissingError`` when ``folder``, the run's new input folder, is none."""
+    if not folder.is_dir():
+        msg = f"The new input folder of the run {run_id} doesn't exist: {folder}"
+        raise DestinationMissingError(msg)
 
 
 def _made(folder: Path) -> Path:
