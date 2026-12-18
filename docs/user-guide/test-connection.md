@@ -73,7 +73,7 @@ The steps run in this order:
 | `tmpdir` | The same for `tmpdir` |
 | `environment` | Each environment, after its setup lines: its folder, then the app's version probe. The app's checks of the environment come with it (see below) |
 | `extra` | Each of the app's own checks |
-| `memory_cap` | Whether `systemd-run --user --scope` works. If not, a warning: memory is not capped on this machine |
+| `memory_cap` | Whether `systemd-run --user --scope` works. If not, a warning: memory is not capped on this machine. Skipped for hooks whose `caps_memory` is `False` |
 | `ready` | The summary: the cores, and each environment with its version |
 
 The `system` step needs `python3` for the core bookings. Machines that run a Python solver have
@@ -89,7 +89,7 @@ The `memory_cap` warning shows the command that fixes it on most machines:
 ## The app's hooks
 
 The app gives its part of Test connection with an object of the `CheckHooks` protocol, from
-`composeui_hpc.runner.hooks`. It has two methods:
+`composeui_hpc.runner.hooks`. It has two methods and an attribute:
 
 ```python
 from __future__ import annotations
@@ -102,6 +102,8 @@ import composeui_hpc as hpc
 
 class SolverHooks:
     """The fake solver's part of Test connection."""
+
+    caps_memory = True  # the runs can give a memory limit
 
     def version_probe(self, environment: hpc.Environment) -> Optional[hpc.Command]:
         # the solver is installed in the environment's bin folder
@@ -123,6 +125,9 @@ class SolverHooks:
   `PATH`. Its output, stripped, is the version. A probe that writes nothing fails the step.
 - **`extra_checks`** returns the app's own checks of a machine. An `ExtraCheck` passes when its
   command exits with 0. `help` is shown when it fails.
+- **`caps_memory`** says whether the app's runs can ask for a memory cap
+  (`Resources.memory_mb`). With `False`, Test connection skips the `memory_cap` step: an app that
+  never caps memory gets no warning about it.
 - **A check with `environment` runs in that environment, and with it.** It runs after the
   environment's step, before the next environment. When the version probe fails, the check runs
   first: a solver that isn't installed fails the check, with your help, such as the command

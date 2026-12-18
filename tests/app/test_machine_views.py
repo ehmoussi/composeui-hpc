@@ -71,6 +71,8 @@ VERSION_PROBE = Command(sys.executable, (str(SOLVER), "--version"))
 class Hooks:
     """The example's hooks: the fake solver's version, and the app's own checks given."""
 
+    caps_memory = True
+
     def __init__(self, probe: Command = VERSION_PROBE, checks: Sequence[ExtraCheck] = ()) -> None:
         """Give ``probe`` as the version probe of each environment, and ``checks``."""
         self.probe, self.checks = probe, checks

@@ -54,11 +54,16 @@ class Hooks:
     """The example's hooks: the fake solver's version, and the app's own checks."""
 
     def __init__(
-        self, probe: Optional[Command] = VERSION_PROBE, checks: Sequence[ExtraCheck] = ()
+        self,
+        probe: Optional[Command] = VERSION_PROBE,
+        checks: Sequence[ExtraCheck] = (),
+        *,
+        caps_memory: bool = True,
     ) -> None:
-        """Give ``probe`` as the version probe of each environment, and ``checks``."""
+        """Give ``probe`` as the version probe of each environment, ``checks``, ``caps_memory``."""
         self.probe = probe
         self.checks = tuple(checks)
+        self.caps_memory = caps_memory
 
     def version_probe(self, environment: Environment) -> Optional[Command]:
         """Return the probe given."""
@@ -729,6 +734,19 @@ def test_without_systemd_run_memory_isn_t_capped(
         (CheckStep.ready, CheckSucceeded),
     ]
     assert "Failed to connect to bus" in _warning(results[-2]).output
+
+
+def test_an_app_that_never_caps_memory_skips_the_memory_cap(
+    reach: tuple[Machine, Transport], on_path: Callable[[str, str], None]
+) -> None:
+    """No warning about a cap that the app's runs never ask for, where systemd-run fails."""
+    machine, transport = reach
+    on_path("systemd-run", "exit 1\n")
+
+    results = _results(machine, transport, Hooks(caps_memory=False))
+
+    assert CheckStep.memory_cap not in [result.step for result in results]
+    assert _steps(results)[-1] == (CheckStep.ready, CheckSucceeded)
 
 
 def test_a_step_that_doesn_t_answer_ends_the_checks(reach: tuple[Machine, Transport]) -> None:

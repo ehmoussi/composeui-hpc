@@ -178,6 +178,7 @@ def check_machine(
     The steps stop at the first failure; a warning doesn't stop them. The last result is
     ``ready`` when every step passed. ``hooks`` gives the app's version probe and its own
     checks: a check of an environment runs with that environment, before its probe fails.
+    Hooks whose ``caps_memory`` is ``False`` skip the ``memory_cap`` step.
     ``windows`` chooses the help for this computer's system, and fails the local machine at
     the ``system`` step: runs here need Linux. ``timeout`` bounds each command.
     """
@@ -207,7 +208,8 @@ def check_machine(
                 yield _check_extra(machine, transport, check, timeout=timeout, windows=windows)
         for check in checks:
             yield _check_extra(machine, transport, check, timeout=timeout, windows=windows)
-        yield _check_memory_cap(machine, transport, timeout=timeout, windows=windows)
+        if hooks is None or hooks.caps_memory:
+            yield _check_memory_cap(machine, transport, timeout=timeout, windows=windows)
     except _Stop as stop:
         yield stop.result
         return

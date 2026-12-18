@@ -95,4 +95,5 @@ plugs in through three hooks:
 - **Extra checks** for Test connection, such as "the solver's program exists".
 
 The version probe and the extra checks are the `CheckHooks` protocol of
-`composeui_hpc.runner.hooks`. See [The app's hooks](test-connection.md#the-apps-hooks).
+`composeui_hpc.runner.hooks`, with `caps_memory`: whether the app's runs can ask for a memory
+cap. See [The app's hooks](test-connection.md#the-apps-hooks).

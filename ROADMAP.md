@@ -479,7 +479,8 @@ Checks in order, stopping at the first failure:
    not the probe with a generic one.
 7. The app's other extra checks.
 8. Whether `systemd-run --user --scope` works. If not, a warning: "Memory is not capped on this
-   machine."
+   machine." An app whose runs never ask for a memory cap skips this step: the warning would
+   only ask an administrator to change the machine for nothing.
 
 When it succeeds: "ready: 64 cores, stable — 18.1.0, dev — 18.1.0". When it fails, it shows what
 to do:

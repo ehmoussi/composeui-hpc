@@ -703,10 +703,13 @@ Done: `runner/check.py` and `runner/hooks.py`.
      that name the environment run after it. When the probe fails, they run first: the first
      that fails is shown in place of the probe's failure.
   5. `extra`: the app's other checks.
-  6. `memory_cap`: `systemd-run --user --scope --quiet -- true`. A failure is a warning.
+  6. `memory_cap`: `systemd-run --user --scope --quiet -- true`. A failure is a warning. Hooks
+     whose `caps_memory` is `False` skip it.
 - `runner/hooks.py` holds what the app gives: `CheckHooks`, a `Protocol` with
-  `version_probe(environment) -> Optional[Command]` and `extra_checks(machine) ->
-  Sequence[ExtraCheck]`. An `ExtraCheck(name, command, environment, help)` passes when its command
+  `version_probe(environment) -> Optional[Command]`, `extra_checks(machine) ->
+  Sequence[ExtraCheck]` and the property `caps_memory -> bool`. A `Protocol` gives no default to
+  a class that doesn't inherit it: each app's hooks give `caps_memory`. An
+  `ExtraCheck(name, command, environment, help)` passes when its command
   exits with 0. The example's probe is the fake solver's `--version`.
 - `run_check_command(machines, name, hooks=None) -> int` (done) is the check of an app's command
   line. It prints each result of `check_machine` as it ends, and returns 0 for a machine that is

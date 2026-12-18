@@ -190,6 +190,9 @@ def install_help(machine: Machine, environment: Environment) -> tuple[HelpLine, 
 class Hooks:
     """The app's part of Test connection: the fake solver's version, and whether it is there."""
 
+    # the resources let the user give a memory limit: Test connection says if it can apply
+    caps_memory = True
+
     def version_probe(self, environment: Environment) -> Optional[Command]:
         """Return ``fake-solver --version``: the environment's ``bin`` is first on ``PATH``."""
         del environment

@@ -1,4 +1,4 @@
-"""What an app gives Test connection: its version probe and its own checks (ROADMAP §3)."""
+"""What an app gives Test connection: its version probe, its checks, whether it caps memory."""
 
 from __future__ import annotations
 
@@ -73,4 +73,14 @@ class CheckHooks(Protocol):
 
     def extra_checks(self, machine: Machine) -> Sequence[ExtraCheck]:
         """Return the app's own checks of ``machine``, run after the environments."""
+        ...
+
+    @property
+    def caps_memory(self) -> bool:
+        """Say whether the app's runs can ask for a memory cap.
+
+        With ``False``, Test connection skips the ``memory_cap`` step: its warning concerns
+        only the runs that give ``Resources.memory_mb``. A class attribute gives it, such as
+        ``caps_memory = False``.
+        """
         ...
