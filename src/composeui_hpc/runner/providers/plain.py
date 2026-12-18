@@ -117,9 +117,10 @@ _NPROC = ("env", "-u", "OMP_NUM_THREADS", "-u", "OMP_THREAD_LIMIT", "nproc")
 
 # The workspace, made if missing, for the account only; then the cores that the account's
 # processes may use, as the booking reads them: sched_getaffinity, which leaves out the offline
-# cores that /proc/self/status lists. $1: the workspace.
+# cores that /proc/self/status lists. taskset's text is translated: some languages have no ": "
+# before the list. $1: the workspace.
 _WORKSPACE = """umask 077
-mkdir -p -- "$1" && taskset -cp "$$" | sed 's/.*: //'
+mkdir -p -- "$1" && LC_ALL=C taskset -cp "$$" | sed 's/.*: //'
 """
 
 # Whether the inputs from earlier runs can be copied, then the kB that they take. A path that

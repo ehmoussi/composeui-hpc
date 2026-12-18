@@ -933,6 +933,10 @@ Pitfalls:
   there comes after gigabytes of inputs are sent.
 - **`nproc` alone follows `OMP_NUM_THREADS`.** Unset it, and `OMP_THREAD_LIMIT`, so that the
   count is the affinity's, as the booking's.
+- **`taskset -cp`'s text follows the machine's language.** `ssh` can send `LANG` to the
+  machine, and util-linux translates the text before the list: zh_CN has a full-width colon,
+  ko has none. Run it with `LC_ALL=C`, in `start` and in Test connection, before the list is cut
+  at `": "`.
 - **`coverage` can't follow the script,** which runs as `python3 -` in another process. It is
   left out of the measure (`omit`), and the tests run it through each transport instead.
 

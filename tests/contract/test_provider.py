@@ -792,6 +792,26 @@ def test_allowed_cores_off_the_machine_are_refused_before_the_run_folder_is_made
     assert not _folder(RunRef("server", attempt.folder)).exists()
 
 
+def test_the_cores_are_read_in_any_language_before_the_run_folder_is_made(
+    provider: PlainProvider, on_path: Callable[[str, str], None]
+) -> None:
+    """``taskset``'s own text is read in English: a translation without ": " can't stop a run."""
+    on_path(
+        "taskset",
+        # as util-linux's zh_CN translation: a full-width colon, no ": " before the list
+        '[ "$LC_ALL" = C ] && echo "pid $2\'s current affinity list: 0" '
+        '|| echo "pid $2 的当前亲和力列表\uff1a0"\n',
+    )
+    request = attrs.evolve(_attempt(provider).request, resources=Resources(threads=2))
+    attempt = attrs.evolve(_attempt(provider), request=request)
+
+    # the count reached the refusal: the cores were read
+    with pytest.raises(RequestRefusedError, match=r"takes 2 cores.*has 1\."):
+        provider.start(attempt)
+
+    assert not _folder(RunRef("server", attempt.folder)).exists()
+
+
 def test_a_run_runs_on_its_allowed_cores(provider: PlainProvider) -> None:
     """The booking chooses among them, past the lower cores that are free."""
     core = max(os.sched_getaffinity(0))

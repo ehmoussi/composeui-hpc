@@ -5,6 +5,11 @@ release until version 1.0.
 
 ## Unreleased
 
+- **A run starts on a machine whose `taskset` speaks another language.** `start` reads the
+  cores that the account may use from the text of `taskset -cp`. In some languages, such as
+  Chinese or Korean, this text has no `": "` before the list, so `start` failed with "The
+  workspace … couldn't be made" and no reason. `start` now runs `taskset` in English
+  (`LC_ALL=C`).
 - **Test connection counts the cores that the account may use.** For a machine without a core
   list, the `cores` step counted the cores online. A container with 6 cores on a computer of 16
   showed "ready: 16 cores", and its runs booked among 6. The step now counts the cores of the
