@@ -953,7 +953,7 @@ machine's provider; it reads the runs in a job. Another machine selected cancels
   after it removes the others. The record of each removed run gets the transfer state
   `removed`.
 - **Take over** acts on one run that another computer holds. Connect `take_over_clicked` to a
-  function that gives the run a folder: see [Take a run over](#take-a-run-over).
+  function that gives the run a folder: see "Take a run over" below.
 - **Remove all retrieved** acts on the runs shown that this computer can remove and whose
   results it retrieved. It asks first, then emits `remove_runs_clicked` with them.
 - Read the runs again with `screen.refresh()` once a job ends.
