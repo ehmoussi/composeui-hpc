@@ -754,7 +754,9 @@ class ExampleApp:
         screen.stored_runs_wanted.connect(self.read_stored)
         screen.remove_runs_clicked.connect(lambda runs: self._then_read(self.jobs.remove(runs)))
         screen.take_over_clicked.connect(self.take_over)
-        self.main_view.pages.machines.connection.versions_found.connect(self.save_versions)
+        connection = self.main_view.pages.machines.connection
+        connection.versions_found.connect(self.save_versions)
+        connection.cores_found.connect(screen.show_cores)
         self.model.runs.records.changed.connect(self.show_machines)
 
     def show_machines(self) -> None:

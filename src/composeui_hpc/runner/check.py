@@ -81,7 +81,8 @@ class CheckSucceeded:
     """A step that passed, with its message: a text, which a view can translate.
 
     ``subject`` names the environment or the app's check of the step. ``found`` is what the
-    step found: an environment's version, when its app gives a version probe.
+    step found: an environment's version, when its app gives a version probe; and for a machine
+    without a core list, the cores that the account may use, as a core list such as ``0-5``.
     """
 
     step: CheckStep
@@ -132,7 +133,10 @@ class _Stop(Exception):  # noqa: N818 (a signal between the steps, not an error)
 
 # One line per fact, key=value. $1: the workspace; $2: the tmpdir; then the tools. tail and
 # timeout are tried with the options that the run needs, not by vendor: GNU's and uutils' have
-# them, BusyBox's don't. tail follows a process that has ended: it ends at once.
+# them, BusyBox's don't. tail follows a process that has ended: it ends at once. The cores
+# allowed are those that the booking reads (sched_getaffinity): a container or a cgroup can
+# give the account fewer than are online. taskset's text is translated: some languages have no
+# ": " before the list.
 _PROBE = r"""ws=$1; tmp=$2; shift 2
 echo "os=$(uname -s 2>/dev/null)"
 missing=
@@ -142,6 +146,7 @@ sleep 0 & gone=$!; wait "$gone"
 tail -c +1 -F --pid="$gone" -- /dev/null >/dev/null 2>&1 && echo follow_tail=1
 timeout --kill-after=1 5 true >/dev/null 2>&1 && echo kill_after=1
 echo "online=$(cat /sys/devices/system/cpu/online 2>/dev/null)"
+echo "allowed=$(LC_ALL=C taskset -cp "$$" 2>/dev/null | sed 's/.*: //')"
 umask 077
 folder() {
   f=
@@ -182,8 +187,8 @@ def check_machine(
             yield _check_login(machine, transport, timeout=timeout, windows=windows)
         facts = _probe(machine, transport, timeout=timeout, windows=windows)
         yield _check_system(machine, facts)
-        online = _online_cores(machine, facts)
-        yield _check_cores(machine, online)
+        cores = _cores(machine, facts)
+        yield _check_cores(machine, cores)
         yield _check_folder(machine, facts, CheckStep.workspace, machine.workspace.as_posix())
         yield _check_folder(machine, facts, CheckStep.tmpdir, machine.tmpdir.as_posix())
         versions: list[tuple[str, Optional[str]]] = []
@@ -206,14 +211,14 @@ def check_machine(
     except _Stop as stop:
         yield stop.result
         return
-    cores = len(online if machine.kind.cores is ALL_CORES else machine.kind.cores)
+    count = len(cores if machine.kind.cores is ALL_CORES else machine.kind.cores)
     found = [f"{name} — {version}" if version else name for name, version in versions]
     if found:
         ready = Message(
-            "ready: {cores} cores, {environments}", cores=cores, environments=", ".join(found)
+            "ready: {cores} cores, {environments}", cores=count, environments=", ".join(found)
         )
     else:
-        ready = Message("ready: {cores} cores", cores=cores)
+        ready = Message("ready: {cores} cores", cores=count)
     yield CheckSucceeded(CheckStep.ready, ready)
 
 
@@ -231,6 +236,21 @@ def found_versions(results: Iterable[CheckResult]) -> dict[str, str]:
         and result.subject is not None
         and result.found is not None
     }
+
+
+def found_cores(results: Iterable[CheckResult]) -> Optional[tuple[int, ...]]:
+    """Return the cores that the account may use, as ``results`` found them, or ``None``.
+
+    Only a machine without a core list has them, once its ``cores`` step passed.
+    """
+    for result in results:
+        if (
+            isinstance(result, CheckSucceeded)
+            and result.step is CheckStep.cores
+            and result.found is not None
+        ):
+            return parse_cores(result.found)
+    return None
 
 
 def run_check_command(
@@ -436,27 +456,35 @@ def _listed(first: Message, second: Message) -> Message:
     return Message("{first}, {second}", first=first, second=second)
 
 
-def _online_cores(machine: Machine, facts: dict[str, str]) -> tuple[int, ...]:
+def _cores(machine: Machine, facts: dict[str, str]) -> tuple[int, ...]:
+    """Return the cores to check: those allowed to the account without a core list, else online.
+
+    A core list is checked against the cores that exist; without one, the runs book among the
+    cores that the account's processes may use.
+    """
+    key = "allowed" if machine.kind.cores is ALL_CORES else "online"
     try:
-        return parse_cores(facts.get("online", ""))
+        return parse_cores(facts.get(key, ""))
     except CoreListError:
         raise _Stop(
             CheckFailed(
                 CheckStep.cores,
                 Message("The cores of {machine} couldn't be read.", machine=machine.name),
-                output=facts.get("online", ""),
+                output=facts.get(key, ""),
             )
         ) from None
 
 
-def _check_cores(machine: Machine, online: tuple[int, ...]) -> CheckSucceeded:
+def _check_cores(machine: Machine, read: tuple[int, ...]) -> CheckSucceeded:
+    """Check the machine's cores against ``read``: those allowed, or those online."""
     cores = machine.kind.cores
     if cores is ALL_CORES:
         return CheckSucceeded(
             CheckStep.cores,
-            Message("{machine} has {count} cores.", machine=machine.name, count=len(online)),
+            Message("{machine} has {count} cores.", machine=machine.name, count=len(read)),
+            found=format_cores(read),
         )
-    absent = sorted(set(cores) - set(online))
+    absent = sorted(set(cores) - set(read))
     if absent:
         raise _Stop(
             CheckFailed(
@@ -465,7 +493,7 @@ def _check_cores(machine: Machine, online: tuple[int, ...]) -> CheckSucceeded:
                     "The cores {absent} don't exist on {machine}: its cores are {cores}.",
                     absent=format_cores(absent),
                     machine=machine.name,
-                    cores=format_cores(online),
+                    cores=format_cores(read),
                 ),
                 (HelpLine("Change the machine's core list."),),
             )

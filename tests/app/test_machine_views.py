@@ -26,6 +26,7 @@ from composeui.core.view import (
 
 from composeui_hpc.app.views.connection import CheckView
 from composeui_hpc.runner.check import CheckStep
+from composeui_hpc.runner.cores import format_cores
 from composeui_hpc.runner.hooks import ExtraCheck, HelpLine, Message
 from composeui_hpc.runner.machines import export_machine, load_machines, save_machines
 from composeui_hpc.runner.model import (
@@ -153,7 +154,10 @@ def _views(connection: TestConnection) -> dict[CheckStep, CheckView]:
 def test_each_step_shows_as_it_passed_and_the_versions_found_are_saved(
     machines_app: MachinesApp,
 ) -> None:
-    """The steps come in order; the version found goes to ``machines.json``, and to the table."""
+    """The steps come in order; the version found goes to ``machines.json``, and to the table.
+
+    The machine has no core list: the table shows the cores that the test found after ``all``.
+    """
     _select(machines_app.screen, "server")
     machines_app.screen.machine_buttons.test.clicked.emit()
 
@@ -170,7 +174,45 @@ def test_each_step_shows_as_it_passed_and_the_versions_found_are_saved(
     assert connection.outcome.text.endswith("dev — fake solver 1.0")
     assert not connection.versions.is_visible  # no version before: none changed
     assert machines_app.machines()[-1].environments[0].version == "fake solver 1.0"
-    assert machines_app.screen.machines.rows(1, 2)[0][1][4] == "dev — fake solver 1.0"
+    row = machines_app.screen.machines.rows(1, 2)[0][1]
+    assert row[4] == "dev — fake solver 1.0"
+    assert row[3] == f"all — {format_cores(sorted(os.sched_getaffinity(0)))}"
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        pytest.param(SSH(address="other", cores=ALL_CORES), id="address"),
+        pytest.param(SSH(address="server", cores=(0,)), id="core list"),
+    ],
+)
+def test_the_cores_found_leave_the_table_once_the_machine_changes(
+    machines_app: MachinesApp, server: Machine, local: Machine, kind: SSH
+) -> None:
+    """Another address may allow other cores; a core list shows alone, as the runs book it."""
+    machines_app.main_view.connection.start(server, Hooks())
+    _test(machines_app)
+    assert machines_app.screen.machines.rows(1, 2)[0][1][3].startswith("all — ")
+
+    save_machines(machines_app.path, local, [attrs.evolve(server, kind=kind)])
+    machines_app.show()
+
+    assert machines_app.screen.machines.rows(1, 2)[0][1][3] == (
+        "all" if kind.cores is ALL_CORES else "0"
+    )
+
+
+def test_cores_given_for_a_machine_with_a_core_list_don_t_show(
+    machines_app: MachinesApp, server: Machine, local: Machine
+) -> None:
+    """The runs book the list itself: the table shows it alone."""
+    listed = attrs.evolve(server, kind=SSH(address="server", cores=(0,)))
+    save_machines(machines_app.path, local, [listed])
+    machines_app.show()
+
+    machines_app.screen.show_cores(listed, (0, 1))
+
+    assert machines_app.screen.machines.rows(1, 2)[0][1][3] == "0"
 
 
 def test_a_version_that_changed_since_the_last_test_is_shown(
@@ -208,7 +250,7 @@ def test_a_warning_shows_its_help_with_each_command_in_a_field_to_copy(
 def test_a_failure_ends_the_test_with_its_help_and_output(
     machines_app: MachinesApp, server: Machine
 ) -> None:
-    """The steps stop at the failure; its output shows for the details."""
+    """The steps stop at the failure; its output shows, and the cores read before it."""
     environment = attrs.evolve(server.environments[0], path=PurePosixPath("/nonexistent/solver"))
 
     machines_app.main_view.connection.start(attrs.evolve(server, environments=(environment,)))
@@ -221,6 +263,7 @@ def test_a_failure_ends_the_test_with_its_help_and_output(
     assert [line.text for line in view.help.item_views if isinstance(line, LabelView)]
     assert not view.output.is_visible  # the script says nothing: the folder is missing
     assert not connection.versions.is_visible
+    assert machines_app.screen.machines.rows(1, 2)[0][1][3].startswith("all — ")
 
 
 def test_the_steps_and_the_app_s_check_show_in_the_app_s_language(

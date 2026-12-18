@@ -695,7 +695,8 @@ Done: `runner/check.py` and `runner/hooks.py`.
      prints `key=value` lines: the system, the missing tools from `TOOLS`, whether `tail` and
      `timeout` take the run's options (`tail -c +1 -F --pid` of a process that has ended,
      `timeout --kill-after`),
-     `/sys/devices/system/cpu/online`, and for each folder whether it can be made and written to,
+     `/sys/devices/system/cpu/online`, the cores that the account may use (`taskset -cp $$`),
+     and for each folder whether it can be made and written to,
      its free space and its mode. It makes the workspace, mode 700.
   4. `environment`, for each environment: its setup lines, a check that its folder exists, then
      the app's version probe, with the environment's `bin` first on `PATH`. The app's checks
@@ -745,10 +746,11 @@ Pitfalls:
   answers 127; `subprocess` raises `FileNotFoundError`. `LocalTransport.run` answers 127 too,
   or 126 for a program that can't run, as a shell does. Otherwise a local machine without
   `systemd-run` would end the checks with an exception.
-- **`nproc` is not the number of cores.** It follows `OMP_NUM_THREADS` and the process's
-  affinity. With `ALL_CORES`, the `cores` step counts the cores that are online. The booking
-  counts those of the affinity: a machine that restricts the account's cores shows more cores
-  in Test connection than its runs may use.
+- **The cores online are not the cores that the account may use.** A container started with
+  `--cpuset-cpus`, or a cgroup, allows fewer. With `ALL_CORES`, the `cores` step counts those of
+  the affinity (`taskset -cp $$`), as the booking does with `sched_getaffinity`. `nproc` would
+  follow `OMP_NUM_THREADS` too. A core list is still checked against the cores online: a core
+  of the list that the affinity leaves out passes the check, though the run can't use it.
 
 Tests: `tests/test_check.py` runs each step on the local machine and over the fake `ssh`. A
 fake tool first on `PATH` plays a machine that isn't fit: another system, a `tail` without
@@ -1313,7 +1315,10 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   `app/views/connection.py`). The screen emits `machine_saved`, `machine_removed`,
   `test_clicked`, `stored_runs_wanted`, `remove_runs_clicked` and `take_over_clicked`; the app
   gives it `show(machines, holding)` and `read_stored(provider)`. `TestConnection.start(machine)`
-  runs `check_connection` in a task, and emits `versions_found`.
+  runs `check_connection` in a task, and emits `versions_found`, and `cores_found` for a machine
+  without a core list. `MachinesScreen.show_cores` keeps those cores for the session, not in
+  `machines.json`: the "Cores" column shows `all — 0-5` while the machine keeps the kind and
+  the address that it was tested with.
 - The stored runs are one table, `StoredRow`, sorted by folder: `StoredRuns.runs` and
   `StoredRuns.unreadable` in their place by time, with a "Problem" column.
 - The screen reads the sizes in a second task, `sizing`, which starts once the runs show. Its

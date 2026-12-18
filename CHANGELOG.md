@@ -5,6 +5,12 @@ release until version 1.0.
 
 ## Unreleased
 
+- **Test connection counts the cores that the account may use.** For a machine without a core
+  list, the `cores` step counted the cores online. A container with 6 cores on a computer of 16
+  showed "ready: 16 cores", and its runs booked among 6. The step now counts the cores of the
+  account's affinity, as the booking does, and its result's `found` gives them. The "Cores"
+  column of `MachinesScreen` shows them after `all`, such as `all — 0-5`, once the machine is
+  tested: connect `TestConnection.cores_found` to `MachinesScreen.show_cores`.
 - **The cores that each run may use:** `Resources.allowed_cores`, such as the cores that a user
   of a shared machine may use. The booking chooses the run's cores among them, and the run waits
   when too few of them are free. `check` and `start` refuse an allowed core that the machine

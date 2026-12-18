@@ -890,6 +890,7 @@ screen.stored_runs_wanted.connect(lambda name: screen.read_stored(jobs.provider(
 screen.remove_runs_clicked.connect(jobs.remove)
 screen.take_over_clicked.connect(take_over)  # see "The runs stored on a machine", below
 main_view.connection.versions_found.connect(save_versions)  # with with_versions
+main_view.connection.cores_found.connect(screen.show_cores)
 ```
 
 - **Add, Edit and Import open one dialog.** Import fills it with the shared settings of the
@@ -925,6 +926,12 @@ main_view.connection.versions_found.connect(save_versions)  # with with_versions
   emits `versions_found` with the machine's name and the versions found. The view shows the
   versions that changed since the last test: save them with `with_versions`. Of the local
   machine, only the versions of the user's environments, own or edited, are saved.
+- **A machine without a core list shows the cores that its account may use,** such as
+  `all — 0-5`, once Test connection has read them. `cores_found` gives the machine tested and
+  these cores, even when a later step fails, but not after Stop: give them to
+  `screen.show_cores`. The screen
+  keeps them until the app closes, not in `machines.json`: a container's cores can change at
+  each start. They leave the table when the machine gets another address or a core list.
 
 The dialog of Edit, on its Connection tab and its Environments tab, and Test connection on the
 local machine:

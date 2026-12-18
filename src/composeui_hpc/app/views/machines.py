@@ -146,14 +146,19 @@ class MachineRow:
     environments: str
 
     @classmethod
-    def of(cls, machine: Machine) -> MachineRow:
-        """Return the row of ``machine``: each environment with its version, once tested."""
+    def of(cls, machine: Machine, allowed: Optional[tuple[int, ...]] = None) -> MachineRow:
+        """Return the row of ``machine``: each environment with its version, once tested.
+
+        ``allowed`` gives the cores that Test connection found for a machine without a core
+        list: they show after ``all``, as ``all — 0-5``.
+        """
         kind = machine.kind
+        cores = _cores_text(machine)
         return cls(
             name=machine.name,
             kind=kind_label(kind),
             address="" if isinstance(kind, Local) else kind.address,
-            cores=_cores_text(machine),
+            cores=cores if allowed is None else f"{cores} — {format_cores(allowed)}",
             environments=", ".join(
                 f"{env.name} — {env.version}" if env.version else env.name
                 for env in machine.environments
@@ -863,7 +868,7 @@ class MachinesScreen(VerticalView):
       save. The app saves it under the rules of ``check_change``: a ``RefusedError`` that it
       raises shows in the dialog, which stays open.
     - ``machine_removed`` gives the name of the machine to remove, once the user confirms.
-    - ``test_clicked`` gives the machine to test.
+    - ``test_clicked`` gives the machine to test. Give ``show_cores`` what the test found.
     - ``stored_runs_wanted`` gives the machine whose runs to read: the app calls
       ``read_stored`` with its provider.
     - ``remove_runs_clicked`` and ``take_over_clicked`` give the runs to remove, once the
@@ -916,6 +921,11 @@ class MachinesScreen(VerticalView):
         factory=dict, init=False, repr=False, eq=False, metadata={OMIT: True}
     )
     _holding: dict[str, tuple[str, ...]] = attrs.field(
+        factory=dict, init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
+    #: the cores that Test connection found during this session, by machine name, with the
+    #: machine's kind as tested: they show while the machine keeps that kind, address and all
+    _allowed: dict[str, tuple[Union[Local, SSH, WSL], tuple[int, ...]]] = attrs.field(
         factory=dict, init=False, repr=False, eq=False, metadata={OMIT: True}
     )
     #: the names of the attempts whose results this computer retrieved, by machine
@@ -1017,10 +1027,32 @@ class MachinesScreen(VerticalView):
         self._machines = {machine.name: machine for machine in machines}
         self._holding = {name: tuple(runs) for name, runs in (holding or {}).items() if runs}
         self._retrieved = {name: frozenset(runs) for name, runs in (retrieved or {}).items()}
-        self._machine_source.show(map(MachineRow.of, self._machines.values()), self.tr)
+        self._show_machines()
         self._machine_selected()
         self._update_stored_buttons()
         self._show_total()  # the machine's workspace_warn_gb may have changed
+
+    def show_cores(self, machine: Machine, cores: tuple[int, ...]) -> None:
+        """Show ``cores`` as those that ``machine``, as tested, lets the account use.
+
+        For a machine without a core list: Test connection gives them (``cores_found``). They
+        aren't saved: they show until the app closes, while the machine keeps the kind,
+        address and cores that it was tested with. A machine with a core list shows its list
+        alone: the call does nothing.
+        """
+        if machine.kind.cores is not ALL_CORES:
+            return
+        self._allowed[machine.name] = (machine.kind, cores)
+        self._show_machines()
+
+    def _show_machines(self) -> None:
+        rows = []
+        for machine in self._machines.values():
+            tested = self._allowed.get(machine.name)
+            # another address, or a core list since, makes the cores found wrong for it
+            allowed = tested[1] if tested is not None and tested[0] == machine.kind else None
+            rows.append(MachineRow.of(machine, allowed))
+        self._machine_source.show(rows, self.tr)
 
     @override
     def retranslate(self) -> None:

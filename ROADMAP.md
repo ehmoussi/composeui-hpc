@@ -308,8 +308,10 @@ A machine, in JSON:
   cores that the account's processes may use on the machine, read at each booking. Required for
   a remote machine. A local machine has `all` by default.
 - An environment's `setup` lines run before anything else in it: `module load …`, `source …`.
-- The app's version probe reads each environment's version when the machine is tested. Versions,
-  `nproc` and the tools found are cached with the machine; a change at the next test is shown.
+- The app's version probe reads each environment's version when the machine is tested. Versions
+  are saved with the machine; a change at the next test is shown. The cores that the account may
+  use, for a machine with `all`, show until the app closes: a container's cores can change at
+  each start.
 - Environment names are unique per machine. Two environments may have the same version.
 
 **The local machine's settings.** The app builds the local machine at each start: its folders,
@@ -467,7 +469,9 @@ Checks in order, stopping at the first failure:
    `tail`, `pgrep`, `pkill` and `python3` (for the core bookings). `tail` and `timeout` are
    checked by the options that a run needs, `tail -F --pid` and `timeout --kill-after`, not by
    their vendor: GNU's and uutils' coreutils (Ubuntu from 25.10) both have them.
-4. The cores in the list exist (`/sys/devices/system/cpu/online`). With `all`, their count.
+4. The cores in the list exist (`/sys/devices/system/cpu/online`). With `all`, the count of the
+   cores that the account may use (`taskset -cp`), as the booking counts them with
+   `sched_getaffinity`: a container or a cgroup can allow fewer cores than are online.
 5. The workspace exists or can be made, can be written to, and its free space. Same for `tmpdir`.
    A workspace that other accounts can open is a warning.
 6. Each environment, after its setup: its folder, the app's extra checks of that environment,

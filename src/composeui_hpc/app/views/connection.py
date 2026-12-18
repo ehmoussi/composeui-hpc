@@ -36,13 +36,14 @@ from composeui_hpc.runner.check import (
     CheckStep,
     CheckSucceeded,
     CheckWarning,
+    found_cores,
     found_versions,
 )
 from composeui_hpc.runner.hooks import HelpLine, Message
+from composeui_hpc.runner.model import Machine
 
 if TYPE_CHECKING:
     from composeui_hpc.runner.hooks import CheckHooks
-    from composeui_hpc.runner.model import Machine
 
 __all__ = ["TestConnection"]
 
@@ -175,6 +176,9 @@ class TestConnection(VerticalView):
     of the help show in fields, for the user to copy. Once the test passes, the versions
     that it found show beside those the machine had, and ``versions_found`` gives them, by
     environment, with the machine's name: the app saves them with the machine.
+    ``cores_found`` gives the machine tested and the cores that the account may use, when it
+    has no core list and its ``cores`` step passed: the app shows them with
+    ``MachinesScreen.show_cores``.
     """
 
     __test__ = False  # a view, not a class of tests for pytest
@@ -185,6 +189,7 @@ class TestConnection(VerticalView):
     versions: LabelView = child(LabelView, is_visible=False)
     buttons: TestButtons = Factory(TestButtons)
     versions_found: Signal[str, dict[str, str]] = Factory(Signal[str, dict[str, str]])
+    cores_found: Signal[Machine, tuple[int, ...]] = Factory(Signal[Machine, tuple[int, ...]])
 
     @override
     def __attrs_post_init__(self) -> None:
@@ -225,6 +230,9 @@ class TestConnection(VerticalView):
         self.outcome.role = result_role(last)
         self.outcome.text = translatable(last.message).translated(self.tr)
         machine = self.machine
+        cores = found_cores(results)
+        if machine is not None and cores is not None:  # even when a later step failed
+            self.cores_found.emit(machine, cores)
         if machine is None or last.step is not CheckStep.ready:
             return
         found = found_versions(results)

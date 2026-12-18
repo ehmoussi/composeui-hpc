@@ -24,6 +24,7 @@ from composeui_hpc.runner.check import (
     CheckSucceeded,
     CheckWarning,
     check_machine,
+    found_cores,
     found_versions,
     run_check_command,
 )
@@ -34,7 +35,7 @@ from composeui_hpc.runner.transport import LocalTransport, SSHTransport
 from tests.conftest import remote_path
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
 
     from composeui_hpc.runner.transport import Completed, Transport
 
@@ -149,15 +150,63 @@ def test_a_ready_machine_passes_each_step_in_order(reach: tuple[Machine, Transpo
     assert Path(machine.workspace.as_posix()).stat().st_mode & 0o777 == 0o700
 
 
-def test_without_a_core_list_the_machine_s_count_is_given(reach: tuple[Machine, Transport]) -> None:
-    """A local machine without a core list: the summary counts the cores that are online."""
+@pytest.fixture
+def one_core() -> Iterator[tuple[int, ...]]:
+    """Let this process and the commands it starts use one core only, as a container would."""
+    before = os.sched_getaffinity(0)
+    allowed = tuple(sorted(before)[:1])
+    os.sched_setaffinity(0, allowed)
+    try:
+        yield allowed
+    finally:
+        os.sched_setaffinity(0, before)
+
+
+def test_without_a_core_list_the_cores_allowed_to_the_account_are_counted(
+    reach: tuple[Machine, Transport], one_core: tuple[int, ...]
+) -> None:
+    """The count is the booking's: the cores that the account may use, not all those online."""
     machine, transport = reach
 
     results = _results(attrs.evolve(machine, kind=Local(), environments=()), transport, Hooks())
 
     cores = next(result for result in results if result.step is CheckStep.cores)
-    assert cores.message == f"server has {len(ONLINE)} cores."
-    assert results[-1].message == f"ready: {len(ONLINE)} cores"
+    assert cores.message == f"server has {len(one_core)} cores."
+    assert results[-1].message == f"ready: {len(one_core)} cores"
+    assert found_cores(results) == one_core
+
+
+@pytest.mark.parametrize(
+    ("taskset", "message"),
+    [
+        pytest.param(
+            # as util-linux's zh_CN translation: a full-width colon, no ": " before the list
+            '[ "$LC_ALL" = C ] && echo "pid $2\'s current affinity list: 0" '
+            '|| echo "pid $2 的当前亲和力列表\uff1a0"\n',
+            "server has 1 cores.",
+            id="translated",
+        ),
+        pytest.param("exit 1\n", "The cores of server couldn't be read.", id="unreadable"),
+    ],
+)
+def test_the_cores_allowed_are_read_in_any_language(
+    reach: tuple[Machine, Transport],
+    on_path: Callable[[str, str], None],
+    taskset: str,
+    message: str,
+) -> None:
+    """Taskset's own text is read in English; a taskset that fails stops the checks there."""
+    machine, transport = reach
+    on_path("taskset", taskset)
+
+    results = _results(attrs.evolve(machine, kind=Local(), environments=()), transport)
+
+    assert next(r for r in results if r.step is CheckStep.cores).message == message
+
+
+def test_a_core_list_has_no_cores_found(reach: tuple[Machine, Transport]) -> None:
+    """The runs book the list itself: nothing to show beside it."""
+    assert found_cores(_results(*reach)) is None
 
 
 # ---------------------------------------------------------------------------------------------
