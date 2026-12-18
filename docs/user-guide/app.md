@@ -330,11 +330,14 @@ checking task reads the end, after a cancel, and after Open.
   `keep_on_machine=True`, such as for a later run that takes its files
   ([Take a file from an earlier run](transfers.md#take-a-file-from-an-earlier-run)). A folder
   whose `request.json` is gone is kept, and a warning is logged.
-- **The transfer state stays `retrieved` then,** and `removed_from_machine(record)` becomes true.
-  It is true too for a run that the user removed, whose transfer state is `removed`. Use it to hide
-  what your app shows of the run's folder, such as its files. False doesn't prove that the folder
-  is there: another computer can have removed it. Nor is a removal after the retrieval noted when
-  the app stops just after it.
+- **The transfer state is `retrieved` first, then the folder goes,** and
+  `removed_from_machine(record)` becomes true. During the removal, the run is free, but
+  `jobs.retrieve` refuses it with `RequestRefusedError`: every file is here. `transfer_ended`
+  gets the record once the removal is noted. `removed_from_machine(record)` is true too for a
+  run that the user removed, whose transfer state is `removed`. Use it to hide what your app
+  shows of the run's folder, such as its files. False doesn't prove that the folder is there:
+  another computer can have removed it. Nor is a removal after the retrieval noted when the app
+  stops just after it.
 - **The other end states say why nothing, or not everything, came:** `destination_missing` when
   the input folder is gone, `partly_retrieved` when a move into place failed, `taken_over` when
   another computer holds the run. Retrieve again, with `into=` for another folder:
@@ -360,8 +363,9 @@ job = jobs.retrieve(record.attempt, files)  # into <new_folder>/results/<run ID>
 - **It works during the run too,** while the run computes or waits for its cores. A run taken
   over from another computer gets its folder from [`jobs.take_over`](#the-runs-stored-on-a-machine).
 - **`jobs.relocate` refuses a run that is being sent, retrieved, copied or taken over,** with
-  `RequestRefusedError`: wait for the end of the transfer. The refusal can last a moment after
-  `transfer_ended` is called: the job ends after the call. `jobs.relocate` raises
+  `RequestRefusedError`: wait for the end of the transfer. Once a retrieval's state shows that
+  it has ended, such as `destination_missing`, the call is accepted, also while
+  `transfer_ended` runs. A send that failed frees its run after the call. `jobs.relocate` raises
   `DestinationMissingError` when the new folder doesn't exist, and `KeyError` for a run that
   isn't recorded.
 - **When the study opens from its new place, call `jobs.relocate` before `jobs.follow`.**
@@ -435,8 +439,12 @@ jobs = RunJobs(main_view, model.runs.records, machines, add_to_study, transfer_e
 - **`waiting_for_choice` gets no call:** the files come once the user chooses. Nor do `removed`
   and `abandoned`: the user asked for them, in this session or another one.
 - **It runs in a job's thread,** after the state is written, as `add_to_study`
-  does. Write to a ComposeUI database there, never to a view. Two calls can run at once, in two
-  jobs. A transfer that Open drops still calls it when it ends.
+  does. Write to a ComposeUI database there, never to a view. A transfer that Open drops still
+  calls it when it ends.
+- **The calls of a run come one at a time, in the order of its states,** each with the record
+  as it was then. The calls of two runs can run at once, in two jobs. A retrieval doesn't keep
+  its run during the call: once its state shows, the user can act on it, such as "Retrieve
+  into…" for a folder gone. That retrieval's call then comes after this one.
 - **`follow` calls it again,** in a job, for each attempt of the study whose transfer has ended,
   such as one that ended while the app was closed. So it is called at least once, often more:
   make its work such that a second call does no harm.

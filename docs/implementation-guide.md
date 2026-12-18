@@ -1242,6 +1242,13 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   would then retrieve into the old folder before the app can change it.
 - Pitfall: the results are in the input folder. Without this exclusion, each run sends the
   results of the runs before it again.
+- Pitfall: a retrieval's job wrote its last state, then called `transfer_ended`, then let the
+  attempt go. Between the two, the run showed `destination_missing`, and "Retrieve into…" did
+  nothing. `_last` writes the state, lets the attempt go and takes the call's turn in one step.
+  The calls of a run wait for their turns: a click that starts a new retrieval can't make the app
+  hear of a later state first. The folder's removal after the retrieval comes after `retrieved`:
+  an app that stops between the two finds the run retrieved, never `retrieving` with its folder
+  gone. During the removal, `retrieve` refuses with a reason, and the other clicks work.
 - Pitfall: a retrieval can end after the user removed the run folder. Its `failed` would then
   write over `removed`. `set_transfer(..., unless=(removed,))` reads the stored state and
   writes in one transaction.

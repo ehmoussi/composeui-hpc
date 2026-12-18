@@ -25,6 +25,7 @@ from typing_extensions import assert_never
 from composeui_hpc.app.records import (
     AttemptTakenError,
     RunIdTakenError,
+    RunRecord,
     holds_machine,
     let_go,
     removed_from_machine,
@@ -73,7 +74,7 @@ if TYPE_CHECKING:
     from composeui.core.jobs import Job, Task
     from composeui.core.view import MainView
 
-    from composeui_hpc.app.records import RunRecord, RunRecordTable
+    from composeui_hpc.app.records import RunRecordTable
     from composeui_hpc.runner.check import CheckResult
     from composeui_hpc.runner.hooks import CheckHooks
     from composeui_hpc.runner.model import Attempt, Machine, Resources, RunRequest
@@ -747,6 +748,33 @@ class _Send:
             raise _SendCanceledError
 
 
+@attrs.frozen
+class _EndedCall:
+    """A call of ``transfer_ended``: the record as read for it, and its turn among its run's."""
+
+    record: RunRecord
+    turn: int
+
+
+class _GaveUpError(Exception):
+    """A retrieval's call failed after its tries again (``_tried``), with ``error``."""
+
+    def __init__(self, error: Union[TransportError, RunBusyError]) -> None:
+        super().__init__(str(error))
+        self.error = error
+
+
+class _Retrieval:
+    """The retrieval of an attempt by a job of this process: its own mark in ``_retrieving``."""
+
+    def __init__(self, record: RunRecord) -> None:
+        self.record = record
+        self.attempt = record.attempt
+        #: its last state is written (``_last``), with its call of ``transfer_ended`` if any
+        self.written = False
+        self.ended: Optional[_EndedCall] = None
+
+
 class _FewReports:
     """Reports the bytes that a transfer receives a few times a second, and the last count.
 
@@ -792,9 +820,13 @@ class RunJobs:
     has ended: ``retrieved``, ``partly_retrieved``, ``failed`` (a send or a retrieval; a send
     has no ``execution``), ``send_canceled``, ``destination_missing`` or ``taken_over``. It is
     called by the job that wrote the state, once written, and again by ``follow`` for each such
-    attempt, such as after Open: make its work such that a second call does no harm. Calls can
-    run at once, in several jobs. A transfer that Open drops still calls it when it ends. The
-    app's closing can cut a call, or stop those of ``follow``: the next Open calls it again.
+    attempt, such as after Open: make its work such that a second call does no harm. The calls
+    of a run come one at a time, in the order asked, each with the record as read when asked;
+    those of several runs can run at once. A retrieval asks as it writes its last state, and
+    frees its run at once: a click that the state allows, such as "Retrieve into…", isn't
+    refused while the call runs, and its own call comes after. A transfer that Open drops still
+    calls it when it ends. The app's closing can cut a call, or stop those of ``follow``: the
+    next Open calls it again.
     The run may not be in the study, such as one whose ``add_to_study`` failed, or after Open
     replaced the study: check it. Another session's write calls the other session's function
     only. An exception that it raises is logged.
@@ -873,10 +905,22 @@ class RunJobs:
         # the runs that a job of this process cancels now: a second cancel waits for the first
         self._canceling: set[str] = set()
         self._canceling_lock = threading.Lock()
-        # the runs that a job of this process retrieves, or copies, now: one job each at a time
-        self._retrieving: set[str] = set()
+        # the attempts that a job of this process retrieves now, by name, with that job's
+        # ``_Retrieval``, and the runs that one copies now: one job each at a time. A
+        # retrieval's last state and its removal from here are one step (``_last``): a click
+        # that the state allows is never refused
+        self._retrieving: dict[str, _Retrieval] = {}
         self._copying: set[str] = set()
+        # the attempts, by name, whose folder a job of this process removes now, once retrieved:
+        # the run is free, but a new retrieval is refused (``retrieve``)
+        self._removing: set[str] = set()
         self._transfers_lock = threading.Lock()
+        # the turns of the calls of ``transfer_ended``, per run: how many were asked, and the
+        # one that comes now. The calls of a run come one at a time (``_ask_ended``). A thread
+        # that takes this lock and the transfers' one takes the transfers' one first
+        self._ended_asked: dict[str, int] = {}
+        self._ended_now: dict[str, int] = {}
+        self._ended_turns = threading.Condition()
         # one send and one retrieval at a time per machine, in the order they came (§11): a
         # send doesn't wait for the results of other runs
         self._sends: dict[str, JobSlots] = {}
@@ -1014,7 +1058,7 @@ class RunJobs:
             run_id in self._taking
             or run_id in self._retrying
             or run_id in self._copying
-            or names & (set(self._sending) | self._retrieving)
+            or names & (set(self._sending) | set(self._retrieving))
         ):
             msg = (
                 f"The input folder of the run {run_id} can't change while the run is sent, "
@@ -1080,7 +1124,7 @@ class RunJobs:
             raise RequestRefusedError(msg)
         names = {record.attempt.name for record in attempts}
         with self._sending_lock, self._transfers_lock:
-            if names & (set(self._sending) | self._retrieving):
+            if names & (set(self._sending) | set(self._retrieving)):
                 msg = (
                     f"The run {run_id} can't be abandoned while it is sent or retrieved: "
                     "wait for the end of its transfer, or cancel its send."
@@ -1125,13 +1169,21 @@ class RunJobs:
         """Retrieve ``files`` of a run's attempt in a job, into ``into`` or ``results_folder``.
 
         Call it on the main thread. Return the job, or ``None`` while a retrieval of the
-        attempt goes on. Raise ``RequestRefusedError`` for an attempt that ``can_retrieve``
-        refuses. The attempt is ``waiting_to_retrieve`` once this returns, so that a choice
-        of files ends at once. The retrieval waits for the other transfers of its machine.
+        attempt goes on: until its last state is written, such as ``destination_missing``.
+        Raise ``RequestRefusedError`` for an attempt that ``can_retrieve`` refuses, or whose
+        folder is being removed from its machine once all retrieved. The attempt is
+        ``waiting_to_retrieve`` once this returns, so that a choice of files ends at once. The
+        retrieval waits for the other transfers of its machine.
         """
         with self._transfers_lock:
             if attempt.name in self._retrieving:
                 return None
+            if attempt.name in self._removing:
+                msg = (
+                    f"The run {attempt.name} can't be retrieved: every file is here, and its "
+                    "folder is being removed from its machine."
+                )
+                raise RequestRefusedError(msg)
         record = self._records.attempt(attempt.run_id, attempt.number)
         if not can_retrieve(record):
             msg = (
@@ -1880,21 +1932,55 @@ class RunJobs:
         It is called also from a job that Open dropped: the transfer still ended. It never
         raises: the job's own outcome stays its own.
         """
-        if self._transfer_ended is None:
-            return
+        call = self._ask_ended(attempt)
+        if call is not None:
+            self._call_in_turn(call)
+
+    def _ask_ended(self, attempt: Attempt) -> Optional[_EndedCall]:
+        """Read the attempt's record, and give it the next turn of its run's calls.
+
+        The calls of ``transfer_ended`` for a run come one at a time, in the order of their
+        turns, each with the record as it was read for its turn. A retrieval takes its turn as
+        it writes its last state (``_last``): a click that the state allows, such as Retry,
+        can't make the app hear of a later state first. ``None``, and no turn, for a record
+        that can't be read or whose transfer hasn't ended.
+        """
+        with self._ended_turns:
+            try:
+                record = self._records.attempt(attempt.run_id, attempt.number)
+            except KeyError:
+                return None  # forgotten, such as an attempt that another computer made first
+            except Exception:
+                _LOGGER.exception("The record of the run %s can't be read", attempt.name)
+                return None
+            if not _final(record.transfer):
+                return None  # no call: nothing waits for a turn, such as a send that goes on
+            turn = self._ended_asked.get(attempt.run_id, 0)
+            self._ended_asked[attempt.run_id] = turn + 1
+            return _EndedCall(record, turn)
+
+    def _call_in_turn(self, call: _EndedCall) -> None:
+        """Wait for the call's turn, make it, then give the next turn.
+
+        It never raises: an exception of ``transfer_ended`` is logged.
+        """
+        record = call.record
+        run_id = record.run.id
+        with self._ended_turns:
+            self._ended_turns.wait_for(lambda: self._ended_now.get(run_id, 0) == call.turn)
         try:
-            record = self._records.attempt(attempt.run_id, attempt.number)
-        except KeyError:
-            return  # forgotten, such as an attempt that another computer made first
+            if self._transfer_ended is not None:
+                self._transfer_ended(record)
         except Exception:
-            _LOGGER.exception("The record of the run %s can't be read", attempt.name)
-            return
-        if not _final(record.transfer):
-            return
-        try:
-            self._transfer_ended(record)
-        except Exception:
-            _LOGGER.exception("The app's transfer_ended failed for the run %s", attempt.name)
+            _LOGGER.exception("The app's transfer_ended failed for the run %s", record.attempt.name)
+        finally:
+            with self._ended_turns:
+                if self._ended_asked[run_id] == call.turn + 1:  # no call waits: forget the run
+                    del self._ended_asked[run_id]
+                    self._ended_now.pop(run_id, None)
+                else:
+                    self._ended_now[run_id] = call.turn + 1
+                self._ended_turns.notify_all()
 
     def _end_cut(self, interrupted: Sequence[RunRecord]) -> None:
         """Mark failed the runs whose send was cut, and remove their folders; in a job's thread."""
@@ -1932,10 +2018,18 @@ class RunJobs:
         with self._sending_lock, self._transfers_lock:
             if name in self._retrieving or record.run.id in self._taking:
                 return None
-            self._retrieving.add(name)
+            if files is None:
+                # read again: a retrieval that ended since the check's read wrote its last state
+                try:
+                    record = self._records.attempt(record.run.id, record.attempt.number)
+                except KeyError:  # pragma: no cover (forgotten since the read: another session)
+                    return None
+                if not _retrieves(record.transfer):
+                    return None
+            retrieval = self._retrieving[name] = _Retrieval(record)
         if files is not None:
             self._set_transfer(record.attempt, TransferState.waiting_to_retrieve)
-        return self._main_view.jobs.start(self._retrieve, record, files, into)
+        return self._main_view.jobs.start(self._retrieve, retrieval, files, into)
 
     def _report(self, attempt: Attempt, done: int, total: int) -> None:
         """Show the bytes of a transfer, at most ``total``: tar's headers aren't in it."""
@@ -1947,51 +2041,82 @@ class RunJobs:
     def _retrieve(
         self,
         job: Job[None, int],
-        record: RunRecord,
+        retrieval: _Retrieval,
         files: Optional[tuple[RemoteFile, ...]],
         into: Optional[Path],
     ) -> None:
         """List the run's results unless ``files`` are given, then retrieve them; in a job."""
-        attempt = record.attempt
+        record, attempt = retrieval.record, retrieval.attempt
         try:
             provider = self._logged(self.provider(record.run.request.machine), attempt)
             if files is None:
-                files = self._wanted(job, provider, record)
+                files = self._wanted(job, provider, retrieval)
             if files is not None:
-                self._transfer(job, provider, record, files, into)
+                self._transfer(job, provider, retrieval, files, into)
         except (RequestRefusedError, MachinesError, ProviderError, UnreadableError) as error:
             # the record says why: such as a folder gone, or a machine no longer listed
-            self._set_transfer(attempt, TransferState.failed, error)
+            self._last(retrieval, TransferState.failed, error)
         finally:
-            # before the discard: a second retrieval waits, and the calls keep their order
-            self._ended(attempt)
+            # no last state, such as a cancel when the app closes: the attempt stays as it is
             with self._transfers_lock:
-                self._retrieving.discard(attempt.name)
+                if self._retrieving.get(attempt.name) is retrieval:
+                    del self._retrieving[attempt.name]
+            if not retrieval.written:
+                self._ended(attempt)
+            elif retrieval.ended is not None:
+                self._call_in_turn(retrieval.ended)
+
+    def _last(
+        self,
+        retrieval: _Retrieval,
+        state: TransferState,
+        reason: Union[Exception, str, None] = None,
+        *,
+        removes: bool = False,
+    ) -> None:
+        """Write a retrieval's last state, and let the attempt go, in one step.
+
+        A click that the state allows is then never refused, such as "Retrieve into…" for a
+        folder gone, while ``transfer_ended`` still runs. With ``removes``, the attempt's folder
+        is removed next (``_retrieved``).
+        """
+        name = retrieval.attempt.name
+        # under the turns' lock too: a call that ends meanwhile sees this one's turn taken
+        with self._transfers_lock, self._ended_turns:
+            # a job writes one last state, while its mark is still its own
+            if self._retrieving.get(name) is retrieval:  # pragma: no branch
+                self._set_transfer(retrieval.attempt, state, reason)
+                del self._retrieving[name]
+                if removes:
+                    self._removing.add(name)
+                retrieval.written = True
+                retrieval.ended = self._ask_ended(retrieval.attempt)
 
     def _wanted(
-        self, job: Job[None, int], provider: PlainProvider, record: RunRecord
+        self, job: Job[None, int], provider: PlainProvider, retrieval: _Retrieval
     ) -> Optional[tuple[RemoteFile, ...]]:
         """Return the files of the run to retrieve now, or ``None`` when none is, with why.
 
         The files that this computer retrieved before are left out. Above the machine's
         ``retrieve_choose_mb``, the run waits for the user's choice.
         """
-        attempt = record.attempt
-        results = self._tried(job, attempt, lambda: provider.results(record.ref))
-        if results is None:
+        record, attempt = retrieval.record, retrieval.attempt
+        try:
+            results = self._tried(job, lambda: provider.results(record.ref))
+        except _GaveUpError as gave_up:
+            self._last(retrieval, TransferState.failed, gave_up.error)
             return None
         if results.holder != provider.computer:
             error = RunTakenOverError(record.ref, results.holder or "")
-            self._set_transfer(attempt, TransferState.taken_over, error)
+            self._last(retrieval, TransferState.taken_over, error)
             return None
         before = results.retrieved_by(provider.computer)
         wanted = tuple(file for file in results.files if file.name not in before)
         if not wanted:
-            self._set_transfer(attempt, TransferState.retrieved)
-            self._remove_after(provider, record, results)
+            self._retrieved(provider, retrieval, results)
             return None
         if _size(wanted) > provider.machine.retrieve_choose_mb * _MB:
-            self._set_transfer(attempt, TransferState.waiting_for_choice)
+            self._last(retrieval, TransferState.waiting_for_choice)
             text = T("The run {run} ended: choose the files to retrieve.").format(run=attempt.name)
             job.call_on_main_thread(lambda: self._main_view.notify(text, LogType.INFO))
             return None
@@ -2001,12 +2126,12 @@ class RunJobs:
         self,
         job: Job[None, int],
         provider: PlainProvider,
-        record: RunRecord,
+        retrieval: _Retrieval,
         files: tuple[RemoteFile, ...],
         into: Optional[Path],
     ) -> None:
         """Retrieve ``files`` once the machine's other transfers have ended; record the outcome."""
-        attempt = record.attempt
+        record, attempt = retrieval.record, retrieval.attempt
         size = _size(files)
         self._set_transfer(attempt, TransferState.waiting_to_retrieve)
 
@@ -2024,7 +2149,7 @@ class RunJobs:
             try:
                 destination = into or _made(self.results_folder(record))
             except DestinationMissingError as error:
-                self._set_transfer(attempt, TransferState.destination_missing, error)
+                self._last(retrieval, TransferState.destination_missing, error)
                 return
             try:
 
@@ -2034,57 +2159,63 @@ class RunJobs:
                     progress.last()
                     return True
 
-                done = self._tried(job, attempt, receive)
+                self._tried(job, receive)
+            except _GaveUpError as gave_up:
+                _remove_if_empty(destination, into)
+                self._last(retrieval, TransferState.failed, gave_up.error)
+                return
             except DestinationMissingError as error:
-                self._set_transfer(attempt, TransferState.destination_missing, error)
+                self._last(retrieval, TransferState.destination_missing, error)
                 return
             except PartlyRetrievedError as error:
-                self._set_transfer(attempt, TransferState.partly_retrieved, error)
+                self._last(retrieval, TransferState.partly_retrieved, error)
                 return
             except RunTakenOverError as error:
-                self._set_transfer(attempt, TransferState.taken_over, error)
                 _remove_if_empty(destination, into)
+                self._last(retrieval, TransferState.taken_over, error)
                 return
             except (RetrievalError, NotEnoughSpaceError, OSError) as error:
-                self._set_transfer(attempt, TransferState.failed, error)
                 _remove_if_empty(destination, into)
+                self._last(retrieval, TransferState.failed, error)
                 return
-        if done is None:
-            _remove_if_empty(destination, into)
-        else:
-            self._set_transfer(attempt, TransferState.retrieved)
-            self._remove_after(provider, record, None)
+        self._retrieved(provider, retrieval, None)
 
-    def _tried(self, job: Job[None, int], attempt: Attempt, call: Callable[[], _T]) -> Optional[_T]:
+    def _tried(self, job: Job[None, int], call: Callable[[], _T]) -> _T:
         """Return ``call()``, tried again after a dropped connection or a busy run folder.
 
-        After ``RETRIEVE_RETRIES`` tries again, the transfer fails with the reason, and the
-        result is ``None``. A cancel, such as when the app closes, leaves the state as it is.
+        After ``RETRIEVE_RETRIES`` tries again, raise ``_GaveUpError`` with the reason: the
+        caller cleans up, then writes ``failed``. A cancel, such as when the app closes, leaves
+        the state as it is.
         """
-        result: Optional[_T] = None
-        for retry in range(RETRIEVE_RETRIES + 1):  # pragma: no branch (it breaks or returns)
-            if retry > 0 and not job.sleep(self._retry_delay * 2 ** (retry - 1)):
-                job.raise_if_canceled()
+        for retry in range(RETRIEVE_RETRIES):
             try:
-                result = call()
-            except (TransportError, RunBusyError) as error:
-                if retry == RETRIEVE_RETRIES:
-                    self._set_transfer(attempt, TransferState.failed, error)
-                    return None
-            else:
-                break
-        return result
+                return call()
+            except (TransportError, RunBusyError):
+                pass
+            if not job.sleep(self._retry_delay * 2**retry):
+                job.raise_if_canceled()
+        try:
+            return call()
+        except (TransportError, RunBusyError) as error:
+            raise _GaveUpError(error) from error
 
-    def _remove_after(
-        self, provider: PlainProvider, record: RunRecord, results: Optional[RunResults]
+    def _retrieved(
+        self, provider: PlainProvider, retrieval: _Retrieval, results: Optional[RunResults]
     ) -> None:
-        """Remove the run folder once this computer has all its results, if the machine says so.
+        """Write ``retrieved``, then remove the run folder if the machine says so.
 
         The machine's ``remove_after_retrieval`` says so, unless the run's request keeps it on
-        the machine (``keep_on_machine``). The run stays ``retrieved``, and its record notes the
-        removal. A removal that fails leaves the folder.
+        the machine (``keep_on_machine``). The state comes first: an app that stops during the
+        removal finds the run ``retrieved``, its folder left or gone. The run is free during
+        the removal, but ``retrieve`` refuses it. The record notes the removal. A removal that
+        fails leaves the folder.
         """
-        if not provider.machine.remove_after_retrieval or record.attempt.request.keep_on_machine:
+        record = retrieval.record
+        removes = (
+            provider.machine.remove_after_retrieval and not record.attempt.request.keep_on_machine
+        )
+        self._last(retrieval, TransferState.retrieved, removes=removes)
+        if not removes:
             return
         try:
             if results is None:
@@ -2093,8 +2224,16 @@ class RunJobs:
             if all(file.name in retrieved for file in results.files):
                 provider.remove(record.ref)
                 self._records.set_removed_after_retrieval(record.attempt)
+                ended = retrieval.ended
+                if ended is not None:  # pragma: no branch (none: removed or abandoned meanwhile)
+                    # the app hears of the removal too, as its record now says
+                    removed = attrs.evolve(ended.record, removed_after_retrieval=True)
+                    retrieval.ended = attrs.evolve(ended, record=removed)
         except (TransportError, ProviderError, UnreadableError) as error:
             _LOGGER.warning("The run folder %s is kept: %s", record.ref.folder, error)
+        finally:
+            with self._transfers_lock:
+                self._removing.discard(record.attempt.name)
 
     def _copy(self, job: Job[Path, int], record: RunRecord, files: tuple[RemoteFile, ...]) -> Path:
         """Copy ``files`` into a new folder of the run's copies, and return it; in a job."""

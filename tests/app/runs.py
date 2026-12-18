@@ -64,6 +64,8 @@ class App:
         self.study: list[str] = []
         #: the name and the transfer state of each attempt that ``transfer_ended`` was called for
         self.ended: list[tuple[str, TransferState]] = []
+        #: called after each ``transfer_ended``, in its job's thread: a test can hold it there
+        self.on_ended: Callable[[RunRecord], None] = lambda _: None
         self.jobs = RunJobs(
             self.main_view,
             records,
@@ -73,13 +75,17 @@ class App:
             every=0.05,
             retry_delay=0.01,
             results=results,
-            transfer_ended=lambda record: self.ended.append((record.attempt.name, record.transfer)),
+            transfer_ended=self._transfer_ended,
             remote_log=remote_log,
         )
 
     def wait(self, until: Callable[[], bool]) -> None:
         """Hand the jobs' results to the main thread until ``until()`` is true."""
         self.main_view.jobs.wait(DEADLINE_S, until=until)
+
+    def _transfer_ended(self, record: RunRecord) -> None:
+        self.ended.append((record.attempt.name, record.transfer))
+        self.on_ended(record)
 
     def run(
         self,

@@ -5,6 +5,12 @@ release until version 1.0.
 
 ## Unreleased
 
+- **A click on a run that a retrieval has just ended is no longer lost.** Its job showed the
+  run's state, such as `destination_missing`, then called `transfer_ended`, then let the run go.
+  "Retrieve into…" in between did nothing, and `take_over`, `relocate` and `abandon` refused.
+  They now work as soon as a retrieval's state shows. The calls of `transfer_ended` for a run
+  come one at a time, in the order of its states. While the folder of a run all retrieved is
+  removed from its machine, `retrieve` refuses with a reason.
 - **ComposeUI comes from PyPI:** the `ui` extra installs ComposeUI 0.5.0 or newer from PyPI.
   Before, it installed ComposeUI from its `main` branch, and a later install could get another
   ComposeUI.

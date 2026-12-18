@@ -20,7 +20,7 @@ import pytest
 from composeui.core.jobs import JobCanceledError
 from composeui.core.view import MainView
 
-from composeui_hpc.app import RunJobs, can_retrieve, removed_from_machine
+from composeui_hpc.app import RunJobs, RunRecordTable, can_retrieve, removed_from_machine
 from composeui_hpc.app import jobs as jobs_module
 from composeui_hpc.runner.model import ExecutionState, LocalPath, Resources, TransferState
 from composeui_hpc.runner.providers import PlainProvider, RequestRefusedError
@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 
     from composeui.core.jobs import Job
 
-    from composeui_hpc.app import RunRecordTable
+    from composeui_hpc.app import RunRecord
     from composeui_hpc.runner.model import Machine, RunRef
     from composeui_hpc.runner.providers import RunResults
     from composeui_hpc.runner.transfers import RemoteFile
@@ -250,10 +250,16 @@ def test_a_retry_right_after_the_choice_of_files_is_accepted(
 
         assert app.records.get(run_id).transfer is TransferState.waiting_to_retrieve
         retried = app.jobs.retry(run_id, Resources())
+        assert retried is not None
+        # heard from now: the retry can end before the retrieval
+        outcome: list[object] = []
+        retried.finished.connect(outcome.append)
+        retried.failed.connect(outcome.append)
     finally:
         release.set()
     _outcome(app, job)
-    assert app.outcome(retried) == run_id
+    app.wait(lambda: bool(outcome))
+    assert outcome == [run_id]
 
     first, second = app.records.attempts(run_id)
     assert first.transfer is TransferState.retrieved
@@ -279,6 +285,125 @@ def test_results_whose_input_folder_is_gone_are_retrieved_into_another_folder(
 
     assert app.records.get(run_id).transfer is TransferState.retrieved
     assert sorted(path.name for path in elsewhere.iterdir()) == ["log", "result.json"]
+
+
+def test_a_retrieval_asked_while_the_app_hears_of_the_last_one_starts(
+    app: App, tmp_path: Path
+) -> None:
+    """The run shows its folder gone: "Retrieve into…" starts while the app reads that state.
+
+    The app then hears of each state in order: the call for the next one waits for the first.
+    """
+    shutil.rmtree(_case(app))
+    entered, release = threading.Event(), threading.Event()
+    calls: list[tuple[str, TransferState]] = []
+
+    def held(record: RunRecord) -> None:
+        calls.append(("in", record.transfer))
+        if record.transfer is TransferState.destination_missing:
+            entered.set()
+            assert release.wait(DEADLINE_S)
+        calls.append(("out", record.transfer))
+
+    app.on_ended = held
+    run_id = app.run("--steps", "1")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    try:
+        app.wait(entered.is_set)  # the check starts the retrieval from the main thread
+        attempt = app.records.get(run_id).attempt
+        job = app.jobs.retrieve(attempt, _results(app, run_id).files, elsewhere)
+        assert job is not None
+        app.wait_for_transfer(run_id, TransferState.retrieved)  # its call waits for the first
+    finally:
+        release.set()
+    _outcome(app, job)  # the job ends once the app has heard of its state
+
+    assert calls == [
+        ("in", TransferState.destination_missing),
+        ("out", TransferState.destination_missing),
+        ("in", TransferState.retrieved),
+        ("out", TransferState.retrieved),
+    ]
+    assert sorted(path.name for path in elsewhere.iterdir()) == ["log", "result.json"]
+
+
+def test_a_run_whose_folder_is_being_removed_is_free_but_not_retrieved_again(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every file is here: the run shows ``retrieved`` while its folder goes from the machine.
+
+    It takes another folder at once, but a new retrieval says why it is refused. The app hears
+    of the removal too.
+    """
+    app.machine = attrs.evolve(app.machine, remove_after_retrieval=True)
+    entered, release = threading.Event(), threading.Event()
+    remove = PlainProvider.remove
+
+    def held(provider: PlainProvider, ref: RunRef) -> None:
+        entered.set()
+        assert release.wait(DEADLINE_S)
+        remove(provider, ref)
+
+    monkeypatch.setattr(PlainProvider, "remove", held)
+    heard: list[RunRecord] = []
+    app.on_ended = heard.append
+    run_id = app.run("--steps", "1")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    try:
+        app.wait(entered.is_set)
+        record = app.records.get(run_id)
+        assert record.transfer is TransferState.retrieved
+        assert not removed_from_machine(record)
+        with pytest.raises(RequestRefusedError, match="folder is being removed"):
+            app.jobs.retrieve(record.attempt, _results(app, run_id).files)
+        app.jobs.relocate(run_id, elsewhere)
+    finally:
+        release.set()
+
+    app.wait(lambda: bool(heard))
+    assert [removed_from_machine(record) for record in heard] == [True]
+    assert removed_from_machine(app.records.get(run_id))
+    assert app.records.get(run_id).run.request.input_folder == str(elsewhere)
+
+
+def test_a_retrieval_ended_since_the_check_read_it_isn_t_started_again(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The records read showed the run ``retrieving``; its retrieval ended since.
+
+    The retrieval that would start without the user reads the record again: none starts, and
+    the run stays as its retrieval left it.
+    """
+    shutil.rmtree(_case(app))
+    run_id = _ended(app)
+    name = app.records.get(run_id).attempt.name
+    assert app.records.get(run_id).transfer is TransferState.destination_missing
+    ended = RunRecordTable.ended
+
+    def read_before(records: RunRecordTable, machine: str) -> tuple[RunRecord, ...]:
+        return tuple(
+            attrs.evolve(record, transfer=TransferState.retrieving)
+            if record.attempt.name == name
+            else record
+            for record in ended(records, machine)
+        )
+
+    monkeypatch.setattr(RunRecordTable, "ended", read_before)
+    started: list[str] = []
+    start = app.main_view.jobs.start
+
+    def counted(work: Callable[..., Any], *args: object, **kwargs: object) -> Job[Any, Any]:
+        started.append(getattr(work, "__name__", ""))  # a bound method of RunJobs
+        return start(work, *args, **kwargs)
+
+    monkeypatch.setattr(app.main_view.jobs, "start", counted)
+
+    app.jobs.follow([run_id])  # it retrieves the ended runs on the main thread, at once
+
+    assert "_retrieve" not in started
+    assert app.records.get(run_id).transfer is TransferState.destination_missing
 
 
 def test_a_run_whose_study_moved_goes_on_from_the_study_s_new_folder(

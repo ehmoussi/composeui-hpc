@@ -130,12 +130,13 @@ on a fast machine and fails on a slow CI runner (Windows, Python 3.9).
   when an assertion fails. A leftover solver makes a later test flaky.
 - **Without a file to watch,** poll the state the test reads, in a bounded loop,
   then assert it.
-- **A recorded state comes before the end of the work.** A job writes the
-  record's state, then calls the app (`transfer_ended`), then lets the run go,
-  then ends. A test that asserts the call waits for the call. A test that starts
-  another job on the run waits until `RunJobs` accepts it: `retrieve` returns a
-  job, not `None`, and `take_over` no longer raises `RequestRefusedError`. Waiting
-  for the call is not enough: the run is let go after it.
+- **A recorded state comes before the end of the work.** A retrieval's job
+  writes its last state and lets the run go in one step, then calls the app
+  (`transfer_ended`), then ends. A test that asserts the call waits for the call,
+  or for the job's end. A test that acts on the state that it waited for needs no
+  more: the state allows the click. When such a test fails, look for a job that
+  shows a state before it lets the run go: that is a bug of the job, not of the
+  test.
 
 Polling proves eventual completion, not overlap. To test a race, hold the
 required state, verify it was reached, then trigger the competing event: hold
@@ -324,8 +325,9 @@ focused commits, each passing validation on its own.
 3. For a test that waits on a detached run, a log or another process, slow that
    work down: make the fake solver sleep before writing its log or exiting. For a
    test of the app layer, also delay `app/jobs.py` just before each job lets its
-   run go (the `discard` or `del` of its mark, such as `_retrieving`). The test
-   must still pass; a test that waits on time fails. Revert the delay.
+   run go (the `discard` or `del` of its mark, such as in `_last`), and before
+   each call of the app (`transfer_ended`). The test must still pass; a test that
+   waits on time fails. Revert the delay.
 4. For concurrency tests (bookings, cancel during `sent`, two readers of
    `exit_code`), temporarily break the lock or the atomic write and verify the
    test fails for that reason. Restore the code. Repeat the test group several
