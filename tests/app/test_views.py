@@ -36,6 +36,7 @@ from composeui_hpc.runner.model import (
     InputPaths,
     Local,
     LocalPath,
+    MemoryCap,
     Resources,
     Run,
     RunRequest,
@@ -372,9 +373,15 @@ def test_the_details_show_the_request_the_attempt_and_each_state_apart(
     )
     attempt = Attempt(run_id="run-1", number=1, request=request, folder=PurePosixPath("/w/run-1"))
     records.add(Run(id="run-1", request=request, computer="laptop"), attempt, T0)
-    records.observe(
-        attempt, RunState(ExecutionState.failed, T0, native="ended", reason="exit 3", exit_code=3)
+    failed = RunState(
+        ExecutionState.failed,
+        T0,
+        native="ended",
+        reason="exit 3",
+        exit_code=3,
+        memory_cap=MemoryCap.uncapped,
     )
+    records.observe(attempt, failed)
     records.set_transfer(attempt, TransferState.failed, T0, reason="no space left")
     records.set_connection(attempt, ConnectionState.lost, T0)
     details = DetailsMainView().details
@@ -391,6 +398,7 @@ def test_the_details_show_the_request_the_attempt_and_each_state_apart(
         DetailRow("Cores", "4: 4 threads"),
         DetailRow("Allowed cores", "0-3,8"),
         DetailRow("Memory", "4096 MB"),
+        DetailRow("Memory cap", "Not applied: systemd-run --user doesn't work on this machine"),
         DetailRow("Time limit", "1 h 30 min"),
         DetailRow("Attempt", "1, in /w/run-1"),
         DetailRow("Execution", "Failed"),
@@ -449,6 +457,29 @@ def test_the_details_show_the_inputs_from_earlier_runs_and_a_run_kept_on_the_mac
     assert "Kept on the machine" not in [row.name for row in detail_rows(record)]
 
 
+@pytest.mark.parametrize(
+    ("memory_cap", "text"),
+    [(None, "Not known"), (MemoryCap.systemd, "Applied, by systemd-run")],
+)
+def test_the_details_say_how_a_run_s_memory_was_capped(
+    records: RunRecordTable, memory_cap: MemoryCap | None, text: str
+) -> None:
+    """A cap that the folder doesn't give, as before the start, is never shown as not applied."""
+    record = _record(records, "capped", execution=ExecutionState.running)
+    request = attrs.evolve(
+        record.attempt.request, resources=Resources(threads=2, ranks=3, memory_mb=1024)
+    )
+    record = attrs.evolve(
+        record,
+        attempt=attrs.evolve(record.attempt, request=request),
+        execution=RunState(ExecutionState.running, T0, memory_cap=memory_cap),
+    )
+
+    rows = {row.name: row.value for row in detail_rows(record)}
+
+    assert rows["Memory cap"] == text
+
+
 def test_the_details_of_a_run_being_sent_have_no_execution_state_yet(
     records: RunRecordTable,
 ) -> None:
@@ -461,6 +492,7 @@ def test_the_details_of_a_run_being_sent_have_no_execution_state_yet(
     assert rows["Cores"] == "6: 2 threads, 3 ranks"
     assert "Allowed cores" not in rows  # all the machine's
     assert rows["Memory"] == rows["Time limit"] == "No limit"
+    assert "Memory cap" not in rows  # none asked
     assert rows["Execution"] == "Not read on the machine yet"
     assert "Exit code" not in rows
     assert rows["Transfer"] == "Sending"

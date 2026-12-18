@@ -379,12 +379,22 @@ export OMP_NUM_THREADS=4 TMPDIR=/tmp PATH=/opt/solver/18.1.0/bin:"$PATH"
 export OMPI_MCA_hwloc_base_binding_policy=none HYDRA_BIND=none
 export PRTE_MCA_hwloc_default_binding_policy=none
 
+# the memory cap, where systemd-run --user works: the run goes on without it elsewhere
+if timeout 10 systemd-run --user --scope --quiet -p MemoryMax=8192M -p MemorySwapMax=0 \
+    -- true >/dev/null 2>&1; then
+  set -- systemd-run --user --scope --quiet --unit=chpc-20261128-142501-3f9a2c7e-1 \
+    -p MemoryMax=8192M -p MemorySwapMax=0 --
+  chpc_put memory_cap systemd
+else
+  set --
+  echo "The memory isn't capped: systemd-run --user doesn't work on this machine."
+  chpc_put memory_cap uncapped
+fi
 if [ -n "$chpc_cancel" ] || [ -e "$chpc_dir/cancel_requested" ]; then
   chpc_cancel=1; chpc_finish 143; exit 143
 fi
 timeout --kill-after=30 3600 \
-  systemd-run --user --scope --quiet --unit=chpc-20261128-142501-3f9a2c7e-1 \
-    -p MemoryMax=8192M -p MemorySwapMax=0 -- \
+  "$@" \
   taskset -c "$(cat "$chpc_dir/cores")" \
   python3 solver.py case.json </dev/null &
 chpc_child=$!
@@ -466,8 +476,19 @@ Why it looks like this:
   (step 10). For a reliable `out_of_memory`, read
   `systemctl --user show -p Result chpc-<id>.scope` in `chpc_finish` before the scope goes
   away (step 10).
-- Leave out the `systemd-run` line when Test connection found it doesn't work, and record that
-  in the provenance (§6).
+- **`run.sh` tries `systemd-run --user` itself** (§9), at the launch, rather than rely on a Test
+  connection of the past. Without the try, a run with a memory limit would fail at once on a machine
+  without a user session of systemd. The try gives the run's properties: a `systemd-run` that
+  refuses one leaves the run uncapped too. The try is bounded by `timeout`: a user bus that doesn't
+  answer must not hold the run, and `sh` runs a trap only once its foreground command ends. It comes
+  before the last check of `cancel_requested`, which catches a cancel during the try. Its output
+  goes nowhere: only one line in the log says that the memory isn't capped.
+- **The cap's words are the positional parameters,** set with `set --`, and given as `"$@"`.
+  A variable expanded without quotes would split on the `IFS` of a setup line. The setup lines
+  run before the try: they can't change them.
+- **`memory_cap`** holds `systemd` or `uncapped`. The states command reads it, and gives it as
+  `RunState.memory_cap`. A missing file, or a value of a newer version, gives `None`: not known,
+  never "not capped". The records keep it once the folder is gone, as the cores.
 
 Step 5 starts `run.sh` with `setsid nohup sh "$dir/run.sh" </dev/null >/dev/null 2>&1 &`.
 `setsid` with no `-f`: in a non-interactive `sh` the background job isn't a group leader, so
@@ -475,10 +496,11 @@ Step 5 starts `run.sh` with `setsid nohup sh "$dir/run.sh" </dev/null >/dev/null
 
 Tests: `tests/test_runfolder.py` checks a snapshot of `run.sh` with each cap, and the
 quoting. It runs `run.sh` with `sh` on Linux: the command's exit code, `pid` and `boot_id`, a
-`TERM` that reaches the command under `timeout`, a cancel during the setup lines, and `run/`
-missing. It makes the folder on `LocalTransport` and on the fake `ssh`: the modes, an existing
-folder left unchanged, a missing workspace, and a folder half made removed. It reads a
-hand-written `request.json`.
+`TERM` that reaches the command under `timeout`, a cancel during the setup lines, `run/`
+missing, and a run with a memory limit where `systemd-run` fails: it ends with `0`, and
+`memory_cap` says `uncapped`. It makes the folder on `LocalTransport` and on the fake `ssh`: the
+modes, an existing folder left unchanged, a missing workspace, and a folder half made removed. It
+reads a hand-written `request.json`.
 
 ### Step 5: the plain-machine provider (§9)
 
@@ -716,8 +738,7 @@ Done: `runner/check.py` and `runner/hooks.py`.
   ready, 1 for a step that failed, and 2 for a test that can't start. A text that the terminal
   can't encode is escaped: a `UnicodeEncodeError` would stop the test.
 - Left for later: caching the versions, the tools and the memory cap with the machine (§7) is
-  the app's (step 12). `run.sh` without `systemd-run` where the cap doesn't work comes with the
-  provenance (§6).
+  the app's (step 12). `run.sh` tries `systemd-run --user` itself at each launch (step 4).
 
 Pitfalls:
 
@@ -1221,6 +1242,7 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   5, for `send_canceled`.
 - `RunRecord.cores` (done): the cores that the attempt got, from the last `RunState`. `observe`
   keeps the cores read before when a state comes without them. `schema_version` 6 adds their column.
+  The memory cap of `RunState` is kept the same way: `schema_version` 8 adds its column.
   The migration from version 1 makes the table of version 2, not today's: a later migration would
   add a column that is there already.
 - `RunRecord.removed_after_retrieval` and `removed_from_machine(record)` (done): the run folder is

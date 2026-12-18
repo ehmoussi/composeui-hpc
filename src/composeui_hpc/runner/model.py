@@ -479,6 +479,17 @@ class ExecutionState(enum.Enum):
         assert_never(state)
 
 
+class MemoryCap(enum.Enum):
+    """How ``run.sh`` capped the memory of a run that asked for a cap, as its folder records it.
+
+    ``systemd``: under ``systemd-run --user``. ``uncapped``: ``systemd-run --user`` doesn't work
+    on the machine, and the run went on without a cap.
+    """
+
+    systemd = "systemd"
+    uncapped = "uncapped"
+
+
 class TransferState(enum.Enum):
     """Where the sending of a run's inputs or the retrieval of its results is.
 
@@ -519,7 +530,9 @@ class RunState:
     """One observation of a run's execution: the normalized state and what the provider read.
 
     ``cores`` are those that the run got, in ``taskset`` syntax, such as ``8-15``: ``None`` until
-    its launch, or when the provider couldn't read them.
+    its launch, or when the provider couldn't read them. ``memory_cap`` says how the run's memory
+    was capped: ``None`` for a run that asked for no cap, before its start, or when the provider
+    couldn't read it.
     """
 
     execution: ExecutionState
@@ -528,6 +541,7 @@ class RunState:
     reason: Optional[str] = None
     exit_code: Optional[int] = None
     cores: Optional[str] = None
+    memory_cap: Optional[MemoryCap] = None
 
 
 def new_run_id(now: datetime, label: Optional[str] = None) -> str:

@@ -297,7 +297,9 @@ The command runs under these caps, when the request sets them:
   (`KILL_AFTER_S`). A command that ends on the `TERM` gives the exit code `124`, and the state
   `timeout`. A cancel after the time limit changes nothing: the run is still `timeout`.
 - **Memory.** `systemd-run --user --scope` caps the whole run at `memory_mb`. Where
-  `systemd-run --user` doesn't work, memory isn't capped: Test connection warns.
+  `systemd-run --user` doesn't work, the run goes on without a cap. Test connection warns
+  before, and `RunState.memory_cap` says after the start: `MemoryCap.systemd` or
+  `MemoryCap.uncapped`, `None` while not known.
 - **Cores.** `taskset -c` pins the whole process tree to the run's booked cores. OpenMP threads
   and MPI ranks inherit them, and `OMP_NUM_THREADS` is set to `threads`. A process can still
   change its own affinity: Linux doesn't hold it on the booked cores, nor on `allowed_cores`.

@@ -34,6 +34,7 @@ from composeui_hpc.runner.model import (
     Attempt,
     ExecutionState,
     Local,
+    MemoryCap,
     Resources,
     RunRef,
     RunState,
@@ -162,7 +163,8 @@ done
 
 # One line per run folder, in the order of the arguments, with its index first:
 #   <index> folder <state or -> <exit_code or -> <cancel_requested 0/1> <canceled 0/1>
-#     <pid 0/1> <alive 0/1> <launched 0/1> <cores or -> <holder, empty when missing>
+#     <pid 0/1> <alive 0/1> <launched 0/1> <cores or -> <memory_cap or ->
+#     <holder, empty when missing>
 #   <index> missing
 # "alive" is read before exit_code: run.sh writes exit_code before it ends, so a process
 # found gone has either written exit_code by then, or never will. cores is read after launched:
@@ -187,9 +189,10 @@ for d do
     canceled=0; [ -e "$d/canceled" ] && canceled=1
     launched=0; [ -e "$d/launched" ] && launched=1
     cores=$(tr '\t\n' '  ' 2>/dev/null < "$d/cores") || cores=-
+    memory=$(tr '\t\n' '  ' 2>/dev/null < "$d/memory_cap") || memory=-
     holder=$(tr '\t\n' '  ' 2>/dev/null < "$d/holder")
-    printf '%s\tfolder\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$i" "$state" "$code" \
-      "$asked" "$canceled" "$started" "$alive" "$launched" "$cores" "$holder"
+    printf '%s\tfolder\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$i" "$state" "$code" \
+      "$asked" "$canceled" "$started" "$alive" "$launched" "$cores" "$memory" "$holder"
   else
     printf '%s\tmissing\n' "$i"
   fi
@@ -1170,7 +1173,7 @@ _LINE = re.compile(
     r"\t *(?P<exit_code>-|[0-9]+) *"
     r"\t(?P<cancel_requested>[01])\t(?P<canceled>[01])\t(?P<started>[01])\t(?P<alive>[01])"
     # any text: cores that can't be read don't hide the run's state
-    r"\t(?P<launched>[01])\t(?P<cores>[^\t]*)\t(?P<holder>[^\t]*))"
+    r"\t(?P<launched>[01])\t(?P<cores>[^\t]*)\t(?P<memory_cap>[^\t]*)\t(?P<holder>[^\t]*))"
 )
 
 
@@ -1219,8 +1222,21 @@ def _parse_line(
         launched=match["launched"] == "1",
     )
     cores = _cores(match["cores"]) if folder.launched else None
-    state = attrs.evolve(_folder_state(folder, observed_at), cores=cores)
+    state = attrs.evolve(
+        _folder_state(folder, observed_at), cores=cores, memory_cap=_memory_cap(match["memory_cap"])
+    )
     return ref, ObservedRun(state, holder=match["holder"].strip() or None)
+
+
+def _memory_cap(text: str) -> Optional[MemoryCap]:
+    """Return how ``run.sh`` capped the run's memory, or ``None`` when its file says nothing known.
+
+    A value of a newer version, as an unreadable one, doesn't hide the run's state.
+    """
+    try:
+        return MemoryCap(text.strip())
+    except ValueError:
+        return None
 
 
 def _cores(text: str) -> Optional[str]:

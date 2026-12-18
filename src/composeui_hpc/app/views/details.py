@@ -31,7 +31,7 @@ from composeui.core.view import (
     child,
     define_view,
 )
-from typing_extensions import override
+from typing_extensions import assert_never, override
 
 from composeui_hpc.app.jobs import (
     can_abandon,
@@ -45,7 +45,7 @@ from composeui_hpc.app.views.runs import connection_label, execution_label, tran
 from composeui_hpc.app.views.texts import text_column
 from composeui_hpc.runner.bookings import cores_wanted
 from composeui_hpc.runner.cores import format_cores
-from composeui_hpc.runner.model import RunRequest, TransferState
+from composeui_hpc.runner.model import MemoryCap, RunRequest, TransferState
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -150,6 +150,22 @@ def _allowed_rows(resources: Resources) -> list[DetailRow]:
     return [DetailRow(T("Allowed cores"), format_cores(resources.allowed_cores))]
 
 
+def _memory_cap_rows(record: RunRecord) -> list[DetailRow]:
+    """Return the row of how the run's memory was capped, when the run asked for a cap."""
+    if record.attempt.request.resources.memory_mb is None:
+        return []
+    cap = None if record.execution is None else record.execution.memory_cap
+    if cap is None:
+        text = T("Not known")
+    elif cap is MemoryCap.systemd:
+        text = T("Applied, by systemd-run")
+    elif cap is MemoryCap.uncapped:
+        text = T("Not applied: systemd-run --user doesn't work on this machine")
+    else:
+        assert_never(cap)
+    return [DetailRow(T("Memory cap"), text)]
+
+
 def detail_rows(record: RunRecord) -> list[DetailRow]:
     """Return the facts of ``record``: the request, the attempt, then each state apart (§6)."""
     request = record.attempt.request
@@ -165,6 +181,7 @@ def detail_rows(record: RunRecord) -> list[DetailRow]:
         DetailRow(T("Cores"), cores_text(resources)),
         *_allowed_rows(resources),
         DetailRow(T("Memory"), memory_text(resources)),
+        *_memory_cap_rows(record),
         DetailRow(T("Time limit"), time_limit_text(resources)),
         DetailRow(
             T("Attempt"),

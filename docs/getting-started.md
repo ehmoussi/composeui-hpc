@@ -364,7 +364,8 @@ The solver's settings play the cases that an app must handle:
 - **An exit code other than 0** makes the run `failed`.
 - **A time limit shorter than the steps**, in the resources, makes the run `timeout`.
 - **More memory used than the memory limit** makes the run `failed`: the machine kills it.
-  This needs `systemd-run --user` on the machine. Without it, the run isn't capped.
+  This needs `systemd-run --user` on the machine. Without it, the run isn't capped, and the
+  **Details** tab says so.
 
 Set **Exit code** to 3, then start a run. Once it has failed, select it. The **Details** tab
 shows each attempt, and why the run ended.

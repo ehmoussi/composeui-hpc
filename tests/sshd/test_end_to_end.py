@@ -26,6 +26,7 @@ from composeui_hpc.runner.model import (
     ExecutionState,
     LocalPath,
     Machine,
+    MemoryCap,
     Resources,
     RunRef,
     RunRequest,
@@ -259,7 +260,11 @@ def test_a_run_past_its_memory_cap_is_killed(provider: PlainProvider, tmp_path: 
 
     state = _wait_for_state(provider, ref, *_ENDED)
 
-    assert (state.execution, state.exit_code) == (ExecutionState.failed, 137)
+    assert (state.execution, state.exit_code, state.memory_cap) == (
+        ExecutionState.failed,
+        137,
+        MemoryCap.systemd,
+    )
 
 
 def test_the_run_s_temporary_folder_is_the_machine_s(

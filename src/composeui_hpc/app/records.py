@@ -21,6 +21,7 @@ from composeui_hpc.runner.model import (
     ConnectionState,
     ExecutionState,
     LocalPath,
+    MemoryCap,
     Run,
     RunRef,
     RunRequest,
@@ -117,6 +118,7 @@ class _Row:
     reason: Optional[str]
     exit_code: Optional[int]
     cores: Optional[str]
+    memory_cap: Optional[str]
     removed_after_retrieval: int
 
 
@@ -126,7 +128,7 @@ SELECT runs.id, runs.computer, runs.request,
        attempts.number, attempts.request AS attempt_request, attempts.folder,
        states.transfer, states.transfer_reason, states.connection,
        states.execution, states.observed_at, states.native, states.reason, states.exit_code,
-       states.cores, states.removed_after_retrieval
+       states.cores, states.memory_cap, states.removed_after_retrieval
 FROM runs
 JOIN attempts ON attempts.run_id = runs.id
 JOIN states ON states.run_id = attempts.run_id AND states.number = attempts.number
@@ -159,7 +161,8 @@ _STATES = _STATES_2.replace(
     "exit_code INTEGER,",
     """exit_code INTEGER,
     cores TEXT,
-    removed_after_retrieval INTEGER NOT NULL DEFAULT 0,""",
+    removed_after_retrieval INTEGER NOT NULL DEFAULT 0,
+    memory_cap TEXT,""",
 )
 
 
@@ -205,6 +208,11 @@ def _cores(db: sqlite3.Connection) -> None:
 def _removed_after_retrieval(db: sqlite3.Connection) -> None:
     """Note each removal after a retrieval, from version 7: those before aren't known."""
     db.execute("ALTER TABLE states ADD COLUMN removed_after_retrieval INTEGER NOT NULL DEFAULT 0")
+
+
+def _memory_cap(db: sqlite3.Connection) -> None:
+    """Give each attempt how its memory was capped, from version 8: none is known yet."""
+    db.execute("ALTER TABLE states ADD COLUMN memory_cap TEXT")
 
 
 class RunRecordTable(SqliteTable):
@@ -457,20 +465,24 @@ class RunRecordTable(SqliteTable):
 
         An observation older than the stored one is dropped: a check that started before a
         cancel can answer after it. An ended state is final, and an unchanged one isn't
-        written again. A state read without the run's cores, such as once its folder is gone,
-        keeps those read before.
+        written again. A state read without the run's cores or its memory cap, such as once its
+        folder is gone, keeps those read before.
         """
         with self.connection() as db:
             stored = _stored(db, attempt)
             if stored is not None:
                 if state.observed_at < stored.observed_at or stored.execution.ended:
                     return
-                state = attrs.evolve(state, cores=state.cores or stored.cores)
+                state = attrs.evolve(
+                    state,
+                    cores=state.cores or stored.cores,
+                    memory_cap=state.memory_cap or stored.memory_cap,
+                )
                 if attrs.evolve(state, observed_at=stored.observed_at) == stored:
                     return
             db.execute(
                 "UPDATE states SET execution = ?, observed_at = ?, native = ?, reason = ?,"
-                " exit_code = ?, cores = ? WHERE run_id = ? AND number = ?",
+                " exit_code = ?, cores = ?, memory_cap = ? WHERE run_id = ? AND number = ?",
                 (
                     state.execution.value,
                     _time(state.observed_at),
@@ -478,6 +490,7 @@ class RunRecordTable(SqliteTable):
                     state.reason,
                     state.exit_code,
                     state.cores,
+                    None if state.memory_cap is None else state.memory_cap.value,
                     attempt.run_id,
                     attempt.number,
                 ),
@@ -691,7 +704,7 @@ class RunRecords(SqliteDatabase):
     """
 
     records = table(RunRecordTable)
-    schema_version: ClassVar[int] = 7
+    schema_version: ClassVar[int] = 8
     migrations: ClassVar[Mapping[int, Callable[[sqlite3.Connection], None]]] = {
         1: _attempt_states,
         2: _abandoned_state,
@@ -699,6 +712,7 @@ class RunRecords(SqliteDatabase):
         4: _send_canceled_state,
         5: _cores,
         6: _removed_after_retrieval,
+        7: _memory_cap,
     }
 
 
@@ -746,7 +760,7 @@ def _event(db: sqlite3.Connection, attempt: Attempt, at: datetime, kind: str, va
 def _stored(db: sqlite3.Connection, attempt: Attempt) -> Optional[RunState]:
     """Return the attempt's stored execution state; raise ``KeyError`` if it isn't recorded."""
     row = db.execute(
-        "SELECT execution, observed_at, native, reason, exit_code, cores FROM states"
+        "SELECT execution, observed_at, native, reason, exit_code, cores, memory_cap FROM states"
         " WHERE run_id = ? AND number = ?",
         (attempt.run_id, attempt.number),
     ).fetchone()
@@ -762,6 +776,7 @@ def _run_state(  # noqa: PLR0913, PLR0917 (a column each)
     reason: Optional[str],
     exit_code: Optional[int],
     cores: Optional[str],
+    memory_cap: Optional[str],
 ) -> Optional[RunState]:
     """Return the execution state of a ``states`` row, ``None`` before the first observation."""
     # the table's CHECK sets the two together
@@ -774,6 +789,7 @@ def _run_state(  # noqa: PLR0913, PLR0917 (a column each)
         reason=reason,
         exit_code=exit_code,
         cores=cores,
+        memory_cap=None if memory_cap is None else MemoryCap(memory_cap),
     )
 
 
@@ -791,7 +807,13 @@ def _record(row: _Row) -> RunRecord:
         transfer_reason=row.transfer_reason,
         connection=ConnectionState(row.connection),
         execution=_run_state(
-            row.execution, row.observed_at, row.native, row.reason, row.exit_code, row.cores
+            row.execution,
+            row.observed_at,
+            row.native,
+            row.reason,
+            row.exit_code,
+            row.cores,
+            row.memory_cap,
         ),
         removed_after_retrieval=bool(row.removed_after_retrieval),
     )

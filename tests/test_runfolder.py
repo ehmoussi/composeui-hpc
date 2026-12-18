@@ -40,7 +40,7 @@ from composeui_hpc.runner.transport import LocalTransport
 from tests.conftest import posix_only, remote_path
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
     from composeui_hpc.runner.transport import Transport
 
@@ -123,12 +123,22 @@ export OMP_NUM_THREADS=4 TMPDIR=/local/tmp PATH=/opt/solver/18.1.0/bin:"$PATH"
 export OMPI_MCA_hwloc_base_binding_policy=none HYDRA_BIND=none
 export PRTE_MCA_hwloc_default_binding_policy=none
 
+# the memory cap, where systemd-run --user works: the run goes on without it elsewhere
+if timeout 10 systemd-run --user --scope --quiet -p MemoryMax=8192M -p MemorySwapMax=0 \\
+    -- true >/dev/null 2>&1; then
+  set -- systemd-run --user --scope --quiet --unit=chpc-{RUN_ID}-1 \\
+    -p MemoryMax=8192M -p MemorySwapMax=0 --
+  chpc_put memory_cap systemd
+else
+  set --
+  echo "The memory isn't capped: systemd-run --user doesn't work on this machine."
+  chpc_put memory_cap uncapped
+fi
 if [ -n "$chpc_cancel" ] || [ -e "$chpc_dir/cancel_requested" ]; then
   chpc_cancel=1; chpc_finish 143; exit 143
 fi
 timeout --kill-after=30 3600 \\
-  systemd-run --user --scope --quiet --unit=chpc-{RUN_ID}-1 \\
-    -p MemoryMax=8192M -p MemorySwapMax=0 -- \\
+  "$@" \\
   taskset -c "$(cat "$chpc_dir/cores")" \\
   python3 solver.py 'case one.json' </dev/null &
 chpc_child=$!
@@ -507,7 +517,26 @@ def test_a_run_past_its_memory_cap_is_killed(runs: _Runs) -> None:
     run.wait_for_end()
 
     assert run.read("exit_code") == "137\n"
+    assert run.read("memory_cap") == "systemd\n"
     assert not (run.folder / "canceled").exists()
+
+
+@linux_only
+def test_a_run_goes_on_uncapped_where_systemd_run_doesn_t_work(
+    runs: _Runs, on_path: Callable[[str, str], None]
+) -> None:
+    """Without a user session of systemd, the command runs: the folder and the log say how."""
+    on_path("systemd-run", 'echo "Failed to connect to bus: No medium found" >&2; exit 1\n')
+
+    run = runs.make_and_start(Command("sh", ("-c", "echo solved")), Resources(memory_mb=64))
+    run.wait_for_end()
+
+    assert run.read("exit_code") == "0\n"
+    assert run.read("memory_cap") == "uncapped\n"
+    log = (run.folder / "run" / "log").read_text()
+    assert "solved" in log
+    assert "The memory isn't capped: systemd-run --user doesn't work on this machine." in log
+    assert "Failed to connect to bus" not in log
 
 
 @linux_only

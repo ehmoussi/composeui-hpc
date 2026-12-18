@@ -39,6 +39,7 @@ from composeui_hpc.runner.model import (
     Local,
     LocalPath,
     Machine,
+    MemoryCap,
     Resources,
     RunRef,
     RunRequest,
@@ -823,6 +824,38 @@ def test_a_run_runs_on_its_allowed_cores(provider: PlainProvider) -> None:
 
     assert _wait_for_state(provider, ref, ExecutionState.completed).cores == str(core)
     assert (_folder(ref) / "run" / "log").read_text().splitlines()[0].endswith(f"cores {core}")
+
+
+@pytest.mark.parametrize(
+    ("systemd_run", "memory_cap"),
+    [
+        # its options up to "--", then the command: the probe's and the run's
+        ('while [ "$1" != -- ]; do shift; done; shift; exec "$@"\n', MemoryCap.systemd),
+        ("exit 1\n", MemoryCap.uncapped),
+    ],
+)
+def test_a_run_s_memory_cap_is_read_with_its_state(
+    provider: PlainProvider,
+    on_path: Callable[[str, str], None],
+    systemd_run: str,
+    memory_cap: MemoryCap,
+) -> None:
+    """The run ends whether or not ``systemd-run --user`` works; its state says if it was capped."""
+    on_path("systemd-run", systemd_run)
+    attempt = _attempt(provider)
+    resources = Resources(memory_mb=1024)
+    attempt = attrs.evolve(attempt, request=attrs.evolve(attempt.request, resources=resources))
+
+    ref = provider.start(attempt)
+
+    assert _wait_for_state(provider, ref, ExecutionState.completed).memory_cap is memory_cap
+
+
+def test_a_run_without_a_memory_limit_has_no_memory_cap(provider: PlainProvider) -> None:
+    """No cap asked: ``run.sh`` doesn't try ``systemd-run``, and records nothing."""
+    ref = _start(provider)
+
+    assert _wait_for_state(provider, ref, ExecutionState.completed).memory_cap is None
 
 
 def test_the_cores_and_the_free_ones_are_counted_on_the_machine(provider: PlainProvider) -> None:

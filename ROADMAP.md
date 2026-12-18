@@ -548,7 +548,8 @@ port. The companion writes a wrapper, `run.sh`, for each run:
   ```
 
   The cores are booked after `run.sh` is written: the booking writes them to the folder's
-  `cores` file.
+  `cores` file. With a memory limit, `run.sh` first tries `systemd-run --user`, and leaves it
+  out where it doesn't work.
 
 - Write the output to the run's log, then the exit code to `exit_code`, and `state`. `sh` runs
   no `EXIT` trap when a signal kills it, so `run.sh` traps `TERM`, `INT` and `HUP`, forwards
@@ -589,8 +590,13 @@ ssh <target> "setsid nohup sh <dir>/run.sh </dev/null >/dev/null 2>&1 &
 - **Memory.** Only with `systemd-run --user --scope -p MemoryMax=`, a cap on the whole run, and
   `-p MemorySwapMax=0`: with swap, a run past `MemoryMax` would go on in the swap, never killed.
   Killed for memory, the run is `out_of_memory`. Where `systemd-run --user` doesn't work, memory
-  isn't capped, and Test connection and the views say so. `prlimit --as` isn't used: it caps virtual
-  memory, which MPI and BLAS reserve generously, and kills healthy runs.
+  isn't capped, and Test connection and the views say so. The run goes on without the cap
+  rather than fail: the cap protects the machine's other runs from an accident, and the user
+  can't fix the machine for one run. `run.sh` tries `systemd-run --user --scope` with the run's
+  properties first, bounded by `timeout`, and writes `systemd` or `uncapped` to the folder's
+  `memory_cap` file.
+  `prlimit --as` isn't used: it caps virtual memory, which MPI and BLAS reserve generously, and
+  kills healthy runs.
 
 ### Core bookings
 
@@ -714,6 +720,7 @@ app follow an older app's runs.
   holder          the computer that holds the run: the one that started it, or took it over
   request.json    the request, the computer that started it, a format version
   cores           the run's booked cores, in taskset syntax
+  memory_cap      systemd | uncapped: how run.sh capped the memory, for a run with a memory limit
   launched        written once, when run.sh is started: a run is never launched twice
   boot_id         the machine's boot when run.sh started, written before pid
   pid             run.sh's process, the leader of the run's session

@@ -18,6 +18,7 @@ from composeui_hpc.runner.model import (
     ConnectionState,
     ExecutionState,
     LocalPath,
+    MemoryCap,
     Run,
     RunRequest,
     RunState,
@@ -94,7 +95,7 @@ def test_an_observation_older_than_the_stored_one_is_dropped(records: RunRecordT
     assert records.get(run.id).execution == later
 
 
-def test_the_cores_of_a_run_stay_known_once_read(records: RunRecordTable) -> None:
+def test_the_cores_and_memory_cap_of_a_run_stay_known_once_read(records: RunRecordTable) -> None:
     """None before the launch; then a state read without them, as of a folder gone, keeps them."""
     run, attempt = _run("r1")
     records.add(run, attempt, T0)
@@ -102,19 +103,27 @@ def test_the_cores_of_a_run_stay_known_once_read(records: RunRecordTable) -> Non
     records.observe(attempt, RunState(ExecutionState.waiting_for_cores, T0))
     assert records.get(run.id).cores is None
 
-    # the state is the same: the cores alone are written
+    # the state is the same: the cores and the memory cap alone are written
     records.observe(attempt, RunState(ExecutionState.unknown, T0 + timedelta(minutes=1)))
-    records.observe(
-        attempt, RunState(ExecutionState.unknown, T0 + timedelta(minutes=2), cores="8-15")
+    read = RunState(
+        ExecutionState.unknown,
+        T0 + timedelta(minutes=2),
+        cores="8-15",
+        memory_cap=MemoryCap.uncapped,
     )
-    assert records.get(run.id).cores == "8-15"
+    records.observe(attempt, read)
+    assert records.get(run.id).execution == read
 
     records.observe(
         attempt, RunState(ExecutionState.unknown, T0 + timedelta(minutes=3), reason="gone")
     )
     record = records.get(run.id)
     assert record.execution is not None
-    assert (record.execution.reason, record.cores) == ("gone", "8-15")
+    assert (record.execution.reason, record.cores, record.execution.memory_cap) == (
+        "gone",
+        "8-15",
+        MemoryCap.uncapped,
+    )
 
 
 def test_an_ended_execution_state_is_final(records: RunRecordTable) -> None:

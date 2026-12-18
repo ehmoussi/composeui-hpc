@@ -20,6 +20,7 @@ and a newer app can follow an older app's runs.
   holder            the computer that holds the run
   request.json      the attempt, the computer that started it, a format version
   cores             the run's booked cores
+  memory_cap        systemd or uncapped: how the memory was capped, with a memory limit
   launched          written once, when run.sh starts: a run never starts twice
   boot_id           the machine's boot when run.sh started, written before pid
   pid               run.sh's process, the leader of the run's session
@@ -57,9 +58,12 @@ and a newer app can follow an older app's runs.
 6. Runs the environment's setup lines, as given.
 7. Sets `OMP_NUM_THREADS` to the threads, `TMPDIR` to the machine's `tmpdir`, and the
    environment's `bin` first on `PATH`. It turns off the MPI libraries' own binding.
-8. Ends with the exit code `143` if a cancel came before this point: the command never starts.
-9. Starts the command under its caps, and waits for it.
-10. Writes `canceled` if the cancel reached the run before the command ended, then
+8. With a memory limit, tries `systemd-run --user` with the run's properties, for 10 s at most.
+   It writes `systemd` to `memory_cap` if it works. Otherwise, it writes `uncapped`, and a line
+   in the log says that the memory isn't capped.
+9. Ends with the exit code `143` if a cancel came before this point: the command never starts.
+10. Starts the command under its caps, and waits for it.
+11. Writes `canceled` if the cancel reached the run before the command ended, then
     `exit_code`, then `ended` to `state`.
 
 `run.sh` starts in a session of its own, with `setsid nohup`. So it outlives the connection
@@ -78,6 +82,8 @@ timeout --kill-after=30 <time limit> \
   <command>
 ```
 
+- **`systemd-run` is left out where it doesn't work.** The run goes on without a memory cap,
+  rather than fail. `memory_cap` says which, and the details of the run show it.
 - **`MemorySwapMax=0` is needed.** With swap, a run past `MemoryMax` would go on in the swap,
   never killed.
 - **The ranks stay on the run's cores.** `run.sh` turns off the MPI libraries' own binding

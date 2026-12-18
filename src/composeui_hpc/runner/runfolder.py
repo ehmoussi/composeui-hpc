@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Optional
 
 import attrs
 
-from composeui_hpc.runner.model import WORKING_FOLDER, Attempt, EarlierInput
+from composeui_hpc.runner.model import WORKING_FOLDER, Attempt, EarlierInput, MemoryCap
 from composeui_hpc.runner.serialization import FORMAT_VERSION, to_versioned_json
 
 if TYPE_CHECKING:
@@ -128,6 +128,8 @@ EARLIER_CHECK = (
 
 _EXIT_EXISTS = 3  # the exit code of the creation command when the folder exists
 _UNIT_NAME = re.compile(r"[A-Za-z0-9_.-]+")
+# a systemd-run that waits on a user bus that doesn't answer must not hold the run back
+_MEMORY_PROBE_S = 10
 
 
 class FolderState(enum.Enum):
@@ -210,8 +212,8 @@ def run_script(
     """Return the text of ``run.sh``, the wrapper that runs the attempt's command under its caps.
 
     The command runs in the folder's ``run/``, with its output in ``run/log``, under
-    ``timeout`` for a time limit, ``systemd-run`` for a memory limit, and ``taskset`` for the
-    cores of the folder's ``cores`` file. The environment's setup lines are
+    ``timeout`` for a time limit, ``systemd-run`` for a memory limit where it works, and
+    ``taskset`` for the cores of the folder's ``cores`` file. The environment's setup lines are
     trusted (ROADMAP §15) and run as given.
     """
     attempt = request_file.attempt
@@ -223,6 +225,7 @@ def run_script(
     command = attempt.request.command
     caps: list[str] = []
     limit_at: list[str] = []
+    memory: list[str] = []
     if resources.time_limit_s is not None:
         caps.append(f"timeout --kill-after={KILL_AFTER_S} {resources.time_limit_s}")
         limit_at.append(
@@ -233,12 +236,9 @@ def run_script(
         if not _UNIT_NAME.fullmatch(unit):
             msg = f"A run ID must hold letters, digits, '_', '.' and '-' only: {attempt.run_id}"
             raise ValueError(msg)
-        # Without MemorySwapMax=0, a run past MemoryMax goes on in the swap, and is never
-        # killed: the cap would only slow it down.
-        caps.append(
-            f"systemd-run --user --scope --quiet --unit={unit} \\\n"
-            f"    -p MemoryMax={resources.memory_mb}M -p MemorySwapMax=0 --"
-        )
+        memory = _memory_lines(unit, resources.memory_mb)
+        # the cap's words, or none where systemd-run --user doesn't work
+        caps.append('"$@"')
     # booked after run.sh was written: the booking writes the cores file
     caps.append('taskset -c "$(cat "$chpc_dir/cores")"')
     caps.append(shlex.join([command.program, *command.arguments]))
@@ -328,6 +328,7 @@ def run_script(
         "export OMPI_MCA_hwloc_base_binding_policy=none HYDRA_BIND=none",
         "export PRTE_MCA_hwloc_default_binding_policy=none",
         "",
+        *memory,
         # A cancel that found no pid could only leave cancel_requested: it is read here.
         'if [ -n "$chpc_cancel" ] || [ -e "$chpc_dir/cancel_requested" ]; then',
         (
@@ -346,6 +347,33 @@ def run_script(
         'chpc_finish "$chpc_code"',
     ]
     return "\n".join(lines) + "\n"
+
+
+def _memory_lines(unit: str, memory_mb: int) -> list[str]:
+    """Return the lines of ``run.sh`` that choose how to cap the run's memory, and record it.
+
+    ``systemd-run --user`` is tried first, bounded, with the run's properties: on a machine
+    without a user session of systemd, or one that refuses a property, the run goes on without a
+    cap, rather than fail (ROADMAP §9). The positional parameters then hold the cap's words, or
+    nothing: ``"$@"`` gives them to the command line without a split of a word. The
+    ``memory_cap`` file records the choice.
+    """
+    # Without MemorySwapMax=0, a run past MemoryMax goes on in the swap, and is never killed:
+    # the cap would only slow it down.
+    properties = f"-p MemoryMax={memory_mb}M -p MemorySwapMax=0"
+    return [
+        "# the memory cap, where systemd-run --user works: the run goes on without it elsewhere",
+        f"if timeout {_MEMORY_PROBE_S} systemd-run --user --scope --quiet {properties} \\",
+        "    -- true >/dev/null 2>&1; then",
+        f"  set -- systemd-run --user --scope --quiet --unit={unit} \\",
+        f"    {properties} --",
+        f"  chpc_put memory_cap {MemoryCap.systemd.value}",
+        "else",
+        "  set --",
+        "  echo \"The memory isn't capped: systemd-run --user doesn't work on this machine.\"",
+        f"  chpc_put memory_cap {MemoryCap.uncapped.value}",
+        "fi",
+    ]
 
 
 def _copy_lines(attempt: Attempt) -> list[str]:

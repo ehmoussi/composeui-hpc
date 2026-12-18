@@ -82,5 +82,5 @@ The solver's options play the cases that an app must handle:
 | A run held running | `--wait-for release` | `running` until `run/release` exists |
 | A hung run that a cancel kills | `--wait-for release --ignore-term` | `canceled`, after `cancel_grace` |
 
-The memory cap needs `systemd-run --user` on the machine. Without it, the run isn't capped, and
-the solver holds its memory until it ends: `completed`.
+The memory cap needs `systemd-run --user` on the machine. Without it, the run isn't capped
+(`memory_cap` is `uncapped`), and the solver holds its memory until it ends: `completed`.
