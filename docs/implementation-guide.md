@@ -1249,6 +1249,11 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   hear of a later state first. The folder's removal after the retrieval comes after `retrieved`:
   an app that stops between the two finds the run retrieved, never `retrieving` with its folder
   gone. During the removal, `retrieve` refuses with a reason, and the other clicks work.
+- Pitfall: a send that failed showed `failed`, then called `transfer_ended`, then let the
+  attempt go. Retry did nothing in between, and `relocate` refused. `_let_go` writes the state,
+  removes the send's mark and the retry's, and takes the call's turn in one step.
+  `RunFolderExistsError` on a retry forgets the attempt in that step too: the app never hears
+  of an attempt that another computer made.
 - Pitfall: a retrieval can end after the user removed the run folder. Its `failed` would then
   write over `removed`. `set_transfer(..., unless=(removed,))` reads the stored state and
   writes in one transaction.

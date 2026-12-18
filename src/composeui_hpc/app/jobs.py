@@ -735,9 +735,14 @@ class _SendCanceledError(Exception):
 class _Send:
     """The send and the launch of an attempt by a job of this process."""
 
-    def __init__(self, machine: str, job: Job[str, int]) -> None:
+    def __init__(self, machine: str, job: Job[str, int], *, retry: bool) -> None:
         self.machine = machine
         self.job = job
+        #: a retry's send: the run is in ``_retrying`` until the send lets it go
+        self.retry = retry
+        #: the send let its attempt go (``_let_go``), with its call of ``transfer_ended`` if any
+        self.let_go = False
+        self.ended: Optional[_EndedCall] = None
         #: the user canceled the run: the job stops its send, and ends the run
         self.asked = threading.Event()
         #: the launch is over: a cancel goes to the run on its machine
@@ -822,11 +827,11 @@ class RunJobs:
     called by the job that wrote the state, once written, and again by ``follow`` for each such
     attempt, such as after Open: make its work such that a second call does no harm. The calls
     of a run come one at a time, in the order asked, each with the record as read when asked;
-    those of several runs can run at once. A retrieval asks as it writes its last state, and
-    frees its run at once: a click that the state allows, such as "Retrieve into…", isn't
-    refused while the call runs, and its own call comes after. A transfer that Open drops still
-    calls it when it ends. The app's closing can cut a call, or stop those of ``follow``: the
-    next Open calls it again.
+    those of several runs can run at once. A send or a retrieval asks as it writes its last
+    state, and frees its run at once: a click that the state allows, such as Retry or "Retrieve
+    into…", isn't refused while the call runs, and its own call comes after. A transfer that
+    Open drops still calls it when it ends. The app's closing can cut a call, or stop those of
+    ``follow``: the next Open calls it again.
     The run may not be in the study, such as one whose ``add_to_study`` failed, or after Open
     replaced the study: check it. Another session's write calls the other session's function
     only. An exception that it raises is logged.
@@ -1440,8 +1445,7 @@ class RunJobs:
         try:
             self._deliver(send, provider, attempt, inputs, lambda: add_to_study(run_id))
         finally:
-            self._ended(attempt)  # a send that failed or was canceled
-            self._unmark(attempt)
+            self._end_send(send, attempt)
         return run_id
 
     def _check_start(
@@ -1459,18 +1463,36 @@ class RunJobs:
     def _retry(
         self, job: Job[str, int], run_id: str, resources: Resources, inputs: Optional[FileList]
     ) -> str:
-        """Start the run's next attempt, and let another retry of the run come; in a job."""
+        """Check, record, send and launch the run's next attempt, in a job's thread.
+
+        The run stays in ``_retrying`` until its send lets it go, or until a check refuses it.
+        """
         try:
-            return self._start_next_attempt(job, run_id, resources, inputs)
-        finally:
+            inputs = _dated(inputs)
+            provider, attempt = self._next_attempt(job, run_id, resources)
+            # marked before it is recorded: an Open that reads the record leaves its send alone
+            send = self._mark(job, attempt, retry=True)
+        except BaseException:
             with self._sending_lock:
                 self._retrying.discard(run_id)
+            raise
+        try:
+            self._records.add_attempt(attempt, self._clock())
+            self._deliver(send, provider, attempt, inputs)
+        except RunFolderExistsError as error:
+            msg = (
+                f"Another computer started the attempt {attempt.number} of the run {run_id}. "
+                "Take it over from the Machines screen to follow it here."
+            )
+            raise RequestRefusedError(msg) from error
+        finally:
+            self._end_send(send, attempt)
+        return run_id
 
-    def _start_next_attempt(
-        self, job: Job[str, int], run_id: str, resources: Resources, inputs: Optional[FileList]
-    ) -> str:
-        """Check, record, send and launch the run's next attempt, in a job's thread."""
-        inputs = _dated(inputs)
+    def _next_attempt(
+        self, job: Job[str, int], run_id: str, resources: Resources
+    ) -> tuple[PlainProvider, Attempt]:
+        """Check the run's next attempt before it is recorded: nothing of it stays."""
         record = self._records.get(run_id)
         if not can_retry(record):
             # it changed since the click, such as taken over
@@ -1479,23 +1501,7 @@ class RunJobs:
         provider = self._held(self.provider(record.run.request.machine))
         attempt = provider.next_attempt(record.attempt, resources)
         self._check_start(job, provider, attempt.request)
-        # marked before it is recorded: an Open that reads the record leaves its send alone
-        send = self._mark(job, attempt)
-        try:
-            self._records.add_attempt(attempt, self._clock())
-            self._deliver(send, provider, attempt, inputs)
-        except RunFolderExistsError as error:
-            # another computer made this attempt first: it is theirs, to take over
-            self._records.forget(attempt)
-            msg = (
-                f"Another computer started the attempt {attempt.number} of the run {run_id}. "
-                "Take it over from the Machines screen to follow it here."
-            )
-            raise RequestRefusedError(msg) from error
-        finally:
-            self._ended(attempt)  # a send that failed or was canceled
-            self._unmark(attempt)
-        return run_id
+        return provider, attempt
 
     def _deliver(
         self,
@@ -1518,13 +1524,21 @@ class RunJobs:
             # what a cancel can raise, or a drop that it crossed. Any other error is the run's
             stopped = (_SendCanceledError, JobCanceledError, TransportError)
             if send.asked.is_set() and isinstance(error, stopped):
-                self._end_canceled(provider, attempt)
+                self._end_canceled(send, provider, attempt)
                 return
+            if send.retry and isinstance(error, RunFolderExistsError):
+                # another computer made this attempt first: it is theirs, to take over
+                self._let_go(send, attempt, lambda: self._records.forget(attempt))
+                raise
             reason = str(error)
             if isinstance(error, JobCanceledError):
                 reason = "The app stopped, or opened another study, before it sent the run."
-            self._records.set_transfer(
-                attempt, TransferState.failed, self._clock(), reason=reason, unless=_LEFT
+            self._let_go(
+                send,
+                attempt,
+                lambda: self._records.set_transfer(
+                    attempt, TransferState.failed, self._clock(), reason=reason, unless=_LEFT
+                ),
             )
             raise
         self._launch(provider, attempt)
@@ -1543,7 +1557,7 @@ class RunJobs:
                 with self._canceling_lock:
                     self._canceling.discard(attempt.run_id)
 
-    def _end_canceled(self, provider: PlainProvider, attempt: Attempt) -> None:
+    def _end_canceled(self, send: _Send, provider: PlainProvider, attempt: Attempt) -> None:
         """Record that the user canceled the attempt before its launch, its folder removed."""
         reason = None
         record = self._records.attempt(attempt.run_id, attempt.number)
@@ -1552,28 +1566,55 @@ class RunJobs:
                 provider.remove(record.ref)
             except (TransportError, ProviderError, UnreadableError) as error:
                 reason = f"Its folder may still be on the machine: {error}"
-        self._records.set_transfer(
-            attempt, TransferState.send_canceled, self._clock(), reason=reason, unless=_LEFT
+        self._let_go(
+            send,
+            attempt,
+            lambda: self._records.set_transfer(
+                attempt, TransferState.send_canceled, self._clock(), reason=reason, unless=_LEFT
+            ),
         )
 
-    def _mark(self, job: Job[str, int], attempt: Attempt) -> _Send:
+    def _mark(self, job: Job[str, int], attempt: Attempt, *, retry: bool = False) -> _Send:
         """Mark ``attempt`` as sent or launched by ``job``: Open leaves it alone."""
-        send = _Send(attempt.request.machine, job)
+        send = _Send(attempt.request.machine, job, retry=retry)
         with self._sending_lock:
             self._sending[attempt.name] = send
         return send
 
     def _unmark(self, attempt: Attempt) -> None:
-        """Let Open read ``attempt`` again, once this app's send and launch of it ended."""
+        """Let Open read ``attempt`` again: a run ID taken, before anything was sent."""
         with self._sending_lock:
             del self._sending[attempt.name]
+
+    def _let_go(self, send: _Send, attempt: Attempt, write: Callable[[], None]) -> None:
+        """Write a send's last state with ``write``, and let the attempt go, in one step.
+
+        A click that the state allows, such as Retry or a new input folder, is then never
+        refused while ``transfer_ended`` runs: its call comes after (``_end_send``). Once only.
+        """
+        # under the turns' lock too: a call that ends meanwhile sees this one's turn taken
+        with self._sending_lock, self._ended_turns:
+            if send.let_go:
+                return
+            write()
+            del self._sending[attempt.name]
+            if send.retry:
+                self._retrying.discard(attempt.run_id)
+            send.let_go = True
+            send.ended = self._ask_ended(attempt)
+
+    def _end_send(self, send: _Send, attempt: Attempt) -> None:
+        """Let the attempt go once its send and launch ended, then call ``transfer_ended``."""
+        self._let_go(send, attempt, lambda: None)
+        if send.ended is not None:
+            self._call_in_turn(send.ended)
 
     def _record(
         self, job: Job[str, int], provider: PlainProvider, request: RunRequest
     ) -> tuple[Attempt, _Send]:
         """Record a new run of ``request``, with a new ID while the one drawn is taken.
 
-        The attempt returned is marked (``_mark``): ``_unmark`` it once its send ended.
+        The attempt returned is marked (``_mark``): ``_end_send`` lets it go once its send ended.
         """
         for retry in range(_NEW_IDS):  # pragma: no branch (it returns or raises)
             attempt = provider.new_attempt(request)

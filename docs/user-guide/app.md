@@ -243,7 +243,9 @@ if can_retry(record):
   one.
 - **`jobs.retry` starts a job and returns it,** as `jobs.run` does: it checks the request, runs
   `true` on the machine, records the attempt, then sends and launches it. The send waits for the
-  machine's other sends only, also while the first attempt's results are retrieved.
+  machine's other sends only, also while the first attempt's results are retrieved. Once a
+  send's state shows `failed` or `send_canceled`, `jobs.retry` accepts the run again, also
+  while `transfer_ended` runs.
 - **Another computer can try the same run again first.** Its attempt's folder is then on the
   machine: the retry is refused, and nothing of it stays recorded here. Take the other
   computer's attempt over from the Machines screen to follow it.
@@ -363,11 +365,10 @@ job = jobs.retrieve(record.attempt, files)  # into <new_folder>/results/<run ID>
 - **It works during the run too,** while the run computes or waits for its cores. A run taken
   over from another computer gets its folder from [`jobs.take_over`](#the-runs-stored-on-a-machine).
 - **`jobs.relocate` refuses a run that is being sent, retrieved, copied or taken over,** with
-  `RequestRefusedError`: wait for the end of the transfer. Once a retrieval's state shows that
-  it has ended, such as `destination_missing`, the call is accepted, also while
-  `transfer_ended` runs. A send that failed frees its run after the call. `jobs.relocate` raises
-  `DestinationMissingError` when the new folder doesn't exist, and `KeyError` for a run that
-  isn't recorded.
+  `RequestRefusedError`: wait for the end of the transfer. Once the transfer's state shows that
+  it has ended, such as `destination_missing` or a send `failed`, the call is accepted, also
+  while `transfer_ended` runs. `jobs.relocate` raises `DestinationMissingError` when the new
+  folder doesn't exist, and `KeyError` for a run that isn't recorded.
 - **When the study opens from its new place, call `jobs.relocate` before `jobs.follow`.**
   `follow` starts the retrievals at once, also one that the app's stop cut: they then go to the
   new folder.

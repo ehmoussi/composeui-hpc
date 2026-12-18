@@ -911,8 +911,8 @@ the inputs. Their content depends on the attempt: its folder on the machine, its
   Nothing records that the call was made: the records are shared by every study of the app,
   and the app's work, such as a diagnostic written into the study, belongs to one study. So the
   call is made at least once, often more, and the app's work must stand a second call. The calls
-  of a run come one at a time, in the order of its states. A retrieval doesn't keep its run
-  during the call: a state that the user sees allows the clicks that it names at once.
+  of a run come one at a time, in the order of its states. A send or a retrieval doesn't keep
+  its run during the call: a state that the user sees allows the clicks that it names at once.
 
 ### The queue per machine
 

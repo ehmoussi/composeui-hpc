@@ -290,6 +290,54 @@ def test_a_send_refused_by_the_machine_is_failed_at_once(app: App, tmp_path: Pat
     assert app.ended == [(record.attempt.name, TransferState.failed)]
 
 
+def test_a_run_whose_send_failed_is_free_while_the_app_hears_of_it(
+    app: App, tmp_path: Path
+) -> None:
+    """The retry shows ``failed``: a new input folder and Retry work while the app hears of it.
+
+    The send writes its last state and lets the run go in one step, then calls the app.
+    """
+    run_id = app.run("--steps", "1", "--exit-code", "3")
+    app.wait(lambda: len(app.ended) == 1)
+    (tmp_path / "case.json").write_text("{}")
+    huge = ListedFile(
+        tmp_path / "case.json", PurePosixPath("inputs/case.json"), 10**18, FileDate(10**18, 0)
+    )
+    entered, release = threading.Event(), threading.Event()
+
+    def held(record: RunRecord) -> None:
+        if record.transfer is TransferState.failed:
+            entered.set()
+            assert release.wait(DEADLINE_S)
+
+    app.on_ended = held
+    job = app.jobs.retry(run_id, Resources(), FileList((huge,)))
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    try:
+        app.wait(entered.is_set)
+        assert app.records.get(run_id).transfer is TransferState.failed
+        app.jobs.relocate(run_id, elsewhere)
+        retried = app.jobs.retry(run_id, Resources())
+        assert retried is not None
+        outcome: list[object] = []
+        retried.finished.connect(outcome.append)
+        retried.failed.connect(outcome.append)
+    finally:
+        release.set()
+
+    assert isinstance(app.outcome(job), NotEnoughSpaceError)
+    app.wait(lambda: bool(outcome))
+    assert outcome == [run_id]
+    third = app.wait_for_transfer(run_id, TransferState.retrieved)
+    assert third.attempt.request.input_folder == str(elsewhere)
+    app.wait(lambda: len(app.ended) == 3)  # the call comes after the state
+    assert app.ended[1:] == [
+        (f"{run_id}.2", TransferState.failed),
+        (f"{run_id}.3", TransferState.retrieved),
+    ]
+
+
 def test_a_study_that_can_t_add_the_run_fails_it_before_the_send(app: App) -> None:
     """The run would be in no study, so Open would never find it: it is not sent."""
 

@@ -11,6 +11,9 @@ release until version 1.0.
   They now work as soon as a retrieval's state shows. The calls of `transfer_ended` for a run
   come one at a time, in the order of its states. While the folder of a run all retrieved is
   removed from its machine, `retrieve` refuses with a reason.
+- **A click on a run whose send has just failed is no longer lost.** Retry did nothing, and
+  `relocate` refused, until `transfer_ended` returned. Both now work as soon as the run shows
+  `failed` or `send_canceled`.
 - **ComposeUI comes from PyPI:** the `ui` extra installs ComposeUI 0.5.0 or newer from PyPI.
   Before, it installed ComposeUI from its `main` branch, and a later install could get another
   ComposeUI.
