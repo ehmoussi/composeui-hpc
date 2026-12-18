@@ -30,7 +30,7 @@ pip install .            # from a clone: the runner layer, attrs and cattrs only
 pip install ".[ui]"      # from a clone, with ComposeUI, for the app layer
 ```
 
-The `ui` extra installs ComposeUI from its `main` branch.
+The `ui` extra installs ComposeUI from PyPI.
 
 On the machine that runs the computations, ComposeUI HPC installs nothing. The machine needs
 Linux, `sh` and these tools: `tar`, `taskset`, `timeout`, `setsid`, `nohup`, `flock`, `tail`,

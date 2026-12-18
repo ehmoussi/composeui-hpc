@@ -5,6 +5,9 @@ release until version 1.0.
 
 ## Unreleased
 
+- **ComposeUI comes from PyPI:** the `ui` extra installs ComposeUI 0.5.0 or newer from PyPI.
+  Before, it installed ComposeUI from its `main` branch, and a later install could get another
+  ComposeUI.
 - **Take a run over into a folder of yours:** `RunJobs.take_over(run, folder)` now needs the run's
   input folder on this computer. Before, the results went to the folder of the computer that
   started the run, or nowhere when it didn't exist here. Pass a function of yours to
@@ -118,6 +121,4 @@ Runs on a Linux server over SSH and on your computer, detached, found again afte
 - Runs on your computer need Linux. On Windows, run on a Linux machine over SSH.
 - Retrieving needs a Python that unpacks safely: 3.9.17, 3.10.12, 3.11.4, 3.12 or newer.
 - The memory cap needs `systemd-run --user` on the machine.
-- The `ui` extra installs ComposeUI from its `main` branch: a later install
-  can get another ComposeUI.
 - WSL, SLURM and the `composeui-hpc` command are planned, not built.
