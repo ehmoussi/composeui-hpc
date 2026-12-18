@@ -55,7 +55,7 @@ requires-python = ">=3.9"
 dependencies = ["attrs>=23.1", "cattrs>=23.2"]
 
 [project.optional-dependencies]
-ui = ["composeui @ git+https://github.com/ehmoussi/composeui.git@main"]
+ui = ["composeui>=0.5.0"]
 
 [project.scripts]
 composeui-hpc = "composeui_hpc.cli:main"

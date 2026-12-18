@@ -10,7 +10,7 @@ The repository uses [uv](https://docs.astral.sh/uv/). `.python-version` pins Pyt
 you develop on the oldest version that ComposeUI HPC supports.
 
 ```bash
-uv sync --group dev --all-extras   # the `ui` extra installs ComposeUI from its git main branch
+uv sync --group dev --all-extras   # the `ui` extra installs ComposeUI from PyPI
 ```
 
 Always run the tools through `uv run`, or the `make` targets below, never a global Python.
