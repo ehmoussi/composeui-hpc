@@ -135,18 +135,63 @@ class UnsupportedResourcesError(ValueError):
 
 _optional_positive = attrs.validators.optional(attrs.validators.gt(0))
 
+# Far above any machine's core count (Linux allows 8192), low enough that a typo such as
+# 0-150000000 is refused instead of building a list of millions of cores.
+MAX_CORE = 65535
+
+
+def _check_allowed_cores(
+    resources: Resources,
+    _: attrs.Attribute[Optional[tuple[int, ...]]],
+    cores: Optional[tuple[int, ...]],
+) -> None:
+    """Refuse allowed cores out of order, out of 0 to ``MAX_CORE``, or fewer than the run takes.
+
+    The booking chooses among them, and the run would otherwise wait forever, fail only once its
+    inputs are sent, or not be read back from its ``request.json``.
+    """
+    if cores is None:
+        return
+    value: object = cores  # what a script gives, whatever its type says
+    if not isinstance(value, tuple) or not all(
+        isinstance(core, int) and not isinstance(core, bool) for core in value
+    ):
+        msg = f"The allowed cores must be a tuple of core numbers, or None, not {value!r}."
+        raise TypeError(msg)
+    if cores and cores[0] < 0:
+        msg = f"Core {cores[0]} of the allowed cores is negative."
+        raise ValueError(msg)
+    if cores and cores[-1] > MAX_CORE:
+        msg = f"Core {cores[-1]} of the allowed cores is above {MAX_CORE}."
+        raise ValueError(msg)
+    if any(later <= earlier for earlier, later in zip(cores, cores[1:])):
+        msg = f"The allowed cores must be in increasing order, each once, not {cores!r}."
+        raise ValueError(msg)
+    wanted = resources.threads * max(resources.ranks, 1)
+    if len(cores) < wanted:
+        msg = (
+            f"The run takes {wanted} cores, and only {len(cores)} are allowed. Allow more "
+            "cores, or ask for fewer threads or ranks."
+        )
+        raise ValueError(msg)
+
 
 @attrs.frozen
 class Resources:
-    """What a run may use: its threads and MPI ranks, its memory, its time.
+    """What a run may use: its threads and MPI ranks, its memory, its time, its cores.
 
-    ``ranks`` is 0 for a program without MPI. ``None`` sets no limit.
+    ``ranks`` is 0 for a program without MPI. ``None`` sets no limit. ``allowed_cores`` are the
+    machine's cores among which the run's cores are booked, in increasing order: at least the
+    cores that the run takes. ``None`` allows all the machine's cores.
     """
 
     threads: int = attrs.field(default=1, validator=attrs.validators.ge(1))
     ranks: int = attrs.field(default=0, validator=attrs.validators.ge(0))
     memory_mb: Optional[int] = attrs.field(default=None, validator=_optional_positive)
     time_limit_s: Optional[int] = attrs.field(default=None, validator=_optional_positive)
+    allowed_cores: Optional[tuple[int, ...]] = attrs.field(
+        default=None, validator=_check_allowed_cores
+    )
 
     def check(self, supported: AbstractSet[str]) -> None:
         """Raise ``UnsupportedResourcesError`` for each field set but not in ``supported``.

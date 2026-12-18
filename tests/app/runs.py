@@ -94,11 +94,14 @@ class App:
         threads: int = 1,
         earlier_inputs: tuple[EarlierInput, ...] = (),
         keep_on_machine: bool = False,
+        allowed_cores: Optional[tuple[int, ...]] = None,
     ) -> str:
         """Start the solver, wait for the start's outcome, and return the run's ID."""
         folder = None if self.case is None else LocalPath(str(self.case))
         started = attrs.evolve(
-            request(*solver_args, threads=threads, input_folder=folder),
+            request(
+                *solver_args, threads=threads, input_folder=folder, allowed_cores=allowed_cores
+            ),
             earlier_inputs=earlier_inputs,
             keep_on_machine=keep_on_machine,
         )
@@ -142,6 +145,7 @@ def request(
     machine: str = "server",
     threads: int = 1,
     input_folder: Optional[LocalPath] = None,
+    allowed_cores: Optional[tuple[int, ...]] = None,
 ) -> RunRequest:
     """Return a request of the fake solver with ``solver_args``.
 
@@ -153,5 +157,5 @@ def request(
         environment="dev",
         command=Command(sys.executable, (str(SOLVER), *solver_args)),
         input_folder=input_folder or LocalPath("/home/user/case"),
-        resources=Resources(threads=threads),
+        resources=Resources(threads=threads, allowed_cores=allowed_cores),
     )

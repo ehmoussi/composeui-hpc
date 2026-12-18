@@ -25,6 +25,7 @@ from composeui_hpc.runner.model import (
     Local,
     Machine,
     MachineKind,
+    Resources,
     RunRequest,
 )
 
@@ -285,6 +286,39 @@ def _unstructure_machine(machine: Machine) -> dict[str, object]:
 # machines.json keeps cores in taskset syntax, which is easier to edit by hand than a list.
 CONVERTER.register_structure_hook(Machine, _structure_machine)
 CONVERTER.register_unstructure_hook(Machine, _unstructure_machine)
+
+
+def _structure_allowed_cores(value: object, _: type) -> tuple[int, ...]:
+    # never null: unset allowed cores are left out
+    if not isinstance(value, str):
+        msg = f"expected a core list such as 0-7,32-39, not {value!r}"
+        raise CoreListError(msg)
+    return parse_cores(value)
+
+
+def _unstructure_allowed_cores(value: Optional[tuple[int, ...]]) -> Optional[str]:
+    return None if value is None else format_cores(value)
+
+
+# The allowed cores as a core list, as a machine's cores are written; left out when unset, so
+# that an older version reads the request.
+CONVERTER.register_structure_hook(
+    Resources,
+    make_dict_structure_fn(
+        Resources,
+        CONVERTER,
+        _cattrs_forbid_extra_keys=True,
+        allowed_cores=override(struct_hook=_structure_allowed_cores),
+    ),
+)
+CONVERTER.register_unstructure_hook(
+    Resources,
+    make_dict_unstructure_fn(
+        Resources,
+        CONVERTER,
+        allowed_cores=override(omit_if_default=True, unstruct_hook=_unstructure_allowed_cores),
+    ),
+)
 # A request that leaves the fields of a later format unset is written as format 1 wrote it, so
 # that an older version reads it.
 CONVERTER.register_unstructure_hook(

@@ -5,6 +5,13 @@ release until version 1.0.
 
 ## Unreleased
 
+- **The cores that each run may use:** `Resources.allowed_cores`, such as the cores that a user
+  of a shared machine may use. The booking chooses the run's cores among them, and the run waits
+  when too few of them are free. `check` and `start` refuse an allowed core that the machine
+  hasn't. A request with them is written in `request.json`'s format 4, which an older version
+  refuses. `ResourcesDialog` has a field for them, and `RunDetails` shows them. The free cores of
+  a booking are now the cores themselves: `WaitingForCoresError.free`, `Booked.free` and
+  `NoFreeCores.free` are tuples of cores, not a count.
 - **A click on a run that a retrieval has just ended is no longer lost.** Its job showed the
   run's state, such as `destination_missing`, then called `transfer_ended`, then let the run go.
   "Retrieve into…" in between did nothing, and `take_over`, `relocate` and `abandon` refused.

@@ -1,4 +1,4 @@
-"""The resources of a run before it starts: its threads, MPI ranks, memory and time limit.
+"""The resources of a run before it starts: threads, MPI ranks, memory, time limit and cores.
 
 It shows what the app gives it and tells the app with its signal: the app gives the request and
 its machine's provider, such as after "Run again on…" and the choice of a machine, and starts
@@ -27,6 +27,7 @@ from composeui.core.view import (
 )
 from typing_extensions import override
 
+from composeui_hpc.runner.cores import format_cores, parse_cores
 from composeui_hpc.runner.model import Resources, RunRequest, UnsupportedResourcesError
 from composeui_hpc.runner.providers.base import RequestRefusedError
 from composeui_hpc.runner.providers.plain import PlainProvider
@@ -90,7 +91,7 @@ def time_text(seconds: int) -> str:
 
 @define_view
 class ResourcesForm(VerticalView):
-    """The fields of a run's resources; an empty memory or time sets no limit."""
+    """The fields of a run's resources; an empty memory, time or allowed cores sets no limit."""
 
     notice: LabelView = child(LabelView, role=TextRole.CAPTION)
     threads: LabelRowIntInputView = child(LabelRowIntInputView, label=T("Threads"), minimum=1)
@@ -109,21 +110,33 @@ class ResourcesForm(VerticalView):
         parse=duration_value,
         format=time_text,
     )
+    allowed_cores: LabelRowParsedInputView[tuple[int, ...]] = child(
+        LabelRowParsedInputView[tuple[int, ...]],
+        label=T("Allowed cores, such as 40-55; empty for all the machine's cores"),
+        parse=parse_cores,
+        format=format_cores,
+    )
 
     def resources(self) -> Union[Resources, str]:
         """Return the resources that the fields give, or why they can't be."""
         threads, ranks = self.threads.value, self.ranks.value
         if threads is None or ranks is None:
             return self.tr("Give the threads and the MPI ranks.")
-        memory, time_limit = self.memory, self.time_limit
+        memory, time_limit, allowed = self.memory, self.time_limit, self.allowed_cores
         # an empty field sets no limit; a text that can't be read has no value either
         if memory.value is None and memory.text.strip():
             return self.tr("Write the memory as 8 GB or 512 MB.")
         if time_limit.value is None and time_limit.text.strip():
             return self.tr("Write the time limit as 2 h, 90 min or 1 h 30 min.")
+        if allowed.value is None and allowed.text.strip():
+            return self.tr("Write the allowed cores as taskset does, such as 0-7,32-39.")
         try:
             return Resources(
-                threads=threads, ranks=ranks, memory_mb=memory.value, time_limit_s=time_limit.value
+                threads=threads,
+                ranks=ranks,
+                memory_mb=memory.value,
+                time_limit_s=time_limit.value,
+                allowed_cores=allowed.value,
             )
         except ValueError as error:
             return self.tr("These resources can't be: {error}").format(error=error)
@@ -166,6 +179,7 @@ class ResourcesDialog(ContentDialogView[ResourcesForm]):
             content.ranks.text_changed,
             content.memory.text_changed,
             content.time_limit.text_changed,
+            content.allowed_cores.text_changed,
         )
         self.accepting.connect(self._choose)
 
@@ -181,6 +195,7 @@ class ResourcesDialog(ContentDialogView[ResourcesForm]):
         content.ranks.value = resources.ranks
         content.memory.value = resources.memory_mb
         content.time_limit.value = resources.time_limit_s
+        content.allowed_cores.value = resources.allowed_cores
         self.open()
 
     def _new_request(self) -> Union[RunRequest, str]:

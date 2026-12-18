@@ -254,7 +254,16 @@ def test_a_file_without_a_valid_format_version_is_unreadable(text: str, message:
 
 @pytest.mark.parametrize(
     "resources",
-    [Resources(threads=4, ranks=2, memory_mb=8000, time_limit_s=3600), Resources()],
+    [
+        Resources(
+            threads=4,
+            ranks=2,
+            memory_mb=8000,
+            time_limit_s=3600,
+            allowed_cores=(0, 1, 2, 3, 8, 9, 10, 11),
+        ),
+        Resources(),
+    ],
     ids=["full", "defaults"],
 )
 def test_resources_round_trip_through_json_text(resources: Resources) -> None:
@@ -271,6 +280,38 @@ def test_resources_are_read_from_their_stored_form() -> None:
         memory_mb=8000,
         time_limit_s=3600,
     )
+
+
+def test_allowed_cores_are_stored_as_a_core_list_and_left_out_when_unset() -> None:
+    """Written as machines.json writes cores; resources without them are written as before.
+
+    A version older than the allowed cores reads such resources: it refuses keys it doesn't know.
+    """
+    text = json.dumps({"threads": 2, "allowed_cores": "40-41,48"})
+
+    assert serialization.from_json(text, Resources) == Resources(
+        threads=2, allowed_cores=(40, 41, 48)
+    )
+    assert "allowed_cores" not in json.loads(serialization.to_json(Resources()))
+
+
+@pytest.mark.parametrize(
+    ("allowed", "message"),
+    [
+        ([40, 41], "expected a core list such as 0-7,32-39"),
+        (None, "expected a core list such as 0-7,32-39"),
+        ("41-40", "is reversed"),
+    ],
+    ids=["a-list", "null", "a-reversed-range"],
+)
+def test_allowed_cores_that_aren_t_a_core_list_are_unreadable(
+    allowed: object, message: str
+) -> None:
+    """They are read as a core list, as a machine's cores are."""
+    text = json.dumps({"allowed_cores": allowed})
+
+    with pytest.raises(serialization.UnreadableError, match=message):
+        serialization.from_json(text, Resources)
 
 
 def test_resources_with_zero_threads_are_unreadable() -> None:

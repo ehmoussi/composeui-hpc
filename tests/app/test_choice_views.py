@@ -387,12 +387,18 @@ def _resources(app: App) -> ResourcesDialog:
 def test_the_resources_show_the_request_s_and_continue_gives_the_new_ones(
     preview_app: App,
 ) -> None:
-    """Each field shows the request's own; "Continue" gives the request with the new ones."""
+    """Each field shows the request's own; "Continue" gives the request with the new ones.
+
+    A field left as it was, such as the allowed cores, keeps the request's own.
+    """
     dialog = _resources(preview_app)
     chosen: list[RunRequest] = []
     dialog.chosen.connect(chosen.append)
     first = attrs.evolve(
-        request(), resources=Resources(threads=2, memory_mb=4096, time_limit_s=5430)
+        request(),
+        resources=Resources(
+            threads=2, memory_mb=4096, time_limit_s=5430, allowed_cores=(0, 1, 2, 4)
+        ),
     )
     provider = preview_app.jobs.provider("server")
 
@@ -401,11 +407,20 @@ def test_the_resources_show_the_request_s_and_continue_gives_the_new_ones(
     assert form.notice.text == "On server, with dev."
     assert [form.threads.value, form.ranks.value] == [2, 0]
     assert [form.memory.text, form.time_limit.text] == ["4 GB", "1 h 30 min 30 s"]
+    assert form.allowed_cores.text == "0-2,4"
     form.memory.text = "8 GB"
     form.time_limit.text = ""
     dialog.accept()
+    dialog.edit(first, provider)
+    form.allowed_cores.text = ""
+    dialog.accept()
 
-    assert chosen == [attrs.evolve(first, resources=Resources(threads=2, memory_mb=8192))]
+    assert chosen == [
+        attrs.evolve(
+            first, resources=Resources(threads=2, memory_mb=8192, allowed_cores=(0, 1, 2, 4))
+        ),
+        attrs.evolve(first, resources=attrs.evolve(first.resources, allowed_cores=None)),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -428,6 +443,19 @@ def test_the_resources_show_the_request_s_and_continue_gives_the_new_ones(
             "2 hours",
             "- Write the time limit as 2 h, 90 min or 1 h 30 min.",
             id="time",
+        ),
+        pytest.param(
+            "allowed_cores",
+            "1-0",
+            "- Write the allowed cores as taskset does, such as 0-7,32-39.",
+            id="allowed-cores",
+        ),
+        pytest.param(
+            "allowed_cores",
+            "1-2",
+            "- This run can't start: The allowed cores 2 aren't cores of the machine server, "
+            "which runs on 0-1. Allow only cores of the machine.",
+            id="allowed-cores-off-the-machine",
         ),
     ],
 )

@@ -8,15 +8,13 @@ from typing import TYPE_CHECKING
 from typing_extensions import override
 
 from composeui_hpc.runner.hooks import Message
+from composeui_hpc.runner.model import MAX_CORE
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
 _ITEM = re.compile(r"([0-9]+)(?:-([0-9]+))?")
 _HELP = Message("Write cores as taskset does, such as 0-7,32-39.")
-# Far above any machine's core count (Linux allows 8192), low enough that a typo such as
-# 0-150000000 is refused instead of building a list of millions of cores.
-MAX_CORE = 65535
 
 
 class CoreListError(ValueError):

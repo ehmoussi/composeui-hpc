@@ -50,18 +50,18 @@ It is the code of a command ended by ``TERM``, as when the cancel reaches the co
 EXIT_EARLIER_INPUT = 91
 """The exit code that ``run.sh`` writes when an input from an earlier run can't be copied."""
 
-REQUEST_FORMAT = FORMAT_VERSION + 2
+REQUEST_FORMAT = FORMAT_VERSION + 3
 """The newest format of ``request.json``.
 
 2 adds the request's ``label`` and ``input_paths``; 3 its ``earlier_inputs`` and
-``keep_on_machine``. A request is written in the oldest format that holds the fields it sets,
-so that an older version reads it.
+``keep_on_machine``; 4 the ``allowed_cores`` of its resources. A request is written in the
+oldest format that holds the fields it sets, so that an older version reads it.
 """
 
 EARLIER = PurePosixPath("earlier")
 """The run folder's copies of the inputs from earlier runs, under each earlier folder's name."""
 
-# the formats of request.json that this version reads, as grep -E matches them: "1|2|3"
+# the formats of request.json that this version reads, as grep -E matches them: "1|2|3|4"
 FORMAT_CHOICE = "|".join(map(str, range(FORMAT_VERSION, REQUEST_FORMAT + 1)))
 
 # chpc_alive <folder> <pid>: whether the run's session goes on. A pid isn't an identity alone:
@@ -155,6 +155,8 @@ class RequestFile:
 def request_format(request_file: RequestFile) -> int:
     """Return the format to write ``request_file`` in: the oldest that holds what it uses."""
     request = request_file.attempt.request
+    if request.resources.allowed_cores is not None:
+        return FORMAT_VERSION + 3
     if request.earlier_inputs or request.keep_on_machine:
         return FORMAT_VERSION + 2
     if request.label is not None or request.input_paths is not None:

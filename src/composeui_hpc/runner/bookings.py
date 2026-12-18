@@ -2,8 +2,9 @@
 
 The bookings of an account are kept on the machine, in ``~/.local/state/composeui-hpc/``, and
 shared by every app that uses the companion (ROADMAP §9). One command books: under the lock, it
-frees the stale bookings, chooses the lowest free cores and writes the new booking. Two apps
-can't book the same cores. A booking ends with its run: nothing frees it explicitly.
+frees the stale bookings, chooses the lowest free cores that the run may use and writes the new
+booking. Two apps can't book the same cores. A booking ends with its run: nothing frees it
+explicitly.
 """
 
 from __future__ import annotations
@@ -47,17 +48,20 @@ class BookingError(Exception):
 
 @attrs.frozen
 class Booked:
-    """A booking made: the run's cores, and the number of cores free before it."""
+    """A booking made: the run's cores, and the machine's cores free before it."""
 
     cores: tuple[int, ...]
-    free: int
+    free: tuple[int, ...]
 
 
 @attrs.frozen
 class NoFreeCores:
-    """A booking refused, as too few cores are free: their number. The run waits."""
+    """A booking refused, as too few of the cores that the run may use are free. The run waits.
 
-    free: int
+    ``free`` are the machine's free cores, those that the run may not use included.
+    """
+
+    free: tuple[int, ...]
 
 
 Booking = Union[Booked, NoFreeCores]
@@ -66,12 +70,12 @@ Booking = Union[Booked, NoFreeCores]
 
 @attrs.frozen
 class _Answer:
-    """What the bookings script prints: the run's cores or ``None``, and the cores free."""
+    """What the bookings script prints: the run's cores or ``None``, and the free cores."""
 
     cores: Optional[tuple[int, ...]] = attrs.field(
         validator=attrs.validators.optional(attrs.validators.min_len(1))
     )
-    free: int = attrs.field(validator=attrs.validators.ge(0))
+    free: tuple[int, ...]
 
 
 @attrs.frozen
@@ -101,14 +105,17 @@ def book_cores(  # noqa: PLR0913 (each setting is a keyword argument)
     *,
     computer: str,
     timeout: float,
+    allowed: Optional[Sequence[int]] = None,
 ) -> Booking:
     """Book ``wanted`` of the machine's ``cores`` for the run in ``folder``, the lowest free ones.
 
     With ``ALL_CORES``, the machine's cores are those that the account's processes may use,
-    read on the machine. The run's ``cores`` file holds them. Raise ``BookingError`` when the
-    bookings script fails, such as without ``python3`` or ``flock``, with bookings of a newer
-    companion, for a run that has started already, or for a run that takes more cores than the
-    machine has.
+    read on the machine. With ``allowed``, the run's cores are chosen among those of the
+    machine's cores only: when too few of them are free, the run waits, even with other cores
+    free. The run's ``cores`` file holds its cores. Raise ``BookingError`` when the bookings
+    script fails, such as without ``python3`` or ``flock``, with bookings of a newer companion,
+    for a run that has started already, or for a run that takes more cores than the machine
+    has, or than it may use there.
     """
     completed = transport.run(
         [
@@ -120,6 +127,7 @@ def book_cores(  # noqa: PLR0913 (each setting is a keyword argument)
             str(folder),
             str(wanted),
             ALL_CORES.value if cores is ALL_CORES else format_cores(cores),
+            ALL_CORES.value if allowed is None else format_cores(allowed),
             computer,
         ],
         timeout=timeout,

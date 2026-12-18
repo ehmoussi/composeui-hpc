@@ -483,22 +483,36 @@ def _launch_line(
     """Launch the waiting runs in the line's order; return the first error that isn't a wait.
 
     Once a run waits, a run behind it is tried only when it fits in the cores that were free
-    then, less those of the runs launched since: cores freed later go to the run ahead, at the
-    next round. A run that can't start for another reason holds no other back.
+    then, among those that it may use, less those of the runs launched since, and it is booked
+    among them only: cores freed later go to the run ahead, at the next round. A run that can't
+    start for another reason holds no other back.
     """
-    room: Optional[int] = None  # the cores that the runs behind a waiting one may take
+    room: Optional[set[int]] = None  # the cores that the runs behind a waiting one may take
     errors: list[Exception] = []
     for attempt in line:
-        wanted = cores_wanted(attempt.request.resources)
-        if room is not None and wanted > room:
+        resources = attempt.request.resources
+        wanted = cores_wanted(resources)
+        allowed = resources.allowed_cores
+        usable = room if room is None or allowed is None else room.intersection(allowed)
+        if usable is None:
+            error = launch(attempt)
+        elif wanted > len(usable):
             continue
-        error = launch(attempt)
+        else:
+            # booked in the room only: the booking takes the lowest free cores, and a core freed
+            # since could be one that the run ahead waits for. The run folder keeps its request.
+            room_only = attrs.evolve(resources, allowed_cores=tuple(sorted(usable)))
+            error = launch(
+                attrs.evolve(attempt, request=attrs.evolve(attempt.request, resources=room_only))
+            )
         if isinstance(error, WaitingForCoresError):
-            room = error.free if room is None else min(room, error.free)
+            room = set(error.free) if room is None else room.intersection(error.free)
         elif error is not None:
             errors.append(error)
-        elif room is not None:
-            room -= wanted
+        elif room is not None and usable is not None:
+            # the booking's cores: the lowest of the room, unless another app booked some of
+            # them since; the room then keeps cores that this booking took, as a count did
+            room.difference_update(sorted(usable)[:wanted])
     return next(iter(errors), None)
 
 

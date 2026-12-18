@@ -13,7 +13,6 @@ import math
 import os
 import platform
 import re
-import shlex
 import sys
 import time
 from datetime import datetime, timezone
@@ -116,10 +115,11 @@ _AFTER_KILL_S = 10  # how long KILL may take to empty the session
 # give OMP_NUM_THREADS instead.
 _NPROC = ("env", "-u", "OMP_NUM_THREADS", "-u", "OMP_THREAD_LIMIT", "nproc")
 
-# The workspace, made if missing, for the account only; then the count of the cores.
-# $1: the workspace.
-_WORKSPACE = f"""umask 077
-mkdir -p -- "$1" && {shlex.join(_NPROC)}
+# The workspace, made if missing, for the account only; then the cores that the account's
+# processes may use, as the booking reads them: sched_getaffinity, which leaves out the offline
+# cores that /proc/self/status lists. $1: the workspace.
+_WORKSPACE = """umask 077
+mkdir -p -- "$1" && taskset -cp "$$" | sed 's/.*: //'
 """
 
 # Whether the inputs from earlier runs can be copied, then the kB that they take. A path that
@@ -286,7 +286,7 @@ for d in "$1"/*; do
   done
 done
 """
-# the formats of request.json that this version reads, as a message names them: "1, 2 or 3"
+# the formats of request.json that this version reads, as a message names them: "1, 2, 3 or 4"
 _FORMATS = ", ".join(map(str, range(FORMAT_VERSION, REQUEST_FORMAT))) + f" or {REQUEST_FORMAT}"
 _STORED_FIELDS = 4  # the name, then request.json, holder and retrieved
 
@@ -478,10 +478,10 @@ class PlainProvider:
     def check(self, request: RunRequest) -> None:
         """Refuse a request that this machine can't run.
 
-        It may be for another machine, need an environment the machine lacks, or take more cores
-        than the machine's list holds. For a machine with ``ALL_CORES``, ``start`` counts the
-        cores on the machine, before it sends the inputs. A run on this computer needs Linux:
-        on Windows, the local machine refuses every request.
+        It may be for another machine, need an environment the machine lacks, take more cores
+        than the machine's list holds, or allow cores that aren't in it. For a machine with
+        ``ALL_CORES``, ``send`` reads the cores on the machine, before it sends the inputs. A
+        run on this computer needs Linux: on Windows, the local machine refuses every request.
         """
         if request.machine != self.machine.name:
             msg = f"The request is for the machine {request.machine}, not for {self.machine.name}."
@@ -490,7 +490,7 @@ class PlainProvider:
         request.resources.check(_SUPPORTED)
         cores = self.machine.kind.cores
         if cores is not ALL_CORES:
-            self._check_cores(request, len(cores))
+            self._check_cores(request, cores)
         # last: the request's own errors say more, and are the same on each system
         if self._windows and isinstance(self.machine.kind, Local):
             msg = (
@@ -499,13 +499,22 @@ class PlainProvider:
             )
             raise RequestRefusedError(msg)
 
-    def _check_cores(self, request: RunRequest, count: int) -> None:
-        """Refuse a request that takes more than the ``count`` cores of the machine."""
+    def _check_cores(self, request: RunRequest, cores: tuple[int, ...]) -> None:
+        """Refuse a request that takes more than the machine's ``cores``, or allows others."""
         wanted = cores_wanted(request.resources)
-        if wanted > count:
+        if wanted > len(cores):
             msg = (
                 f"The run takes {wanted} cores, and the machine {self.machine.name} has "
-                f"{count}. Ask for fewer threads or ranks."
+                f"{len(cores)}. Ask for fewer threads or ranks."
+            )
+            raise RequestRefusedError(msg)
+        allowed = request.resources.allowed_cores
+        others = () if allowed is None else sorted(set(allowed).difference(cores))
+        if others:
+            msg = (
+                f"The allowed cores {format_cores(others)} aren't cores of the machine "
+                f"{self.machine.name}, which runs on {format_cores(cores)}. Allow only cores of "
+                "the machine."
             )
             raise RequestRefusedError(msg)
 
@@ -601,16 +610,17 @@ class PlainProvider:
         folder is made, and the errors of ``check_earlier`` for those inputs. Raise
         ``RunFolderExistsError`` when the folder exists: draw a new run ID and try again. Raise
         ``InputChangedError`` for an input that changed since ``FileList.dated``. Raise
-        ``RequestRefusedError`` when the run takes more cores than the machine has. A send that
-        fails removes the folder, so that a retry starts again from the start. Once it returns,
-        the run is ``sent``, and waits for ``launch``.
+        ``RequestRefusedError`` when the run takes more cores than the machine has, or allows
+        cores that the machine hasn't. A send that fails removes the folder, so that a retry
+        starts again from the start. Once it returns, the run is ``sent``, and waits for
+        ``launch``.
         """
         checked = app_files(files or {})
         script = self.script(attempt)
         workspace = self.machine.workspace
-        count = self._make_workspace()
+        cores = self._make_workspace()
         if self.machine.kind.cores is ALL_CORES:
-            self._check_cores(attempt.request, count)
+            self._check_cores(attempt.request, cores)
         needed = self.check_earlier(attempt.request) + (0 if inputs is None else inputs.total)
         if inputs is not None or attempt.request.earlier_inputs:
             check_free_space(self.transport, workspace, needed, timeout=self.timeout)
@@ -682,6 +692,7 @@ class PlainProvider:
             self.machine.kind.cores,
             computer=self.computer,
             timeout=self.timeout,
+            allowed=attempt.request.resources.allowed_cores,
         )
         if isinstance(booking, NoFreeCores):
             raise WaitingForCoresError(ref, booking.free)
@@ -694,17 +705,20 @@ class PlainProvider:
             raise ProviderError(msg)
         return ref
 
-    def _make_workspace(self) -> int:
-        """Make the workspace if it is missing, and return the number of the machine's cores."""
+    def _make_workspace(self) -> tuple[int, ...]:
+        """Make the workspace if it is missing, and return the cores that the account may use."""
         workspace = self.machine.workspace
         completed = self.transport.run(
             ["sh", "-c", _WORKSPACE, "sh", str(workspace)], timeout=self.timeout
         )
-        count = _count(completed.stdout)
-        if completed.returncode != 0 or count is None:
+        try:
+            cores = parse_cores(decode_output(completed.stdout))
+        except CoreListError:
+            cores = ()
+        if completed.returncode != 0 or not cores:
             msg = f"The workspace {workspace} couldn't be made: {decode_output(completed.stderr)}"
             raise ProviderError(msg)
-        return count
+        return cores
 
     def _run_or_fail(self, script: str, folder: PurePosixPath, message: str) -> None:
         completed = self.transport.run(

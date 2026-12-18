@@ -44,6 +44,7 @@ from composeui_hpc.app.records import RunRecord
 from composeui_hpc.app.views.runs import connection_label, execution_label, transfer_label
 from composeui_hpc.app.views.texts import text_column
 from composeui_hpc.runner.bookings import cores_wanted
+from composeui_hpc.runner.cores import format_cores
 from composeui_hpc.runner.model import RunRequest, TransferState
 
 if TYPE_CHECKING:
@@ -142,6 +143,13 @@ def _sent_rows(request: RunRequest) -> list[DetailRow]:
     return rows
 
 
+def _allowed_rows(resources: Resources) -> list[DetailRow]:
+    """Return the row of the cores that the run may use, when they aren't all the machine's."""
+    if resources.allowed_cores is None:
+        return []
+    return [DetailRow(T("Allowed cores"), format_cores(resources.allowed_cores))]
+
+
 def detail_rows(record: RunRecord) -> list[DetailRow]:
     """Return the facts of ``record``: the request, the attempt, then each state apart (§6)."""
     request = record.attempt.request
@@ -155,6 +163,7 @@ def detail_rows(record: RunRecord) -> list[DetailRow]:
         DetailRow(T("Input folder"), request.input_folder),
         *_sent_rows(request),
         DetailRow(T("Cores"), cores_text(resources)),
+        *_allowed_rows(resources),
         DetailRow(T("Memory"), memory_text(resources)),
         DetailRow(T("Time limit"), time_limit_text(resources)),
         DetailRow(

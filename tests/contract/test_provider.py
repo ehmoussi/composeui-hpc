@@ -704,7 +704,7 @@ def test_a_run_runs_on_its_booked_cores_and_the_next_waits_for_them(
     with pytest.raises(WaitingForCoresError) as raised:
         pinned.start(second)
 
-    assert raised.value.free == 0
+    assert raised.value.free == ()
     waiting = raised.value.ref
     assert pinned.states([waiting])[waiting].execution is ExecutionState.waiting_for_cores
     (_folder(first) / GATE).touch()
@@ -773,6 +773,36 @@ def test_a_run_bigger_than_all_the_cores_is_refused_before_its_folder_is_made(
         provider.start(attempt)
 
     assert not _folder(RunRef("server", attempt.folder)).exists()
+
+
+def test_allowed_cores_off_the_machine_are_refused_before_the_run_folder_is_made(
+    provider: PlainProvider,
+) -> None:
+    """With ``ALL_CORES``, ``start`` reads the cores that the account may use on the machine."""
+    cores = sorted(os.sched_getaffinity(0))  # the fake machine's processes are this test's
+    off = max(cores) + 1
+    resources = Resources(allowed_cores=(cores[0], off))
+    request = attrs.evolve(_attempt(provider).request, resources=resources)
+    attempt = attrs.evolve(_attempt(provider), request=request)
+    provider.check(request)  # nothing to read the cores with
+
+    with pytest.raises(RequestRefusedError, match=rf"allowed cores {off} aren't cores"):
+        provider.start(attempt)
+
+    assert not _folder(RunRef("server", attempt.folder)).exists()
+
+
+def test_a_run_runs_on_its_allowed_cores(provider: PlainProvider) -> None:
+    """The booking chooses among them, past the lower cores that are free."""
+    core = max(os.sched_getaffinity(0))
+    resources = Resources(allowed_cores=(core,))
+    attempt = _attempt(provider)
+    attempt = attrs.evolve(attempt, request=attrs.evolve(attempt.request, resources=resources))
+
+    ref = provider.start(attempt)
+
+    assert _wait_for_state(provider, ref, ExecutionState.completed).cores == str(core)
+    assert (_folder(ref) / "run" / "log").read_text().splitlines()[0].endswith(f"cores {core}")
 
 
 def test_the_cores_and_the_free_ones_are_counted_on_the_machine(provider: PlainProvider) -> None:
@@ -1465,9 +1495,9 @@ def test_stored_runs_reads_each_run_folder_of_the_workspace(provider: PlainProvi
     ("files", "error", "message", "readable"),
     [
         (
-            {"request.json": '{"format_version": 4, "a key of version 4": 1}'},
+            {"request.json": '{"format_version": 5, "a key of version 5": 1}'},
             NewerFormatError,
-            "Written by a newer version, in format 4",
+            "Written by a newer version, in format 5",
             False,
         ),
         ({"request.json": None}, UnreadableError, "The folder has no request.json", False),
@@ -1654,7 +1684,7 @@ def _request_text(provider: PlainProvider, name: str, content: str) -> str:
     return {
         "broken": '{"format',
         "nul": '{"format_version": 1\0}',
-        "newer": '{"format_version": 4}',
+        "newer": '{"format_version": 5}',
     }[content]
 
 
@@ -1960,9 +1990,9 @@ def test_a_connection_dropped_under_the_lock_leaves_it_free(
 @pytest.mark.parametrize(
     ("request_json", "error", "message"),
     [
-        ('{"format_version": 4}', NewerFormatError, "in format 4"),
+        ('{"format_version": 5}', NewerFormatError, "in format 5"),
         (None, UnreadableError, "request.json: not valid JSON"),
-        ("REWRITTEN", UnreadableError, "isn't written as format 1, 2 or 3 is"),
+        ("REWRITTEN", UnreadableError, "isn't written as format 1, 2, 3 or 4 is"),
     ],
     ids=["a newer version's run", "no request.json", "request.json written by hand"],
 )
@@ -2179,7 +2209,7 @@ def test_a_run_folder_is_removed_only_when_nothing_is_lost(
     elif case == "no request.json":
         (folder / "request.json").unlink()
     elif case == "newer request.json":
-        (folder / "request.json").write_text('{\n  "format_version": 4,\n  "a": 1\n}\n')
+        (folder / "request.json").write_text('{\n  "format_version": 5,\n  "a": 1\n}\n')
     error, message = _KEPT[case]
 
     with pytest.raises(error, match=message) as raised:

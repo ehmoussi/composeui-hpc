@@ -193,9 +193,11 @@ class EarlierRunGoneError(RemoteCopyGoneError):
 class WaitingForCoresError(Exception):
     """The run is sent, and its cores aren't free: it waits, and its app tries again later."""
 
-    def __init__(self, ref: RunRef, free: int) -> None:
-        """Keep where the run is, and how many cores were free."""
-        super().__init__(f"The run in {ref.folder} waits for its cores: {free} are free.")
+    def __init__(self, ref: RunRef, free: tuple[int, ...]) -> None:
+        """Keep where the run is, and the machine's cores that were free, allowed to it or not."""
+        super().__init__(
+            f"The run in {ref.folder} waits for its cores: {len(free)} of the machine's are free."
+        )
         self.ref = ref
         self.free = free
 

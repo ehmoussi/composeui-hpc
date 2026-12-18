@@ -85,6 +85,19 @@ def test_a_run_bigger_than_the_core_list_is_refused(
         provider.check(request)
 
 
+def test_allowed_cores_that_aren_t_in_the_core_list_are_refused() -> None:
+    """The booking chooses among the machine's cores: others would never be booked."""
+    provider = PlainProvider(
+        attrs.evolve(MACHINE, kind=Local(cores=(0, 1, 2, 3))), LocalTransport(), windows=False
+    )
+    provider.check(_request(resources=Resources(threads=2, allowed_cores=(2, 3))))
+
+    with pytest.raises(
+        RequestRefusedError, match=r"allowed cores 4-5 aren't cores of the machine .*on 0-3\."
+    ):
+        provider.check(_request(resources=Resources(threads=2, allowed_cores=(3, 4, 5))))
+
+
 def test_a_log_offset_counts_from_zero() -> None:
     """A negative offset is a caller's bug, not a position in the log."""
     with pytest.raises(ValueError, match="from 0"):

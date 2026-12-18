@@ -366,7 +366,9 @@ def test_the_details_show_the_request_the_attempt_and_each_state_apart(
         environment="stable",
         command=Command("python3", ("solver.py", "--name", "my case")),
         input_folder=LocalPath("/home/me/study/case"),
-        resources=Resources(threads=4, memory_mb=4096, time_limit_s=5400),
+        resources=Resources(
+            threads=4, memory_mb=4096, time_limit_s=5400, allowed_cores=(0, 1, 2, 3, 8)
+        ),
     )
     attempt = Attempt(run_id="run-1", number=1, request=request, folder=PurePosixPath("/w/run-1"))
     records.add(Run(id="run-1", request=request, computer="laptop"), attempt, T0)
@@ -387,6 +389,7 @@ def test_the_details_show_the_request_the_attempt_and_each_state_apart(
         DetailRow("Command", "python3 solver.py --name 'my case'"),
         DetailRow("Input folder", "/home/me/study/case"),
         DetailRow("Cores", "4: 4 threads"),
+        DetailRow("Allowed cores", "0-3,8"),
         DetailRow("Memory", "4096 MB"),
         DetailRow("Time limit", "1 h 30 min"),
         DetailRow("Attempt", "1, in /w/run-1"),
@@ -456,6 +459,7 @@ def test_the_details_of_a_run_being_sent_have_no_execution_state_yet(
 
     rows = {row.name: row.value for row in details.table.records}
     assert rows["Cores"] == "6: 2 threads, 3 ranks"
+    assert "Allowed cores" not in rows  # all the machine's
     assert rows["Memory"] == rows["Time limit"] == "No limit"
     assert rows["Execution"] == "Not read on the machine yet"
     assert "Exit code" not in rows

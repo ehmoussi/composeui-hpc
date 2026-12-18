@@ -609,6 +609,121 @@ def test_a_small_run_that_passes_a_waiting_one_uses_up_the_cores_free_at_its_wai
 
 
 @pytest.mark.skipif(len(os.sched_getaffinity(0)) < 2, reason="needs two cores")
+def test_a_run_behind_a_waiting_one_starts_on_other_allowed_cores(app: App) -> None:
+    """The run ahead waits for its allowed core; the run behind starts on its own, free one."""
+    one, other = sorted(os.sched_getaffinity(0))[-2:]
+    app.machine = _with_cores(app.machine, (one, other))
+    start = datetime.now(timezone.utc)
+    ticks = itertools.count()
+
+    def clock() -> datetime:  # a second a reading: the runs' IDs sort as they are made
+        return start + timedelta(seconds=next(ticks))
+
+    app.jobs = RunJobs(
+        app.main_view, app.records, lambda: [app.machine], app.study.append, every=0.05, clock=clock
+    )
+    held = [app.run("--wait-for", f"../{GATE}", allowed_cores=(core,)) for core in (one, other)]
+    runs = list(held)
+    try:
+        for run_id in held:
+            app.wait_for(run_id, ExecutionState.running)
+        ahead = app.run("--wait-for", f"../{GATE}", allowed_cores=(one,))
+        behind = app.run("--wait-for", f"../{GATE}", allowed_cores=(other,))
+        runs += [ahead, behind]
+        app.wait_for(behind, ExecutionState.waiting_for_cores)
+
+        _end(app, held[1])
+
+        app.wait_for(behind, ExecutionState.running)
+        waiting = app.records.get(ahead).execution
+        assert waiting is not None
+        assert waiting.execution is ExecutionState.waiting_for_cores
+    finally:
+        for run_id in runs:  # each held run ends, also when an assertion fails
+            (app.folder(run_id) / GATE).touch()
+    for run_id in runs:
+        app.wait_for(run_id, ExecutionState.completed)
+
+
+@pytest.mark.skipif(len(os.sched_getaffinity(0)) < 2, reason="needs two cores")
+@pytest.mark.parametrize(
+    ("ahead_allows", "behind_allows", "behind_starts"),
+    [((), (0,), False), ((0,), (0, 1), True)],
+    ids=["the room isn't allowed to the run behind", "the run behind is booked in the room"],
+)
+def test_a_run_behind_takes_no_core_freed_during_the_round_of_the_run_ahead(
+    app: App,
+    monkeypatch: pytest.MonkeyPatch,
+    ahead_allows: tuple[int, ...],
+    behind_allows: tuple[int, ...],
+    behind_starts: bool,  # noqa: FBT001 (pytest parameter)
+) -> None:
+    """Two cores are held; the second frees up, and the run ahead waits with it free: the room.
+
+    The first core frees up during that round, after the run ahead was refused: it goes to the
+    run ahead, at the next round. The run behind takes the second core, if it may use it, or
+    waits. Allowed cores are indexes of the two cores; none for the run ahead takes both.
+    """
+    cores = sorted(os.sched_getaffinity(0))[-2:]
+    one, other = cores
+    app.machine = _with_cores(app.machine, (one, other))
+    start = datetime.now(timezone.utc)
+    ticks = itertools.count()
+
+    def clock() -> datetime:  # a second a reading: the runs' IDs sort as they are made
+        return start + timedelta(seconds=next(ticks))
+
+    app.jobs = RunJobs(
+        app.main_view, app.records, lambda: [app.machine], app.study.append, every=0.05, clock=clock
+    )
+    held = [app.run("--wait-for", f"../{GATE}", allowed_cores=(core,)) for core in (one, other)]
+    runs = list(held)
+    try:
+        for run_id in held:
+            app.wait_for(run_id, ExecutionState.running)
+        ahead = app.run(
+            "--wait-for",
+            f"../{GATE}",
+            threads=1 if ahead_allows else 2,
+            allowed_cores=tuple(cores[index] for index in ahead_allows) or None,
+        )
+        behind = app.run(
+            "--wait-for", f"../{GATE}", allowed_cores=tuple(cores[index] for index in behind_allows)
+        )
+        runs += [ahead, behind]
+        app.wait_for(behind, ExecutionState.waiting_for_cores)
+        # the first core frees up once a round has found the run ahead waiting
+        launch = PlainProvider.launch
+        ended: list[None] = []
+
+        def launched(provider: PlainProvider, attempt: Attempt) -> RunRef:
+            try:
+                return launch(provider, attempt)
+            except WaitingForCoresError as error:
+                if attempt.run_id == ahead and error.free == (other,) and not ended:
+                    _end(app, held[0])
+                    ended.append(None)
+                raise
+
+        monkeypatch.setattr(PlainProvider, "launch", launched)
+        _end(app, held[1])
+
+        app.wait_for(ahead, ExecutionState.running)
+        assert ended
+        if behind_starts:
+            assert app.wait_for(behind, ExecutionState.running).cores == str(other)
+        else:
+            waiting = app.records.get(behind).execution
+            assert waiting is not None
+            assert waiting.execution is ExecutionState.waiting_for_cores
+    finally:
+        for run_id in runs:  # each held run ends, also when an assertion fails
+            (app.folder(run_id) / GATE).touch()
+    for run_id in runs:
+        app.wait_for(run_id, ExecutionState.completed)
+
+
+@pytest.mark.skipif(len(os.sched_getaffinity(0)) < 2, reason="needs two cores")
 def test_a_waiting_run_that_can_t_start_holds_no_other_back(app: App) -> None:
     """The run behind it starts once the cores are free; the check tells the other's error."""
     cores = sorted(os.sched_getaffinity(0))[-2:]

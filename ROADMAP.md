@@ -189,7 +189,7 @@ Frozen `attrs` classes in the runner layer, serialized with `cattrs`, with no Co
 | --- | --- |
 | `Machine` | Name, kind, workspace, settings (section 7). The kind is a class per kind (`Local`, `SSH`, `WSL`, later `Slurm`) with only its own fields, such as the address |
 | `Environment` | Name, path, setup lines, the version read by the app's probe |
-| `Resources` | Cores (threads × ranks), memory, time; nodes, tasks and GPUs for schedulers |
+| `Resources` | Cores (threads × ranks) and the machine's cores that the run may use, memory, time; nodes, tasks and GPUs for schedulers |
 | `Command` | The program and its arguments as a list, never one shell string |
 | `RunRequest` | Machine, environment, command, resources, inputs, exclusions, parameters, a label for the run's ID: frozen at Run |
 | `Run` | A stable ID, its request, the computer that started it |
@@ -615,16 +615,23 @@ overlapping, across all their apps and computers:
   holds cores.
 - A run takes `threads × max(ranks, 1)` cores of the machine's cores, the lowest free ones. With
   `all`, the booking reads the cores that the account's processes may use, on the machine.
-- A run that takes more cores than the machine has would wait forever: it is refused. `check`
-  refuses it for a core list. With `all`, `start` refuses it before it sends the inputs: the
-  command that makes the workspace also counts the cores, so no command is added. The booking
-  refuses it too, for a machine that lost cores since.
+- A run can give the cores that it may use, `Resources.allowed_cores`, such as the cores that
+  an administrator gives each user of a shared machine. The booking chooses among them only.
+  When too few of them are free, the run waits, even when other cores of the machine are free.
+  `run.sh` starts the command under `taskset` on the booked cores. A process can change its own
+  affinity, so Linux doesn't hold the run on them: a cgroup's `cpuset.cpus` would.
+- A run that takes more cores than the machine has would wait forever: it is refused. So is a run
+  that allows cores that the machine hasn't. `check` refuses it for a core list. With `all`,
+  `start` refuses it before it sends the inputs: the command that makes the workspace also reads
+  the cores, so no command is added. The booking refuses a run that takes more cores than it may
+  use there, for a machine that lost cores since.
 - A run that doesn't fit is `waiting_for_cores`, in its app's queue for that machine. The app
   tries again when one of its runs ends, and every 30 s.
   - Each time cores free up, the waiting runs that fit start, in line order: a small run may pass
     a big one, so that cores aren't left idle. A run behind a waiting one takes only the cores
-    that were free when the run ahead was refused: a run that ends during the check frees its
-    cores for the run ahead, at the next check. The queue shows how long each run has waited.
+    that were free when the run ahead was refused, among those that it may use: a run that ends
+    during the check frees its cores for the run ahead, at the next check. The queue shows how
+    long each run has waited.
   - "Start next" moves a waiting run to the front. The app's records keep the order: the last
     run moved comes first, then the others moved, then the rest as they were made. The order
     holds after Open, and is this computer's only.
@@ -1347,7 +1354,8 @@ size limit per machine.
 
 The provider of section 9, through the same transports, with a `BatchScript` workload and
 SLURM's options (partition, account, QoS, constraint) in the machine's settings. Later fields of
-`Resources`: a GPU type, an exclusive allocation, temporary storage and CPU affinity.
+`Resources`: a GPU type, an exclusive allocation, temporary storage and CPU affinity. A plain
+machine already has its own: `allowed_cores` (section 9).
 
 ### Environments
 

@@ -60,8 +60,9 @@ request = hpc.RunRequest(
   external inputs in `../external/`, or `../external.2/` for the second of a name, and the
   inputs from earlier runs in `../earlier/<earlier run folder's name>/`.
 - **`Resources`** has `threads` (from 1), `ranks` (from 0, for a program without MPI),
-  `memory_mb` and `time_limit_s`. `None` sets no limit. See
-  [Caps on time, memory and cores](#caps-on-time-memory-and-cores).
+  `memory_mb`, `time_limit_s` and `allowed_cores`. `None` sets no limit. See
+  [Caps on time, memory and cores](#caps-on-time-memory-and-cores) and
+  [Wait for cores](#wait-for-cores).
 - **`input_folder` and `external_inputs` are `LocalPath`s:** the text of a path on the computer
   that started the run. A `Path` changes when another system reads it, so make a `Path` only
   where you open the files.
@@ -174,7 +175,14 @@ the run ahead.
 
 - **A run bigger than all the machine's cores** is refused, so it never waits. `check` refuses
   it for a core list. With `hpc.ALL_CORES`, `start` refuses it before it sends the inputs, as it
-  counts the cores on the machine. The booking refuses it too, with `BookingError`.
+  reads the cores on the machine. The booking refuses it too, with `BookingError`.
+- **A run can give the cores that it may use:** `allowed_cores`, such as `tuple(range(40, 56))`,
+  in increasing order. The booking chooses the run's cores among them only. When too few of them
+  are free, the run waits, even when other cores are free. `Resources` refuses fewer allowed
+  cores than the run takes. `check` and `start` refuse an allowed core that the machine hasn't,
+  as for a run bigger than the machine. Without them, the run may use all the machine's cores.
+  A request with `allowed_cores` is written in `request.json`'s format 4, which an older version
+  refuses.
 - **The local machine books too,** among all the cores of your computer by default.
 
 [Core bookings](how-runs-work.md#core-bookings) explains where the bookings are kept, and when a
@@ -291,7 +299,8 @@ The command runs under these caps, when the request sets them:
 - **Memory.** `systemd-run --user --scope` caps the whole run at `memory_mb`. Where
   `systemd-run --user` doesn't work, memory isn't capped: Test connection warns.
 - **Cores.** `taskset -c` pins the whole process tree to the run's booked cores. OpenMP threads
-  and MPI ranks inherit them, and `OMP_NUM_THREADS` is set to `threads`.
+  and MPI ranks inherit them, and `OMP_NUM_THREADS` is set to `threads`. A process can still
+  change its own affinity: Linux doesn't hold it on the booked cores, nor on `allowed_cores`.
 
 The exit code `137` (`KILL`) doesn't tell the time limit's `KILL` from the memory cap. A run
 with this code is `failed`, with the reason "The command was killed (signal KILL).", not

@@ -136,7 +136,8 @@ Done: `runner/model.py` and `runner/serialization.py`.
     or `WSL`, with only the fields of that kind: an `SSH` machine can't be written without its
     address and cores. `MachineKind` names the kinds as `machines.json` stores them.
   - `Resources`: `threads` (from 1), `ranks` (0 for a program without MPI), `memory_mb` and
-    `time_limit_s` (`None` sets no limit). The scheduler fields (nodes, GPUs) come with SLURM.
+    `time_limit_s` (`None` sets no limit), and `allowed_cores` (`None` allows all the machine's
+    cores; step 9). The scheduler fields (nodes, GPUs) come with SLURM.
   - `Command`: `program` and `arguments`, never one shell string.
   - `RunRequest`: `machine` and `environment` by name, `command`, `input_folder`, `resources`,
     `external_inputs`, `exclusions`. The input paths are `LocalPath`, a `NewType` of `str`: a
@@ -854,14 +855,16 @@ Done: `runner/bookings.py`, `runner/bookings_remote.py`, and the bookings in `Pl
   ```
 
   Under the lock, it reads `bookings.json`, frees the stale bookings (§9), chooses the lowest
-  free cores, writes the run's `cores` file, then the bookings. It prints
-  `{"cores": [...], "free": n}`, with `null` cores when the run doesn't fit. The machine's cores
-  are a core list, or `all`: then the script reads `os.sched_getaffinity(0)`, the cores that
-  the account's processes may use. A run that takes more cores than the machine has is
+  free cores among those that the run may use, writes the run's `cores` file, then the
+  bookings. It prints `{"cores": [...], "free": [...]}`, with `null` cores when the run doesn't
+  fit; `free` lists the machine's free cores, those that the run may not use included. The
+  machine's cores are a core list, or `all`: then the script reads `os.sched_getaffinity(0)`,
+  the cores that the account's processes may use. The run's allowed cores are a core list, or
+  `all`. A run that takes more cores than the machine has, or than it may use there, is
   refused, with its own exit code.
-- `book_cores(transport, folder, wanted, cores, *, computer, timeout) -> Booking` runs it. A
-  `Booking` is `Booked(cores, free)` or `NoFreeCores(free)`: a booking without cores can't be
-  written.
+- `book_cores(transport, folder, wanted, cores, *, computer, timeout, allowed=None) -> Booking`
+  runs it. A `Booking` is `Booked(cores, free)` or `NoFreeCores(free)`, where `free` holds the
+  free cores themselves: a booking without cores can't be written.
   `BookingError` says why it failed: no `python3` or `flock`, bookings of a newer companion, a
   run that was launched already, a run bigger than the machine, or an answer that `CONVERTER`
   can't read. A shell startup file
@@ -875,23 +878,27 @@ Done: `runner/bookings.py`, `runner/bookings_remote.py`, and the bookings in `Pl
   calls `launch` again later. Then it starts `run.sh`, as in step 5.
 - `PlainProvider.states` reports `waiting_for_cores` for a run that is `sent`, without a
   `launched` file.
-- `PlainProvider.check` refuses a run that takes more cores than the machine's list holds:
-  `cores_wanted(resources)` is `threads × max(ranks, 1)`. With `ALL_CORES`, `check` can't count
-  them: `start` does, in the command that makes the workspace
-  (`env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc`), before it sends the inputs.
+- `PlainProvider.check` refuses a run that takes more cores than the machine's list holds, or
+  that allows cores that the list doesn't hold: `cores_wanted(resources)` is
+  `threads × max(ranks, 1)`. With `ALL_CORES`, `check` can't read them: `start` does, in the
+  command that makes the workspace (`taskset -cp $$`, the affinity that the booking reads),
+  before it sends the inputs.
 - `count_cores(transport, cores, *, timeout) -> CoreCount` runs the booking script with
   `--count`: under the lock, it counts the machine's cores and those of no live booking, and
   writes nothing. `CoreCount(total, free)` refuses a `free` above `total`.
   `PlainProvider.free_cores()` calls it. `PlainProvider.cores()` gives the count alone: the
   length of a core list, without a command, or `nproc` without `OMP_NUM_THREADS` for
-  `ALL_CORES`, as `start` counts them. The `Provider` protocol doesn't declare them: SLURM
+  `ALL_CORES`, the affinity's count. The `Provider` protocol doesn't declare them: SLURM
   counts its cores in another way.
 - The queue of waiting runs belongs to the app layer: each launch tries to book, so a small
   run may pass a big one. "Start next" and the line's order are in the records (step 12).
 - **Each launch books on its own.** A run that ends between two launches of one check frees
   its cores: without a limit, the run behind would take them from the run ahead. Once a run
   waits, a run behind it is tried only if it fits in the cores free at that wait
-  (`WaitingForCoresError.free`), less those launched since.
+  (`WaitingForCoresError.free`), among its allowed cores, less those launched since. It is
+  booked among these cores only: the booking takes the lowest free cores, and a core freed
+  during the check could be one that the run ahead waits for. A count alone isn't enough with
+  allowed cores either: a run behind would be held back by cores that it may not use.
 - The fake solver prints the cores it may run on, from `os.sched_getaffinity`.
 - Left for later: the 30 s retry of the waiting runs and the queue's order across Open belong
   to the records and jobs of step 12.
@@ -931,15 +938,19 @@ Tests: `tests/test_bookings.py` runs the script through each transport, with `HO
 test's folder. Twenty bookings at once on sixteen cores never share one. A booking waits while
 the test holds the lock. Each kind of stale booking is freed, and each kind of live one is
 kept. A run booked again keeps its cores. A Hypothesis property checks the queue, and another
-checks that the script reads and writes core lists as `runner/cores.py` does.
-`ALL_CORES` books among the affinity's cores, and a run bigger than the machine is refused. A
-count leaves out the cores of a live booking, counts those of a stale one, and writes nothing;
-a count that can't be read is a `BookingError`.
+checks that the script reads and writes core lists as `runner/cores.py` does. A run with
+allowed cores books them while lower cores are free, and waits while they are booked and others
+are free. `ALL_CORES` books among the affinity's cores, and a run bigger than the machine, or
+than its allowed cores there, is refused. A count leaves out the cores of a live booking, counts
+those of a stale one, and writes nothing; a count that can't be read is a `BookingError`.
 `tests/contract/test_provider.py` books every run, with `ALL_CORES`. It runs a run on its core
 while the next one waits as `waiting_for_cores`, shows a run booked and never launched as
 `waiting_for_cores` and starts it on its cores, refuses a second launch, refuses a run bigger
-than all the cores before its folder is made, counts the cores and the free ones while a run
-holds one, and removes a folder that can't be marked `sent`.
+than all the cores, or with allowed cores off the machine, before its folder is made, runs a
+run on its allowed cores, counts the cores and the free ones while a run holds one, and removes
+a folder that can't be marked `sent`. `tests/app/test_jobs.py` checks the line with allowed
+cores: a run behind starts on its own free core, and doesn't take a core freed during the round
+of the run ahead.
 
 ### Step 10: the `sshd` image (§16)
 
@@ -1031,10 +1042,10 @@ Done: `PlainProvider.stored_runs`, `stored_sizes`, `take_over`, `retrieve` and `
   Python reads the attempt from the output. A newer version's run raises `NewerFormatError`,
   and a folder without a valid `request.json` raises `UnreadableError`: `holder` stays.
 - **The format line must accept every format this version reads** (`REQUEST_FORMAT`, 2 since
-  the label). The shell checks of take over and remove are the guard: an older version whose
-  check passed would write `holder` on a run it then can't read. So `request.json` is written
-  in the oldest format that holds its request (`request_format`), and an unset new field is
-  left out of the JSON.
+  the label, 3 since the inputs from earlier runs, 4 since the allowed cores). The shell checks
+  of take over and remove are the guard: an older version whose check passed would write
+  `holder` on a run it then can't read. So `request.json` is written in the oldest format that
+  holds its request (`request_format`), and an unset new field is left out of the JSON.
 - `PlainProvider.retrieve(ref, files, destination, *, progress)` calls `transfers.retrieve`
   with a `wrapper`: the remote `tar` runs under the lock, after a check that `holder` names
   this computer. `Transport.receive_tar` and `transfers.retrieve` take the `wrapper`, a command
@@ -1404,7 +1415,8 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   `tests/app/test_jobs.py` an earlier attempt retrieved again and its log.
 - `ResourcesDialog` (done, in `app/views/resources.py`): the resources of a request, between
   the choice of a machine and the preview, after "Run again on…". `provider.check` checks each
-  change; nothing runs on the machine. Retry reuses it.
+  change; nothing runs on the machine. Retry reuses it. Its allowed cores are a field too: a
+  run again on another machine can't keep cores that the machine hasn't.
 - Pitfall: a Qt spin box that had a value puts it back when the user empties it. An empty field
   can't then mean "no limit": the memory and the time limit are `ParsedInput` text fields,
   read by `memory_value` and `duration_value`, and written back by `memory_text` and

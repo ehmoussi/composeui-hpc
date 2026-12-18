@@ -19,7 +19,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Union
+from typing import TYPE_CHECKING, Any, Optional, Union
 
 import pytest
 from hypothesis import example, given
@@ -82,9 +82,16 @@ def _book(
     folder: Path,
     wanted: int,
     cores: Union[tuple[int, ...], AllCores] = SIXTEEN,
+    allowed: Optional[tuple[int, ...]] = None,
 ) -> Booking:
     return book_cores(
-        transport, remote_path(folder), wanted, cores, computer="laptop", timeout=DEADLINE_S
+        transport,
+        remote_path(folder),
+        wanted,
+        cores,
+        computer="laptop",
+        timeout=DEADLINE_S,
+        allowed=allowed,
     )
 
 
@@ -113,13 +120,21 @@ def test_the_script_reads_and_writes_core_lists_as_the_runner_does(cores: set[in
     assert bookings_remote.parse_cores(text) == list(parse_cores(text))
 
 
-@given(free=st.lists(st.integers(0, 15), unique=True, max_size=16), wanted=st.integers(0, 17))
-def test_the_lowest_free_cores_are_chosen(free: list[int], wanted: int) -> None:
-    """``wanted`` cores, the lowest of the free ones, or none when too few are free."""
-    chosen = bookings_remote.choose_cores(free, wanted)
+@given(
+    free=st.lists(st.integers(0, 15), unique=True, max_size=16),
+    wanted=st.integers(0, 17),
+    allowed=st.sets(st.integers(0, 15)),
+)
+@example(free=[0, 1, 5, 6], wanted=2, allowed={5, 6, 7})
+def test_the_lowest_free_allowed_cores_are_chosen(
+    free: list[int], wanted: int, allowed: set[int]
+) -> None:
+    """``wanted`` cores, the lowest of the free ones allowed, or none when too few of them are."""
+    chosen = bookings_remote.choose_cores(free, wanted, allowed)
 
-    if 1 <= wanted <= len(free):
-        assert chosen == sorted(free)[:wanted]
+    usable = [core for core in range(16) if core in free and core in allowed]
+    if 1 <= wanted <= len(usable):
+        assert chosen == usable[:wanted]
     else:
         assert chosen is None
 
@@ -134,8 +149,9 @@ def test_a_booking_takes_the_lowest_free_cores_and_writes_them_for_run_sh(
     """The cores file holds them in taskset syntax; the booking says which run and computer."""
     first, second = _run_folder(tmp_path, "first"), _run_folder(tmp_path, "second")
 
-    assert _book(transport, first, 4, (2, 3, 4, 5, 6, 8)) == Booked((2, 3, 4, 5), 6)
-    assert _book(transport, second, 2, (2, 3, 4, 5, 6, 8)) == Booked((6, 8), 2)
+    machine = (2, 3, 4, 5, 6, 8)
+    assert _book(transport, first, 4, machine) == Booked((2, 3, 4, 5), machine)
+    assert _book(transport, second, 2, machine) == Booked((6, 8), (6, 8))
 
     assert (second / "cores").read_text() == "6,8\n"
     data = _bookings(home)
@@ -154,18 +170,43 @@ def test_all_cores_are_those_the_account_may_use_on_the_machine(
     allowed = sorted(os.sched_getaffinity(0))  # the fake machine's processes are this test's
     first, second = _run_folder(tmp_path, "first"), _run_folder(tmp_path, "second")
 
-    assert _book(transport, first, 1, ALL_CORES) == Booked((allowed[0],), len(allowed))
-    assert _book(transport, second, len(allowed), ALL_CORES) == NoFreeCores(len(allowed) - 1)
+    assert _book(transport, first, 1, ALL_CORES) == Booked((allowed[0],), tuple(allowed))
+    assert _book(transport, second, len(allowed), ALL_CORES) == NoFreeCores(tuple(allowed[1:]))
 
 
 def test_a_run_that_doesn_t_fit_waits_and_books_nothing(
     transport: Transport, home: Path, tmp_path: Path
 ) -> None:
-    """The answer says how many cores are free; no cores file is written."""
+    """The answer says which cores are free; no cores file is written."""
     _book(transport, _run_folder(tmp_path, "big"), 14)
     waiting = _run_folder(tmp_path, "waiting")
 
-    assert _book(transport, waiting, 4) == NoFreeCores(2)
+    assert _book(transport, waiting, 4) == NoFreeCores((14, 15))
+    assert not (waiting / "cores").exists()
+    assert len(_bookings(home)["bookings"]) == 1
+
+
+def test_a_booking_takes_the_allowed_cores_while_lower_cores_are_free(
+    transport: Transport, home: Path, tmp_path: Path
+) -> None:
+    """The lowest free cores among those that the run may use; the others stay free."""
+    del home
+    run = _run_folder(tmp_path, "run")
+
+    assert _book(transport, run, 2, allowed=(8, 9, 10, 11)) == Booked((8, 9), SIXTEEN)
+    assert (run / "cores").read_text() == "8-9\n"
+
+
+def test_a_run_waits_while_its_allowed_cores_are_booked_and_others_are_free(
+    transport: Transport, home: Path, tmp_path: Path
+) -> None:
+    """Too few of the run's allowed cores are free: it waits, and books nothing."""
+    _book(transport, _run_folder(tmp_path, "first"), 2, allowed=(8, 9))
+    waiting = _run_folder(tmp_path, "waiting")
+
+    answer = _book(transport, waiting, 2, allowed=(8, 9, 10))
+
+    assert answer == NoFreeCores(tuple(core for core in SIXTEEN if core not in {8, 9}))
     assert not (waiting / "cores").exists()
     assert len(_bookings(home)["bookings"]) == 1
 
@@ -208,7 +249,7 @@ def test_a_booking_waits_for_the_lock(transport: Transport, home: Path, tmp_path
             fcntl.flock(lock, fcntl.LOCK_UN)
         thread.join(DEADLINE_S)
 
-    assert answers == [Booked((0,), 16)]
+    assert answers == [Booked((0,), SIXTEEN)]
 
 
 def _wait_for_waiting_flock(lock: Path) -> None:
@@ -306,7 +347,7 @@ def test_the_bookings_of_runs_that_ended_are_freed(
     answer = _book(transport, _run_folder(tmp_path, "new"), 7, tuple(range(10)))
 
     # the kept bookings hold cores 6, 7 and 8
-    assert answer == Booked((0, 1, 2, 3, 4, 5, 9), 7)
+    assert answer == Booked((0, 1, 2, 3, 4, 5, 9), (0, 1, 2, 3, 4, 5, 9))
     kept = [booking["folder"] for booking in _bookings(home)["bookings"]]
     assert kept[:-1] == [str(folders[name]) for name in ("alive", "orphan", "starting")]
 
@@ -321,10 +362,10 @@ def test_a_run_booked_again_keeps_its_cores(
     """
     first, run = _run_folder(tmp_path, "first"), _run_folder(tmp_path, "run")
     _book(transport, first, 2)
-    assert _book(transport, run, 2) == Booked((2, 3), 14)
+    assert _book(transport, run, 2) == Booked((2, 3), tuple(range(2, 16)))
     (first / "exit_code").write_text("0\n")
 
-    assert _book(transport, run, 2) == Booked((2, 3), 16)
+    assert _book(transport, run, 2) == Booked((2, 3), SIXTEEN)
     assert (run / "cores").read_text() == "2-3\n"
     assert [booking["folder"] for booking in _bookings(home)["bookings"]] == [str(run)]
 
@@ -335,6 +376,8 @@ def test_a_run_booked_again_keeps_its_cores(
         ("newer", "newer version of the companion"),
         ("started", "has started already"),
         ("too many", "takes 17 cores, and the machine has 16"),
+        ("too few allowed", "takes 2 cores, and may use only 1 of the machine's cores: 15"),
+        ("none allowed", "takes 2 cores, and may use only 0 of the machine's cores: none"),
     ],
 )
 def test_a_booking_that_can_t_be_made_is_an_error(
@@ -342,7 +385,8 @@ def test_a_booking_that_can_t_be_made_is_an_error(
 ) -> None:
     """A newer companion's bookings are left alone; a run that was launched isn't booked again.
 
-    A run bigger than the machine would wait forever: it is refused.
+    A run bigger than the machine, or than the machine's cores that it may use, such as on a
+    machine that lost cores since its request was checked, would wait forever: it is refused.
     """
     folder = _run_folder(tmp_path, "run-1")
     if setup == "newer":
@@ -351,20 +395,21 @@ def test_a_booking_that_can_t_be_made_is_an_error(
     elif setup == "started":
         (folder / "launched").touch()
 
+    wanted = {"too many": 17, "too few allowed": 2, "none allowed": 2}.get(setup, 1)
+    allowed = {"too few allowed": (15, 16, 17), "none allowed": (16, 17)}.get(setup)
     with pytest.raises(BookingError, match=message):
-        _book(transport, folder, 17 if setup == "too many" else 1)
+        _book(transport, folder, wanted, allowed=allowed)
 
 
 @pytest.mark.parametrize(
     ("python3", "message"),
     [
         ('echo "Welcome to the server"; exec {python} "$@"', "not valid JSON"),
-        ("""echo '{{"cores": "0-3", "free": 2}}'""", r"\$\.cores"),
+        ("""echo '{{"cores": "0-3", "free": [2]}}'""", r"\$\.cores"),
         ("""echo '{{"cores": [0], "free": "2"}}'""", r"\$\.free"),
-        ("""echo '{{"cores": [], "free": 2}}'""", "'cores' must be >= 1"),
-        ("""echo '{{"cores": null, "free": -1}}'""", "'free' must be >= 0"),
+        ("""echo '{{"cores": [], "free": [2]}}'""", "'cores' must be >= 1"),
     ],
-    ids=["a line before the answer", "cores as text", "free as text", "no cores", "free below 0"],
+    ids=["a line before the answer", "cores as text", "free as text", "no cores"],
 )
 @pytest.mark.usefixtures("home")
 def test_an_answer_that_can_t_be_read_is_a_booking_error(

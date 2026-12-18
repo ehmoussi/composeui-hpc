@@ -96,8 +96,9 @@ does to a run.
   own bookings, and a real run can hold them back. Give such tests their own `HOME`, such as
   `monkeypatch.setenv("HOME", str(tmp_path))` with pytest.
 - **One command books, under `flock`.** It reads the bookings, frees the stale ones, takes the
-  lowest free cores, and writes the run's `cores` file and its booking. Two apps can't book the
-  same cores. The booking script runs on the machine's `python3`, which can be as old as 3.6.
+  lowest free cores among those that the run may use, and writes the run's `cores` file and its
+  booking. Two apps can't book the same cores. The booking script runs on the machine's
+  `python3`, which can be as old as 3.6.
 - **A booking ends with its run.** It is stale when its folder is gone, when `exit_code` is
   written, when its `pid` is from another boot or is no longer its `run.sh` with no process left
   in its session, or when it has no `pid` 5 minutes after the booking.

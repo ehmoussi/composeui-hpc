@@ -676,9 +676,10 @@ main_view.details.attempt_selected.connect(show_log)
 
 - **`ResourcesDialog.edit(request, provider)` shows the resources of a request,** to change
   them before it runs: its threads, its MPI ranks, its memory, such as `8 GB` or `512 MB`, and
-  its time limit, such as `2 h` or `1 h 30 min`. An empty memory or time limit sets no limit.
-  The machine checks each change: a run that it refuses, such as one that takes more cores
-  than it has, shows why, and can't continue. "Continue" emits `chosen` with the request and
+  its time limit, such as `2 h` or `1 h 30 min`, and its allowed cores, such as `40-55`. An
+  empty memory, time limit or allowed cores sets no limit. The machine checks each change: a
+  run that it refuses, such as one that takes more cores than it has, or allows cores that it
+  hasn't, shows why, and can't continue. "Continue" emits `chosen` with the request and
   its new resources.
 
 | Web | Qt | Textual |
@@ -698,10 +699,10 @@ main_view.details.attempt_selected.connect(show_log)
 
 - **`RunDetails.show(records)` shows the details of a run,** from the records of its attempts,
   in place of those shown: who started it, its machine and environment, its command, its input
-  folder, its cores, memory and time limit, its attempt and its folder. Then each state apart:
-  the execution state, with the native state, its reason, the exit code and the time it was
-  read, the transfer state, with its reason, and the connection state. `show(())` shows no
-  run.
+  folder, its cores, its allowed cores when it has them, its memory and time limit, its attempt
+  and its folder. Then each state apart: the execution state, with the native state, its
+  reason, the exit code and the time it was read, the transfer state, with its reason, and the
+  connection state. `show(())` shows no run.
 - **From two attempts, a table lists them,** each with its resources and its states. The
   details are those of the attempt selected: the last one first, and a later one that comes
   takes its place. An earlier attempt that the user selects stays selected, and

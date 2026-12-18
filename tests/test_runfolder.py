@@ -194,7 +194,7 @@ def test_request_json_is_written_in_the_oldest_format_that_holds_its_request(
 ) -> None:
     """Without a label or named inputs, format 1, which an older version reads; else 2.
 
-    Inputs from earlier runs, or a run kept on the machine: 3.
+    Inputs from earlier runs, or a run kept on the machine: 3. Allowed cores: 4.
 
     An older version, which reads format 1 only, then says the run is a newer version's.
     """
@@ -223,9 +223,18 @@ def test_request_json_is_written_in_the_oldest_format_that_holds_its_request(
             ("k", attrs.evolve(plain.attempt.request, keep_on_machine=True)),
         )
     ]
+    resources = Resources(allowed_cores=(2, 3))
+    pinned = RequestFile(
+        attempt=attrs.evolve(
+            plain.attempt,
+            request=attrs.evolve(plain.attempt.request, resources=resources),
+            folder=remote_path(tmp_path / "a"),
+        ),
+        computer="laptop",
+    )
 
     texts: list[str] = []
-    for request_file in (plain, labelled, named, *continued):
+    for request_file in (plain, labelled, named, *continued, pinned):
         create_run_folder(LocalTransport(), request_file, "", timeout=30)
         texts.append((Path(request_file.attempt.folder.as_posix()) / "request.json").read_text())
 
@@ -238,13 +247,18 @@ def test_request_json_is_written_in_the_oldest_format_that_holds_its_request(
         from_versioned_json(texts[1], RequestFile)
     assert texts[2].startswith('{\n  "format_version": 2,\n')
     assert from_versioned_json(texts[2], RequestFile, REQUEST_FORMAT) == named
-    for text, request_file in zip(texts[3:], continued):
+    for text, request_file in zip(texts[3:5], continued):
         assert text.startswith('{\n  "format_version": 3,\n')
         assert from_versioned_json(text, RequestFile, REQUEST_FORMAT) == request_file
         with pytest.raises(NewerFormatError, match="in format 3"):
-            from_versioned_json(text, RequestFile, REQUEST_FORMAT - 1)
+            from_versioned_json(text, RequestFile, 2)
     assert '"earlier_inputs"' not in texts[2]
     assert '"keep_on_machine"' not in texts[2]
+    assert texts[5].startswith('{\n  "format_version": 4,\n')
+    assert from_versioned_json(texts[5], RequestFile, REQUEST_FORMAT) == pinned
+    with pytest.raises(NewerFormatError, match="in format 4"):
+        from_versioned_json(texts[5], RequestFile, 3)
+    assert all('"allowed_cores"' not in text for text in texts[:5])
 
 
 def test_request_json_is_read_from_its_stored_form() -> None:

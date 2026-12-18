@@ -4,15 +4,18 @@ The companion sends this script on the standard input of ``flock <lock> python3 
 under the lock, on the machine's Python, which can be as old as 3.6 (RHEL 8). It uses the
 standard library only, and no syntax newer than 3.6.
 
-    python3 - <bookings folder> <run folder> <cores wanted> <the machine's cores> <computer>
+    python3 - <bookings folder> <run folder> <cores wanted> <the machine's cores> \
+        <the run's allowed cores> <computer>
     python3 - <bookings folder> --count <the machine's cores>
 
 The machine's cores are a core list, or ``all``: the cores that the account's processes may
-use, read here at each booking.
+use, read here at each booking. The run's allowed cores are a core list, or ``all`` for all the
+machine's cores: its cores are chosen among those of the machine that it may use.
 
-It prints one line of JSON: ``{"cores": [4, 5], "free": 6}``, with ``"cores": null`` when the
-cores wanted aren't free; ``free`` counts the free cores before the booking. It writes the
-run's ``cores`` file, in ``taskset`` syntax, before the booking: ``run.sh`` reads it.
+It prints one line of JSON: ``{"cores": [4, 5], "free": [4, 5, 6, 9]}``, with ``"cores": null``
+when the cores wanted aren't free; ``free`` lists the machine's free cores before the booking,
+allowed to the run or not. It writes the run's ``cores`` file, in ``taskset`` syntax, before the
+booking: ``run.sh`` reads it.
 
 With ``--count``, it books nothing and writes nothing: it prints the machine's cores and those
 that no live booking holds, ``{"total": 16, "free": 6}``.
@@ -24,7 +27,7 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import AbstractSet, Any, Dict, List, Optional, Sequence
 
 FORMAT_VERSION = 1
 LAUNCH_GRACE_S = 300
@@ -32,17 +35,23 @@ LAUNCH_GRACE_S = 300
 
 EXIT_NEWER = 3  # the bookings were written by a newer companion
 EXIT_STARTED = 4  # the run has been launched already
-EXIT_TOO_MANY = 5  # the run takes more cores than the machine has
+EXIT_TOO_MANY = 5  # the run takes more cores than the machine has, or than it may use there
 
 ALL_CORES = "all"
 COUNT = "--count"
 
 
-def choose_cores(free: Sequence[int], wanted: int) -> Optional[List[int]]:
-    """Return the ``wanted`` lowest of the ``free`` cores, or ``None`` when too few are free."""
-    if wanted < 1 or len(free) < wanted:
+def choose_cores(
+    free: Sequence[int], wanted: int, allowed: AbstractSet[int]
+) -> Optional[List[int]]:
+    """Return the ``wanted`` lowest of the ``free`` cores that are ``allowed``.
+
+    Return ``None`` when too few of them are free.
+    """
+    usable = sorted(core for core in free if core in allowed)
+    if wanted < 1 or len(usable) < wanted:
         return None
-    return sorted(free)[:wanted]
+    return usable[:wanted]
 
 
 def parse_cores(text: str) -> List[int]:
@@ -160,7 +169,7 @@ def main(argv: List[str]) -> int:
     """Book the cores of a run, and print them; return the script's exit code."""
     if argv[1:2] == [COUNT]:
         return count(argv[0], argv[2])
-    state, folder, wanted, machine_cores, computer = argv
+    state, folder, wanted, machine_cores, allowed_cores, computer = argv
     path = Path(state, "bookings.json")
     data = _load(path)
     if data is None:
@@ -173,6 +182,9 @@ def main(argv: List[str]) -> int:
     booked = {core for booking in kept for core in parse_cores(booking["cores"])}
     machine = _machine(machine_cores)
     free = [core for core in machine if core not in booked]
+    allowed = set(machine)
+    if allowed_cores != ALL_CORES:
+        allowed.intersection_update(parse_cores(allowed_cores))
     own = [booking for booking in kept if booking["folder"] == folder]
     if own:
         # booked by a launch that didn't get to start run.sh, or that goes on elsewhere: the
@@ -186,8 +198,16 @@ def main(argv: List[str]) -> int:
             "ranks.\n".format(wanted, len(machine))
         )
         return EXIT_TOO_MANY
+    elif int(wanted) > len(allowed):
+        sys.stderr.write(
+            "The run takes {} cores, and may use only {} of the machine's cores: {}. Allow "
+            "other cores, or ask for fewer threads or ranks.\n".format(
+                wanted, len(allowed), format_cores(sorted(allowed)) if allowed else "none"
+            )
+        )
+        return EXIT_TOO_MANY
     else:
-        chosen = choose_cores(free, int(wanted))
+        chosen = choose_cores(free, int(wanted), allowed)
         if chosen is not None:
             # the cores file first: a booking always has it
             _write(Path(folder, "cores"), format_cores(chosen) + "\n")
@@ -199,7 +219,7 @@ def main(argv: List[str]) -> int:
                     "booked_at": now,
                 }
             )
-    answer = {"cores": chosen, "free": len(free)}
+    answer = {"cores": chosen, "free": sorted(free)}
     bookings = {"format_version": FORMAT_VERSION, "bookings": kept}
     _write(path, json.dumps(bookings, indent=2) + "\n")
     sys.stdout.write(json.dumps(answer) + "\n")

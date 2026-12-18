@@ -174,8 +174,14 @@ def test_resources_set_but_not_supported_are_all_refused() -> None:
         (Resources(threads=4), {"threads"}),
         (Resources(threads=1, ranks=0), set[str]()),
         (
-            Resources(threads=4, ranks=2, memory_mb=8000, time_limit_s=3600),
-            {"threads", "ranks", "memory_mb", "time_limit_s"},
+            Resources(
+                threads=4,
+                ranks=2,
+                memory_mb=8000,
+                time_limit_s=3600,
+                allowed_cores=tuple(range(8)),
+            ),
+            {"threads", "ranks", "memory_mb", "time_limit_s", "allowed_cores"},
         ),
     ],
     ids=["unsupported-left-unset", "defaults-given-explicitly", "all-supported"],
@@ -186,6 +192,34 @@ def test_resources_that_the_machine_can_apply_pass_the_check(
 ) -> None:
     """A field passes when it is supported, or when it keeps its default and asks nothing."""
     resources.check(supported)
+
+
+@pytest.mark.parametrize(
+    ("threads", "allowed", "error", "message"),
+    [
+        (1, (), ValueError, "takes 1 cores, and only 0 are allowed"),
+        (4, (0, 1, 2), ValueError, "takes 4 cores, and only 3 are allowed"),
+        (1, (-1, 0), ValueError, "Core -1 of the allowed cores is negative"),
+        (1, (0, 65536), ValueError, "Core 65536 of the allowed cores is above 65535"),
+        (1, (3, 2), ValueError, "in increasing order, each once"),
+        (1, (2, 2), ValueError, "in increasing order, each once"),
+        (1, [0, 1], TypeError, "a tuple of core numbers, or None"),
+        (1, (True,), TypeError, "a tuple of core numbers, or None"),
+    ],
+    ids=["none", "too-few", "negative", "too-high", "reversed", "twice", "list", "bool"],
+)
+def test_allowed_cores_that_the_booking_couldn_t_choose_among_are_refused(
+    threads: int,
+    allowed: Any,  # noqa: ANN401 (a value of any type, as a script may give)
+    error: type[Exception],
+    message: str,
+) -> None:
+    """Fewer than the run takes would wait forever; a list out of order would compare unequal.
+
+    A script that mypy doesn't check learns it at once, not at the booking after the send.
+    """
+    with pytest.raises(error, match=message):
+        Resources(threads=threads, allowed_cores=allowed)
 
 
 def _local(cores: Any) -> object:  # noqa: ANN401 (a value of any type, as a script may give)
