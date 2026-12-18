@@ -27,6 +27,7 @@ and a newer app can follow an older app's runs.
   pid               run.sh's process, the leader of the run's session
   cancel_requested  written by a cancel, or by run.sh when it gets TERM
   canceled          the cancel reached the run before its command ended
+  out_of_memory     the kernel killed the run for its memory limit, in its cgroup
   exit_code         written when the command ends
   state             sent, running or ended
   retrieved         each retrieval: the computer, its time, its files; a format version
@@ -65,8 +66,9 @@ and a newer app can follow an older app's runs.
    works. Otherwise, it writes `uncapped`. A line in the log says each way that doesn't work.
 9. Ends with the exit code `143` if a cancel came before this point: the command never starts.
 10. Starts the command under its caps, and waits for it.
-11. Writes `canceled` if the cancel reached the run before the command ended, then
-    `exit_code`, then `ended` to `state`.
+11. In the run's cgroup, writes `out_of_memory` if `memory.events` counts a kill for memory,
+    then removes the cgroup. Writes `canceled` if the cancel reached the run before the command
+    ended, then `exit_code`, then `ended` to `state`.
 
 `run.sh` starts in a session of its own, with `setsid nohup`. So it outlives the connection
 and the app. A run starts once: the launch creates the `launched` file with `noclobber`, and a
@@ -139,10 +141,11 @@ does to a run.
 | The folder holds | Execution state |
 | --- | --- |
 | `exit_code` `0` | `completed` |
+| `exit_code`, with `out_of_memory` | `out_of_memory`, "The run went past its memory limit." |
 | `exit_code`, with `canceled` | `canceled` |
 | `exit_code` `124` | `timeout`, "The run reached its time limit." |
 | `exit_code` `90` | `failed`, "The run's working folder run/ was missing at the start." |
-| `exit_code` `137` | `failed`, "The command was killed (signal KILL)." |
+| `exit_code` `137` | `failed`, "The command was killed (signal KILL)." Under `systemd-run`, the memory cap or the time limit's `KILL` |
 | another `exit_code` | `failed`, "The command ended with exit code N." |
 | `pid`, and `run.sh`'s session goes on | `running` |
 | no `pid`, with `cancel_requested` | `canceled` |

@@ -1103,6 +1103,16 @@ _NO_PROCESS = "99999999"  # past the largest pid Linux gives, 2**22
         ),
         ({"exit_code": "3", "cancel_requested": ""}, ExecutionState.failed, 3),
         ({"exit_code": "137"}, ExecutionState.failed, 137),
+        ({"exit_code": "137", "out_of_memory": ""}, ExecutionState.out_of_memory, 137),
+        # the kernel's kill ended the run, whatever the cancel or the time limit did after it
+        (
+            {"exit_code": "143", "cancel_requested": "", "canceled": "", "out_of_memory": ""},
+            ExecutionState.out_of_memory,
+            143,
+        ),
+        ({"exit_code": "124", "out_of_memory": ""}, ExecutionState.out_of_memory, 124),
+        # a command that ended on its own: a child killed for memory didn't end the run
+        ({"exit_code": "0", "out_of_memory": ""}, ExecutionState.completed, 0),
         ({"exit_code": "90"}, ExecutionState.failed, 90),
         ({"pid": _NO_PROCESS, "cancel_requested": ""}, ExecutionState.canceled, None),
     ],
@@ -1113,6 +1123,10 @@ _NO_PROCESS = "99999999"  # past the largest pid Linux gives, 2**22
         "canceled",
         "a cancel after the command's end",
         "killed",
+        "killed for memory",
+        "killed for memory as a cancel came",
+        "killed for memory at the time limit",
+        "the exit code 0 wins over a kill for memory",
         "run folder missing",
         "killed by the cancel, before it wrote exit_code",
     ],
@@ -1136,6 +1150,8 @@ def test_the_run_folder_s_files_decide_the_state(
     assert (state.execution, state.exit_code) == (execution, exit_code)
     if execution is ExecutionState.failed:
         assert state.reason is not None
+    if execution is ExecutionState.out_of_memory:
+        assert state.reason == "The run went past its memory limit."
 
 
 @pytest.mark.parametrize("how", ["killed", "rebooted"])

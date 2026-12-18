@@ -305,9 +305,10 @@ The command runs under these caps, when the request sets them:
   and MPI ranks inherit them, and `OMP_NUM_THREADS` is set to `threads`. A process can still
   change its own affinity: Linux doesn't hold it on the booked cores, nor on `allowed_cores`.
 
-The exit code `137` (`KILL`) doesn't tell the time limit's `KILL` from the memory cap. A run
-with this code is `failed`, with the reason "The command was killed (signal KILL).", not
-`out_of_memory`.
+A run killed for memory in a cgroup of its own, under the machine's `memory_cgroup`, is
+`out_of_memory`. Under `systemd-run`, the exit code `137` (`KILL`) doesn't tell the time limit's
+`KILL` from the memory cap: a run with this code is `failed`, with the reason "The command was
+killed (signal KILL).", not `out_of_memory`.
 
 [Caps](how-runs-work.md#caps) shows the command line that applies them.
 

@@ -249,8 +249,12 @@ def run_script(
             # The cgroup goes once the command has ended. The kernel frees the processes of a
             # run killed for memory or canceled a moment after wait returns: rmdir fails until
             # then, so it is tried again, for a bounded time. A process left in it keeps it.
+            # The kernel counts its kills in the cgroup's memory.events, read before the cgroup
+            # goes: out_of_memory is written before exit_code, as canceled is.
             cleanup += [
                 '  if [ -n "$chpc_cgroup" ]; then',
+                "    grep -qE '^oom_kill [1-9]' \"$chpc_cgroup/memory.events\" 2>/dev/null \\",
+                "      && chpc_put out_of_memory 1",
                 "    chpc_n=0",
                 '    until rmdir "$chpc_cgroup" 2>/dev/null || [ ! -d "$chpc_cgroup" ] \\',
                 f'        || [ "$chpc_n" -ge {_CGROUP_TRIES} ]; do',

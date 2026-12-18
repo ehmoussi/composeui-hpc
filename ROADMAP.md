@@ -599,10 +599,14 @@ ssh <target> "setsid nohup sh <dir>/run.sh </dev/null >/dev/null 2>&1 &
   `124` alone doesn't tell a cancel from the limit: uutils' `timeout` gives it for a `TERM` that
   it forwards. So `run.sh` times the limit too. A cancel before the limit writes `canceled`,
   which wins over `124`. A cancel after it is ignored: `timeout` already ends the command.
-- **Memory.** A cap on the whole run, without swap: with swap, a run past its limit would go on
-  in the swap, never killed. Killed for memory, the run is `out_of_memory`. `run.sh` tries two
-  ways, in this order, and writes `cgroup`, `systemd` or `uncapped` to the folder's `memory_cap`
-  file:
+- **Memory.** A cap on the whole run, without swap: with swap, a run past its limit would go on in
+  the swap, never killed. Killed for memory in a cgroup of its own, the run is `out_of_memory`:
+  `run.sh` reads the kernel's count of kills, `oom_kill` in the cgroup's `memory.events`, before the
+  cgroup goes, and writes the folder's `out_of_memory` before `exit_code`. This wins over a cancel
+  or a time limit that crossed it, not over the exit code `0`. Under `systemd-run`, the scope is
+  gone when `run.sh` could read it: a run killed for memory there is `failed`, with the exit code
+  `137`, as after the time limit's `KILL`. `run.sh` tries two ways, in this order, and writes
+  `cgroup`, `systemd` or `uncapped` to the folder's `memory_cap` file:
   - **A cgroup of the run's own,** under the machine's `memory_cgroup`. A folder without
     `cgroup.procs` isn't a cgroup, such as a workspace given by mistake: `run.sh` makes nothing
     there, and goes on to the next way. Otherwise, `run.sh` makes the run's cgroup, writes
@@ -759,6 +763,8 @@ app follow an older app's runs.
   cancel_requested  written by a cancel, or by run.sh when it gets TERM
   canceled        the cancel reached the run before the command ended: written by run.sh,
                   or by the cancel after KILL
+  out_of_memory   the kernel killed the run for its memory limit: written by run.sh, from
+                  its cgroup's memory.events
   exit_code       written when the command ends
   state           sent | running | ended
   retrieved       which files have been retrieved, by which computer and when; a format version

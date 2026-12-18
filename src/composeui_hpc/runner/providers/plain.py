@@ -163,7 +163,7 @@ done
 
 # One line per run folder, in the order of the arguments, with its index first:
 #   <index> folder <state or -> <exit_code or -> <cancel_requested 0/1> <canceled 0/1>
-#     <pid 0/1> <alive 0/1> <launched 0/1> <cores or -> <memory_cap or ->
+#     <out_of_memory 0/1> <pid 0/1> <alive 0/1> <launched 0/1> <cores or -> <memory_cap or ->
 #     <holder, empty when missing>
 #   <index> missing
 # "alive" is read before exit_code: run.sh writes exit_code before it ends, so a process
@@ -187,12 +187,14 @@ for d do
     state=$(tr '\t\n' '  ' 2>/dev/null < "$d/state") || state=-
     asked=0; [ -e "$d/cancel_requested" ] && asked=1
     canceled=0; [ -e "$d/canceled" ] && canceled=1
+    oom=0; [ -e "$d/out_of_memory" ] && oom=1
     launched=0; [ -e "$d/launched" ] && launched=1
     cores=$(tr '\t\n' '  ' 2>/dev/null < "$d/cores") || cores=-
     memory=$(tr '\t\n' '  ' 2>/dev/null < "$d/memory_cap") || memory=-
     holder=$(tr '\t\n' '  ' 2>/dev/null < "$d/holder")
-    printf '%s\tfolder\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$i" "$state" "$code" \
-      "$asked" "$canceled" "$started" "$alive" "$launched" "$cores" "$memory" "$holder"
+    printf '%s\tfolder\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$i" "$state" \
+      "$code" "$asked" "$canceled" "$oom" "$started" "$alive" "$launched" "$cores" "$memory" \
+      "$holder"
   else
     printf '%s\tmissing\n' "$i"
   fi
@@ -1176,7 +1178,8 @@ _LINE = re.compile(
     r"(?P<index>[0-9]+)\t(?:(?P<missing>missing)|folder"
     r"\t *(?P<state>-|" + "|".join(state.value for state in FolderState) + r") *"
     r"\t *(?P<exit_code>-|[0-9]+) *"
-    r"\t(?P<cancel_requested>[01])\t(?P<canceled>[01])\t(?P<started>[01])\t(?P<alive>[01])"
+    r"\t(?P<cancel_requested>[01])\t(?P<canceled>[01])\t(?P<out_of_memory>[01])"
+    r"\t(?P<started>[01])\t(?P<alive>[01])"
     # any text: cores that can't be read don't hide the run's state
     r"\t(?P<launched>[01])\t(?P<cores>[^\t]*)\t(?P<memory_cap>[^\t]*)\t(?P<holder>[^\t]*))"
 )
@@ -1190,6 +1193,7 @@ class _FolderLine:
     exit_code: Optional[int]
     cancel_requested: bool
     canceled: bool
+    out_of_memory: bool
     started: bool
     alive: bool
     launched: bool
@@ -1222,6 +1226,7 @@ def _parse_line(
         exit_code=None if match["exit_code"] == "-" else int(match["exit_code"]),
         cancel_requested=match["cancel_requested"] == "1",
         canceled=match["canceled"] == "1",
+        out_of_memory=match["out_of_memory"] == "1",
         started=match["started"] == "1",
         alive=match["alive"] == "1",
         launched=match["launched"] == "1",
@@ -1255,7 +1260,9 @@ def _cores(text: str) -> Optional[str]:
 def _folder_state(folder: _FolderLine, observed_at: datetime) -> RunState:
     """Return the execution state that a run folder's files say."""
     if folder.exit_code is not None:
-        execution, reason = _ended(folder.exit_code, canceled=folder.canceled)
+        execution, reason = _ended(
+            folder.exit_code, canceled=folder.canceled, out_of_memory=folder.out_of_memory
+        )
         return RunState(execution, observed_at, folder.native, reason, folder.exit_code)
     if folder.alive:
         return RunState(ExecutionState.running, observed_at, folder.native)
@@ -1292,20 +1299,26 @@ def _before_start(folder: _FolderLine) -> ExecutionState:
 _FAILURES = {
     EXIT_NO_RUN_FOLDER: "The run's working folder run/ was missing at the start.",
     EXIT_EARLIER_INPUT: "An input from an earlier run couldn't be copied: see the log.",
-    # the memory cap, or the time limit's KILL: the code alone doesn't tell which
+    # under systemd-run, the memory cap or the time limit's KILL: the code alone doesn't tell
     _EXIT_KILLED: "The command was killed (signal KILL).",
 }
 
 
-def _ended(code: int, *, canceled: bool) -> tuple[ExecutionState, Optional[str]]:
+def _ended(
+    code: int, *, canceled: bool, out_of_memory: bool
+) -> tuple[ExecutionState, Optional[str]]:
     """Return the state of a run that ended with ``code``.
 
     ``canceled`` says that the cancel reached the run before its command ended, and before its
     time limit. Even then, the exit code 0 wins: the command ended on its own. The time limit's
-    code ``124`` doesn't: uutils' ``timeout`` gives it for a cancel too.
+    code ``124`` doesn't: uutils' ``timeout`` gives it for a cancel too. ``out_of_memory`` says
+    that the kernel killed a process of the run's cgroup for its memory limit: the whole run
+    then ends, and this wins over a cancel or a time limit that crossed it.
     """
     if code == 0:
         return ExecutionState.completed, None
+    if out_of_memory:
+        return ExecutionState.out_of_memory, "The run went past its memory limit."
     if canceled:
         return ExecutionState.canceled, None
     if code == _EXIT_TIMEOUT:

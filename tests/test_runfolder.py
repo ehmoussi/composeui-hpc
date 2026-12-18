@@ -575,6 +575,34 @@ def test_a_run_is_capped_in_a_cgroup_of_its_own_under_the_machine_s_memory_cgrou
     assert removals.read_text() == f"{cgroup}\n"
 
 
+@linux_only
+@pytest.mark.parametrize(("kills", "out_of_memory"), [(1, True), (0, False)])
+def test_a_kill_for_memory_in_the_run_s_cgroup_is_recorded(
+    runs: _Runs,
+    tmp_path: Path,
+    on_path: Callable[[str, str], None],
+    kills: int,
+    out_of_memory: bool,  # noqa: FBT001 (pytest parameter)
+) -> None:
+    """``run.sh`` reads the kernel's count of kills in ``memory.events`` before the cgroup goes.
+
+    The command plays the kernel: it writes the count, then ends by ``KILL``.
+    """
+    on_path("rmdir", "exit 0\n")
+    cgroups = tmp_path / "cgroups"
+    cgroups.mkdir()
+    (cgroups / "cgroup.procs").touch()
+    cgroup = cgroups / f"chpc-{RUN_ID}-1"
+    kernel = f'printf "oom {kills}\\noom_kill {kills}\\n" > "$1/memory.events"; kill -KILL $$'
+    command = Command("sh", ("-c", kernel, "sh", str(cgroup)))
+
+    run = runs.make_and_start(command, Resources(memory_mb=64), memory_cgroup=cgroups)
+    run.wait_for_end()
+
+    assert run.read("exit_code") == "137\n"
+    assert (run.folder / "out_of_memory").exists() is out_of_memory
+
+
 def _cgroups_that_rmdir_removes_at_try(
     tmp_path: Path, on_path: Callable[[str, str], None], tries: int
 ) -> Path:

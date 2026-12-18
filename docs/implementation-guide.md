@@ -476,9 +476,10 @@ Why it looks like this:
   `canceled`. Any other code with `canceled` means canceled: `124` or `143` after `TERM`, `137`
   after the cancel's `KILL`. Without `canceled`, `124` means timeout. `137` without it means
   `systemd-run` killed the run for memory, or timeout's `KILL`. Check this on the `sshd` image
-  (step 10). For a reliable `out_of_memory`, read
-  `systemctl --user show -p Result chpc-<id>.scope` in `chpc_finish` before the scope goes
-  away (step 10).
+  (step 10). In the run's own cgroup, `chpc_finish` reads `oom_kill` in `memory.events` before
+  the `rmdir`, and writes `out_of_memory` before `exit_code`: any code but `0` with it means
+  `out_of_memory`. Under `systemd-run`, the same would need
+  `systemctl --user show -p Result chpc-<id>.scope` before the scope goes away: not done.
 - **`run.sh` tries `systemd-run --user` itself** (§9), at the launch, rather than rely on a Test
   connection of the past. Without the try, a run with a memory limit would fail at once on a machine
   without a user session of systemd. The try gives the run's properties: a `systemd-run` that
