@@ -852,9 +852,10 @@ def test_a_run_s_memory_cap_is_read_with_its_state(
 
 
 def test_a_run_is_capped_in_the_machine_s_memory_cgroup(
-    provider: PlainProvider, tmp_path: Path
+    provider: PlainProvider, tmp_path: Path, on_path: Callable[[str, str], None]
 ) -> None:
     """The provider gives ``run.sh`` the machine's cgroup: a plain folder stands in for it."""
+    on_path("rmdir", "exit 0\n")  # keeps the cgroup's files, to read them
     cgroups = tmp_path / "cgroups"
     cgroups.mkdir()
     (cgroups / "cgroup.procs").touch()
@@ -869,6 +870,35 @@ def test_a_run_is_capped_in_the_machine_s_memory_cgroup(
     state = _wait_for_state(capped, ref, ExecutionState.completed)
     assert state.memory_cap is MemoryCap.cgroup
     assert (cgroups / "chpc-run-1-1" / "memory.max").read_text() == "1024M\n"
+
+
+def test_the_removal_of_a_run_removes_the_cgroup_that_run_sh_left(
+    provider: PlainProvider, tmp_path: Path, on_path: Callable[[str, str], None]
+) -> None:
+    """A ``run.sh`` killed before its end leaves its cgroup: the run folder's removal takes it.
+
+    The first ``rmdir`` keeps the cgroup, as for a killed ``run.sh``; the second removes it
+    with its files, as the kernel does.
+    """
+    on_path("rmdir", "exit 0\n")
+    cgroups = tmp_path / "cgroups"
+    cgroups.mkdir()
+    (cgroups / "cgroup.procs").touch()
+    machine = attrs.evolve(provider.machine, memory_cgroup=remote_path(cgroups))
+    capped = PlainProvider(machine, provider.transport, computer="laptop", cancel_grace=1)
+    attempt = _attempt(capped)
+    resources = Resources(memory_mb=1024)
+    attempt = attrs.evolve(attempt, request=attrs.evolve(attempt.request, resources=resources))
+    ref = capped.start(attempt)
+    _wait_for_state(capped, ref, ExecutionState.completed)
+    left = cgroups / "chpc-run-1-1"
+    assert left.is_dir()
+    on_path("rmdir", '[ "$1" != -- ] || shift\nrm -r -- "$1"\n')
+
+    capped.remove(ref)
+
+    assert not left.exists()
+    assert not Path(ref.folder.as_posix()).exists()
 
 
 def test_a_run_without_a_memory_limit_has_no_memory_cap(provider: PlainProvider) -> None:

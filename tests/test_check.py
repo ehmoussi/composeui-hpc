@@ -82,7 +82,7 @@ def reach(
 ) -> tuple[Machine, Transport]:
     """Return a machine of each kind and its transport, with ``systemd-run`` that works."""
     # the real systemd-run would depend on this computer's session
-    on_path("systemd-run", 'shift 4; exec "$@"\n')
+    on_path("systemd-run", 'while [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n')
     if request.param == "ssh":
         root = request.getfixturevalue("fake_ssh")
         assert isinstance(root, Path)
@@ -736,6 +736,22 @@ def test_without_systemd_run_memory_isn_t_capped(
     assert "Failed to connect to bus" in _warning(results[-2]).output
 
 
+def test_systemd_run_is_checked_with_the_properties_of_a_run(
+    reach: tuple[Machine, Transport], on_path: Callable[[str, str], None]
+) -> None:
+    """A systemd that refuses a run's property, such as an old one, caps no run: it warns."""
+    machine, transport = reach
+    on_path(
+        "systemd-run",
+        'case " $* " in *" MemorySwapMax=0 "*) echo "Unknown assignment: MemorySwapMax=0" >&2\n'
+        "exit 1;; esac\n",
+    )
+
+    results = _results(machine, transport)
+
+    assert "Unknown assignment" in _warning(results[-2]).output
+
+
 def test_a_memory_cgroup_that_works_caps_memory_without_systemd_run(
     reach: tuple[Machine, Transport], on_path: Callable[[str, str], None], tmp_path: Path
 ) -> None:
@@ -759,15 +775,27 @@ def test_a_memory_cgroup_that_works_caps_memory_without_systemd_run(
     assert (check / "cgroup.procs").read_text().strip().isdigit()
 
 
-@pytest.mark.parametrize("folder", ["missing", "not-a-cgroup"])
+@pytest.mark.parametrize(
+    ("folder", "systemd_run"),
+    [("missing", None), ("not-a-cgroup", None), ("missing", "exit 1\n")],
+    ids=["missing", "not-a-cgroup", "without-systemd-run"],
+)
 def test_a_memory_cgroup_that_doesn_t_work_warns_with_its_help(
-    reach: tuple[Machine, Transport], tmp_path: Path, folder: str
+    reach: tuple[Machine, Transport],
+    on_path: Callable[[str, str], None],
+    tmp_path: Path,
+    folder: str,
+    systemd_run: Optional[str],
 ) -> None:
-    """A warning, as without systemd-run: runs then try systemd-run --user.
+    """A warning that says whether ``systemd-run --user`` caps the runs in its place.
 
     A folder without ``cgroup.procs``, such as a workspace given by mistake, isn't a cgroup.
     """
     machine, transport = reach
+    then = "Runs are capped by systemd-run --user instead."
+    if systemd_run is not None:
+        on_path("systemd-run", systemd_run)
+        then = "systemd-run --user doesn't work either: memory is not capped on this machine."
     (tmp_path / "not-a-cgroup").mkdir()
     cgroup = remote_path(tmp_path / folder)
 
@@ -776,9 +804,10 @@ def test_a_memory_cgroup_that_doesn_t_work_warns_with_its_help(
     warning = _warning(results[-2])
     assert warning.message == (
         f"Memory can't be capped in {cgroup}: the account can't make a cgroup there and move a "
-        "process into it. Runs try systemd-run --user instead."
+        f"process into it. {then}"
     )
-    assert "SSH sessions must start inside it" in warning.help[1].text
+    assert "memory controller in its cgroup.subtree_control" in warning.help[0].text
+    assert "SSH sessions must start in a cgroup under it" in warning.help[1].text
     assert warning.output == f"{cgroup} is not a cgroup: it has no cgroup.procs."
     assert list((tmp_path / "not-a-cgroup").iterdir()) == []
 

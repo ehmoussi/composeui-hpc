@@ -126,6 +126,24 @@ def test_the_cores_and_memory_cap_of_a_run_stay_known_once_read(records: RunReco
     )
 
 
+def test_a_memory_cap_of_a_newer_version_is_read_as_not_known(
+    new_records: Callable[[], RunRecordTable], tmp_path: Path
+) -> None:
+    """A value that a later version writes, on the same computer, leaves the runs readable."""
+    run, attempt = _run("r1")
+    records = new_records()
+    records.add(run, attempt, T0)
+    records.observe(attempt, RunState(ExecutionState.running, T0, memory_cap=MemoryCap.cgroup))
+    db = sqlite3.connect(tmp_path / "runs.sqlite")
+    with db:
+        db.execute("UPDATE states SET memory_cap = 'later'")
+    db.close()
+
+    record = new_records().get(run.id)
+
+    assert record.execution == RunState(ExecutionState.running, T0)
+
+
 def test_an_ended_execution_state_is_final(records: RunRecordTable) -> None:
     """A later observation never brings an ended run back, such as a ``pid`` reused."""
     run, attempt = _run("r1")

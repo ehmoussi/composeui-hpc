@@ -494,8 +494,12 @@ Why it looks like this:
   then do the positional parameters hold a `sh` that moves itself into the cgroup and runs the
   rest of the command line. Any failure tries `systemd-run` instead, with a line in the log: a
   cgroup that the account can make but can't move a process into would fail the run.
-  `chpc_finish` removes the cgroup: `rmdir` removes only a cgroup without processes, so a process
-  that outlives the command keeps it.
+  `run.sh` writes the cgroup's path to the folder's `cgroup` file.
+- **`chpc_finish` tries `rmdir` of the cgroup again, for 3 s at most.** The kernel frees the
+  processes of a run killed for memory, or canceled, a moment after `wait` returns: a single
+  `rmdir` left the cgroup of most of these runs. A process that outlives the command keeps it:
+  the tries end, and the run ends. The provider's `remove` removes the cgroup of the `cgroup`
+  file before the folder, for a `run.sh` killed before its end.
 - **`memory_cap`** holds `cgroup`, `systemd` or `uncapped`. The states command reads it, and gives
   it as `RunState.memory_cap`. A missing file, or a value of a newer version, gives `None`: not
   known, never "not capped". The records keep it once the folder is gone, as the cores.
@@ -510,10 +514,11 @@ reaches the command under `timeout`, a cancel during the setup lines, `run/` mis
 a memory limit where `systemd-run` fails: it ends with `0`, and `memory_cap` says `uncapped`. A
 plain folder with a `cgroup.procs` stands in for a memory cgroup: `run.sh` writes its limits there
 and moves the command in. A folder without `cgroup.procs`, or missing, leaves the cap to
-`systemd-run`, and nothing is made there. The real cgroup needs a container where the account's
-sessions start in it. It makes the folder on `LocalTransport` and on the fake `ssh`: the modes, an
-existing folder left unchanged, a missing workspace, and a folder half made removed. It reads a
-hand-written `request.json`.
+`systemd-run`, and nothing is made there. A fake `rmdir` that fails at first shows the tries, and
+their bound. The contract tests check that `remove` takes a cgroup left. The real cgroup needs a
+container where the account's sessions start under it. It makes the folder on `LocalTransport` and
+on the fake `ssh`: the modes, an existing folder left unchanged, a missing workspace, and a folder
+half made removed. It reads a hand-written `request.json`.
 
 ### Step 5: the plain-machine provider (§9)
 
@@ -738,9 +743,11 @@ Done: `runner/check.py` and `runner/hooks.py`.
      that name the environment run after it. When the probe fails, they run first: the first
      that fails is shown in place of the probe's failure.
   5. `extra`: the app's other checks.
-  6. `memory_cap`: `systemd-run --user --scope --quiet -- true`. With a machine's
-     `memory_cgroup`, a cgroup made there, its limits written, a process moved into it, then
-     removed, as `run.sh` does. A failure is a warning. Hooks whose `caps_memory` is `False` skip
+  6. `memory_cap`: `systemd-run --user --scope --quiet` with a run's properties, `-- true`: a
+     systemd that refuses one caps no run. With a machine's `memory_cgroup`, a cgroup made there,
+     its limits written, a process moved into it, then removed, as `run.sh` does; where it fails,
+     `systemd-run` is tried, and the warning says whether it caps the runs. A failure is a
+     warning. Hooks whose `caps_memory` is `False` skip
      it.
 - `runner/hooks.py` holds what the app gives: `CheckHooks`, a `Protocol` with
   `version_probe(environment) -> Optional[Command]`, `extra_checks(machine) ->

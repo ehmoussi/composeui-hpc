@@ -130,6 +130,8 @@ _EXIT_EXISTS = 3  # the exit code of the creation command when the folder exists
 _UNIT_NAME = re.compile(r"[A-Za-z0-9_.-]+")
 # a systemd-run that waits on a user bus that doesn't answer must not hold the run back
 _MEMORY_PROBE_S = 10
+#: the tries of rmdir on the run's cgroup, 0.1 s apart, once its command has ended
+_CGROUP_TRIES = 30
 
 
 class FolderState(enum.Enum):
@@ -244,8 +246,18 @@ def run_script(
             if not memory_cgroup.is_absolute():
                 msg = f"A machine's memory cgroup must be an absolute path: {memory_cgroup}"
                 raise ValueError(msg)
-            # the cgroup goes once the command has ended; a process left in it keeps it
-            cleanup.append('  [ -z "$chpc_cgroup" ] || rmdir "$chpc_cgroup" 2>/dev/null')
+            # The cgroup goes once the command has ended. The kernel frees the processes of a
+            # run killed for memory or canceled a moment after wait returns: rmdir fails until
+            # then, so it is tried again, for a bounded time. A process left in it keeps it.
+            cleanup += [
+                '  if [ -n "$chpc_cgroup" ]; then',
+                "    chpc_n=0",
+                '    until rmdir "$chpc_cgroup" 2>/dev/null || [ ! -d "$chpc_cgroup" ] \\',
+                f'        || [ "$chpc_n" -ge {_CGROUP_TRIES} ]; do',
+                "      chpc_n=$((chpc_n + 1)); sleep 0.1",
+                "    done",
+                "  fi",
+            ]
             memory = _cgroup_lines(memory_cgroup / unit, resources.memory_mb)
         memory += _memory_lines(unit, resources.memory_mb, indent="  " if cleanup else "")
         if cleanup:
@@ -384,6 +396,8 @@ def _cgroup_lines(cgroup: PurePosixPath, memory_mb: int) -> list[str]:
         '    && echo 1 > "$chpc_cgroup/memory.oom.group" \\',
         '    && sh -c \'echo $$ > "$1/cgroup.procs"\' sh "$chpc_cgroup"; } 2>/dev/null; then',
         '  set -- sh -c \'echo $$ > "$0/cgroup.procs" && exec "$@"\' "$chpc_cgroup"',
+        # the removal of the run folder removes a cgroup that run.sh couldn't, if it was killed
+        '  chpc_put cgroup "$chpc_cgroup"',
         f"  chpc_put memory_cap {MemoryCap.cgroup.value}",
         "else",
         '  rmdir "$chpc_cgroup" 2>/dev/null',

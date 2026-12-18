@@ -389,6 +389,8 @@ printf '%s\\n' "$2" > "$d/holder.tmp" && mv -f "$d/holder.tmp" "$d/holder"
 # The folder is moved to a hidden name first, then removed. A file written by its path meanwhile,
 # such as run.sh's last state, or the lock that another command opens, can't land in it then:
 # rm would find the folder not empty. A hidden folder left by a removal that failed goes first.
+# The run's cgroup goes too, if run.sh was killed before it removed it: rmdir removes only an
+# empty one, and a process left in it keeps it.
 # $1: the run folder; $2: this computer.
 _REMOVE = (
     ALIVE
@@ -410,6 +412,7 @@ if [ ! -e "$d/exit_code" ]; then
     exit {_GOES_ON}
   fi
 fi
+[ ! -f "$d/cgroup" ] || rmdir -- "$(cat "$d/cgroup")" 2>/dev/null || :
 t=$(dirname -- "$d")/.removing-$(basename -- "$d")
 {{ [ ! -e "$t" ] || rm -rf -- "$t"; }} && mv -- "$d" "$t" && rm -rf -- "$t"
 """

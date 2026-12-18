@@ -789,8 +789,20 @@ def _run_state(  # noqa: PLR0913, PLR0917 (a column each)
         reason=reason,
         exit_code=exit_code,
         cores=cores,
-        memory_cap=None if memory_cap is None else MemoryCap(memory_cap),
+        memory_cap=_read_memory_cap(memory_cap),
     )
+
+
+def _read_memory_cap(value: Optional[str]) -> Optional[MemoryCap]:
+    """Return a ``states`` row's memory cap, ``None`` when not known.
+
+    A later version, on the same computer, may write a value that this one doesn't know: the
+    run stays readable, as its run folder's ``memory_cap`` file does.
+    """
+    try:
+        return None if value is None else MemoryCap(value)
+    except ValueError:
+        return None
 
 
 def _record(row: _Row) -> RunRecord:

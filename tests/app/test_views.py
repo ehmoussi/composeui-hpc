@@ -398,7 +398,7 @@ def test_the_details_show_the_request_the_attempt_and_each_state_apart(
         DetailRow("Cores", "4: 4 threads"),
         DetailRow("Allowed cores", "0-3,8"),
         DetailRow("Memory", "4096 MB"),
-        DetailRow("Memory cap", "Not applied: no memory cap works on this machine"),
+        DetailRow("Memory cap", "Not applied: no memory cap worked when the run started"),
         DetailRow("Time limit", "1 h 30 min"),
         DetailRow("Attempt", "1, in /w/run-1"),
         DetailRow("Execution", "Failed"),

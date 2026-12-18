@@ -21,6 +21,7 @@ and a newer app can follow an older app's runs.
   request.json      the attempt, the computer that started it, a format version
   cores             the run's booked cores
   memory_cap        cgroup, systemd or uncapped: how the memory was capped, with a memory limit
+  cgroup            the path of the run's cgroup, when run.sh made one
   launched          written once, when run.sh starts: a run never starts twice
   boot_id           the machine's boot when run.sh started, written before pid
   pid               run.sh's process, the leader of the run's session
@@ -86,8 +87,15 @@ timeout --kill-after=30 <time limit> \
 - **A machine's `memory_cgroup` comes first,** if it holds `cgroup.procs`, as a cgroup does. The
   command runs in `<memory_cgroup>/chpc-<run-id>-<attempt>`, in place of `systemd-run`. That cgroup
   has the run's `memory.max`, a `memory.swap.max` of `0`, and `memory.oom.group`: the whole run ends
-  on its limit. `run.sh` removes it once the command has ended.
-- **The account's sessions must start inside `memory_cgroup`.** A process moves only between two
+  on its limit. The administrator puts the memory controller in `memory_cgroup`'s own
+  `cgroup.subtree_control`.
+- **The run's cgroup goes once the command has ended.** `run.sh` tries for 3 s at most: the
+  kernel frees the processes of a run killed for memory, or canceled, a moment later. Where
+  `run.sh` was killed first, the removal of the run folder removes the cgroup. A process left in
+  it keeps it, until a later removal or the machine's reboot. So does a process that a cancel's
+  `TERM` doesn't reach, such as a solver under a shell, until the cancel's `KILL`.
+- **The account's sessions must start in a cgroup under `memory_cgroup`,** not in it: a cgroup
+  that gives its controllers to its children holds no process. A process moves only between two
   cgroups of the account's. In a container, the entrypoint, as root, makes the cgroup, gives it
   to the account, and puts `sshd` in a cgroup under it. Docker mounts the cgroups read-only:
   the entrypoint needs `--cap-add SYS_ADMIN` to mount them again writable.

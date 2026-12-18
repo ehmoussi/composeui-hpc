@@ -139,6 +139,8 @@ desktop.remove(run.ref)
 - **A run that goes on is kept.** `remove` raises `ProviderError`: cancel the run first.
 - **A folder that ComposeUI HPC can't prove it made is kept.** Without `request.json`, or with
   one of another format, `remove` raises `UnreadableError`.
+- **The run's cgroup goes too,** if the run was capped in the machine's `memory_cgroup` and its
+  `run.sh` couldn't remove it.
 - **A folder gone already stays so**, without an error. This is also true when another app
   removes it while `remove` starts.
 - **A run canceled before its start is removed at once.** Its `run.sh`, if it starts later,

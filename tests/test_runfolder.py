@@ -549,9 +549,11 @@ def test_a_run_is_capped_in_a_cgroup_of_its_own_under_the_machine_s_memory_cgrou
     """``run.sh`` writes the cgroup's limits, then the command moves itself into it.
 
     A plain folder with a ``cgroup.procs`` stands in for the machine's cgroup: its files are
-    written as the kernel's.
+    written as the kernel's. A ``rmdir`` that keeps the folder lets the test read them.
     """
     on_path("systemd-run", "exit 1\n")  # the cgroup is tried first
+    removals = tmp_path / "removals"
+    on_path("rmdir", f'echo "$*" >> {removals}\n')
     cgroups = tmp_path / "cgroups"
     cgroups.mkdir()
     (cgroups / "cgroup.procs").touch()
@@ -567,6 +569,62 @@ def test_a_run_is_capped_in_a_cgroup_of_its_own_under_the_machine_s_memory_cgrou
     assert (cgroup / "memory.swap.max").read_text() == "0\n"
     assert (cgroup / "memory.oom.group").read_text() == "1\n"
     assert (cgroup / "cgroup.procs").read_text() == run.read("run/command_pid")
+    # recorded for the removal of the folder, and removed once the command has ended
+    assert run.read("cgroup") == f"{cgroup}\n"
+    assert removals.read_text() == f"{cgroup}\n"
+
+
+def _cgroups_that_rmdir_removes_at_try(
+    tmp_path: Path, on_path: Callable[[str, str], None], tries: int
+) -> Path:
+    """Return a stand-in for a machine's cgroup, whose run's cgroup goes at the given try.
+
+    The kernel frees the processes of a run killed for memory, or canceled, a moment after the
+    command has ended: until then, ``rmdir`` of its cgroup fails.
+    """
+    count = tmp_path / "tries"
+    count.write_text("0")
+    on_path(
+        "rmdir",
+        f'n=$(($(cat {count}) + 1)); echo "$n" > {count}\n'
+        f'[ "$n" -ge {tries} ] || exit 1\n'
+        'rm -r -- "$1"\n',
+    )
+    cgroups = tmp_path / "cgroups"
+    cgroups.mkdir()
+    (cgroups / "cgroup.procs").touch()
+    return cgroups
+
+
+@linux_only
+def test_the_run_s_cgroup_is_removed_once_the_kernel_lets_it_go(
+    runs: _Runs, tmp_path: Path, on_path: Callable[[str, str], None]
+) -> None:
+    """``rmdir`` is tried again after the command has ended, until the cgroup goes."""
+    cgroups = _cgroups_that_rmdir_removes_at_try(tmp_path, on_path, 3)
+
+    run = runs.make_and_start(Command("true"), Resources(memory_mb=64), memory_cgroup=cgroups)
+    run.wait_for_end()
+
+    assert run.read("exit_code") == "0\n"
+    assert (tmp_path / "tries").read_text() == "3\n"
+    assert not (cgroups / f"chpc-{RUN_ID}-1").exists()
+
+
+@linux_only
+def test_a_cgroup_that_stays_doesn_t_hold_the_end_of_the_run(
+    runs: _Runs, tmp_path: Path, on_path: Callable[[str, str], None]
+) -> None:
+    """A process left in the cgroup keeps it: ``run.sh`` gives up after its tries, and ends."""
+    cgroups = _cgroups_that_rmdir_removes_at_try(tmp_path, on_path, 1000)
+
+    run = runs.make_and_start(Command("true"), Resources(memory_mb=64), memory_cgroup=cgroups)
+    run.wait_for_end()
+
+    assert run.read("exit_code") == "0\n"
+    assert run.read("state") == "ended\n"
+    assert (tmp_path / "tries").read_text() == "31\n"  # the first try, and 30 more
+    assert (cgroups / f"chpc-{RUN_ID}-1").exists()
 
 
 @linux_only

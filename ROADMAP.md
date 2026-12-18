@@ -487,11 +487,12 @@ Checks in order, stopping at the first failure:
    and the app's version probe. A missing solver then fails the app's check, with the app's help,
    not the probe with a generic one.
 7. The app's other extra checks.
-8. Whether `systemd-run --user --scope` works. If not, a warning: "Memory is not capped on this
-   machine." With the machine's `memory_cgroup`, whether that cgroup works in its place: a cgroup
-   made there, its limits written, and a process moved into it. If not, a warning that runs try
-   `systemd-run --user` instead. An app whose runs never ask for a memory cap skips this step: the
-   warning would only ask an administrator to change the machine for nothing.
+8. Whether `systemd-run --user --scope` works, with the properties of a run's cap. If not, a
+   warning: "Memory is not capped on this machine." With the machine's `memory_cgroup`, whether that
+   cgroup works in its place: a cgroup made there, its limits written, and a process moved into it.
+   If not, a warning that says whether `systemd-run --user` caps the runs instead. An app whose runs
+   never ask for a memory cap skips this step: the warning would only ask an administrator to change
+   the machine for nothing.
 
 When it succeeds: "ready: 64 cores, stable — 18.1.0, dev — 18.1.0". When it fails, it shows what
 to do:
@@ -606,10 +607,19 @@ ssh <target> "setsid nohup sh <dir>/run.sh </dev/null >/dev/null 2>&1 &
     `cgroup.procs` isn't a cgroup, such as a workspace given by mistake: `run.sh` makes nothing
     there, and goes on to the next way. Otherwise, `run.sh` makes the run's cgroup, writes
     `memory.max`, `memory.swap.max` (`0`) and `memory.oom.group` (`1`: the whole run ends on its
-    limit, not one of its processes), and moves the command into it. It removes it at the end.
-    A process moves only between two cgroups of the account's: the account's sessions must
-    start inside `memory_cgroup` too. In a container, the entrypoint needs
-    `--cap-add SYS_ADMIN` to make the cgroups writable, not `--privileged`.
+    limit, not one of its processes), and moves the command into it. The administrator puts the
+    memory controller in `memory_cgroup`'s own `cgroup.subtree_control`. A process moves only
+    between two cgroups of the account's: the account's sessions must start in a cgroup under
+    `memory_cgroup`, not in it, as a cgroup that gives its controllers to its children holds no
+    process. In a container, the entrypoint needs `--cap-add SYS_ADMIN` to make the cgroups
+    writable, not `--privileged`.
+  - **The run's cgroup goes once its command has ended.** The kernel frees the processes of a
+    run killed for memory, or canceled, a moment after the command's end: `run.sh` tries
+    `rmdir` again, 0.1 s apart, for 3 s at most. It writes the cgroup's path to the folder's
+    `cgroup` file: the removal of the run folder removes a cgroup that `run.sh` couldn't, as
+    after a `KILL` of `run.sh`. A process left in the cgroup keeps it, until a removal after
+    its end, or the machine's reboot. So does a process that a cancel's `TERM` doesn't reach,
+    such as a solver under a shell, until the cancel's `KILL`.
   - **`systemd-run --user --scope -p MemoryMax= -p MemorySwapMax=0`.** `run.sh` first runs
     `true` under it with the run's properties, bounded by `timeout`, and uses it only if that
     works.
@@ -742,6 +752,7 @@ app follow an older app's runs.
   request.json    the request, the computer that started it, a format version
   cores           the run's booked cores, in taskset syntax
   memory_cap      cgroup | systemd | uncapped: how run.sh capped the memory, with a memory limit
+  cgroup          the path of the run's cgroup, when run.sh made one
   launched        written once, when run.sh is started: a run is never launched twice
   boot_id         the machine's boot when run.sh started, written before pid
   pid             run.sh's process, the leader of the run's session

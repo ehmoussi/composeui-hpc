@@ -163,7 +163,19 @@ folder workspace "$ws"
 folder tmpdir "$tmp"
 """
 
-_MEMORY_CAP = ["systemd-run", "--user", "--scope", "--quiet", "--", "true"]
+# with the properties of a run's cap, as run.sh tries them: a systemd may refuse one
+_MEMORY_CAP = [
+    "systemd-run",
+    "--user",
+    "--scope",
+    "--quiet",
+    "-p",
+    "MemoryMax=1G",
+    "-p",
+    "MemorySwapMax=0",
+    "--",
+    "true",
+]
 # a cgroup in the machine's memory cgroup, its limits, and a process moved in, as run.sh does
 _MEMORY_CGROUP = r"""if [ ! -e "$1/cgroup.procs" ]; then
   echo "$1 is not a cgroup: it has no cgroup.procs."
@@ -783,21 +795,35 @@ def _check_memory_cgroup(
             CheckStep.memory_cap,
             Message("Memory can be capped in {cgroup}.", cgroup=cgroup.as_posix()),
         )
+    # runs try systemd-run --user then: say whether it caps them
+    systemd = _run(
+        CheckStep.memory_cap, machine, transport, _MEMORY_CAP, timeout=timeout, windows=windows
+    )
+    if systemd.returncode == 0:
+        message = Message(
+            "Memory can't be capped in {cgroup}: the account can't make a cgroup there and "
+            "move a process into it. Runs are capped by systemd-run --user instead.",
+            cgroup=cgroup.as_posix(),
+        )
+    else:
+        message = Message(
+            "Memory can't be capped in {cgroup}: the account can't make a cgroup there and "
+            "move a process into it. systemd-run --user doesn't work either: memory is not "
+            "capped on this machine.",
+            cgroup=cgroup.as_posix(),
+        )
     return CheckWarning(
         CheckStep.memory_cap,
-        Message(
-            "Memory can't be capped in {cgroup}: the account can't make a cgroup there and "
-            "move a process into it. Runs try systemd-run --user instead.",
-            cgroup=cgroup.as_posix(),
-        ),
+        message,
         (
             HelpLine(
                 "Ask the machine's administrator to give the account this cgroup, with the "
-                "memory controller in its parent's cgroup.subtree_control."
+                "memory controller in its cgroup.subtree_control."
             ),
+            # no process may sit in a cgroup whose controllers its children use
             HelpLine(
-                "The account's SSH sessions must start inside it too: a process moves only "
-                "between two cgroups of the account's."
+                "The account's SSH sessions must start in a cgroup under it too: a process "
+                "moves only between two cgroups of the account's."
             ),
         ),
         output=_output(completed),
