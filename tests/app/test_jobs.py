@@ -1923,6 +1923,7 @@ def test_a_holder_read_before_the_run_is_taken_back_changes_nothing(
     (app.folder(run_id) / GATE).touch()
 
     app.wait_for_transfer(run_id, TransferState.retrieved)
+    app.wait(lambda: bool(app.ended))
     assert app.ended == [(run_id, TransferState.retrieved)]
 
 
@@ -1958,6 +1959,7 @@ def test_a_holder_read_while_the_run_is_taken_back_changes_nothing(
 
     (app.folder(run_id) / GATE).touch()
     app.wait_for_transfer(run_id, TransferState.retrieved)
+    app.wait(lambda: bool(app.ended))
     assert app.ended == [(run_id, TransferState.retrieved)]
 
 
