@@ -157,10 +157,12 @@ def _memory_cap_rows(record: RunRecord) -> list[DetailRow]:
     cap = None if record.execution is None else record.execution.memory_cap
     if cap is None:
         text = T("Not known")
+    elif cap is MemoryCap.cgroup:
+        text = T("Applied, in a cgroup of the run's own")
     elif cap is MemoryCap.systemd:
         text = T("Applied, by systemd-run")
     elif cap is MemoryCap.uncapped:
-        text = T("Not applied: systemd-run --user doesn't work on this machine")
+        text = T("Not applied: no memory cap works on this machine")
     else:
         assert_never(cap)
     return [DetailRow(T("Memory cap"), text)]

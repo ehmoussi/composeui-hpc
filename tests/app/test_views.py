@@ -398,7 +398,7 @@ def test_the_details_show_the_request_the_attempt_and_each_state_apart(
         DetailRow("Cores", "4: 4 threads"),
         DetailRow("Allowed cores", "0-3,8"),
         DetailRow("Memory", "4096 MB"),
-        DetailRow("Memory cap", "Not applied: systemd-run --user doesn't work on this machine"),
+        DetailRow("Memory cap", "Not applied: no memory cap works on this machine"),
         DetailRow("Time limit", "1 h 30 min"),
         DetailRow("Attempt", "1, in /w/run-1"),
         DetailRow("Execution", "Failed"),
@@ -459,7 +459,11 @@ def test_the_details_show_the_inputs_from_earlier_runs_and_a_run_kept_on_the_mac
 
 @pytest.mark.parametrize(
     ("memory_cap", "text"),
-    [(None, "Not known"), (MemoryCap.systemd, "Applied, by systemd-run")],
+    [
+        (None, "Not known"),
+        (MemoryCap.cgroup, "Applied, in a cgroup of the run's own"),
+        (MemoryCap.systemd, "Applied, by systemd-run"),
+    ],
 )
 def test_the_details_say_how_a_run_s_memory_was_capped(
     records: RunRecordTable, memory_cap: MemoryCap | None, text: str

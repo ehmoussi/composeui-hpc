@@ -32,6 +32,7 @@ from composeui_hpc.runner.transport.errors import decode_output
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator, Sequence
+    from pathlib import PurePosixPath
 
     from typing_extensions import TypeAlias
 
@@ -163,6 +164,19 @@ folder tmpdir "$tmp"
 """
 
 _MEMORY_CAP = ["systemd-run", "--user", "--scope", "--quiet", "--", "true"]
+# a cgroup in the machine's memory cgroup, its limits, and a process moved in, as run.sh does
+_MEMORY_CGROUP = r"""if [ ! -e "$1/cgroup.procs" ]; then
+  echo "$1 is not a cgroup: it has no cgroup.procs."
+  exit 1
+fi
+d="$1/chpc-check-$$"
+mkdir "$d" || exit 1
+r=0
+{ echo 1M > "$d/memory.max" && echo 0 > "$d/memory.swap.max" \
+  && echo 1 > "$d/memory.oom.group" && sh -c 'echo $$ > "$1/cgroup.procs"' sh "$d"; } || r=1
+rmdir "$d"
+exit $r
+"""
 
 
 def check_machine(
@@ -728,6 +742,10 @@ def _check_extra(
 def _check_memory_cap(
     machine: Machine, transport: Transport, *, timeout: float, windows: bool
 ) -> Union[CheckSucceeded, CheckWarning]:
+    if machine.memory_cgroup is not None:
+        return _check_memory_cgroup(
+            machine, transport, machine.memory_cgroup, timeout=timeout, windows=windows
+        )
     completed = _run(
         CheckStep.memory_cap, machine, transport, _MEMORY_CAP, timeout=timeout, windows=windows
     )
@@ -742,6 +760,45 @@ def _check_memory_cap(
                 "machine's administrator to enable it:"
             ),
             HelpLine("loginctl enable-linger", is_command=True),
+        ),
+        output=_output(completed),
+    )
+
+
+def _check_memory_cgroup(
+    machine: Machine,
+    transport: Transport,
+    cgroup: PurePosixPath,
+    *,
+    timeout: float,
+    windows: bool,
+) -> Union[CheckSucceeded, CheckWarning]:
+    """Check that the account can cap a run in ``cgroup``, the machine's memory cgroup."""
+    command = ["sh", "-c", _MEMORY_CGROUP, "sh", cgroup.as_posix()]
+    completed = _run(
+        CheckStep.memory_cap, machine, transport, command, timeout=timeout, windows=windows
+    )
+    if completed.returncode == 0:
+        return CheckSucceeded(
+            CheckStep.memory_cap,
+            Message("Memory can be capped in {cgroup}.", cgroup=cgroup.as_posix()),
+        )
+    return CheckWarning(
+        CheckStep.memory_cap,
+        Message(
+            "Memory can't be capped in {cgroup}: the account can't make a cgroup there and "
+            "move a process into it. Runs try systemd-run --user instead.",
+            cgroup=cgroup.as_posix(),
+        ),
+        (
+            HelpLine(
+                "Ask the machine's administrator to give the account this cgroup, with the "
+                "memory controller in its parent's cgroup.subtree_control."
+            ),
+            HelpLine(
+                "The account's SSH sessions must start inside it too: a process moves only "
+                "between two cgroups of the account's."
+            ),
         ),
         output=_output(completed),
     )

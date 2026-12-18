@@ -414,6 +414,7 @@ def test_a_machine_added_is_saved_then_tested(
         address="server",
         workspace=server.workspace.as_posix(),
         cores="0",
+        memory_cgroup=" /sys/fs/cgroup/runs ",
     )
     environments = screen.editor.form.environments
     environments.buttons.add.clicked.emit()
@@ -433,9 +434,13 @@ def test_a_machine_added_is_saved_then_tested(
         environments=(
             Environment(name="dev", path=server.tmpdir, setup=("export A=1", "export B=2")),
         ),
+        memory_cgroup=PurePosixPath("/sys/fs/cgroup/runs"),
     )
     assert machines_app.main_view.connection.machine == cluster
     _test(machines_app)
+    _select(screen, "cluster")
+    screen.machine_buttons.edit.clicked.emit()
+    assert screen.editor.form.memory_cgroup.text == "/sys/fs/cgroup/runs"
 
 
 _BROKEN = [
@@ -443,6 +448,7 @@ _BROKEN = [
     pytest.param({"workspace": ""}, "Required.", id="no-workspace"),
     pytest.param({"workspace": "scratch"}, "starts with /", id="relative-workspace"),
     pytest.param({"cores": "3-1"}, "3-1", id="cores"),
+    pytest.param({"memory_cgroup": "runs"}, "starts with /", id="relative-memory-cgroup"),
     pytest.param({"name": "local"}, "Another machine is named local.", id="name-taken"),
 ]
 
@@ -461,7 +467,12 @@ def test_the_dialog_keeps_a_machine_that_breaks_a_rule(
 
     assert screen.editor.is_visible
     form = screen.editor.form
-    messages = [form.name.log_message, form.workspace.log_message, form.cores.log_message]
+    messages = [
+        form.name.log_message,
+        form.workspace.log_message,
+        form.cores.log_message,
+        form.memory_cgroup.log_message,
+    ]
     messages.append(screen.editor.log_view.log_message)
     assert any(message in text for text in messages)
     assert len(machines_app.machines()) == 2
@@ -658,9 +669,8 @@ def test_the_local_machine_s_workspace_cores_and_environments_are_edited(
     screen.machine_buttons.edit.clicked.emit()
     form = screen.editor.form
     assert "only its workspace, its cores and its environments can change" in screen.editor.text
-    assert [row.is_enabled for row in (form.name, form.address, form.tmpdir, form.compress)] == [
-        False
-    ] * 4
+    fixed = (form.name, form.address, form.tmpdir, form.memory_cgroup, form.compress)
+    assert [row.is_enabled for row in fixed] == [False] * 5
     assert form.workspace.is_enabled
     workspace = remote_path(tmp_path / "data")
     _fill(screen, workspace=workspace.as_posix(), cores="0")

@@ -11,7 +11,7 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Literal, Optional, Union
 
 import attrs
-from cattrs.gen import make_dict_unstructure_fn
+from cattrs.gen import make_dict_unstructure_fn, override
 from typing_extensions import assert_never
 
 from composeui_hpc.runner import serialization
@@ -109,6 +109,10 @@ class _MachinesFile:
 _LOCAL_FORMAT = serialization.FORMAT_VERSION + 1
 #: the format with the versions read of the app's local environments, for the same reason
 _VERSIONS_FORMAT = serialization.FORMAT_VERSION + 2
+#: the format with a machine's memory cgroup, for the same reason
+_CGROUP_FORMAT = serialization.FORMAT_VERSION + 3
+#: the format of an export with a memory cgroup: an older version refuses it as a newer one's
+_SHARED_CGROUP_FORMAT = serialization.FORMAT_VERSION + 1
 
 # A setting left to the app isn't written, and a file without them has no "local" key.
 serialization.CONVERTER.register_unstructure_hook(
@@ -414,7 +418,7 @@ def _read(path: Path, local: Machine) -> _MachinesFile:
         msg = f"{path}: {exc}"
         raise serialization.UnreadableError(msg) from exc
     try:
-        file = serialization.from_versioned_json(text, _MachinesFile, _VERSIONS_FORMAT)
+        file = serialization.from_versioned_json(text, _MachinesFile, _CGROUP_FORMAT)
     except serialization.NewerFormatError:
         raise
     except serialization.UnreadableError as exc:
@@ -437,7 +441,9 @@ def _read(path: Path, local: Machine) -> _MachinesFile:
 
 def _write(path: Path, saved: _MachinesFile) -> None:
     # Written beside the file, then moved over it: a reader or a crash never sees half a file.
-    if saved.local.versions:
+    if any(machine.memory_cgroup is not None for machine in saved.machines):
+        version = _CGROUP_FORMAT
+    elif saved.local.versions:
         version = _VERSIONS_FORMAT
     elif saved.local != _LocalSettings():
         version = _LOCAL_FORMAT
@@ -483,6 +489,7 @@ class SharedMachine:
     remove_after_retrieval: bool = True
     workspace_warn_gb: int = 100
     environments: tuple[Environment, ...] = ()
+    memory_cgroup: Optional[PurePosixPath] = None
 
     def to_machine(
         self,
@@ -514,6 +521,15 @@ class SharedMachine:
         assert_never(self.kind)
 
 
+# an export without a memory cgroup is written as before: an older version imports it
+serialization.CONVERTER.register_unstructure_hook(
+    SharedMachine,
+    make_dict_unstructure_fn(
+        SharedMachine, serialization.CONVERTER, memory_cgroup=override(omit_if_default=True)
+    ),
+)
+
+
 def export_machine(machine: Machine) -> str:
     """Write a machine's shared settings as JSON text, for a colleague to import.
 
@@ -527,7 +543,9 @@ def export_machine(machine: Machine) -> str:
     names = {field.name for field in attrs.fields(SharedMachine)} - {"kind", "address"}
     shared = {name: getattr(machine, name) for name in names}
     shared.update(kind=_shared_kind(kind), address=address_without_user(kind.address))
-    return serialization.to_versioned_json(SharedMachine(**shared))
+    if machine.memory_cgroup is None:
+        return serialization.to_versioned_json(SharedMachine(**shared))
+    return serialization.to_versioned_json(SharedMachine(**shared), _SHARED_CGROUP_FORMAT)
 
 
 def import_machine(text: str) -> SharedMachine:
@@ -538,7 +556,7 @@ def import_machine(text: str) -> SharedMachine:
     address.
     """
     try:
-        return serialization.from_versioned_json(text, SharedMachine)
+        return serialization.from_versioned_json(text, SharedMachine, _SHARED_CGROUP_FORMAT)
     except serialization.NewerFormatError:
         raise
     except serialization.UnreadableError as exc:
@@ -570,7 +588,9 @@ def _refused_import(text: str) -> Optional[str]:
     else:
         return None
     try:
-        serialization.from_versioned_json(json.dumps(repaired), SharedMachine)
+        serialization.from_versioned_json(
+            json.dumps(repaired), SharedMachine, _SHARED_CGROUP_FORMAT
+        )
     except serialization.UnreadableError:
         return None
     return message

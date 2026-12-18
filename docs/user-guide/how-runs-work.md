@@ -20,7 +20,7 @@ and a newer app can follow an older app's runs.
   holder            the computer that holds the run
   request.json      the attempt, the computer that started it, a format version
   cores             the run's booked cores
-  memory_cap        systemd or uncapped: how the memory was capped, with a memory limit
+  memory_cap        cgroup, systemd or uncapped: how the memory was capped, with a memory limit
   launched          written once, when run.sh starts: a run never starts twice
   boot_id           the machine's boot when run.sh started, written before pid
   pid               run.sh's process, the leader of the run's session
@@ -58,9 +58,10 @@ and a newer app can follow an older app's runs.
 6. Runs the environment's setup lines, as given.
 7. Sets `OMP_NUM_THREADS` to the threads, `TMPDIR` to the machine's `tmpdir`, and the
    environment's `bin` first on `PATH`. It turns off the MPI libraries' own binding.
-8. With a memory limit, tries `systemd-run --user` with the run's properties, for 10 s at most.
-   It writes `systemd` to `memory_cap` if it works. Otherwise, it writes `uncapped`, and a line
-   in the log says that the memory isn't capped.
+8. With a memory limit, chooses the memory cap. With the machine's `memory_cgroup`, it makes a
+   cgroup there and writes `cgroup` to `memory_cap` if that works. Otherwise, it tries
+   `systemd-run --user` with the run's properties, for 10 s at most, and writes `systemd` if it
+   works. Otherwise, it writes `uncapped`. A line in the log says each way that doesn't work.
 9. Ends with the exit code `143` if a cancel came before this point: the command never starts.
 10. Starts the command under its caps, and waits for it.
 11. Writes `canceled` if the cancel reached the run before the command ended, then
@@ -82,8 +83,16 @@ timeout --kill-after=30 <time limit> \
   <command>
 ```
 
-- **`systemd-run` is left out where it doesn't work.** The run goes on without a memory cap,
-  rather than fail. `memory_cap` says which, and the details of the run show it.
+- **A machine's `memory_cgroup` comes first,** if it holds `cgroup.procs`, as a cgroup does. The
+  command runs in `<memory_cgroup>/chpc-<run-id>-<attempt>`, in place of `systemd-run`. That cgroup
+  has the run's `memory.max`, a `memory.swap.max` of `0`, and `memory.oom.group`: the whole run ends
+  on its limit. `run.sh` removes it once the command has ended.
+- **The account's sessions must start inside `memory_cgroup`.** A process moves only between two
+  cgroups of the account's. In a container, the entrypoint, as root, makes the cgroup, gives it
+  to the account, and puts `sshd` in a cgroup under it. Docker mounts the cgroups read-only:
+  the entrypoint needs `--cap-add SYS_ADMIN` to mount them again writable.
+- **A cap that doesn't work is left out.** The run goes on without a memory cap, rather than
+  fail. `memory_cap` says which cap applies, and the details of the run show it.
 - **`MemorySwapMax=0` is needed.** With swap, a run past `MemoryMax` would go on in the swap,
   never killed.
 - **The ranks stay on the run's cores.** `run.sh` turns off the MPI libraries' own binding

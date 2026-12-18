@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 
 import attrs
 import pytest
@@ -196,6 +196,18 @@ def test_a_run_id_unfit_for_a_unit_name_is_refused_with_a_memory_limit() -> None
 
     with pytest.raises(ValueError, match="my run"):
         run_script(request_file, DEV, TMPDIR)
+
+
+def test_a_relative_memory_cgroup_is_refused_and_one_without_a_memory_limit_is_left_out() -> None:
+    """The cgroup's path goes into ``run.sh`` as it is: a relative one would depend on the cwd."""
+    capped = _request_file(FOLDER, SOLVER, Resources(memory_mb=1024))
+
+    with pytest.raises(ValueError, match="absolute"):
+        run_script(capped, DEV, TMPDIR, memory_cgroup=PurePosixPath("runs"))
+    script = run_script(
+        _request_file(FOLDER, SOLVER), DEV, TMPDIR, memory_cgroup=PurePosixPath("/r")
+    )
+    assert "chpc_cgroup" not in script
 
 
 @posix_only  # the folder is made by sh
@@ -440,12 +452,17 @@ class _Runs:
         self.started: list[_StartedRun] = []
 
     def make(
-        self, command: Command, resources: Resources = NO_LIMITS, setup: tuple[str, ...] = ()
+        self,
+        command: Command,
+        resources: Resources = NO_LIMITS,
+        setup: tuple[str, ...] = (),
+        memory_cgroup: Optional[Path] = None,
     ) -> Path:
         folder = self.root / RUN_ID
         request_file = _request_file(remote_path(folder), command, resources)
         environment = Environment(name="dev", path=PurePosixPath("/opt/solver"), setup=setup)
-        script = run_script(request_file, environment, remote_path(self.root))
+        cgroup = None if memory_cgroup is None else remote_path(memory_cgroup)
+        script = run_script(request_file, environment, remote_path(self.root), memory_cgroup=cgroup)
         create_run_folder(LocalTransport(), request_file, script, timeout=30)
         # as a booking leaves it: one core of this computer
         (folder / "cores").write_text(f"{min(os.sched_getaffinity(0))}\n")
@@ -464,9 +481,13 @@ class _Runs:
         return run
 
     def make_and_start(
-        self, command: Command, resources: Resources = NO_LIMITS, setup: tuple[str, ...] = ()
+        self,
+        command: Command,
+        resources: Resources = NO_LIMITS,
+        setup: tuple[str, ...] = (),
+        memory_cgroup: Optional[Path] = None,
     ) -> _StartedRun:
-        return self.start(self.make(command, resources, setup))
+        return self.start(self.make(command, resources, setup, memory_cgroup))
 
 
 @pytest.fixture
@@ -519,6 +540,60 @@ def test_a_run_past_its_memory_cap_is_killed(runs: _Runs) -> None:
     assert run.read("exit_code") == "137\n"
     assert run.read("memory_cap") == "systemd\n"
     assert not (run.folder / "canceled").exists()
+
+
+@linux_only
+def test_a_run_is_capped_in_a_cgroup_of_its_own_under_the_machine_s_memory_cgroup(
+    runs: _Runs, tmp_path: Path, on_path: Callable[[str, str], None]
+) -> None:
+    """``run.sh`` writes the cgroup's limits, then the command moves itself into it.
+
+    A plain folder with a ``cgroup.procs`` stands in for the machine's cgroup: its files are
+    written as the kernel's.
+    """
+    on_path("systemd-run", "exit 1\n")  # the cgroup is tried first
+    cgroups = tmp_path / "cgroups"
+    cgroups.mkdir()
+    (cgroups / "cgroup.procs").touch()
+    command = Command("sh", ("-c", "echo $$ > command_pid"))
+
+    run = runs.make_and_start(command, Resources(memory_mb=64), memory_cgroup=cgroups)
+    run.wait_for_end()
+
+    assert run.read("exit_code") == "0\n"
+    assert run.read("memory_cap") == "cgroup\n"
+    cgroup = cgroups / f"chpc-{RUN_ID}-1"
+    assert (cgroup / "memory.max").read_text() == "64M\n"
+    assert (cgroup / "memory.swap.max").read_text() == "0\n"
+    assert (cgroup / "memory.oom.group").read_text() == "1\n"
+    assert (cgroup / "cgroup.procs").read_text() == run.read("run/command_pid")
+
+
+@linux_only
+@pytest.mark.parametrize("folder", ["missing", "not-a-cgroup"])
+def test_a_memory_cgroup_that_doesn_t_work_leaves_the_cap_to_systemd_run(
+    runs: _Runs, tmp_path: Path, on_path: Callable[[str, str], None], folder: str
+) -> None:
+    """A cgroup that can't be made doesn't stop the run: the log says why the cap is another.
+
+    A folder without ``cgroup.procs``, such as a workspace given by mistake, isn't a cgroup:
+    ``run.sh`` makes nothing there, and never says that a cap applies.
+    """
+    on_path("systemd-run", "exit 1\n")
+    (tmp_path / "not-a-cgroup").mkdir()
+
+    run = runs.make_and_start(
+        Command("true"), Resources(memory_mb=64), memory_cgroup=tmp_path / folder
+    )
+    run.wait_for_end()
+
+    assert list((tmp_path / "not-a-cgroup").iterdir()) == []
+    assert run.read("exit_code") == "0\n"
+    assert run.read("memory_cap") == "uncapped\n"
+    assert run.read("run/log").splitlines() == [
+        "The machine's memory cgroup doesn't work: systemd-run --user is tried.",
+        "The memory isn't capped: systemd-run --user doesn't work on this machine.",
+    ]
 
 
 @linux_only

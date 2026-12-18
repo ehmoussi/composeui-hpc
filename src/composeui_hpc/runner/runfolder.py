@@ -208,13 +208,16 @@ def run_script(
     request_file: RequestFile,
     environment: Environment,
     tmpdir: PurePosixPath,
+    *,
+    memory_cgroup: Optional[PurePosixPath] = None,
 ) -> str:
     """Return the text of ``run.sh``, the wrapper that runs the attempt's command under its caps.
 
     The command runs in the folder's ``run/``, with its output in ``run/log``, under
-    ``timeout`` for a time limit, ``systemd-run`` for a memory limit where it works, and
-    ``taskset`` for the cores of the folder's ``cores`` file. The environment's setup lines are
-    trusted (ROADMAP §15) and run as given.
+    ``timeout`` for a time limit, a memory cap for a memory limit where one works, and
+    ``taskset`` for the cores of the folder's ``cores`` file. The memory cap is a cgroup of the
+    attempt's own under ``memory_cgroup``, else ``systemd-run --user``. The environment's setup
+    lines are trusted (ROADMAP §15) and run as given.
     """
     attempt = request_file.attempt
     folder = attempt.folder
@@ -226,6 +229,7 @@ def run_script(
     caps: list[str] = []
     limit_at: list[str] = []
     memory: list[str] = []
+    cleanup: list[str] = []
     if resources.time_limit_s is not None:
         caps.append(f"timeout --kill-after={KILL_AFTER_S} {resources.time_limit_s}")
         limit_at.append(
@@ -236,8 +240,17 @@ def run_script(
         if not _UNIT_NAME.fullmatch(unit):
             msg = f"A run ID must hold letters, digits, '_', '.' and '-' only: {attempt.run_id}"
             raise ValueError(msg)
-        memory = _memory_lines(unit, resources.memory_mb)
-        # the cap's words, or none where systemd-run --user doesn't work
+        if memory_cgroup is not None:
+            if not memory_cgroup.is_absolute():
+                msg = f"A machine's memory cgroup must be an absolute path: {memory_cgroup}"
+                raise ValueError(msg)
+            # the cgroup goes once the command has ended; a process left in it keeps it
+            cleanup.append('  [ -z "$chpc_cgroup" ] || rmdir "$chpc_cgroup" 2>/dev/null')
+            memory = _cgroup_lines(memory_cgroup / unit, resources.memory_mb)
+        memory += _memory_lines(unit, resources.memory_mb, indent="  " if cleanup else "")
+        if cleanup:
+            memory.append("fi")
+        # the cap's words, or none where no memory cap works
         caps.append('"$@"')
     # booked after run.sh was written: the booking writes the cores file
     caps.append('taskset -c "$(cat "$chpc_dir/cores")"')
@@ -257,6 +270,7 @@ def run_script(
         # that comes later leaves the exit code alone (chpc_on_signal decides). It is written
         # before exit_code, so that a reader that finds exit_code finds it too.
         "chpc_finish() {",
+        *cleanup,
         '  [ -z "$chpc_cancel" ] || chpc_put canceled 1',
         f'  chpc_put exit_code "$1"; chpc_put state {FolderState.ended.value}',
         "}",
@@ -349,7 +363,36 @@ def run_script(
     return "\n".join(lines) + "\n"
 
 
-def _memory_lines(unit: str, memory_mb: int) -> list[str]:
+def _cgroup_lines(cgroup: PurePosixPath, memory_mb: int) -> list[str]:
+    """Return the lines of ``run.sh`` that cap the run in ``cgroup``, opened by an ``if``.
+
+    ``run.sh`` makes the cgroup, writes its limits, and moves a first process into it: the
+    move needs the session in the machine's memory cgroup too. A folder without
+    ``cgroup.procs`` isn't a cgroup, such as a workspace given by mistake: nothing is made
+    there. Where it all works, the positional parameters hold a ``sh`` that moves itself into
+    the cgroup, then runs the rest of the command line. Otherwise, the ``else`` that follows
+    tries ``systemd-run --user``.
+    """
+    return [
+        "# the memory cap, in a cgroup of the run's own under the machine's memory cgroup",
+        f"chpc_cgroup={shlex.quote(str(cgroup))}",
+        f"if {{ [ -e {shlex.quote(str(cgroup.parent / 'cgroup.procs'))} ] \\",
+        '    && mkdir "$chpc_cgroup" \\',
+        f'    && echo {memory_mb}M > "$chpc_cgroup/memory.max" \\',
+        # as MemorySwapMax=0; and the whole run ends on its limit, not one of its processes
+        '    && echo 0 > "$chpc_cgroup/memory.swap.max" \\',
+        '    && echo 1 > "$chpc_cgroup/memory.oom.group" \\',
+        '    && sh -c \'echo $$ > "$1/cgroup.procs"\' sh "$chpc_cgroup"; } 2>/dev/null; then',
+        '  set -- sh -c \'echo $$ > "$0/cgroup.procs" && exec "$@"\' "$chpc_cgroup"',
+        f"  chpc_put memory_cap {MemoryCap.cgroup.value}",
+        "else",
+        '  rmdir "$chpc_cgroup" 2>/dev/null',
+        "  chpc_cgroup=",
+        "  echo \"The machine's memory cgroup doesn't work: systemd-run --user is tried.\"",
+    ]
+
+
+def _memory_lines(unit: str, memory_mb: int, *, indent: str = "") -> list[str]:
     """Return the lines of ``run.sh`` that choose how to cap the run's memory, and record it.
 
     ``systemd-run --user`` is tried first, bounded, with the run's properties: on a machine
@@ -361,7 +404,7 @@ def _memory_lines(unit: str, memory_mb: int) -> list[str]:
     # Without MemorySwapMax=0, a run past MemoryMax goes on in the swap, and is never killed:
     # the cap would only slow it down.
     properties = f"-p MemoryMax={memory_mb}M -p MemorySwapMax=0"
-    return [
+    lines = [
         "# the memory cap, where systemd-run --user works: the run goes on without it elsewhere",
         f"if timeout {_MEMORY_PROBE_S} systemd-run --user --scope --quiet {properties} \\",
         "    -- true >/dev/null 2>&1; then",
@@ -374,6 +417,7 @@ def _memory_lines(unit: str, memory_mb: int) -> list[str]:
         f"  chpc_put memory_cap {MemoryCap.uncapped.value}",
         "fi",
     ]
+    return [indent + line for line in lines]
 
 
 def _copy_lines(attempt: Attempt) -> list[str]:

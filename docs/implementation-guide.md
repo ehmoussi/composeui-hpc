@@ -236,12 +236,14 @@ Done: `runner/cores.py` and `runner/machines.py`.
     keeps the companion's own readers out of the way of `Path.replace`.
   - **`msvcrt.locking(LK_LOCK)` gives up after about 10 s.** Retry until it succeeds, as
     `flock` waits.
-- `export_machine(machine) -> str` and `import_machine(text) -> SharedMachine` (§7: no user
-  name, workspace or cores). `SharedMachine` holds the shared fields only, so a field added to
-  `Machine` stays out of exports until it is added there. After an import, the user fills in
-  the rest: `shared.to_machine(workspace=..., cores=..., user=...)`. `address_without_user`
-  strips `user@`, also from `ssh://user@host:port`. The local machine is neither exported nor
-  imported.
+- `export_machine(machine) -> str` and `import_machine(text) -> SharedMachine` (§7: no user name,
+  workspace or cores). `SharedMachine` holds the shared fields only, so a field added to `Machine`
+  stays out of exports until it is added there. `memory_cgroup` is there: it is the administrator's,
+  the same for each account. An empty one is left out of `machines.json` and of an export, which
+  keep their format. With one, `machines.json` is in format 4 and an export in format 2, so that an
+  older version reports a newer version's file. After an import, the user fills in the rest:
+  `shared.to_machine(workspace=..., cores=..., user=...)`. `address_without_user` strips `user@`,
+  also from `ssh://user@host:port`. The local machine is neither exported nor imported.
 - `choose_machine(machine, environment) -> MachineChoice` is what a study saves: names, the host
   without the user name, and an `EnvironmentChoice` with the environment's name and version, so
   that no version is written without its environment. `match_choice(choice, machines)` finds the
@@ -486,21 +488,31 @@ Why it looks like this:
 - **The cap's words are the positional parameters,** set with `set --`, and given as `"$@"`.
   A variable expanded without quotes would split on the `IFS` of a setup line. The setup lines
   run before the try: they can't change them.
-- **`memory_cap`** holds `systemd` or `uncapped`. The states command reads it, and gives it as
-  `RunState.memory_cap`. A missing file, or a value of a newer version, gives `None`: not known,
-  never "not capped". The records keep it once the folder is gone, as the cores.
+- **A machine's `memory_cgroup`** comes first. `run.sh` makes `<memory_cgroup>/chpc-<run
+  ID>-<attempt>`, writes its limits, and moves a first process into it, all in one `if`. Only
+  then do the positional parameters hold a `sh` that moves itself into the cgroup and runs the
+  rest of the command line. Any failure tries `systemd-run` instead, with a line in the log: a
+  cgroup that the account can make but can't move a process into would fail the run.
+  `chpc_finish` removes the cgroup: `rmdir` removes only a cgroup without processes, so a process
+  that outlives the command keeps it.
+- **`memory_cap`** holds `cgroup`, `systemd` or `uncapped`. The states command reads it, and gives
+  it as `RunState.memory_cap`. A missing file, or a value of a newer version, gives `None`: not
+  known, never "not capped". The records keep it once the folder is gone, as the cores.
 
 Step 5 starts `run.sh` with `setsid nohup sh "$dir/run.sh" </dev/null >/dev/null 2>&1 &`.
 `setsid` with no `-f`: in a non-interactive `sh` the background job isn't a group leader, so
 `setsid` doesn't fork. `run.sh` writes `pid` itself, and that file is the authority.
 
-Tests: `tests/test_runfolder.py` checks a snapshot of `run.sh` with each cap, and the
-quoting. It runs `run.sh` with `sh` on Linux: the command's exit code, `pid` and `boot_id`, a
-`TERM` that reaches the command under `timeout`, a cancel during the setup lines, `run/`
-missing, and a run with a memory limit where `systemd-run` fails: it ends with `0`, and
-`memory_cap` says `uncapped`. It makes the folder on `LocalTransport` and on the fake `ssh`: the
-modes, an existing folder left unchanged, a missing workspace, and a folder half made removed. It
-reads a hand-written `request.json`.
+Tests: `tests/test_runfolder.py` checks a snapshot of `run.sh` with each cap, and the quoting. It
+runs `run.sh` with `sh` on Linux: the command's exit code, `pid` and `boot_id`, a `TERM` that
+reaches the command under `timeout`, a cancel during the setup lines, `run/` missing, and a run with
+a memory limit where `systemd-run` fails: it ends with `0`, and `memory_cap` says `uncapped`. A
+plain folder with a `cgroup.procs` stands in for a memory cgroup: `run.sh` writes its limits there
+and moves the command in. A folder without `cgroup.procs`, or missing, leaves the cap to
+`systemd-run`, and nothing is made there. The real cgroup needs a container where the account's
+sessions start in it. It makes the folder on `LocalTransport` and on the fake `ssh`: the modes, an
+existing folder left unchanged, a missing workspace, and a folder half made removed. It reads a
+hand-written `request.json`.
 
 ### Step 5: the plain-machine provider (§9)
 
@@ -725,8 +737,10 @@ Done: `runner/check.py` and `runner/hooks.py`.
      that name the environment run after it. When the probe fails, they run first: the first
      that fails is shown in place of the probe's failure.
   5. `extra`: the app's other checks.
-  6. `memory_cap`: `systemd-run --user --scope --quiet -- true`. A failure is a warning. Hooks
-     whose `caps_memory` is `False` skip it.
+  6. `memory_cap`: `systemd-run --user --scope --quiet -- true`. With a machine's
+     `memory_cgroup`, a cgroup made there, its limits written, a process moved into it, then
+     removed, as `run.sh` does. A failure is a warning. Hooks whose `caps_memory` is `False` skip
+     it.
 - `runner/hooks.py` holds what the app gives: `CheckHooks`, a `Protocol` with
   `version_probe(environment) -> Optional[Command]`, `extra_checks(machine) ->
   Sequence[ExtraCheck]` and the property `caps_memory -> bool`. A `Protocol` gives no default to

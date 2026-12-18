@@ -271,7 +271,7 @@ def _environment(name: str, path: str, setup: str, before: Optional[Environment]
 
 @define_view
 class ConnectionForm(FormView):
-    """How to reach the machine: its name, its address, its folders and its cores."""
+    """How to reach the machine: its name, its address, its folders, its cores, its cgroup."""
 
     name: LabelRowInputView = child(LabelRowInputView, label=T("Name"))
     address: LabelRowInputView = child(
@@ -290,6 +290,14 @@ class ConnectionForm(FormView):
         label=T("Cores"),
         text=_ALL,
         help=T("A core list, such as 0-15 or 0-7,32-39, or all"),
+    )
+    memory_cgroup: LabelRowInputView = child(
+        LabelRowInputView,
+        label=T("Memory cgroup"),
+        help=T(
+            "A cgroup that the administrator gave the account, such as /sys/fs/cgroup/runs. "
+            "Empty: systemd-run --user caps the memory, where it works"
+        ),
     )
 
 
@@ -476,6 +484,9 @@ class MachineForm(FormView):
         self.workspace.set_validator(self._check_workspace, self.workspace.text_edited)
         self.tmpdir.set_validator(self._absolute(self.tmpdir), self.tmpdir.text_edited)
         self.cores.set_validator(self._check_cores, self.cores.text_edited)
+        self.memory_cgroup.set_validator(
+            self._absolute(self.memory_cgroup), self.memory_cgroup.text_edited
+        )
         for number in (self.send_confirm_mb, self.retrieve_choose_mb, self.workspace_warn_gb):
             number.set_validator(_count(number), number.text_edited)
 
@@ -503,6 +514,11 @@ class MachineForm(FormView):
     def cores(self) -> LabelRowInputView:
         """The machine's cores, on the Connection tab."""
         return self.tabs.connection.form.cores
+
+    @property
+    def memory_cgroup(self) -> LabelRowInputView:
+        """The cgroup that caps the machine's runs, on the Connection tab."""
+        return self.tabs.connection.form.memory_cgroup
 
     @property
     def environments(self) -> EnvironmentsTab:
@@ -543,6 +559,8 @@ class MachineForm(FormView):
         self.retrieve_choose_mb.value = machine.retrieve_choose_mb
         self.remove_after_retrieval.is_checked = machine.remove_after_retrieval
         self.workspace_warn_gb.value = machine.workspace_warn_gb
+        cgroup = machine.memory_cgroup
+        self.memory_cgroup.text = "" if cgroup is None else cgroup.as_posix()
         self.environments.fill(machine.environments)
         self._local = isinstance(machine, Machine) and isinstance(machine.kind, Local)
         if isinstance(machine, SharedMachine):
@@ -559,6 +577,7 @@ class MachineForm(FormView):
         """Return the SSH machine of the fields, once the form's checks pass."""
         text = self.cores.text.strip()
         cores = ALL_CORES if text == _ALL else parse_cores(text)
+        cgroup = self.memory_cgroup.text.strip()
         return Machine(
             name=self.name.text.strip(),
             kind=SSH(address=self.address.text.strip(), cores=cores),
@@ -570,6 +589,7 @@ class MachineForm(FormView):
             remove_after_retrieval=self.remove_after_retrieval.is_checked,
             workspace_warn_gb=self.workspace_warn_gb.value or 0,
             environments=self.environments.environments(),
+            memory_cgroup=PurePosixPath(cgroup) if cgroup else None,
         )
 
     @property
@@ -745,6 +765,7 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
             form.name,
             form.address,
             form.tmpdir,
+            form.memory_cgroup,
             form.compress,
             form.send_confirm_mb,
             form.retrieve_choose_mb,

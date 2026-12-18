@@ -41,6 +41,7 @@ server = hpc.Machine(
 | `remove_after_retrieval` | Remove the remote copy once everything is retrieved | `True` |
 | `workspace_warn_gb` | Above this size, the Machines screen warns that the workspace is large | `100` |
 | `environments` | The solver installations of the machine | `()` |
+| `memory_cgroup` | A cgroup v2 folder that the machine's administrator gave the account, such as `/sys/fs/cgroup/runs`. Each run with a memory limit is capped in a cgroup of its own there. Without it, `systemd-run --user` caps the memory, where it works. See [Caps](how-runs-work.md#caps) | `None` |
 
 The size settings are for the app's dialogs: the runner layer stores them, and the app applies
 them.

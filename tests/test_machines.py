@@ -69,12 +69,18 @@ def test_saved_machines_load_back_after_the_local_machine(tmp_path: Path) -> Non
     """The remote machines come back in their order, after ``local``, which isn't in the file."""
     path = tmp_path / "config" / "machines.json"
 
-    save_machines(path, LOCAL, [LOCAL, CALCUL, UBUNTU])
+    capped = attrs.evolve(CALCUL, memory_cgroup=PurePosixPath("/sys/fs/cgroup/runs"))
+
+    save_machines(path, LOCAL, [LOCAL, capped, UBUNTU])
 
     stored = json.loads(path.read_text(encoding="utf-8"))
-    assert stored["format_version"] == 1
+    # an older version, which doesn't know a memory cgroup, leaves the file alone
+    assert stored["format_version"] == 4
     assert [machine["name"] for machine in stored["machines"]] == ["server", "ubuntu"]
-    assert load_machines(path, LOCAL) == (LOCAL, CALCUL, UBUNTU)
+    assert "memory_cgroup" not in stored["machines"][1]  # a default is left out
+    assert load_machines(path, LOCAL) == (LOCAL, capped, UBUNTU)
+    save_machines(path, LOCAL, [LOCAL, CALCUL, UBUNTU])
+    assert json.loads(path.read_text(encoding="utf-8"))["format_version"] == 1
 
 
 def test_without_a_file_only_the_local_machine_is_loaded(tmp_path: Path) -> None:
@@ -215,7 +221,7 @@ def test_a_file_edited_by_hand_that_breaks_a_rule_names_the_file(
 def test_a_file_from_a_newer_version_is_reported_as_such(tmp_path: Path) -> None:
     """A ``machines.json`` written by a newer version raises ``NewerFormatError``."""
     path = tmp_path / "machines.json"
-    path.write_text(json.dumps({"format_version": 4, "machines": []}), encoding="utf-8")
+    path.write_text(json.dumps({"format_version": 5, "machines": []}), encoding="utf-8")
 
     with pytest.raises(serialization.NewerFormatError):
         load_machines(path, LOCAL)
@@ -228,6 +234,8 @@ SHARED = attrs.evolve(
     workspace=PurePosixPath("/scratch/jdupont/my-app"),
     compress=False,
     send_confirm_mb=512,
+    # the administrator's, the same for each account
+    memory_cgroup=PurePosixPath("/sys/fs/cgroup/runs"),
     environments=(
         Environment(
             name="dev",
@@ -249,6 +257,12 @@ def test_an_export_leaves_out_the_user_name_workspace_and_cores() -> None:
     assert "cores" not in stored
     assert stored["address"] == "server.example.org"
     assert stored["compress"] is False
+    # an older version, which doesn't know a memory cgroup, refuses it as a newer one's
+    assert stored["format_version"] == 2
+    assert stored["memory_cgroup"] == "/sys/fs/cgroup/runs"
+    # without one, the export is as an older version writes it
+    assert json.loads(export_machine(UBUNTU))["format_version"] == 1
+    assert "memory_cgroup" not in json.loads(export_machine(UBUNTU))
     assert stored["environments"][0]["setup"] == ["module load openmpi/4.1"]
 
 
@@ -606,7 +620,7 @@ def test_an_update_from_another_process_waits_for_the_lock(tmp_path: Path) -> No
 def test_a_save_leaves_a_file_from_a_newer_version_alone(tmp_path: Path) -> None:
     """An older app doesn't replace a newer version's file and lose what it added."""
     path = tmp_path / "machines.json"
-    newer = json.dumps({"format_version": 4, "machines": [], "added_later": True})
+    newer = json.dumps({"format_version": 5, "machines": [], "added_later": True})
     path.write_text(newer, encoding="utf-8")
 
     with pytest.raises(serialization.NewerFormatError):
@@ -634,9 +648,10 @@ def test_a_file_that_isnt_text_is_unreadable(tmp_path: Path) -> None:
         load_machines(path, LOCAL)
 
 
-def test_a_shared_machine_without_an_address_is_not_imported() -> None:
-    """An ``ssh`` machine that can't be reached is refused."""
-    stored = json.loads(export_machine(CALCUL))
+@pytest.mark.parametrize("machine", [CALCUL, SHARED], ids=["format-1", "with-a-memory-cgroup"])
+def test_a_shared_machine_without_an_address_is_not_imported(machine: Machine) -> None:
+    """An ``ssh`` machine that can't be reached is refused, in each format of an export."""
+    stored = json.loads(export_machine(machine))
     del stored["address"]
     with pytest.raises(MachinesError, match="no address"):
         import_machine(json.dumps(stored))
@@ -671,9 +686,9 @@ _EXPORTED = export_machine(CALCUL)
         ),
         (_EXPORTED.replace('"/local/tmp"', "3"), serialization.UnreadableError, "tmpdir"),
         (
-            _EXPORTED.replace('"format_version": 1', '"format_version": 2'),
+            _EXPORTED.replace('"format_version": 1', '"format_version": 3'),
             serialization.NewerFormatError,
-            "format 2",
+            "format 3",
         ),
     ],
     ids=[

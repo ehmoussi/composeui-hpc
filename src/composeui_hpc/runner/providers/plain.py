@@ -677,7 +677,9 @@ class PlainProvider:
         self.check(attempt.request)
         environment = self._environment(attempt.request.environment)
         request_file = RequestFile(attempt=attempt, computer=self.computer)
-        return run_script(request_file, environment, self.machine.tmpdir)
+        return run_script(
+            request_file, environment, self.machine.tmpdir, memory_cgroup=self.machine.memory_cgroup
+        )
 
     def launch(self, attempt: Attempt) -> RunRef:
         """Book the run's cores, start ``run.sh`` detached, and wait until it writes ``pid``.

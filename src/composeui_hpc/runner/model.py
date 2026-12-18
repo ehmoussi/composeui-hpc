@@ -107,6 +107,9 @@ class Machine:
     """A machine that runs computations: how to reach it, where its runs go, its limits.
 
     ``kind`` holds what only its kind of machine has, such as the address of an ``SSH`` one.
+    ``memory_cgroup`` is a cgroup v2 folder that the machine's administrator gave the account,
+    such as ``/sys/fs/cgroup/runs``: each run with a memory limit is capped in a cgroup of its
+    own there. Without it, ``systemd-run --user`` caps the memory, where it works.
     """
 
     name: str
@@ -119,6 +122,7 @@ class Machine:
     remove_after_retrieval: bool = True
     workspace_warn_gb: int = 100
     environments: tuple[Environment, ...] = ()
+    memory_cgroup: Optional[PurePosixPath] = None
 
 
 class UnsupportedResourcesError(ValueError):
@@ -482,10 +486,12 @@ class ExecutionState(enum.Enum):
 class MemoryCap(enum.Enum):
     """How ``run.sh`` capped the memory of a run that asked for a cap, as its folder records it.
 
-    ``systemd``: under ``systemd-run --user``. ``uncapped``: ``systemd-run --user`` doesn't work
-    on the machine, and the run went on without a cap.
+    ``cgroup``: in a cgroup of its own, under the machine's ``memory_cgroup``. ``systemd``: under
+    ``systemd-run --user``. ``uncapped``: neither works on the machine, and the run went on
+    without a cap.
     """
 
+    cgroup = "cgroup"
     systemd = "systemd"
     uncapped = "uncapped"
 

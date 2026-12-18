@@ -274,7 +274,10 @@ def _unstructure_kind(kind: Union[Local, SSH, WSL]) -> dict[str, object]:
     assert_never(kind)
 
 
-_unstructure_machine_fields = make_dict_unstructure_fn(Machine, CONVERTER, kind=override(omit=True))
+# a machine without a memory cgroup is written as before: an older version reads it
+_unstructure_machine_fields = make_dict_unstructure_fn(
+    Machine, CONVERTER, kind=override(omit=True), memory_cgroup=override(omit_if_default=True)
+)
 
 
 def _unstructure_machine(machine: Machine) -> dict[str, object]:

@@ -73,7 +73,7 @@ The steps run in this order:
 | `tmpdir` | The same for `tmpdir` |
 | `environment` | Each environment, after its setup lines: its folder, then the app's version probe. The app's checks of the environment come with it (see below) |
 | `extra` | Each of the app's own checks |
-| `memory_cap` | Whether `systemd-run --user --scope` works. If not, a warning: memory is not capped on this machine. Skipped for hooks whose `caps_memory` is `False` |
+| `memory_cap` | Whether `systemd-run --user --scope` works. If not, a warning: memory is not capped on this machine. With the machine's `memory_cgroup`, whether a cgroup can be made there and a process moved into it, in place of `systemd-run`. If not, a warning: runs try `systemd-run --user` instead. Skipped for hooks whose `caps_memory` is `False` |
 | `ready` | The summary: the cores, and each environment with its version |
 
 The `system` step needs `python3` for the core bookings. Machines that run a Python solver have

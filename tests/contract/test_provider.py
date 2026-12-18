@@ -851,6 +851,26 @@ def test_a_run_s_memory_cap_is_read_with_its_state(
     assert _wait_for_state(provider, ref, ExecutionState.completed).memory_cap is memory_cap
 
 
+def test_a_run_is_capped_in_the_machine_s_memory_cgroup(
+    provider: PlainProvider, tmp_path: Path
+) -> None:
+    """The provider gives ``run.sh`` the machine's cgroup: a plain folder stands in for it."""
+    cgroups = tmp_path / "cgroups"
+    cgroups.mkdir()
+    (cgroups / "cgroup.procs").touch()
+    machine = attrs.evolve(provider.machine, memory_cgroup=remote_path(cgroups))
+    capped = PlainProvider(machine, provider.transport, computer="laptop", cancel_grace=1)
+    attempt = _attempt(capped)
+    resources = Resources(memory_mb=1024)
+    attempt = attrs.evolve(attempt, request=attrs.evolve(attempt.request, resources=resources))
+
+    ref = capped.start(attempt)
+
+    state = _wait_for_state(capped, ref, ExecutionState.completed)
+    assert state.memory_cap is MemoryCap.cgroup
+    assert (cgroups / "chpc-run-1-1" / "memory.max").read_text() == "1024M\n"
+
+
 def test_a_run_without_a_memory_limit_has_no_memory_cap(provider: PlainProvider) -> None:
     """No cap asked: ``run.sh`` doesn't try ``systemd-run``, and records nothing."""
     ref = _start(provider)

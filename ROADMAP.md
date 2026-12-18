@@ -290,6 +290,7 @@ A machine, in JSON:
   "retrieve_choose_mb": 2048,
   "remove_after_retrieval": true,
   "workspace_warn_gb": 100,
+  "memory_cgroup": "/sys/fs/cgroup/runs",
   "environments": [
     {"name": "stable", "path": "/opt/solver/18.1.0", "setup": []},
     {"name": "dev", "path": "/home/user/venvs/solver-dev", "setup": ["module load openmpi/4.1"]}
@@ -307,6 +308,11 @@ A machine, in JSON:
 - `cores` is a list in `taskset` syntax (`0-15`, `0-7,32-39`), or `all` (`hpc.ALL_CORES`): the
   cores that the account's processes may use on the machine, read at each booking. Required for
   a remote machine. A local machine has `all` by default.
+- `memory_cgroup`, optional, is a cgroup v2 folder that the machine's administrator gave the
+  account: each run with a memory limit is capped in a cgroup of its own there (section 9).
+  A file with one is in format 4, and an export with one in format 2: an older version leaves
+  them alone, as a newer version's. Without one, the file and the export keep their format. An
+  export keeps it: it is the administrator's, the same for each account.
 - An environment's `setup` lines run before anything else in it: `module load …`, `source …`.
 - The app's version probe reads each environment's version when the machine is tested. Versions
   are saved with the machine; a change at the next test is shown. The cores that the account may
@@ -479,8 +485,10 @@ Checks in order, stopping at the first failure:
    not the probe with a generic one.
 7. The app's other extra checks.
 8. Whether `systemd-run --user --scope` works. If not, a warning: "Memory is not capped on this
-   machine." An app whose runs never ask for a memory cap skips this step: the warning would
-   only ask an administrator to change the machine for nothing.
+   machine." With the machine's `memory_cgroup`, whether that cgroup works in its place: a cgroup
+   made there, its limits written, and a process moved into it. If not, a warning that runs try
+   `systemd-run --user` instead. An app whose runs never ask for a memory cap skips this step: the
+   warning would only ask an administrator to change the machine for nothing.
 
 When it succeeds: "ready: 64 cores, stable — 18.1.0, dev — 18.1.0". When it fails, it shows what
 to do:
@@ -548,8 +556,8 @@ port. The companion writes a wrapper, `run.sh`, for each run:
   ```
 
   The cores are booked after `run.sh` is written: the booking writes them to the folder's
-  `cores` file. With a memory limit, `run.sh` first tries `systemd-run --user`, and leaves it
-  out where it doesn't work.
+  `cores` file. With a memory limit, a cgroup under the machine's `memory_cgroup` takes the
+  place of `systemd-run`, and a cap that doesn't work is left out (see "Memory" below).
 
 - Write the output to the run's log, then the exit code to `exit_code`, and `state`. `sh` runs
   no `EXIT` trap when a signal kills it, so `run.sh` traps `TERM`, `INT` and `HUP`, forwards
@@ -587,16 +595,26 @@ ssh <target> "setsid nohup sh <dir>/run.sh </dev/null >/dev/null 2>&1 &
   `124` alone doesn't tell a cancel from the limit: uutils' `timeout` gives it for a `TERM` that
   it forwards. So `run.sh` times the limit too. A cancel before the limit writes `canceled`,
   which wins over `124`. A cancel after it is ignored: `timeout` already ends the command.
-- **Memory.** Only with `systemd-run --user --scope -p MemoryMax=`, a cap on the whole run, and
-  `-p MemorySwapMax=0`: with swap, a run past `MemoryMax` would go on in the swap, never killed.
-  Killed for memory, the run is `out_of_memory`. Where `systemd-run --user` doesn't work, memory
-  isn't capped, and Test connection and the views say so. The run goes on without the cap
-  rather than fail: the cap protects the machine's other runs from an accident, and the user
-  can't fix the machine for one run. `run.sh` tries `systemd-run --user --scope` with the run's
-  properties first, bounded by `timeout`, and writes `systemd` or `uncapped` to the folder's
-  `memory_cap` file.
-  `prlimit --as` isn't used: it caps virtual memory, which MPI and BLAS reserve generously, and
-  kills healthy runs.
+- **Memory.** A cap on the whole run, without swap: with swap, a run past its limit would go on
+  in the swap, never killed. Killed for memory, the run is `out_of_memory`. `run.sh` tries two
+  ways, in this order, and writes `cgroup`, `systemd` or `uncapped` to the folder's `memory_cap`
+  file:
+  - **A cgroup of the run's own,** under the machine's `memory_cgroup`. A folder without
+    `cgroup.procs` isn't a cgroup, such as a workspace given by mistake: `run.sh` makes nothing
+    there, and goes on to the next way. Otherwise, `run.sh` makes the run's cgroup, writes
+    `memory.max`, `memory.swap.max` (`0`) and `memory.oom.group` (`1`: the whole run ends on its
+    limit, not one of its processes), and moves the command into it. It removes it at the end.
+    A process moves only between two cgroups of the account's: the account's sessions must
+    start inside `memory_cgroup` too. In a container, the entrypoint needs
+    `--cap-add SYS_ADMIN` to make the cgroups writable, not `--privileged`.
+  - **`systemd-run --user --scope -p MemoryMax= -p MemorySwapMax=0`.** `run.sh` first runs
+    `true` under it with the run's properties, bounded by `timeout`, and uses it only if that
+    works.
+
+  Where neither works, memory isn't capped, and Test connection and the views say so. The run goes
+  on without the cap rather than fail: the cap protects the machine's other runs from an accident,
+  and the user can't fix the machine for one run. `prlimit --as` isn't used: it caps virtual memory,
+  which MPI and BLAS reserve generously, and kills healthy runs.
 
 ### Core bookings
 
@@ -720,7 +738,7 @@ app follow an older app's runs.
   holder          the computer that holds the run: the one that started it, or took it over
   request.json    the request, the computer that started it, a format version
   cores           the run's booked cores, in taskset syntax
-  memory_cap      systemd | uncapped: how run.sh capped the memory, for a run with a memory limit
+  memory_cap      cgroup | systemd | uncapped: how run.sh capped the memory, with a memory limit
   launched        written once, when run.sh is started: a run is never launched twice
   boot_id         the machine's boot when run.sh started, written before pid
   pid             run.sh's process, the leader of the run's session
@@ -1506,7 +1524,8 @@ first. The use cases (section 3) check each step's API; they don't decide it alo
   To decide: is the refusal acceptable, or should the companion check each member itself
   thoroughly enough to unpack without the filter?
 - **`systemd-run --user`** needs a user session (`loginctl enable-linger`) on some machines. How
-  many have it decides how often memory is capped.
+  many have it decides how often memory is capped. Elsewhere, an administrator can give the
+  account a cgroup (`memory_cgroup`): how many will is not known.
 - **Waiting between two apps** isn't first in, first out: the first app to find free cores gets
   them. Fine while one person rarely runs from two computers at once.
 - **Notifications on the web** need the tab open, without a service worker.

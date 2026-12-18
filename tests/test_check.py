@@ -736,6 +736,53 @@ def test_without_systemd_run_memory_isn_t_capped(
     assert "Failed to connect to bus" in _warning(results[-2]).output
 
 
+def test_a_memory_cgroup_that_works_caps_memory_without_systemd_run(
+    reach: tuple[Machine, Transport], on_path: Callable[[str, str], None], tmp_path: Path
+) -> None:
+    """The step checks the machine's cgroup alone: a plain folder takes its files as one."""
+    machine, transport = reach
+    on_path("systemd-run", "exit 1\n")
+    cgroups = tmp_path / "cgroups"
+    cgroups.mkdir()
+    (cgroups / "cgroup.procs").touch()
+
+    results = _results(attrs.evolve(machine, memory_cgroup=remote_path(cgroups)), transport)
+
+    assert _steps(results)[-2:] == [
+        (CheckStep.memory_cap, CheckSucceeded),
+        (CheckStep.ready, CheckSucceeded),
+    ]
+    assert results[-2].message == f"Memory can be capped in {remote_path(cgroups)}."
+    # its files keep a plain folder, which a cgroup never holds
+    (check,) = (child for child in cgroups.iterdir() if child.is_dir())
+    assert (check / "memory.max").read_text() == "1M\n"
+    assert (check / "cgroup.procs").read_text().strip().isdigit()
+
+
+@pytest.mark.parametrize("folder", ["missing", "not-a-cgroup"])
+def test_a_memory_cgroup_that_doesn_t_work_warns_with_its_help(
+    reach: tuple[Machine, Transport], tmp_path: Path, folder: str
+) -> None:
+    """A warning, as without systemd-run: runs then try systemd-run --user.
+
+    A folder without ``cgroup.procs``, such as a workspace given by mistake, isn't a cgroup.
+    """
+    machine, transport = reach
+    (tmp_path / "not-a-cgroup").mkdir()
+    cgroup = remote_path(tmp_path / folder)
+
+    results = _results(attrs.evolve(machine, memory_cgroup=cgroup), transport)
+
+    warning = _warning(results[-2])
+    assert warning.message == (
+        f"Memory can't be capped in {cgroup}: the account can't make a cgroup there and move a "
+        "process into it. Runs try systemd-run --user instead."
+    )
+    assert "SSH sessions must start inside it" in warning.help[1].text
+    assert warning.output == f"{cgroup} is not a cgroup: it has no cgroup.procs."
+    assert list((tmp_path / "not-a-cgroup").iterdir()) == []
+
+
 def test_an_app_that_never_caps_memory_skips_the_memory_cap(
     reach: tuple[Machine, Transport], on_path: Callable[[str, str], None]
 ) -> None:
