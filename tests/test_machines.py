@@ -22,6 +22,7 @@ from composeui_hpc.runner.machines import (
     SharedMachine,
     address_without_user,
     check_change,
+    check_machines,
     choose_machine,
     diff_machine,
     export_machine,
@@ -132,6 +133,17 @@ def test_a_refused_save_leaves_the_file_as_it_was(tmp_path: Path) -> None:
             [attrs.evolve(CALCUL, environments=CALCUL.environments * 2)],
             "two environments named 'stable'",
         ),
+        (
+            [attrs.evolve(CALCUL, workspace=PurePosixPath("scratch/my-app"))],
+            "'server' has a relative workspace, scratch/my-app: a folder on the machine starts",
+        ),
+        ([attrs.evolve(CALCUL, tmpdir=PurePosixPath("tmp"))], "relative tmpdir, tmp:"),
+        (
+            [attrs.evolve(CALCUL, memory_cgroup=PurePosixPath("runs"))],
+            "relative memory_cgroup, runs:",
+        ),
+        # a drive is a folder of this computer: a remote machine has none
+        ([attrs.evolve(CALCUL, workspace=PurePosixPath("C:/data"))], "relative workspace"),
     ],
     ids=[
         "machine-twice",
@@ -139,6 +151,10 @@ def test_a_refused_save_leaves_the_file_as_it_was(tmp_path: Path) -> None:
         "no-cores",
         "core-too-high",
         "environment-twice",
+        "relative-workspace",
+        "relative-tmpdir",
+        "relative-memory-cgroup",
+        "remote-workspace-with-a-drive",
     ],
 )
 def test_machines_that_break_a_rule_are_not_saved(
@@ -156,6 +172,17 @@ def test_machines_that_break_a_rule_are_not_saved(
     assert not path.exists()
 
 
+def test_the_local_machine_s_folders_may_have_a_drive_but_not_its_memory_cgroup() -> None:
+    """A drive is a folder of this computer, on Windows; a cgroup is always a Linux one."""
+    windows = attrs.evolve(
+        LOCAL, workspace=PurePosixPath("C:/data/workspace"), tmpdir=PurePosixPath("C:/Temp")
+    )
+    check_machines([windows])
+
+    with pytest.raises(MachinesError, match="'local' has a relative memory_cgroup, C:/runs"):
+        check_machines([attrs.evolve(windows, memory_cgroup=PurePosixPath("C:/runs"))])
+
+
 def _rename_to_local(data: dict[str, Any]) -> None:
     data["machines"][0]["name"] = "local"
 
@@ -170,6 +197,10 @@ def _remove_the_cores(data: dict[str, Any]) -> None:
     del data["machines"][0]["cores"]
 
 
+def _make_the_workspace_relative(data: dict[str, Any]) -> None:
+    data["machines"][0]["workspace"] = "scratch"
+
+
 def _replace_by_its_name(data: dict[str, Any]) -> None:
     data["machines"][0] = data["machines"][0]["name"]
 
@@ -179,6 +210,7 @@ def _replace_by_its_name(data: dict[str, Any]) -> None:
     [
         (_rename_to_local, MachinesError, "Two machines are named 'local'"),
         (_add_a_local_machine, MachinesError, "a local machine is saved"),
+        (_make_the_workspace_relative, MachinesError, "'server' has a relative workspace"),
         (
             _remove_the_cores,
             serialization.UnreadableError,
@@ -191,7 +223,14 @@ def _replace_by_its_name(data: dict[str, Any]) -> None:
         ),
         (None, serialization.UnreadableError, "not valid JSON"),
     ],
-    ids=["named-like-local", "local-saved", "remote-without-cores", "not-an-object", "broken-json"],
+    ids=[
+        "named-like-local",
+        "local-saved",
+        "relative-workspace",
+        "remote-without-cores",
+        "not-an-object",
+        "broken-json",
+    ],
 )
 def test_a_file_edited_by_hand_that_breaks_a_rule_names_the_file(
     tmp_path: Path,

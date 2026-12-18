@@ -303,6 +303,9 @@ A machine, in JSON:
   its own (see "The local machine's settings" below). In Python, each kind is a class
   that holds the fields of that kind (`hpc.SSH(address, cores)`), so a machine without the
   fields of its kind can't be written. In the file, these fields sit beside the others.
+- `workspace`, `tmpdir` and `memory_cgroup` are full paths, from `/`. The local machine's
+  folders may start with a drive instead, on Windows. A machine with a relative one is refused
+  when it is saved or loaded.
 - `address` is, for an `ssh` machine, anything `ssh` accepts, so a `Host` alias of
   `~/.ssh/config` works, with its `ProxyJump`, port and key.
 - `cores` is a list in `taskset` syntax (`0-15`, `0-7,32-39`), or `all` (`hpc.ALL_CORES`): the

@@ -212,20 +212,21 @@ Done: `runner/cores.py` and `runner/machines.py`.
   `serialization.py` reads them into the kind's class, and its errors name the field's path,
   such as `$.machines[0].address`.
 - `load_machines(path, local)`, `save_machines(path, local, machines)`, and
-  `update_machines(path, local, change)`, which applies `change` to the file as it is now. All
-  three hold `machines.json.lock` (`fcntl.flock`, or `msvcrt.locking` on Windows), so two apps
-  never erase each other's edit; the app edits with `update_machines`. A file the app can't
-  write beside is read without the lock. The save writes atomically: write
-  `machines.json.tmp`, `fsync` it, then `Path.replace`. `local` is given by the app, which
-  names its folders: it is always added first and never saved whole (step 16 saves the user's
-  settings of it). `machines.json` is a versioned file, `{"format_version": 1, "machines":
-  [...]}` (step 16 adds `"local"`): a save refuses to replace a newer version's file, and
-  replaces one that can't be read. `check_machines` refuses, with `MachinesError`,
-  two machines or two environments of one machine with the same name, and cores that can't be
-  written and read back. A remote machine without an address or cores can't be written: its
-  kind's class needs them, and a file that lacks them is unreadable. The save and the update
-  check with `local`, so that no app writes a file that won't load; the load also refuses a
-  saved local machine. The load's errors start with the file's path.
+  `update_machines(path, local, change)`, which applies `change` to the file as it is now. All three
+  hold `machines.json.lock` (`fcntl.flock`, or `msvcrt.locking` on Windows), so two apps never erase
+  each other's edit; the app edits with `update_machines`. A file the app can't write beside is read
+  without the lock. The save writes atomically: write `machines.json.tmp`, `fsync` it, then
+  `Path.replace`. `local` is given by the app, which names its folders: it is always added first and
+  never saved whole (step 16 saves the user's settings of it). `machines.json` is a versioned file,
+  `{"format_version": 1, "machines": [...]}` (step 16 adds `"local"`): a save refuses to replace a
+  newer version's file, and replaces one that can't be read. `check_machines` refuses, with
+  `MachinesError`, two machines or two environments of one machine with the same name, cores that
+  can't be written and read back, and a relative `workspace`, `tmpdir` or `memory_cgroup`: the
+  machine would read it from a folder that nobody chose. The local machine's folders may start with
+  a drive, as this computer's do on Windows; a `memory_cgroup` never does. A remote machine without
+  an address or cores can't be written: its kind's class needs them, and a file that lacks them is
+  unreadable. The save and the update check with `local`, so that no app writes a file that won't
+  load; the load also refuses a saved local machine. The load's errors start with the file's path.
 
   Pitfalls:
   - **A lock around the write alone doesn't prevent a lost edit.** The edit is lost when an app

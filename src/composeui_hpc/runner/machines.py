@@ -7,7 +7,7 @@ import errno
 import json
 import os
 import sys
-from pathlib import PurePosixPath
+from pathlib import PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Literal, Optional, Union
 
 import attrs
@@ -129,7 +129,7 @@ def check_machines(machines: Iterable[Machine]) -> None:
     """Raise ``MachinesError`` if two machines, or two environments of one machine, share a name.
 
     Also raise it for cores that can't be written as a core list and read back, such as none or
-    a core above ``MAX_CORE``.
+    a core above ``MAX_CORE``, and for a relative workspace, temporary folder or memory cgroup.
     """
     names: set[str] = set()
     for machine in machines:
@@ -138,6 +138,7 @@ def check_machines(machines: Iterable[Machine]) -> None:
             raise MachinesError(msg)
         names.add(machine.name)
         _check_cores(machine)
+        _check_folders(machine)
         environments: set[str] = set()
         for environment in machine.environments:
             if environment.name in environments:
@@ -227,6 +228,31 @@ def _check_cores(machine: Machine) -> None:
     except CoreListError as exc:
         msg = f"The machine {machine.name!r} has cores that can't be saved: {exc}"
         raise MachinesError(msg) from exc
+
+
+def _check_folders(machine: Machine) -> None:
+    """Refuse a relative folder: the machine would read it from a folder that nobody chose.
+
+    The local machine's folders are this computer's: on Windows, they start with a drive. A
+    cgroup is always the machine's, a Linux one.
+    """
+    local = isinstance(machine.kind, Local)
+    folders = {"workspace": machine.workspace, "tmpdir": machine.tmpdir}
+    for name, folder in folders.items():
+        if not _is_absolute(folder, local=local):
+            msg = f"The machine {machine.name!r} has a relative {name}, {folder}: {_ABSOLUTE}"
+            raise MachinesError(msg)
+    cgroup = machine.memory_cgroup
+    if cgroup is not None and not _is_absolute(cgroup, local=False):
+        msg = f"The machine {machine.name!r} has a relative memory_cgroup, {cgroup}: {_ABSOLUTE}"
+        raise MachinesError(msg)
+
+
+_ABSOLUTE = "a folder on the machine starts with /."
+
+
+def _is_absolute(folder: PurePosixPath, *, local: bool) -> bool:
+    return folder.is_absolute() or (local and PureWindowsPath(str(folder)).is_absolute())
 
 
 def load_machines(path: Path, local: Machine) -> tuple[Machine, ...]:
