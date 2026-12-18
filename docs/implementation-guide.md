@@ -512,13 +512,14 @@ Tests: `tests/test_runfolder.py` checks a snapshot of `run.sh` with each cap, an
 runs `run.sh` with `sh` on Linux: the command's exit code, `pid` and `boot_id`, a `TERM` that
 reaches the command under `timeout`, a cancel during the setup lines, `run/` missing, and a run with
 a memory limit where `systemd-run` fails: it ends with `0`, and `memory_cap` says `uncapped`. A
-plain folder with a `cgroup.procs` stands in for a memory cgroup: `run.sh` writes its limits there
-and moves the command in. A folder without `cgroup.procs`, or missing, leaves the cap to
-`systemd-run`, and nothing is made there. A fake `rmdir` that fails at first shows the tries, and
-their bound. The contract tests check that `remove` takes a cgroup left. The real cgroup needs a
-container where the account's sessions start under it. It makes the folder on `LocalTransport` and
-on the fake `ssh`: the modes, an existing folder left unchanged, a missing workspace, and a folder
-half made removed. It reads a hand-written `request.json`.
+`systemd-run` that doesn't answer is given up at its bound, cut to 1 s, and a cancel during the try
+never starts the command. A plain folder with a `cgroup.procs` stands in for a memory cgroup:
+`run.sh` writes its limits there and moves the command in. A folder without `cgroup.procs`, or
+missing, leaves the cap to `systemd-run`, and nothing is made there. A fake `rmdir` that fails at
+first shows the tries, and their bound. The contract tests check that `remove` takes a cgroup left.
+The real cgroup needs a container where the account's sessions start under it. It makes the folder
+on `LocalTransport` and on the fake `ssh`: the modes, an existing folder left unchanged, a missing
+workspace, and a folder half made removed. It reads a hand-written `request.json`.
 
 ### Step 5: the plain-machine provider (§9)
 

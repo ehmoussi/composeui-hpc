@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Optional
 import attrs
 import pytest
 
+from composeui_hpc.runner import runfolder
 from composeui_hpc.runner.model import (
     Attempt,
     Command,
@@ -670,6 +671,51 @@ def test_a_run_goes_on_uncapped_where_systemd_run_doesn_t_work(
     assert "solved" in log
     assert "The memory isn't capped: systemd-run --user doesn't work on this machine." in log
     assert "Failed to connect to bus" not in log
+
+
+@linux_only
+def test_a_systemd_run_that_doesn_t_answer_doesn_t_hold_the_run(
+    runs: _Runs, on_path: Callable[[str, str], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A user bus that never answers: the try ends at its bound, and the run goes on uncapped.
+
+    The bound is cut to 1 s, so that the test doesn't wait for the 10 s of a machine.
+    """
+    monkeypatch.setattr(runfolder, "_MEMORY_PROBE_S", 1)
+    on_path("systemd-run", "exec sleep 600\n")
+
+    run = runs.make_and_start(Command("sh", ("-c", "echo solved")), Resources(memory_mb=64))
+    run.wait_for_end()
+
+    assert run.read("exit_code") == "0\n"
+    assert run.read("memory_cap") == "uncapped\n"
+    assert "solved" in run.read("run/log")
+
+
+@linux_only
+def test_a_cancel_during_the_try_of_systemd_run_never_starts_the_command(
+    runs: _Runs, on_path: Callable[[str, str], None], tmp_path: Path
+) -> None:
+    """``sh`` runs the trap once the try ends: the check that follows it ends the run there."""
+    trying, go = tmp_path / "trying", tmp_path / "go"
+    # it runs what follows --: the run's command too, if the cancel didn't stop it
+    on_path(
+        "systemd-run",
+        f"touch {trying}\nwhile [ ! -e {go} ]; do sleep 0.01; done\n"
+        'while [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n',
+    )
+    # TERM turned off: only the check before the start can keep the command from running
+    no_kill = 'kill() { [ "$1" = -TERM ] || command kill "$@"; }'
+    run = runs.make_and_start(Command("touch", ("ran",)), Resources(memory_mb=64), (no_kill,))
+    _wait_for(trying, run.folder)
+
+    os.kill(run.process.pid, signal.SIGTERM)
+    go.touch()
+    run.wait_for_end()
+
+    assert run.read("exit_code") == "143\n"
+    assert (run.folder / "canceled").exists()
+    assert not (run.folder / "run" / "ran").exists()
 
 
 @linux_only
