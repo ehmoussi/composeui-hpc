@@ -16,14 +16,16 @@ New here? Start with [Getting started](getting-started.md): a first run in one s
 
 - [Machines and environments](user-guide/machines.md): describe a machine, save it, share it
   with colleagues.
-- [Providers](user-guide/providers.md): what starts the runs on a machine, today without a
-  scheduler, later with SLURM.
 - [Run and follow](user-guide/runs.md): start a run, read its state, follow its log, cancel it.
 - [Send and retrieve](user-guide/transfers.md): choose the inputs, get the results back safely.
-- [Stored runs](user-guide/stored-runs.md): list the runs kept on a machine, take one over,
-  remove one.
-- [In a ComposeUI app](user-guide/app.md): record the runs, start them and follow them with
-  ComposeUI jobs, and find them again after Open.
+- [Stored runs](user-guide/stored-runs.md): list the runs kept on a machine and their sizes,
+  take one over from another computer, remove one.
+- [In a ComposeUI app](user-guide/app.md): a minimal app, then record the runs, start them,
+  retry, cancel and retrieve them with ComposeUI jobs, and find them again after Open.
+- [The views](user-guide/app-views.md): the run table and the log, the choice of a machine and
+  its resources, the preview, the details of a run, the files of a run, the Machines screen.
+- [Several sessions and computers](user-guide/app-sessions.md): a machine that never comes
+  back, a study that moved, a run taken over, two sessions on one run.
 - [Test your app over SSH](user-guide/testing.md): a fake `ssh` for your app's own tests.
 - [Test connection](user-guide/test-connection.md): when a run can't start, check the machine
   step by step.
@@ -34,6 +36,8 @@ New here? Start with [Getting started](getting-started.md): a first run in one s
   states, the app's three hooks.
 - [How runs work](user-guide/how-runs-work.md): the run folder, `run.sh`, the caps, the core
   bookings, the transports.
+- [Providers](user-guide/providers.md): what starts the runs on a machine, today without a
+  scheduler, later with SLURM.
 
 The examples use the fake solver of [`examples/solver.py`](../examples/solver.py) as the app's
 solver. A machine named `server` stands for a Linux machine that you reach over SSH.
@@ -42,13 +46,15 @@ solver. A machine named `server` stands for a Linux machine that you reach over 
 :hidden:
 
 user-guide/machines
-user-guide/providers
 user-guide/runs
 user-guide/transfers
 user-guide/stored-runs
 user-guide/app
+user-guide/app-views
+user-guide/app-sessions
 user-guide/testing
 user-guide/test-connection
 user-guide/core-concepts
 user-guide/how-runs-work
+user-guide/providers
 ```
