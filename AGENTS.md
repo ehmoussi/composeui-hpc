@@ -96,7 +96,7 @@ examples/          # the reference app (built: app.py) and its fake solver (buil
 tests/             # unit, transport, provider contract (built: contract/), records and jobs
                    # (built: app/), composeui, end to end (built: sshd/)
   fake/            # later wsl.exe
-docs/              # the implementation guide; later the user guide
+docs/              # the guides, the API reference and the screenshots (built)
 ```
 
 ## Architecture rules
