@@ -63,7 +63,7 @@ Each document has one audience:
 | `README.md` | First-time readers, and PyPI (`readme` in `pyproject.toml`) | What the companion is, its status, installation, and links to the other documents, Getting started first |
 | `ROADMAP.md` | Maintainers and the ComposeUI maintainer | The plan: goal and scope, the frontiers with ComposeUI and the apps, the design of each part, tests, packaging, the first version, later stages, open questions |
 | `docs/implementation-guide.md` | Whoever builds the companion | The build order and, per step, what to write, the pitfalls, and the tests that prove it |
-| `docs/getting-started.md` | App developers, on their first day | Installation and a first run, block by block, on this computer then over SSH. Its blocks run as one script |
+| `docs/getting-started.md` | App developers, on their first day | Installation and a first run, block by block, on this computer then over SSH. Its steps run as one script, then again over SSH |
 | `docs/user-guide*.md` | App developers who use the companion | Tasks first (machines, runs, transfers, then Test connection for when a run can't start), then the concepts and how runs work. Later the views |
 | `CHANGELOG.md` | Users who upgrade | The changes users see, one section per release, with "Unreleased" at the top |
 | `.agents/skills/*/SKILL.md` | Coding agents | A focused workflow, such as `test-audit` |
@@ -201,6 +201,28 @@ appears wrong, check the code in `src/composeui_hpc/`, the tests, or the tool's 
 documentation (OpenSSH, GNU coreutils, `tarfile`). Make factual corrections explicit
 instead of presenting them as wording-only edits.
 
+## Python samples
+
+`tests/test_docs.py` runs the `python` blocks of `README.md` and `docs/`, so that a sample
+can't drift from the code:
+
+- **A page's blocks run as one script,** in their order, as a reader copies them. Each block
+  uses only names that a block above it or the page's text gives. A name from another page
+  comes from the test's `given` lines, which the page's text must name.
+- **The example values are the same on every page:** the server `user@server.example.org`, the
+  workspace `/scratch/user/my-app`, the environment `stable` in `/opt/solver/1.0`, the study
+  `/home/user/studies/plate`. The test makes the paths folders of its own (`EXAMPLES`); paths
+  under `/usr` and `/tmp` stay as they are. A new path goes into that table, or the test
+  refuses the page. The fake `ssh` ignores the address: its sameness is a convention.
+- **A comment at the end of a `print(...)` is exactly the text that it prints,** and the test
+  checks it. On an expression or an assignment, a comment that is a Python literal alone, such
+  as `# (0, 1, 2, 3, 8)`, is its value, and the test checks it too. The test refuses a comment
+  that starts with a value and goes on with words: put the reason on the line above, and the
+  value alone after the code. A statement with a checked comment is alone on its line.
+- **A page's script ends with its last block:** a `sys.exit` in a block doesn't stop it. A
+  block that can't run, such as a part of a class with `...`, follows a `<!-- not run -->`
+  line, indented as its fence. The test still parses it. Readers don't see the line.
+
 ## Editing workflow
 
 1. Read the affected document and check `git status` and the current diff.
@@ -214,8 +236,8 @@ instead of presenting them as wording-only edits.
 6. For language-only changes, compare fenced code blocks and inline code with the
    original. Investigate every difference; preserve exact sketches unless the task
    requires a change. Keep headings stable where practical: other documents link to them.
-7. When a docstring changes, run `make lint` (the `D` rules). When a code sketch claims to
-   run, run it with `uv run python` in the scratchpad directory if practical.
+7. When a docstring changes, run `make lint` (the `D` rules). When a `python` block changes,
+   run `uv run pytest tests/test_docs.py`. See [Python samples](#python-samples).
 8. Run `git diff --check`, and check that no prose line passes 100 characters outside
    links, inline code and tables.
 9. Report the changes and checks briefly. Do not claim checks that were not run.

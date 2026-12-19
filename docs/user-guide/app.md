@@ -285,6 +285,7 @@ a file of its own, as the minimal app does.
 
 Build one `RunJobs` per main view, on the main thread, as `App.__init__` does:
 
+<!-- not run -->
 ```python
 jobs = RunJobs(
     main_view,
@@ -330,6 +331,7 @@ gives the bytes of each send with its run's ID and the total, for the run table.
 **The run gets the inputs of the click on Run.** A send can wait, and the user can change the case
 for the next run meanwhile. Hold the small files that the user edits, such as the case file:
 
+<!-- not run -->
 ```python
 case_file = Path(request.input_folder) / "case.json"
 jobs.run(request, jobs.inputs(request).holding([case_file]))
@@ -347,6 +349,7 @@ jobs.run(request, jobs.inputs(request).holding([case_file]))
 file with the inputs' paths on the machine
 ([Write the app's files](transfers.md#write-the-apps-files)):
 
+<!-- not run -->
 ```python
 import json
 
@@ -371,6 +374,7 @@ jobs = RunJobs(main_view, model.runs.records, machines, add_to_study, run_files=
 give `jobs.run` a function of its own, in place of `RunJobs`' `add_to_study`. It gets the run's ID
 before `run_files` is called:
 
+<!-- not run -->
 ```python
 def add(run_id: str) -> None:
     settings_of[run_id] = settings  # what run_files reads for this run
@@ -396,6 +400,7 @@ machine's runs every 30 s (`every=`), in one command. This guide calls it the *c
 the order the checking task launches them. `jobs.start_next(run_id)` moves a run to the front of
 its machine's line:
 
+<!-- not run -->
 ```python
 from composeui_hpc.app import can_start_next
 
@@ -433,6 +438,7 @@ user retrieves it again. A machine that never comes back: see
 A run that ended without success, such as `out_of_memory`, can run again as the same run: its
 next attempt. Give it other resources, such as more memory:
 
+<!-- not run -->
 ```python
 import attrs
 
@@ -476,6 +482,7 @@ if can_retry(record):
 *Open* is ComposeUI's open of a study file. Connect `follow` to the main view's `loaded` signal,
 with the study's run IDs, as `App.opened` does:
 
+<!-- not run -->
 ```python
 main_view.loaded.connect(lambda: jobs.follow(model.study.runs.ids()))
 ```
@@ -504,6 +511,7 @@ Closing the app cancels its jobs, not its runs: they go on, and the next Open fi
 
 ## Cancel a run
 
+<!-- not run -->
 ```python
 with refusals_shown():
     job = jobs.cancel(run_id)  # None for a run being sent, and while a cancel of it goes on
@@ -578,6 +586,7 @@ checking task reads the end, after a cancel, and after Open.
   the input folder is gone, `partly_retrieved` when a move into place failed, `taken_over` when
   another computer holds the run. Retrieve again, with `into=` for another folder:
 
+<!-- not run -->
 ```python
 with refusals_shown():
     job = jobs.retrieve(record.attempt, files, into=other_folder)  # None while one goes on
@@ -606,6 +615,7 @@ into `results/<run ID>/copies/<local time>/`.
 A run's record keeps the last error only. Give `RunJobs` the place of each attempt's `remote.log`,
 for a diagnostic of a send or a retrieval that failed:
 
+<!-- not run -->
 ```python
 def remote_log(attempt: hpc.Attempt) -> Path:
     folder = logs_folder / attempt.name
@@ -635,6 +645,7 @@ jobs = RunJobs(main_view, model.runs.records, machines, add_to_study, remote_log
 Give `RunJobs` a function that does your work once a transfer has ended, such as reading the
 solver's diagnostic or updating a history:
 
+<!-- not run -->
 ```python
 from composeui_hpc.app import RunRecord
 
@@ -675,6 +686,7 @@ jobs = RunJobs(main_view, model.runs.records, machines, add_to_study, transfer_e
 `jobs.log(run_id)` returns the run's `LogStream`. `stream_log` streams it in a job, until the run
 ends. The `RunLog` view runs it for you, as `App.show_log` does. In a job of your own:
 
+<!-- not run -->
 ```python
 from composeui_hpc.app import stream_log
 

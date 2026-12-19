@@ -19,6 +19,7 @@ what to show, and connects their signals to `RunJobs`.
 
 The samples add these imports to the minimal app's, and this method to `App`:
 
+<!-- not run -->
 ```python
 from typing import Any, Callable
 
@@ -27,6 +28,7 @@ from composeui.core.jobs import Job
 from composeui_hpc.app import RunRecord
 ```
 
+<!-- not run -->
 ```python
 def machines(self) -> tuple[hpc.Machine, ...]:
     """Return the machines as machines.json has them now, after the local one."""
@@ -41,6 +43,7 @@ images of this page show it, on the web, Qt and Textual.
 The minimal app shows them already: `RunTable` with the study's runs, and `RunLog` with the log
 of the run selected. Show the bytes of each transfer in the run's row too:
 
+<!-- not run -->
 ```python
 self.jobs.transfer_progress.connect(main_view.runs.show_progress)
 ```
@@ -87,6 +90,7 @@ Four more views come before a run, or show one run:
 
 Put them in your main view:
 
+<!-- not run -->
 ```python
 from composeui_hpc.app.views import (
     MachineSelector,
@@ -109,6 +113,7 @@ Run now opens the choice of a machine. The app keeps two values while a dialog i
 request whose machine is chosen, and the run whose next attempt waits for its resources. Set
 each once its dialog is open: a refusal then leaves nothing waiting. In `App`:
 
+<!-- not run -->
 ```python
 import attrs
 
@@ -211,6 +216,7 @@ class App:
 - **In `opened`, set `self.waiting` and `self.retrying` to `None`:** a dialog of the study that
   Open replaced leaves nothing waiting.
 
+  <!-- not run -->
   ```python
   def opened(self) -> None:
       """Follow the runs of the study just opened."""
@@ -337,6 +343,7 @@ Three more views ask the user before a transfer, or show a run's files:
 
 Put them in your main view:
 
+<!-- not run -->
 ```python
 from composeui_hpc.app.views import RemoteFiles, RetrieveDialog, SendDialog, confirms_send
 
@@ -352,6 +359,7 @@ class AppView(MainView):
 Then extend `App`. `send` now asks before a big send, and `retry` opens the choice of the files
 first when it waits:
 
+<!-- not run -->
 ```python
 class App:
     def __init__(self, main_view: AppView, model: Model) -> None:
@@ -520,6 +528,7 @@ The files of a run that goes on, with "Fetch a copy":
 `MachinesScreen` shows the machines and the runs stored on the machine selected.
 `TestConnection` shows each step of Test connection as it ends. Put them in your main view:
 
+<!-- not run -->
 ```python
 from composeui_hpc.app.views import MachinesScreen, TestConnection
 
@@ -534,6 +543,7 @@ class AppView(MainView):
 Your app holds `machines.json`, the records and `RunJobs`, and connects the views' signals to
 them. Give the screen the machines, with the runs that hold each one:
 
+<!-- not run -->
 ```python
 def show_machines(self) -> None:
     """Show the machines, with the runs that hold each one."""
@@ -565,6 +575,7 @@ and its extra checks, such as the reference app's `Hooks()`. See
 [The three hooks of an app](core-concepts.md#the-three-hooks-of-an-app). "Take over" is wired
 in [Take a run over](app-sessions.md#take-a-run-over).
 
+<!-- not run -->
 ```python
 from composeui.core.model import RefusedError
 

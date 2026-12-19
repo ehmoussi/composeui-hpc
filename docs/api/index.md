@@ -10,9 +10,16 @@ testing module and the app layer. The
 Import the package as `hpc`. Every name that the guides use is there:
 
 ```python
+from pathlib import PurePosixPath
+
 import composeui_hpc as hpc
 
-machine = hpc.Machine(name="local", kind=hpc.Local(), ...)
+machine = hpc.Machine(
+    name="local",
+    kind=hpc.Local(),
+    workspace=PurePosixPath("/tmp/runs"),
+    tmpdir=PurePosixPath("/tmp"),
+)
 provider = hpc.PlainProvider(machine, hpc.LocalTransport())
 ```
 
