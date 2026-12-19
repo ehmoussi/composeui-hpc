@@ -26,12 +26,13 @@ from composeui.core.view import (
     DownloadedFile,
     DownloadView,
     FileUploadView,
+    FormCheckBoxView,
+    FormInputView,
+    FormIntInputView,
+    FormLabel,
+    FormTextAreaView,
     FormView,
     HorizontalView,
-    LabelRowCheckBoxView,
-    LabelRowInputView,
-    LabelRowIntInputView,
-    LabelRowTextAreaView,
     LabelView,
     SelectionMode,
     SourceTableView,
@@ -273,30 +274,29 @@ def _environment(name: str, path: str, setup: str, before: Optional[Environment]
 class ConnectionForm(FormView):
     """How to reach the machine: its name, its address, its folders, its cores, its cgroup."""
 
-    name: LabelRowInputView = child(LabelRowInputView, label=T("Name"))
-    address: LabelRowInputView = child(
-        LabelRowInputView,
-        label=T("Address"),
-        help=T("user@host, or a Host of ~/.ssh/config"),
+    name: FormInputView = child(FormInputView, label=T("Name"))
+    address: FormInputView = child(
+        FormInputView,
+        label=FormLabel(T("Address"), T("user@host, or a Host of ~/.ssh/config")),
     )
-    workspace: LabelRowInputView = child(
-        LabelRowInputView,
-        label=T("Workspace"),
-        help=T("The folder on the machine where the run folders go"),
+    workspace: FormInputView = child(
+        FormInputView,
+        label=FormLabel(T("Workspace"), T("The folder on the machine where the run folders go")),
     )
-    tmpdir: LabelRowInputView = child(LabelRowInputView, label=T("Temporary folder"))
-    cores: LabelRowInputView = child(
-        LabelRowInputView,
-        label=T("Cores"),
+    tmpdir: FormInputView = child(FormInputView, label=T("Temporary folder"))
+    cores: FormInputView = child(
+        FormInputView,
+        label=FormLabel(T("Cores"), T("A core list, such as 0-15 or 0-7,32-39, or all")),
         text=_ALL,
-        help=T("A core list, such as 0-15 or 0-7,32-39, or all"),
     )
-    memory_cgroup: LabelRowInputView = child(
-        LabelRowInputView,
-        label=T("Memory cgroup"),
-        help=T(
-            "A cgroup that the administrator gave the account, such as /sys/fs/cgroup/runs. "
-            "Empty: systemd-run --user caps the memory, where it works"
+    memory_cgroup: FormInputView = child(
+        FormInputView,
+        label=FormLabel(
+            T("Memory cgroup"),
+            T(
+                "A cgroup that the administrator gave the account, such as /sys/fs/cgroup/runs. "
+                "Empty: systemd-run --user caps the memory, where it works"
+            ),
         ),
     )
 
@@ -322,10 +322,12 @@ class EnvironmentButtons(HorizontalView):
 class SetupForm(FormView):
     """The setup lines of the environment selected."""
 
-    setup: LabelRowTextAreaView = child(
-        LabelRowTextAreaView,
-        label=T("Setup lines"),
-        help=T("Run before the solver, one per line, such as module load openmpi"),
+    setup: FormTextAreaView = child(
+        FormTextAreaView,
+        label=FormLabel(
+            T("Setup lines"),
+            T("Run before the solver, one per line, such as module load openmpi"),
+        ),
         is_enabled=False,
     )
 
@@ -423,25 +425,25 @@ class EnvironmentsTab(TabPage):
 class TransfersForm(FormView):
     """How the files go to the machine and come back."""
 
-    compress: LabelRowCheckBoxView = child(
-        LabelRowCheckBoxView, label=T("Compression"), text=T("Compress the transfers")
+    compress: FormCheckBoxView = child(
+        FormCheckBoxView, label=T("Compression"), text=T("Compress the transfers")
     )
-    send_confirm_mb: LabelRowIntInputView = child(
-        LabelRowIntInputView, label=T("Confirm a send above"), unit=T("MB"), minimum=0
+    send_confirm_mb: FormIntInputView = child(
+        FormIntInputView, label=T("Confirm a send above"), unit=T("MB"), minimum=0
     )
-    retrieve_choose_mb: LabelRowIntInputView = child(
-        LabelRowIntInputView,
+    retrieve_choose_mb: FormIntInputView = child(
+        FormIntInputView,
         label=T("Choose the files to retrieve above"),
         unit=T("MB"),
         minimum=0,
     )
-    remove_after_retrieval: LabelRowCheckBoxView = child(
-        LabelRowCheckBoxView,
+    remove_after_retrieval: FormCheckBoxView = child(
+        FormCheckBoxView,
         label=T("After retrieval"),
         text=T("Remove the remote copy once everything is retrieved"),
     )
-    workspace_warn_gb: LabelRowIntInputView = child(
-        LabelRowIntInputView,
+    workspace_warn_gb: FormIntInputView = child(
+        FormIntInputView,
         label=T("Warn when the workspace passes"),
         unit=T("GB"),
         minimum=0,
@@ -491,32 +493,32 @@ class MachineForm(FormView):
             number.set_validator(_count(number), number.text_edited)
 
     @property
-    def name(self) -> LabelRowInputView:
+    def name(self) -> FormInputView:
         """The machine's name, on the Connection tab."""
         return self.tabs.connection.form.name
 
     @property
-    def address(self) -> LabelRowInputView:
+    def address(self) -> FormInputView:
         """The machine's address, on the Connection tab."""
         return self.tabs.connection.form.address
 
     @property
-    def workspace(self) -> LabelRowInputView:
+    def workspace(self) -> FormInputView:
         """The machine's workspace, on the Connection tab."""
         return self.tabs.connection.form.workspace
 
     @property
-    def tmpdir(self) -> LabelRowInputView:
+    def tmpdir(self) -> FormInputView:
         """The machine's temporary folder, on the Connection tab."""
         return self.tabs.connection.form.tmpdir
 
     @property
-    def cores(self) -> LabelRowInputView:
+    def cores(self) -> FormInputView:
         """The machine's cores, on the Connection tab."""
         return self.tabs.connection.form.cores
 
     @property
-    def memory_cgroup(self) -> LabelRowInputView:
+    def memory_cgroup(self) -> FormInputView:
         """The cgroup that caps the machine's runs, on the Connection tab."""
         return self.tabs.connection.form.memory_cgroup
 
@@ -526,27 +528,27 @@ class MachineForm(FormView):
         return self.tabs.environments
 
     @property
-    def compress(self) -> LabelRowCheckBoxView:
+    def compress(self) -> FormCheckBoxView:
         """Whether the transfers are compressed, on the Transfers tab."""
         return self.tabs.transfers.form.compress
 
     @property
-    def send_confirm_mb(self) -> LabelRowIntInputView:
+    def send_confirm_mb(self) -> FormIntInputView:
         """The size above which a send asks first, on the Transfers tab."""
         return self.tabs.transfers.form.send_confirm_mb
 
     @property
-    def retrieve_choose_mb(self) -> LabelRowIntInputView:
+    def retrieve_choose_mb(self) -> FormIntInputView:
         """The size above which the user chooses the files to retrieve, on the Transfers tab."""
         return self.tabs.transfers.form.retrieve_choose_mb
 
     @property
-    def remove_after_retrieval(self) -> LabelRowCheckBoxView:
+    def remove_after_retrieval(self) -> FormCheckBoxView:
         """Whether the remote copy goes once retrieved, on the Transfers tab."""
         return self.tabs.transfers.form.remove_after_retrieval
 
     @property
-    def workspace_warn_gb(self) -> LabelRowIntInputView:
+    def workspace_warn_gb(self) -> FormIntInputView:
         """The workspace's size that warns, on the Transfers tab."""
         return self.tabs.transfers.form.workspace_warn_gb
 
@@ -597,7 +599,7 @@ class MachineForm(FormView):
         """Return whether the form holds the local machine, whose folders are this computer's."""
         return self._local
 
-    def _absolute(self, row: LabelRowInputView) -> Callable[[], Optional[str]]:
+    def _absolute(self, row: FormInputView) -> Callable[[], Optional[str]]:
         def check() -> Optional[str]:
             text = row.text.strip()
             # a field that the dialog locks keeps the machine's value
@@ -624,7 +626,7 @@ class MachineForm(FormView):
         return None
 
 
-def _required(row: LabelRowInputView) -> Callable[[], Optional[str]]:
+def _required(row: FormInputView) -> Callable[[], Optional[str]]:
     def check() -> Optional[str]:
         # a field that the dialog locks keeps the machine's value, such as the local one's
         # empty address
@@ -633,7 +635,7 @@ def _required(row: LabelRowInputView) -> Callable[[], Optional[str]]:
     return check
 
 
-def _count(row: LabelRowIntInputView) -> Callable[[], Optional[str]]:
+def _count(row: FormIntInputView) -> Callable[[], Optional[str]]:
     def check() -> Optional[str]:
         if row.value is None or row.value < 0:
             return row.tr("A number of 0 or more is required.")
@@ -758,7 +760,7 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
     @property
     def _app_fields(
         self,
-    ) -> tuple[Union[LabelRowInputView, LabelRowIntInputView, LabelRowCheckBoxView], ...]:
+    ) -> tuple[Union[FormInputView, FormIntInputView, FormCheckBoxView], ...]:
         """Return the fields of the local machine that the app gives, which never change."""
         form = self.form
         return (
@@ -789,9 +791,7 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
         self.form.fill(filled)
         self.open()
 
-    def _lock(
-        self, *fields: Union[LabelRowInputView, LabelRowIntInputView, LabelRowCheckBoxView]
-    ) -> None:
+    def _lock(self, *fields: Union[FormInputView, FormIntInputView, FormCheckBoxView]) -> None:
         """Disable ``fields`` and no other.
 
         Call it before the dialog opens: the opening runs again the checks that failed, and they

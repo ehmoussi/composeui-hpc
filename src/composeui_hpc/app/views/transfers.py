@@ -28,8 +28,8 @@ from composeui.core.view import (
     ContentDialogView,
     DialogKind,
     DialogView,
+    FormFolderPathInputView,
     HorizontalView,
-    LabelRowFolderPathInputView,
     LabelView,
     RecordTableView,
     T,
@@ -209,7 +209,7 @@ class RetrieveChoice(VerticalView):
 
     total: LabelView = Factory(LabelView)
     files: RecordTableView[FileRow] = Factory(lambda: _choice_table(T("Retrieve")))
-    into: LabelRowFolderPathInputView = child(LabelRowFolderPathInputView, label=T("Retrieve into"))
+    into: FormFolderPathInputView = child(FormFolderPathInputView, label=T("Retrieve into"))
 
 
 @define_view

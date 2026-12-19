@@ -16,8 +16,8 @@ from composeui.core.signal import Signal
 from composeui.core.view import (
     OMIT,
     ContentDialogView,
-    LabelRowIntInputView,
-    LabelRowParsedInputView,
+    FormIntInputView,
+    FormParsedInputView,
     LabelView,
     T,
     TextRole,
@@ -94,24 +94,24 @@ class ResourcesForm(VerticalView):
     """The fields of a run's resources; an empty memory, time or allowed cores sets no limit."""
 
     notice: LabelView = child(LabelView, role=TextRole.CAPTION)
-    threads: LabelRowIntInputView = child(LabelRowIntInputView, label=T("Threads"), minimum=1)
-    ranks: LabelRowIntInputView = child(
-        LabelRowIntInputView, label=T("MPI ranks (0 without MPI)"), minimum=0
+    threads: FormIntInputView = child(FormIntInputView, label=T("Threads"), minimum=1)
+    ranks: FormIntInputView = child(
+        FormIntInputView, label=T("MPI ranks (0 without MPI)"), minimum=0
     )
-    memory: LabelRowParsedInputView[int] = child(
-        LabelRowParsedInputView[int],
+    memory: FormParsedInputView[int] = child(
+        FormParsedInputView[int],
         label=T("Memory, such as 8 GB or 512 MB; empty for no limit"),
         parse=memory_value,
         format=memory_text,
     )
-    time_limit: LabelRowParsedInputView[int] = child(
-        LabelRowParsedInputView[int],
+    time_limit: FormParsedInputView[int] = child(
+        FormParsedInputView[int],
         label=T("Time limit, such as 2 h or 1 h 30 min; empty for no limit"),
         parse=duration_value,
         format=time_text,
     )
-    allowed_cores: LabelRowParsedInputView[tuple[int, ...]] = child(
-        LabelRowParsedInputView[tuple[int, ...]],
+    allowed_cores: FormParsedInputView[tuple[int, ...]] = child(
+        FormParsedInputView[tuple[int, ...]],
         label=T("Allowed cores, such as 40-55; empty for all the machine's cores"),
         parse=parse_cores,
         format=format_cores,

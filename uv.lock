@@ -458,8 +458,8 @@ wheels = [
 
 [[package]]
 name = "composeui"
-version = "0.5.0"
-source = { registry = "https://pypi.org/simple" }
+version = "0.5.1.dev20+gbcf7dd9de"
+source = { git = "https://github.com/ehmoussi/composeui.git?rev=bcf7dd9de3bf05e8caa4f76b835b75852e661e55#bcf7dd9de3bf05e8caa4f76b835b75852e661e55" }
 dependencies = [
     { name = "attrs" },
     { name = "cattrs", version = "25.3.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
@@ -467,10 +467,6 @@ dependencies = [
     { name = "narwhals", version = "2.21.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
     { name = "narwhals", version = "2.29.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
     { name = "typing-extensions" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/d5/31/eab48a1313d410c71227dde117a5d70b847bb8cc941c80115a5c62fc2322/composeui-0.5.0.tar.gz", hash = "sha256:9666aa6eaaf89861b2252de682cc8036b09224f118b20aec19700f7d3757a61c", size = 4151888, upload-time = "2026-12-17T17:35:38.157Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/16/48/bfc875932d03cf3b68e690db5b80456397d4ac8e7daabaccc5fab35370ff/composeui-0.5.0-py3-none-any.whl", hash = "sha256:69bc7e612bd9995932fa125c009cd6df13e45dcfe26f5ed7eb0a511cc7120b4f", size = 2427670, upload-time = "2026-12-17T17:35:36.072Z" },
 ]
 
 [package.optional-dependencies]
@@ -559,7 +555,7 @@ screenshots = [
 requires-dist = [
     { name = "attrs", specifier = ">=26.1.0" },
     { name = "cattrs", specifier = ">=25.3.0" },
-    { name = "composeui", marker = "extra == 'ui'", specifier = ">=0.5.0" },
+    { name = "composeui", marker = "extra == 'ui'", git = "https://github.com/ehmoussi/composeui.git?rev=bcf7dd9de3bf05e8caa4f76b835b75852e661e55" },
     { name = "typing-extensions", specifier = ">=4.16.0" },
 ]
 provides-extras = ["ui"]
@@ -582,7 +578,7 @@ docs = [
     { name = "sphinx", specifier = ">=7.4.7" },
 ]
 screenshots = [
-    { name = "composeui", extras = ["pyside6", "tui", "web"], specifier = ">=0.5.0" },
+    { name = "composeui", extras = ["pyside6", "tui", "web"], git = "https://github.com/ehmoussi/composeui.git?rev=bcf7dd9de3bf05e8caa4f76b835b75852e661e55" },
     { name = "playwright", specifier = ">=1.60.0" },
 ]
 

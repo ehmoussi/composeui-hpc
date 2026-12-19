@@ -32,9 +32,11 @@ release until version 1.0.
 - **A click on a run whose send has just failed is no longer lost.** Retry did nothing, and
   `relocate` refused, until `transfer_ended` returned. Both now work as soon as the run shows
   `failed` or `send_canceled`.
-- **ComposeUI comes from PyPI:** the `ui` extra installs ComposeUI 0.5.0 or newer from PyPI.
-  Before, it installed ComposeUI from its `main` branch, and a later install could get another
-  ComposeUI.
+- **ComposeUI comes from one commit:** the `ui` extra installs ComposeUI from GitHub, at a
+  commit after its 0.5.0. ComposeUI HPC uses its `Form...View` rows, which ComposeUI 0.5.0
+  hasn't. Before, the extra installed ComposeUI from its `main` branch, and a later install
+  could get another ComposeUI. The fields of the views, such as those of `ResourcesDialog`, are
+  now ComposeUI's `Form...View`, such as `FormIntInputView`, in place of its `LabelRow...View`.
 - **Take a run over into a folder of yours:** `RunJobs.take_over(run, folder)` now needs the run's
   input folder on this computer. Before, the results went to the folder of the computer that
   started the run, or nowhere when it didn't exist here. Pass a function of yours to

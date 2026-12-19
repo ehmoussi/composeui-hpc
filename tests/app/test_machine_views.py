@@ -16,9 +16,9 @@ from typing import TYPE_CHECKING, Callable, Optional, Union
 import attrs
 import pytest
 from composeui.core.view import (
+    FormInputView,
+    FormTextAreaView,
     InputView,
-    LabelRowInputView,
-    LabelRowTextAreaView,
     LabelView,
     TextRole,
     UploadedFile,
@@ -390,7 +390,7 @@ def _fill(screen: MachinesScreen, **texts: str) -> None:
         _type(getattr(form, name), text)
 
 
-def _type(row: Union[LabelRowInputView, LabelRowTextAreaView], text: str) -> None:
+def _type(row: Union[FormInputView, FormTextAreaView], text: str) -> None:
     """Type ``text`` in ``row``, as the user does."""
     row.text = text
     row.text_edited.emit(text)

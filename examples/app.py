@@ -35,10 +35,11 @@ from composeui.core.sqlitemodel import shared as shared_database
 from composeui.core.sqlitemodel import table as database_table
 from composeui.core.view import (
     ButtonView,
+    FormFloatInputView,
+    FormFolderPathInputView,
+    FormIntInputView,
+    FormLabel,
     FormView,
-    LabelRowFloatInputView,
-    LabelRowFolderPathInputView,
-    LabelRowIntInputView,
     LogType,
     MainView,
     PageView,
@@ -261,16 +262,18 @@ class Model(DatabaseModel):
 class CaseForm(FormView):
     """The case: its folder, and the fake solver's settings, written to ``case.json``."""
 
-    folder: LabelRowFolderPathInputView = child(
-        LabelRowFolderPathInputView,
-        label=T("Case folder"),
-        help=T("The folder sent to the machine. The results come back into its results folder."),
+    folder: FormFolderPathInputView = child(
+        FormFolderPathInputView,
+        label=FormLabel(
+            T("Case folder"),
+            T("The folder sent to the machine. The results come back into its results folder."),
+        ),
     )
-    steps: LabelRowIntInputView = child(
-        LabelRowIntInputView, label=T("Steps"), value=5, minimum=1, maximum=100_000
+    steps: FormIntInputView = child(
+        FormIntInputView, label=T("Steps"), value=5, minimum=1, maximum=100_000
     )
-    step_time: LabelRowFloatInputView = child(
-        LabelRowFloatInputView,
+    step_time: FormFloatInputView = child(
+        FormFloatInputView,
         label=T("Time per step"),
         unit="s",
         value=1.0,
@@ -278,19 +281,19 @@ class CaseForm(FormView):
         maximum=3600.0,
         decimals=1,
     )
-    exit_code: LabelRowIntInputView = child(
-        LabelRowIntInputView,
-        label=T("Exit code"),
-        help=T("Anything but 0 makes the run fail."),
+    exit_code: FormIntInputView = child(
+        FormIntInputView,
+        label=FormLabel(T("Exit code"), T("Anything but 0 makes the run fail.")),
         value=0,
         minimum=0,
         maximum=255,
     )
-    memory: LabelRowIntInputView = child(
-        LabelRowIntInputView,
-        label=T("Memory used"),
+    memory: FormIntInputView = child(
+        FormIntInputView,
+        label=FormLabel(
+            T("Memory used"), T("Past the run's memory limit, the machine stops the run.")
+        ),
         unit="MB",
-        help=T("Past the run's memory limit, the machine stops the run."),
         value=0,
         minimum=0,
         maximum=1_000_000,
