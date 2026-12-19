@@ -274,6 +274,8 @@ Then change only the machine and the transport. The rest of the script stays the
 `machine="server"` in the request.
 
 ```python
+from pathlib import PurePosixPath
+
 import composeui_hpc as hpc
 
 ssh = hpc.SSH(address="user@server.example.org", cores=(0, 1, 2, 3))

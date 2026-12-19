@@ -23,6 +23,7 @@ its machine doesn't answer, and the machine can't be removed while a run holds i
 of a run have "Abandon run…" and "Follow again" for this case
 ([The details of a run](app-views.md#the-details-of-a-run)):
 
+<!-- not run -->
 ```python
 class App:
     def __init__(self, main_view: AppView, model: Model) -> None:
@@ -71,6 +72,7 @@ reads the folders of the run's abandoned attempts first:
 When the user moved the study's folder after Run, give the run its new place, then retrieve it
 as any run:
 
+<!-- not run -->
 ```python
 self.jobs.relocate(record.run.id, new_folder)
 job = self.jobs.retrieve(record.attempt, files)  # into <new_folder>/results/<run ID>/
@@ -106,6 +108,7 @@ The run's request names the study's folder on the computer that started it. This
 missing on your computer, or hold another study. So `jobs.take_over` needs a folder of yours,
 such as the open study's, or one that the user chooses:
 
+<!-- not run -->
 ```python
 class App:
     def __init__(self, main_view: AppView, model: Model) -> None:

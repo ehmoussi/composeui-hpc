@@ -213,8 +213,10 @@ To show the cores of a machine, or how many are free before a run starts, ask th
 call is one command on the machine:
 
 ```python
-provider.cores()  # 64: the cores that runs may use, with hpc.ALL_CORES read on the machine
-count = provider.free_cores()  # CoreCount(total=64, free=12): it books nothing
+# the cores that runs may use, such as 64, with hpc.ALL_CORES read on the machine
+provider.cores()
+# such as CoreCount(total=64, free=12): it books nothing
+count = provider.free_cores()
 print(f"{count.free} cores free of {count.total}")
 ```
 
@@ -248,7 +250,8 @@ booking ends.
 
 ```python
 states = provider.states([ref])
-state = states.get(ref)  # None when its line couldn't be read: keep the last known state
+# None when its line couldn't be read: keep the last known state
+state = states.get(ref)
 if state is not None:
     print(state.execution.value, state.exit_code, state.reason)
 ```

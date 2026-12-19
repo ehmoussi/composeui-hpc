@@ -277,7 +277,8 @@ def rename(current: tuple[hpc.Machine, ...]) -> list[hpc.Machine]:
 try:
     machines = hpc.update_machines(path, local, rename)
 except hpc.MachinesError as error:
-    print(error)  # the run goes on: the file keeps "server"
+    # the run goes on: the file keeps "server"
+    print(error)
 ```
 
 In a ComposeUI app, `RunRecordTable.holding(name)` gives these runs (see

@@ -4,6 +4,8 @@ A *provider* starts, follows and cancels runs on a machine, through its transpor
 machine has its provider. They all have the same methods, so the code that starts and follows a
 run doesn't change from one to the other.
 
+The example uses `server`, a `Machine` that [Machines and environments](machines.md) describes:
+
 ```python
 import composeui_hpc as hpc
 

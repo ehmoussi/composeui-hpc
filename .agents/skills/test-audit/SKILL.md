@@ -100,6 +100,10 @@ it on each.
   the caps (`taskset` cores per process, `systemd-run` memory, `timeout`),
   `TMPDIR`, a second app instance taking a run over. Do not repeat a contract
   test there unless the real `sshd` can break it differently.
+- **The documentation's samples**: `tests/test_docs.py` runs the `python` blocks of
+  `README.md` and `docs/`, page by page, and checks the results that their comments state.
+  It owns "a sample runs as its page says", not the behavior the sample shows: that stays
+  with the owner above.
 - **Architecture**: `tests/test_boundaries.py` owns "the runner imports neither
   ComposeUI nor `composeui_hpc.app`". Extend it for new rules (the worker module
   imports only the standard library) rather than writing a second walker.

@@ -282,6 +282,9 @@ cases already known to matter are in `ROADMAP.md` §16.
 - Every behavior change needs a test in `tests/`.
 - `make test` runs the tests in parallel, a worker per CPU (pytest-xdist): a test must not
   depend on another's state or order.
+- **The documentation's samples run in `tests/test_docs.py`.** A `python` block of `README.md`
+  or `docs/` runs there, or follows `<!-- not run -->`. The `documentation-style` skill says
+  how to write one.
 - `make test` fails below 100% coverage of lines and branches (`fail_under` in
   `pyproject.toml`). A new line comes with its test, or with a `# pragma: no cover` that says
   why no test reaches it.
