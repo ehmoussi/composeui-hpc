@@ -237,6 +237,9 @@ lost its connection. So a run has four states, each with its own values:
 | Connection | `connected`, `reconnecting`, `lost` |
 | Request | none, `cancel_requested` |
 
+The request state is the file `cancel_requested` of the run folder, which a cancel writes on the
+machine. `RunRecords` doesn't record it yet.
+
 - The native state, its reason, the exit code and the time of the observation stay readable
   beside the normalized execution state.
 - A view shows "completed, results not retrieved" or "running, last seen 10 min ago", never one
@@ -780,9 +783,8 @@ app follow an older app's runs.
   shows a run from a newer one as "started by a newer version" and leaves it alone.
 - **The app names the folders' contents**: Code_Aster Studio's `run/` holds `study.export`,
   `console.log` and `results/`.
-- **Files of a running run.** "Files on server" lists what the run has written so far. "Fetch a
-  copy" downloads one file into a `partial/` folder, marked as a snapshot with its time. The
-  final retrieval removes `partial/`.
+- **Files of a running run.** `RemoteFiles` lists what the run has written so far. "Fetch a copy"
+  gets the files ticked as they are now: see "A copy of a run that goes on" in section 11.
 
 ### Stored on a machine
 
@@ -946,11 +948,12 @@ the inputs. Their content depends on the attempt: its folder on the machine, its
   folder of this computer, and records the run with it. Nothing of the run is retrieved until the
   app's `add_to_study` has returned, even when the machine's checking task runs already.
 - **Local space:** not enough refuses the retrieval, with "N GB needed, M GB free".
-- Written first into `.<run-id>.partial/`, then moved into place, so a failed download never
-  leaves a half-filled folder. A move that fails, such as on a file that another program holds
-  open, leaves the files moved before it in place: the run is `partly_retrieved`, and the other
-  files stay on the machine. The app decides what goes where (Code_Aster Studio: only the files
-  the run created or changed).
+- Written first into `.<run folder>.partial/`, such as `.<run-id>.2.partial/` for a second
+  attempt, then moved into place, so a failed download never leaves a half-filled folder. A
+  move that fails, such as on a file that another program holds open, leaves the files moved
+  before it in place: the run is `partly_retrieved`, and the other files stay on the machine.
+  The app decides what goes where (Code_Aster Studio: only the files the run created or
+  changed).
 - **Unpacked with `tarfile`'s `filter="data"`**, plus our own checks: no absolute path, no `..`,
   no links pointing outside, names valid on the local OS (on Windows, `a:b.txt` is refused and
   listed).
@@ -1017,10 +1020,10 @@ class Model(DatabaseModel):
 
 `RunRecords` is a `SqliteDatabase` with the tables `runs`, `attempts`, `states` (each attempt's
 transfer, connection and execution states, kept apart, section 6) and `events` (state changes),
-and its `migrations`. Cancel adds the request state. The transfer views need no `files` table:
-they read the files of a run from its machine, with what each computer retrieved. Later stages
-add `metrics`, `campaigns` and `workflow_runs`. Large files stay in folders: the database holds
-their paths.
+and its `migrations`. The request state stays on the machine for now (section 6). The transfer views
+need no `files` table: they read the files of a run from its machine, with what each computer
+retrieved. Later stages add `metrics`, `campaigns` and `workflow_runs`. Large files stay in
+folders: the database holds their paths.
 
 - **Before the first observation, a run has no execution state.** Its transfer state says where
   it is: `waiting_to_send`, `sending`. The checking job reads a run once a provider has read it,
@@ -1166,10 +1169,11 @@ Compositions of ComposeUI's views, in `composeui_hpc.app.views`, behind the `ui`
   `match_choice` finds it, so that "Choose" without a click keeps it when it is found.
 - **`RunTable`**: a `SourceTableView` over the run records, filtered to the study's runs, with
   the number of its last attempt, the machine, the environment, the cores, the execution,
-  transfer and connection states each in a column, and the time the state was last read. Cancel
-  acts on the run selected.
-- **`RunDetails`**: the request, the attempts, the four states and the native state, with Cancel,
-  Retry and "Run again on…", and Retrieve for the attempt selected.
+  transfer and connection states each in a column, and the time the state was last read.
+  "Cancel run" acts on the run selected.
+- **`RunDetails`**: the request, the attempts, the execution, transfer and connection states and
+  the native state, with "Cancel run", Retry and "Run again on…", and Retrieve for the attempt
+  selected.
 - **`RunLog`**: a `ConsoleView` of the run's log, with "Connection lost, reconnecting…", read
   from its retrieved copy once the run folder is gone.
 - **`TransferDialogs`**: the size confirmation before sending, and the file choice before

@@ -927,7 +927,7 @@ main_view.connection.cores_found.connect(screen.show_cores)
   it: an error that leaves a slot stops the slots after it.
 - **"Export…"** gives a file, `<name>.json`, with `export_machine`'s text. The local machine can't
   be exported or removed. A WSL machine can't be edited in this version.
-- **Edit on the local machine changes its workspace, cores and environments only.** The other
+- **"Edit…" on the local machine changes its workspace, cores and environments only.** The other
   fields are locked, and the dialog says so. `machine_saved` gives the local machine edited:
   `update_machines` saves what differs from the app's (see
   [The local machine's settings](machines.md#the-local-machines-settings)). Its refusal of an
@@ -937,9 +937,9 @@ main_view.connection.cores_found.connect(screen.show_cores)
   user selects it and copies it. Stop ends the test once its step has ended. A successful test
   emits `versions_found` with the machine's name and the versions found. The view shows the
   versions that changed since the last test: save them with `with_versions`. Of the local
-  machine, the versions of the user's environments are saved, and a version read for an
-  environment that the app gives without a version, while its folder and setup lines stay the
-  same. A version that the app gives wins.
+  machine, the versions of the user's environments, own or edited, are saved. A version read for
+  an environment that the app gives without one is saved too, while that environment's folder
+  and setup lines stay the same. A version that the app gives wins.
 - **A machine without a core list shows the cores that its account may use,** such as
   `all — 0-5`, once Test connection has read them. `cores_found` gives the machine tested and
   these cores, even when a later step fails, but not after Stop: give them to

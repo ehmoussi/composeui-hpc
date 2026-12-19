@@ -45,50 +45,27 @@ something you can run and test. The section numbers (§) point to the roadmap.
 
 ## 1. Project setup
 
-`pyproject.toml`:
+`pyproject.toml` holds the project, its extras, its groups and the settings of the tools: read it
+there rather than here. Its choices that cost a day to find:
 
-```toml
-[project]
-name = "composeui-hpc"
-description = "Run ComposeUI apps' computations on other machines, detached, and find them again"
-requires-python = ">=3.9"
-dependencies = ["attrs>=23.1", "cattrs>=23.2"]
+- **`requires-python = ">=3.9"`**, and `.python-version` at `3.9`, so that you develop on the
+  oldest version. CI runs each Python from 3.9 to 3.15, and 3.9.16 for the tar refusal (§21).
+- **The base dependencies are `attrs`, `cattrs` and `typing-extensions` only.** ComposeUI comes in
+  the `ui` extra, from a commit on GitHub (§5, §17).
+- **Ruff selects `ALL`, with lines of 100 characters.** It ignores `UP007` and `UP045`: keep
+  `Optional[...]` and `Union[...]` in the `attrs` classes, because `cattrs` evaluates their
+  annotations at run time, and `X | Y` fails there on 3.9.
+- **The `sshd` marker** marks the end-to-end tests, which skip without the `sshd` image.
 
-[project.optional-dependencies]
-ui = ["composeui>=0.5.0"]
-
-[project.scripts]
-composeui-hpc = "composeui_hpc.cli:main"
-
-[dependency-groups]
-dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.11"]
-
-[tool.mypy]
-strict = true
-python_version = "3.9"
-
-[tool.ruff]
-line-length = 99
-target-version = "py39"
-
-[tool.ruff.lint]
-extend-select = ["UP", "FA"]
-ignore = ["UP007"]  # keep Optional[...] in attrs classes: cattrs evaluates them on 3.9
-
-[tool.pytest.ini_options]
-markers = ["sshd: needs the sshd test image", "ui: needs composeui"]
-```
-
-Keep `.python-version` at `3.9`, so that you develop on the oldest version. CI runs 3.9, 3.9.16
-(for the tar refusal) and the newest Python that ComposeUI supports. Also create `src/composeui_hpc/{runner,app}/__init__.py`, and
-add `py.typed`.
+Also create `src/composeui_hpc/{runner,app}/__init__.py`, and add `py.typed`.
 
 **First test**, `tests/test_boundaries.py` (§4, §16). It walks `composeui_hpc/runner/**.py` with
 `ast` and fails if any of them imports `composeui` or `composeui_hpc.app`. Write it now, while it
 passes for free.
 
 ```bash
-uv sync && uv run pytest && uv run mypy src && uv run ruff check
+uv sync --group dev --all-extras
+make check test
 ```
 
 ## 2. The build order
@@ -339,7 +316,8 @@ Done: `runner/runfolder.py`.
 - Writing `state=sent` and starting `run.sh` are step 5's (`PlainProvider.start`): with step 8,
   the inputs are sent between the creation and `sent`.
 
-The generated `run.sh`, for a run with each cap:
+The generated `run.sh`, for a run with each cap. The snapshot in `tests/test_runfolder.py`
+(`test_run_sh_matches_its_snapshot`) is the reference:
 
 ```sh
 #!/bin/sh
@@ -370,8 +348,10 @@ chpc_wait() {
   wait "$chpc_child" 2>/dev/null; chpc_again=$?
   [ "$chpc_again" -eq 127 ] || chpc_code=$chpc_again
 }
+command exec 9>> "$chpc_dir/lock" && flock 9 && [ -e "$chpc_dir/request.json" ] || exit 90
 chpc_put boot_id "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
 chpc_put pid $$
+exec 9>&-
 cd "$chpc_dir/run" || { chpc_finish 90; exit 90; }
 exec >> "$chpc_dir/run/log" 2>&1
 chpc_put state running
@@ -542,7 +522,8 @@ Done: `runner/providers/`, and the fake solver `examples/solver.py`.
     `ProviderError` when `run.sh` didn't start, such as without `setsid`, and keeps the
     folder: `run.sh` may still start.
   - `states(refs)`: one command for all runs. It prints one line per run folder:
-    `<index>\tfolder\t<state>\t<exit_code>\t<cancel_requested>\t<canceled>\t<pid written>\t<alive>\t<launched>\t<cores>`,
+    `<index>\tfolder\t<state>\t<exit_code>\t<cancel_requested>\t<canceled>\t<out_of_memory>\t<pid written>\t<alive>\t<launched>\t<cores>\t<memory_cap>\t<holder>`
+    (`_LINE` in `providers/plain.py`),
     or
     `<index>\tmissing`. A line that doesn't parse leaves its run out, and is logged: its last
     known state stays (the same rule as for `squeue`, §9). A command that fails, such as
@@ -849,7 +830,7 @@ Done: `runner/transfers.py`, and the inputs in `PlainProvider.start`.
   3. Raise `DestinationMissingError` when `destination` is gone, and `NotEnoughSpaceError`
      when this computer lacks the space. Raise `RetrievalError` when a folder of `destination`
      takes the place of a result file, or a file the place of a result folder.
-  4. Unpack into `destination/.<run-id>.partial/`, each member checked before it is written,
+  4. Unpack into `destination/.<run folder>.partial/`, each member checked before it is written,
      with `extract(filter="data")`. Then move each file into place, and remove the partial
      folder, also on a failure. A move that fails raises `PartlyRetrievedError`, with the
      names in place (`retrieved`) and the others (`missing`): the run is `partly_retrieved`.

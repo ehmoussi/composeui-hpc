@@ -152,9 +152,9 @@ hpc.update_machines(path, local, change)
 ```
 
 A study saves the version with its choice. Of the local machine, `machines.json` keeps the
-versions of the user's environments, and a version read for an environment that the app gives
-without a version, while its folder and setup lines stay the same. A version that the app gives
-wins.
+versions of the user's environments, own or edited. It also keeps a version read for an
+environment that the app gives without one, while that environment's folder and setup lines stay
+the same. A version that the app gives wins.
 
 ## Test a machine from a terminal
 
