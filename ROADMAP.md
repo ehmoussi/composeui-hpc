@@ -142,7 +142,7 @@ and a command line or a test must run without a UI. So the companion has two lay
 
 | Layer | Package | Depends on | Holds |
 | --- | --- | --- | --- |
-| Runner | `composeui_hpc.runner` | `attrs`, `cattrs` | Domain model, machines, transports, providers, the run folder, transfers, bookings, the worker side |
+| Runner | `composeui_hpc.runner` | `attrs`, `cattrs`, `typing-extensions` | Domain model, machines, transports, providers, the run folder, transfers, bookings, the worker side |
 | App | `composeui_hpc.app` (`ui` extra) | ComposeUI | The run records in a `SqliteDatabase`, the jobs that drive the runner, the views |
 
 - The runner layer imports nothing from the app layer, and nothing from ComposeUI. A test checks
@@ -760,16 +760,17 @@ app follow an older app's runs.
   cores           the run's booked cores, in taskset syntax
   memory_cap      cgroup | systemd | uncapped: how run.sh capped the memory, with a memory limit
   cgroup          the path of the run's cgroup, when run.sh made one
-  launched        written once, when run.sh is started: a run is never launched twice
+  launched        made once by the launch, with noclobber, before run.sh starts: a run is
+                  never launched twice
   boot_id         the machine's boot when run.sh started, written before pid
   pid             run.sh's process, the leader of the run's session
-  cancel_requested  written by a cancel, or by run.sh when it gets TERM
+  cancel_requested  written by a cancel, or by run.sh when it gets TERM, INT or HUP
   canceled        the cancel reached the run before the command ended: written by run.sh,
                   or by the cancel after KILL
   out_of_memory   the kernel killed the run for its memory limit: written by run.sh, from
                   its cgroup's memory.events
-  exit_code       written when the command ends
-  state           sent | running | ended
+  exit_code       written by run.sh when the command ends, or 137 by the cancel after KILL
+  state           sent | running | ended: ended by run.sh, or by the cancel after KILL
   retrieved       which files have been retrieved, by which computer and when; a format version
   lock            flock's lock: a takeover, a retrieval, a removal, or run.sh's pid, at a time
 ```
@@ -1294,7 +1295,7 @@ code where the state is the product: what was sent, what the run is doing, what 
 
 | Part | Choice | Why |
 | --- | --- | --- |
-| Runner layer | `attrs` and `cattrs`, no ComposeUI | Apps' runners, scripts and command lines use it without a UI (section 4) |
+| Runner layer | `attrs`, `cattrs` and `typing-extensions`, no ComposeUI | Apps' runners, scripts and command lines use it without a UI (section 4) |
 | App layer | ComposeUI, with its `attrs` and `cattrs` | The records and views are built on it |
 | SSH | The system's OpenSSH, as a process | `~/.ssh/config`, the agent and `ControlMaster` exactly; security code that is never our own; testable with a fake `ssh` |
 | SLURM provider | Our own, no dependency | Its behavior in failures is the product, and PSI/J's differs (section 9) |

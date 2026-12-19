@@ -1,7 +1,8 @@
 # API reference
 
 This reference is built from the docstrings of the code. It documents the runner layer,
-`composeui_hpc.runner`, which needs only `attrs` and `cattrs`. The
+`composeui_hpc.runner`, which needs only `attrs`, `cattrs` and `typing-extensions`, then the
+testing module and the app layer. The
 [architecture](../technical-guide/architecture.md) explains how the modules fit together.
 
 ## One namespace: `hpc`
