@@ -209,6 +209,7 @@ The execution states of a run on a plain machine:
 | `completed` | The command ended with the exit code `0` |
 | `failed` | The command ended with another code. `reason` says which, such as "The command ended with exit code 3." |
 | `timeout` | The run reached its time limit |
+| `out_of_memory` | The machine killed the run for its memory limit, in a cgroup of the machine's `memory_cgroup` |
 | `canceled` | A cancel reached the run, or came before it started |
 | `machine_stopped` | The run's process is gone and no exit code was written, such as after a reboot |
 | `unknown` | The remote copy no longer exists (perhaps retrieved from another computer) |

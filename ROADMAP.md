@@ -268,7 +268,7 @@ Each attempt records what is needed to understand its result later:
   later edit of the machine doesn't rewrite the history.
 - The effective environment: setup lines, Python environment, variables (secret values left out
   or masked), the version read by the probe.
-- The cores, the caps applied, and those that couldn't be (memory without `systemd-run`).
+- The cores, the caps applied, and those that couldn't be (memory where no cap works).
 - The code's revision and a container's digest, when they can be read.
 
 A recorded environment helps to reproduce a result. It doesn't guarantee it.

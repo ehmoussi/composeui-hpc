@@ -159,5 +159,6 @@ Runs on a Linux server over SSH and on your computer, detached, found again afte
 
 - Runs on your computer need Linux. On Windows, run on a Linux machine over SSH.
 - Retrieving needs a Python that unpacks safely: 3.9.17, 3.10.12, 3.11.4, 3.12 or newer.
-- The memory cap needs `systemd-run --user` on the machine.
+- The memory cap needs a cgroup that the machine's administrator gives the account
+  (`memory_cgroup`), or `systemd-run --user`.
 - WSL, SLURM and the `composeui-hpc` command are planned, not built.

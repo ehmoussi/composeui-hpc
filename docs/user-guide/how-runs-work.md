@@ -136,7 +136,8 @@ does to a run.
 
 ## How the state is read
 
-`PlainProvider.states` reads the execution state from the run folder's files:
+`PlainProvider.states` reads the execution state from the run folder's files. The first row that
+matches gives the state:
 
 | The folder holds | Execution state |
 | --- | --- |
@@ -145,7 +146,8 @@ does to a run.
 | `exit_code`, with `canceled` | `canceled` |
 | `exit_code` `124` | `timeout`, "The run reached its time limit." |
 | `exit_code` `90` | `failed`, "The run's working folder run/ was missing at the start." |
-| `exit_code` `137` | `failed`, "The command was killed (signal KILL)." Under `systemd-run`, the memory cap or the time limit's `KILL` |
+| `exit_code` `91` | `failed`, "An input from an earlier run couldn't be copied: see the log." |
+| `exit_code` `137` | `failed`, "The command was killed (signal KILL)." The time limit's `KILL`, 30 s after its `TERM`, or, under `systemd-run`, the memory cap |
 | another `exit_code` | `failed`, "The command ended with exit code N." |
 | `pid`, and `run.sh`'s session goes on | `running` |
 | no `pid`, with `cancel_requested` | `canceled` |

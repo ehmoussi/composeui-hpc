@@ -45,8 +45,9 @@ The app then sends, follows and retrieves its runs on `server` as on a real mach
   give its path to the environment or the command.
 - **A run is detached,** as on a machine: it goes on after the test. Wait for its end, or cancel
   it, before the fixture ends.
-- **The caps depend on your computer.** Where `systemd-run --user` doesn't work, such as in a
-  container, a run gets no memory cap, and Test connection says so with a warning.
+- **The caps depend on your computer.** Without a `memory_cgroup`, where `systemd-run --user`
+  doesn't work, such as in a container, a run gets no memory cap, and Test connection says so
+  with a warning.
 
 ## A connection that fails
 
