@@ -21,7 +21,7 @@ from composeui.core.signal import Signal
 from composeui.core.view import LogType, T
 from typing_extensions import assert_never
 
-from composeui_hpc.app.checks import RunChecks, other_than, utc_now
+from composeui_hpc.app.checks import RunChecks, other_than
 from composeui_hpc.app.records import (
     AttemptTakenError,
     RunIdTakenError,
@@ -68,10 +68,9 @@ from composeui_hpc.runner.transport.errors import TransportError
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping, Sequence
-    from datetime import datetime
     from pathlib import PurePosixPath
 
-    from composeui.core.jobs import Job, Task
+    from composeui.core.jobs import Job
     from composeui.core.view import MainView
 
     from composeui_hpc.app.records import RunRecordTable
@@ -773,9 +772,14 @@ class _FewReports:
 
 
 class RunJobs:
-    """The jobs of a main view that start its runs, check them, and find them again after Open.
+    """The jobs of a main view that start its runs, retrieve them, and find them again after Open.
 
-    ``machines`` gives the machines as they are now, such as from ``machines.json``.
+    ``checks`` holds the settings that every session shares: the machines, this computer's
+    name, the clock and ``remote.log``. Its service, which the app runs, checks the runs of
+    every session. Give each session's ``RunJobs`` the same ``RunChecks``. A ``RunJobs``
+    retrieves the runs that have ended as the records change, and at each look, every
+    ``checks.every`` seconds.
+
     ``add_to_study`` adds a run's ID to the study, once the run is recorded and before
     anything is sent, also for a run taken over. It is called in a job's thread: write to a
     ComposeUI database there, never to a view. ``always_retrieve`` holds patterns, such as
@@ -791,28 +795,31 @@ class RunJobs:
     has ended: ``retrieved``, ``partly_retrieved``, ``failed`` (a send or a retrieval; a send
     has no ``execution``), ``send_canceled``, ``destination_missing`` or ``taken_over``. It is
     called by the job that wrote the state, once written, and again by ``follow`` for each such
-    attempt, such as after Open: make its work such that a second call does no harm. The calls
-    of a run come one at a time, in the order asked, each with the record as read when asked;
+    attempt, such as after Open. A run that the service's check finds taken over by another
+    computer is ``taken_over`` at once, but the call comes only from ``follow``, such as at the
+    next Open. Make its work such that a second call does no harm. The calls of a run come one
+    at a time, in the order asked, each with the record as read when asked;
     those of several runs can run at once. A send or a retrieval asks as it writes its last
     state, and frees its run at once: a click that the state allows, such as Retry or "Retrieve
     into…", isn't refused while the call runs, and its own call comes after. A transfer that
     Open drops still calls it when it ends. The app's closing can cut a call, or stop those of
     ``follow``: the next Open calls it again.
-    The run may not be in the study, such as one whose ``add_to_study`` failed, or after Open
-    replaced the study: check it. Another session's write calls the other session's function
+    The run may not be in the study, such as one whose ``add_to_study`` failed, a run of another
+    study, or after Open replaced the study: check it. Each session retrieves the ended runs of
+    every study. Another session's write calls the other session's function
     only. An exception that it raises is logged.
 
     Runs are sent one at a time per machine, in a line of their own: a run started while
     another is sent waits (``waiting_to_send``). Small sends don't wait. Each ``RunJobs``,
     such as one per web session, has its own lines.
 
-    ``remote_log`` gives the ``remote.log`` of an attempt: the file that gets each command and
-    transfer of its start's checks, send, launch, cancel, retrieval and copies, with its outcome
-    and no secret (``LoggingTransport``). It is called in a job's thread, at each of these steps,
-    once ``add_to_study`` has returned. Its folder must exist: the function makes it, or the log
-    is left out with a warning. The reads of the states and the launches refused as no cores are
-    free aren't written: they come again at each check. A run refused before it is recorded has
-    no log. A log that can't be written fails no run.
+    The ``remote_log`` of ``checks`` gives the ``remote.log`` of an attempt: the file that gets
+    each command and transfer of its start's checks, send, launch, cancel, retrieval and copies,
+    with its outcome and no secret (``LoggingTransport``). It is called in a job's thread, at
+    each of these steps, once ``add_to_study`` has returned. Its folder must exist: the function
+    makes it, or the log is left out with a warning. The reads of the states and the launches
+    refused as no cores are free aren't written: they come again at each check. A run refused
+    before it is recorded has no log. A log that can't be written fails no run.
 
     A run that ends is retrieved into ``results_folder``, one transfer at a time per machine.
     Above the machine's ``retrieve_choose_mb``, it waits for the user's choice instead
@@ -823,18 +830,14 @@ class RunJobs:
         self,
         main_view: MainView,
         records: RunRecordTable,
-        machines: Callable[[], Sequence[Machine]],
+        checks: RunChecks,
         add_to_study: Callable[[str], None],
         *,
-        computer: Optional[str] = None,
-        every: float = 30.0,
         always_retrieve: Sequence[str] = (),
         results: str = RESULTS_FOLDER,
-        clock: Callable[[], datetime] = utc_now,
         retry_delay: float = RETRIEVE_RETRY_DELAY_S,
         run_files: Optional[Callable[[Attempt], Mapping[str, bytes]]] = None,
         transfer_ended: Optional[Callable[[RunRecord], None]] = None,
-        remote_log: Optional[Callable[[Attempt], Path]] = None,
     ) -> None:
         """Start and follow runs with the jobs of ``main_view``, recorded in ``records``.
 
@@ -852,13 +855,10 @@ class RunJobs:
         self.transfer_progress = Signal[str, int, int]()
         self._main_view = main_view
         self._records = records
-        self._checks = RunChecks(machines, computer=computer, clock=clock, remote_log=remote_log)
+        self._checks = checks
         self._add_to_study = add_to_study
         self._transfer_ended = transfer_ended
-        self._every = every
-        self._clock = clock
-        #: the checking task of each machine, by its name, while it has runs that go on
-        self.checks: dict[str, Task[int, [str], None]] = {}
+        self._clock = checks.clock
         # the attempts that a job of this process sends or launches now, by name: Open leaves
         # them alone, and their machine's check goes on for them. A thread that takes two locks
         # takes this one first
@@ -894,6 +894,18 @@ class RunJobs:
         self._slots: dict[str, JobSlots] = {}
         self._retry_delay = retry_delay
         self._run_files = run_files
+        # the runs that ended are retrieved once the records change, such as when the service
+        # reads their end, and at each look: one that another session left, as it closed, is
+        # retrieved from here. A change is read in a job: a write can emit it under this
+        # object's locks
+        self._looking = main_view.jobs.task(self._ended_records, every=checks.every)
+        self._looking.finished.connect(self._retrieve_records)
+        self._changed = main_view.jobs.task(self._ended_records)
+        self._changed.finished.connect(self._retrieve_records)
+        records.changed.connect(self._changed.start_latest)
+        self._looking.start()
+        # a job, to ask the service: it fails, and logs why, when the app doesn't run it
+        main_view.jobs.start(_ask_checks, checks)
 
     def inputs(self, request: RunRequest) -> FileList:
         """Return the files to send for ``request``: ``build_file_list`` without the results.
@@ -941,14 +953,12 @@ class RunJobs:
         fails with the reason when the run is refused or its send fails. Each call starts a run:
         two clicks start two. To cancel the run, call ``cancel``, not the job's ``cancel``.
         """
-        job = self._main_view.jobs.start(
+        return self._main_view.jobs.start(
             self._start,
             self._excluding_results(request),
             self._without_results(inputs),
             add_to_study or self._add_to_study,
         )
-        job.finished.connect(self._started)
-        return job
 
     def _without_results(self, inputs: Optional[FileList]) -> Optional[FileList]:
         if inputs is None:
@@ -981,9 +991,7 @@ class RunJobs:
                 )
                 raise RequestRefusedError(msg)
             self._retrying.add(run_id)
-        job = self._main_view.jobs.start(self._retry, run_id, resources, inputs)
-        job.finished.connect(self._started)
-        return job
+        return self._main_view.jobs.start(self._retry, run_id, resources, inputs)
 
     def results_folder(self, record: RunRecord) -> Path:
         """Return where the attempt's results go, in its input folder.
@@ -1110,8 +1118,8 @@ class RunJobs:
         """Follow the abandoned attempts of the run again in a job; on the main thread.
 
         The job reads each one's folder on the machine first. An attempt that this computer
-        still holds is ``sent`` again: its machine's checking task reads its state, and
-        retrieves it once it has ended. One that another computer took over meanwhile is
+        still holds is ``sent`` again: the checking task of ``checks`` reads its state, and a
+        session retrieves it once it has ended. One that another computer took over meanwhile is
         ``taken_over``. One whose send was cut is ended as Open ends it: ``failed``, and its
         folder removed. The job's result is the run's ID. It fails, and the run stays
         abandoned, when the machine is no longer in the list, doesn't answer, or no longer has
@@ -1126,9 +1134,7 @@ class RunJobs:
         if not attempts:
             msg = f"The run {run_id} can't be followed again: it isn't abandoned."
             raise RequestRefusedError(msg)
-        job = self._main_view.jobs.start(self._follow_again, run_id, attempts)
-        job.finished.connect(self._started)
-        return job
+        return self._main_view.jobs.start(self._follow_again, run_id, attempts)
 
     def retrieve(
         self, attempt: Attempt, files: Sequence[RemoteFile], into: Optional[Path] = None
@@ -1241,11 +1247,11 @@ class RunJobs:
         anything of it is retrieved. When it raises, the job fails and nothing is retrieved:
         this computer holds the run, and another ``take_over`` adds it.
 
-        The job's result is the run's ID. Its machine's checking task then follows the run, and
-        retrieves it once it has ended. Raise ``DestinationMissingError`` when ``folder`` isn't
-        a folder, and ``RequestRefusedError`` while this ``RunJobs`` sends, retrieves or copies
-        an attempt of the run, or takes it over: the machine isn't asked then. Files that this
-        computer retrieved before aren't retrieved again into ``folder``.
+        The job's result is the run's ID. The checking task of ``checks`` then follows the run, and
+        a session retrieves it once it has ended. Raise ``DestinationMissingError`` when ``folder``
+        isn't a folder, and ``RequestRefusedError`` while this ``RunJobs`` sends, retrieves or
+        copies an attempt of the run, or takes it over: the machine isn't asked then. Files that
+        this computer retrieved before aren't retrieved again into ``folder``.
         """
         run_id = run.attempt.run_id
         _check_input_folder(run_id, folder)
@@ -1253,11 +1259,9 @@ class RunJobs:
             self._check_folder_free(run_id)
             self._taking[run_id] = run.ref.machine
             self._checks.start_takeover(run_id)
-        job = self._main_view.jobs.start(
+        return self._main_view.jobs.start(
             self._take_over, run, LocalPath(str(folder)), add_to_study or self._add_to_study
         )
-        job.finished.connect(self._started)
-        return job
 
     def log(self, run_id: str, number: Optional[int] = None) -> LogStream:
         """Return the stream of the log of the run's attempt ``number``, for ``stream_log``.
@@ -1293,35 +1297,29 @@ class RunJobs:
     def follow(self, run_ids: Iterable[str]) -> None:
         """Follow the study's runs again, such as after Open: call it on the main thread.
 
-        The runs that go on are checked again, each machine's in one task. A run whose send
-        the app's stop cut is marked failed, and its folder is removed from the machine. A send,
-        a launch or a retrieval that another session or app on this computer holds the claim of
-        goes on there, and is left alone (``RunRecordTable.claim``). The app's
+        The service of ``checks`` goes on checking the runs that go on. ``follow`` starts again
+        the look for the ended runs, which Open cancels. A run whose send the app's stop cut is
+        marked failed, and its folder is removed from the machine. A send, a launch or a
+        retrieval that another session or app on this computer holds the claim of goes on there,
+        and is left alone (``RunRecordTable.claim``). The app's
         ``transfer_ended`` is called again, in a job, for each attempt whose transfer has ended.
         """
         interrupted: list[RunRecord] = []
-        machines: set[str] = set()
         ended: set[str] = set()
         records = tuple(self._recorded(run_ids))
         for record in records:
-            machine = record.run.request.machine
             with self._sending_lock:
                 if record.attempt.name in self._sending or record.run.id in self._taking:
-                    # Open dropped its job's outcome: check its machine from here
-                    machines.add(machine)
-                    continue
+                    continue  # Open dropped its job's outcome: the job goes on
             if _interrupted(record.transfer):
                 interrupted.append(record)
                 continue
             if record.execution is not None and record.execution.execution.ended:
-                ended.add(machine)
+                ended.add(record.run.request.machine)
                 continue
-            if record.execution is None:
-                if not _launch_cut(record.transfer):
-                    continue  # a send that failed: run.sh never started
+            if record.execution is None and _launch_cut(record.transfer):
                 self._unknown_launch(record)
-            machines.add(machine)
-        self._resume(machines, ended, interrupted, records)
+        self._resume(ended, interrupted, records)
 
     def _unknown_launch(self, record: RunRecord) -> None:
         """Note that whether ``record``'s sent run started, only its folder knows.
@@ -1341,15 +1339,13 @@ class RunJobs:
             claim.release()
 
     def _resume(
-        self,
-        machines: set[str],
-        ended: set[str],
-        interrupted: Sequence[RunRecord],
-        records: Sequence[RunRecord],
+        self, ended: set[str], interrupted: Sequence[RunRecord], records: Sequence[RunRecord]
     ) -> None:
-        """Start what ``follow`` found to do: the checks, the retrievals, the ends and calls."""
-        for machine in sorted(machines):
-            self._check(machine)
+        """Start what ``follow`` found to do: the retrievals, the ends and the calls.
+
+        Open canceled the look for the runs that ended: it starts again.
+        """
+        self._looking.start()
         for machine in sorted(ended):
             self._retrieve_ended(machine)
         if interrupted:
@@ -1375,16 +1371,6 @@ class RunJobs:
         and ``MachinesError`` for one that this version can't reach.
         """
         return self._checks.provider(name)
-
-    def _read_states(self, _job: Job[int, None], machine: str) -> int:
-        """Read the states of the machine's runs that go on, and launch the waiting ones.
-
-        Return how many runs go on. The app hears of the runs that another computer took over.
-        """
-        checked = self._checks.read_states(self._records, machine, self._ended)
-        if checked.refusal is not None:
-            raise checked.refusal
-        return checked.going_on
 
     def _start(
         self,
@@ -1516,8 +1502,6 @@ class RunJobs:
                 with self._canceling_lock:
                     self._canceling.add(attempt.run_id)  # a second cancel waits for this one
         if asked:
-            # also when the cancel below fails: the run may go on
-            send.job.call_on_main_thread(lambda: self._check(send.machine))
             try:
                 self._cancel_launched(provider, attempt)
             finally:
@@ -1677,35 +1661,6 @@ class RunJobs:
             else:
                 break
         self._records.set_transfer(attempt, TransferState.sent, self._clock(), unless=_LEFT)
-
-    def _started(self, run_id: str) -> None:
-        """Check the machine of a run that has just started, on the main thread."""
-        self._check(self._records.get(run_id).run.request.machine)
-
-    def _check(self, machine: str) -> None:
-        """Start the checking task of ``machine``, unless it repeats already."""
-        task = self.checks.get(machine)
-        if task is None:
-            task = self._main_view.jobs.task(self._read_states, every=self._every)
-            task.finished.connect(lambda going_on: self._stop_check(machine, going_on))
-            self.checks[machine] = task
-        task.start(machine)
-
-    def _stop_check(self, machine: str, going_on: int) -> None:
-        """Stop checking ``machine`` once none of its runs goes on, nor starts in this app.
-
-        The round that read none may have read before a run started: read the records again.
-        The runs that ended are retrieved.
-        """
-        self._retrieve_ended(machine)
-        if going_on > 0 or self._records.unfinished(machine):
-            return
-        with self._sending_lock:
-            if any(send.machine == machine for send in self._sending.values()):
-                return
-            if machine in self._taking.values():
-                return  # a run that has ended is retrieved once it is taken over
-        self.checks.pop(machine).cancel()
 
     def _follow_again(self, _job: Job[str, None], run_id: str, records: Sequence[RunRecord]) -> str:
         """Follow the abandoned attempts again, once their folders are read; in a job's thread."""
@@ -1952,6 +1907,20 @@ class RunJobs:
             self._clock(),
             reason=reason,
         )
+
+    def _ended_records(self, _job: Job[tuple[RunRecord, ...], None]) -> tuple[RunRecord, ...]:
+        """Return the ended runs that wait to be retrieved, of every machine; in a job."""
+        return tuple(
+            record
+            for machine in self._checks.machines()
+            for record in self._records.ended(machine.name)
+            if _retrieves(record.transfer)
+        )
+
+    def _retrieve_records(self, records: Sequence[RunRecord]) -> None:
+        """Retrieve the ended runs that ``_ended_records`` read; on the main thread."""
+        for record in records:
+            self._start_retrieval(record, None, None)
 
     def _retrieve_ended(self, machine: str) -> None:
         """Retrieve the ended runs of ``machine`` that wait for it; on the main thread."""
@@ -2279,6 +2248,11 @@ class RunJobs:
             reason=None if reason is None else str(reason),
             unless=(TransferState.removed, TransferState.abandoned),
         )
+
+
+def _ask_checks(job: Job[None, None], checks: RunChecks) -> None:
+    """Ask the service of ``checks``: raise ``ServiceError`` when the app doesn't run it."""
+    checks.service.call(job, lambda _checker: None)
 
 
 def _check_input_folder(run_id: str, folder: Path) -> None:

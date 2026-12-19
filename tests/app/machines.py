@@ -23,7 +23,7 @@ from composeui_hpc.runner.machines import (
     with_versions,
 )
 from composeui_hpc.runner.providers import RequestRefusedError
-from tests.app.runs import DEADLINE_S
+from tests.app.runs import DEADLINE_S, follow_records, run_checks
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -59,13 +59,9 @@ class MachinesApp:
         self.records, self.path, self.local, self.hooks = records, path, local, hooks
         self.main_view = Application(build_main_view=MachinesMainView).main_view
         self.study: list[str] = []
+        follow_records(self.main_view)
         self.jobs = RunJobs(
-            self.main_view,
-            records,
-            self.machines,
-            self.study.append,
-            computer="laptop",
-            every=0.05,
+            self.main_view, records, run_checks(records, self.machines), self.study.append
         )
         screen = self.screen = self.main_view.machines
         screen.machine_saved.connect(self._save)

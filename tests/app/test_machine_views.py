@@ -121,8 +121,6 @@ def machines_app(
     save_machines(path, local, [server])
     app = MachinesApp(records, path, local, Hooks())
     yield app
-    for task in app.jobs.checks.values():
-        task.cancel()
     app.screen.reading.cancel()
     app.screen.sizing.cancel()
     app.main_view.connection.stop()

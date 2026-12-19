@@ -88,6 +88,7 @@ The app layer needs ComposeUI, in the `ui` extra. Import its names from `compose
 :caption: The app layer
 
 records
+checks
 jobs
 views
 ```

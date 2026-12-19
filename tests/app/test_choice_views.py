@@ -39,7 +39,7 @@ from composeui_hpc.runner.model import (
     Machine,
     Resources,
 )
-from tests.app.runs import DEADLINE_S, App, request
+from tests.app.runs import DEADLINE_S, App, request, stop_apps
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
@@ -326,9 +326,7 @@ def preview_app(records: RunRecordTable, machine: Machine, tmp_path: Path) -> It
     study.mkdir()
     app = App(records, machine, ChoiceMainView(), case=study)
     yield app
-    for task in app.jobs.checks.values():
-        task.cancel()
-    app.main_view.jobs.wait(DEADLINE_S)
+    stop_apps()
 
 
 def test_the_preview_shows_the_run_sh_that_the_run_gets_but_its_id(preview_app: App) -> None:

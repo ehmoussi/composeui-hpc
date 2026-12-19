@@ -403,7 +403,8 @@ come back.
    goes on without the app.
 4. Start the app again, then open the study.
 
-The app finds the run: still running, or ended. It then retrieves its results.
+The app finds the run as it starts, also before you open the study: still running, or ended. It
+then retrieves its results.
 
 ### 7. Make a run fail, then try it again
 

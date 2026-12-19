@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 import attrs
 import pytest
+from composeui.core.services import running_services
 from composeui.core.study import open_study, save_study
 
 from composeui_hpc.runner.check import CheckFailed, CheckStep, CheckSucceeded
@@ -89,7 +90,7 @@ def server(
     home = tmp_path / "home"
     monkeypatch.setenv(example.HOME_VARIABLE, str(home))
     monkeypatch.setenv("HOME", str(tmp_path))  # the bookings of this computer's machine
-    monkeypatch.setattr(example, "CHECK_EVERY_S", 0.2)
+    monkeypatch.setattr(example.CHECKS, "every", 0.2)
     transport = SSHTransport(HOST)
     root = unique_folder(PurePosixPath(_sh(transport, 'printf %s "$HOME"')))
     _sh(transport, 'mkdir -p -- "$1/workspace" "$1/tmp"', str(root))
@@ -116,14 +117,19 @@ def server(
 
 
 @pytest.fixture
-def opened(tmp_path: Path) -> Iterator[list[Example]]:
-    """Hold the apps that a test starts, their case in ``case/``; close those still open after."""
+def opened(server: Server, tmp_path: Path) -> Iterator[list[Example]]:
+    """Hold the apps that a test starts, their case in ``case/``; close those still open after.
+
+    The check of their runs runs meanwhile, as ``run`` runs it: once the app's folder is set.
+    """
+    del server  # requested for the app's folder
     (tmp_path / "case").mkdir()
     apps: list[Example] = []
-    yield apps
-    for app in apps:
-        if not app.is_closed:
-            app.close()
+    with running_services(example.CHECKS.service):
+        yield apps
+        for app in apps:
+            if not app.is_closed:
+                app.close()
 
 
 def _start(opened: list[Example], case: Path) -> Example:

@@ -26,8 +26,8 @@ planned.
 | `runner.hooks` | The app's version probe and checks (§3) |
 | `testing` | `fake_ssh`: the fake `ssh` of the library's tests and of the apps' (§16) |
 | `app.records` | `RunRecords`: the local record of each run, in a `shared` ComposeUI database (§12) |
-| `app.checks` | `RunChecks`: how this computer reaches the machines, and one check of a machine's runs (§13) |
-| `app.jobs` | `RunJobs`: the ComposeUI jobs that start the runs, check them, and find them after Open (§13) |
+| `app.checks` | `RunChecks`: how this computer reaches the machines, and the app's service that checks the machines' runs (§13) |
+| `app.jobs` | `RunJobs`: the ComposeUI jobs that start the runs, retrieve them, and find them after Open (§13) |
 | `app.views` | The views: the runs and their log, the details of a run, the machines, Test connection, the choice of a machine and its resources, the transfers (§14) |
 
 ## The rules between the parts

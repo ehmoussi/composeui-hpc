@@ -56,7 +56,7 @@ from composeui.core.view import ButtonView, LogType, MainView, SidebarView, T, c
 from typing_extensions import override
 
 import composeui_hpc as hpc
-from composeui_hpc.app import RunJobs, RunRecords
+from composeui_hpc.app import RunChecks, RunJobs, RunRecords
 from composeui_hpc.app.views import RunLog, RunTable
 
 APP_FOLDER = Path.home() / ".my-app"  # the app's own files: machines.json, the run records
@@ -74,6 +74,14 @@ def records_file() -> Path:
     """Return the file of the run records, in the app's folder."""
     APP_FOLDER.mkdir(parents=True, exist_ok=True)
     return APP_FOLDER / "runs.sqlite"
+
+
+def machines() -> tuple[hpc.Machine, ...]:
+    """Return the machines of machines.json, after your computer."""
+    return hpc.load_machines(APP_FOLDER / "machines.json", LOCAL)
+
+
+CHECKS = RunChecks(records_file, machines)  # the check of the runs: one for the whole app
 
 
 class StudyRuns(SqliteTable):
@@ -136,12 +144,7 @@ class App:
 
     def __init__(self, main_view: AppView, model: Model) -> None:
         self.main_view, self.model = main_view, model
-        self.jobs = RunJobs(
-            main_view,
-            model.runs.records,
-            lambda: hpc.load_machines(APP_FOLDER / "machines.json", LOCAL),
-            model.study.runs.add,
-        )
+        self.jobs = RunJobs(main_view, model.runs.records, CHECKS, model.study.runs.add)
         main_view.sidebar.run.clicked.connect(self.start)
         main_view.runs.table.selection_changed.connect(self.show_log)
         main_view.runs.cancel_clicked.connect(self.cancel)
@@ -209,7 +212,7 @@ def connect(main_view: AppView, model: Model) -> None:
 
 
 if __name__ == "__main__":
-    run(AppView, build_model=Model, setup_model=connect)
+    run(AppView, build_model=Model, setup_model=connect, services=[CHECKS.service])
 ```
 
 **Start it.** The `ui` extra installs ComposeUI without a renderer: install one too, such as the
@@ -225,18 +228,19 @@ clone of ComposeUI HPC, `uv sync --group screenshots --all-extras` installs the 
 
 **What comes from where.**
 
-- **ComposeUI's:** `run`, `MainView`, `SidebarView`, `ButtonView`, the databases
+- **ComposeUI's:** `run` and its `services`, `MainView`, `SidebarView`, `ButtonView`, the databases
   (`DatabaseModel`, `SqliteDatabase`, `SqliteTable`, `shared`, `per_session`, `table`), the
   views' helpers `define_view`, `child`, `T` (a text to translate) and `LogType`, the signals
   such as `clicked` and `loaded`, and `notify`.
 - **Other libraries':** `Factory` of `attrs`, and `override` of `typing_extensions`.
-- **ComposeUI HPC's:** `RunRecords`, `RunJobs`, `RunTable`, `RunLog`, and the names of `hpc`:
+- **ComposeUI HPC's:** `RunRecords`, `RunChecks`, `RunJobs`, `RunTable`, `RunLog`, and the names
+  of `hpc`:
   `Machine`, `Local`, `Environment` describe your computer as a machine, with its *workspace*
   (the folder of the run folders), its `tmpdir` and an *environment*, the folder of the programs
   that a run uses (see [Machines and environments](machines.md)). `RunRequest`, `Command` and
   `LocalPath` say what to run (see [Make a request](runs.md#make-a-request)).
-- **The app's own:** `StudyRuns`, `Study`, `Model`, `AppView`, `App` and `connect`. Name them as
-  you like.
+- **The app's own:** `machines`, `CHECKS`, `StudyRuns`, `Study`, `Model`, `AppView`, `App` and
+  `connect`. Name them as you like.
 
 **How it fits together.**
 
@@ -244,6 +248,11 @@ clone of ComposeUI HPC, `uv sync --group screenshots --all-extras` installs the 
   ComposeUI: the web, Qt or Textual. It calls `connect` once per main view. On the web, each
   *session*, such as each tab of the browser, has a main view and a model of its own: so each has
   its own `App` and its own `RunJobs`.
+- **`services=[CHECKS.service]` checks the runs once for the whole app.** `run` starts the
+  service of `CHECKS` as the app starts, on a thread of its own, whatever the number of sessions.
+  Every session's `RunJobs` gets the same `CHECKS`: its machines, your computer's name and its
+  other settings are written once. Without the service, no run is checked, and a `ServiceError`
+  that names `run(services=[...])` is in the log.
 - **The run records are shared, the study isn't.** `shared(RunRecords, ...)` is one file for
   every study and every session on your computer. `per_session(Study, ...)` is saved with the
   study, and holds only the IDs of its runs.
@@ -283,14 +292,20 @@ a file of its own, as the minimal app does.
 
 ## Start and follow
 
-Build one `RunJobs` per main view, on the main thread, as `App.__init__` does:
+Make one `RunChecks` for the app, at the module's level, and give its service to `run`. Then
+build one `RunJobs` per main view, on the main thread, as `App.__init__` does:
 
 <!-- not run -->
 ```python
+CHECKS = RunChecks(  # once for the whole app
+    records_file,  # the file of the run records, as the model's shared(RunRecords, ...) has it
+    machines,  # a function that returns the machines, such as load_machines(...)
+)
+
 jobs = RunJobs(
     main_view,
     model.runs.records,
-    machines,  # a function that returns the machines, such as load_machines(...)
+    CHECKS,  # the same for every session
     model.study.runs.add,  # add_to_study: your study's table, called in a job's thread
 )
 
@@ -361,7 +376,7 @@ def run_files(attempt: hpc.Attempt) -> dict[str, bytes]:
     return {"case.json": json.dumps({"mesh": str(mesh)}).encode()}
 
 
-jobs = RunJobs(main_view, model.runs.records, machines, add_to_study, run_files=run_files)
+jobs = RunJobs(main_view, model.runs.records, CHECKS, add_to_study, run_files=run_files)
 ```
 
 - **`RunJobs` calls it in the job's thread, before the send of each attempt:** a run's first, and
@@ -384,17 +399,23 @@ def add(run_id: str) -> None:
 jobs.run(request, jobs.inputs(request), add_to_study=add)
 ```
 
-**The checking task.** Then one task per machine, in `jobs.checks`, reads the states of the
-machine's runs every 30 s (`every=`), in one command. This guide calls it the *checking task*.
+**The checking task.** Then the service of `CHECKS` checks the run. It has one task per machine,
+for every session of the app, that reads the states of the machine's runs every 30 s
+(`RunChecks(every=...)`), in one command. This guide calls it the *checking task*.
 
-- **It writes only the states that changed.**
+- **It starts as the app starts,** for each machine that has runs going on, also before a study
+  is open. It starts for another machine within 2 s of a run's launch there, by any session.
+  A run that another app on your computer launches is seen within `every` seconds.
+- **It writes only the states that changed.** Each session's views see them, as they see any
+  change of the records.
 - **It launches the runs that wait for cores,** in their order, once cores are free. A waiting
   run that can't start for another reason, such as cores taken out of the machine, holds no other
-  back: the read fails with its error after the others.
-- **It stops once none of the machine's runs goes on,** and this session sends none to the
-  machine.
+  back: the read fails with its error after the others, and the log says why.
+- **It stops once none of the machine's runs goes on.**
 - **It reads which computer holds each run.** A run that another computer took over gets the
   transfer state `taken_over`: see [Take a run over](app-sessions.md#take-a-run-over).
+- **It sends nothing and retrieves nothing.** Each session's `RunJobs` retrieves the runs that
+  ended: see [Retrieve the results](#retrieve-the-results).
 
 **Start a waiting run next.** The runs of a machine that wait for their cores form a *line*, in
 the order the checking task launches them. `jobs.start_next(run_id)` moves a run to the front of
@@ -480,16 +501,17 @@ if can_retry(record):
 ## Find the runs again after Open
 
 *Open* is ComposeUI's open of a study file. Connect `follow` to the main view's `loaded` signal,
-with the study's run IDs, as `App.opened` does:
+with the study's run IDs, as `App.opened` does. `loaded` comes at Open and at New: each one stops
+the session's jobs, and `follow` starts its look for the ended runs again.
 
 <!-- not run -->
 ```python
 main_view.loaded.connect(lambda: jobs.follow(model.study.runs.ids()))
 ```
 
-- **The runs that go on are checked again,** each machine's in one checking task. Waiting runs
-  come back in their order, and start when their cores are free. Nothing starts while the app
-  is closed.
+- **The runs that go on are checked as before:** the checking task of the app's service doesn't
+  stop at Open. Waiting runs keep their order, and start when their cores are free. Nothing starts
+  while the app is closed.
 - **A run whose send the app's stop cut** gets the transfer state `failed`, with the reason
   "The app stopped while it sent the run.", and its folder is removed from the machine. When the
   machine doesn't answer, the run stays as it is, for the next Open.
@@ -502,8 +524,8 @@ main_view.loaded.connect(lambda: jobs.follow(model.study.runs.ids()))
   transfer state is then `failed`, without another try. A run that still waits for its turn to
   be sent gets `failed` too, with the reason: `jobs.retry` sends it. A run whose checks went on
   isn't recorded.
-- **A run that this session still sends is left alone,** and its machine is checked: Open drops the
-  start's outcome, so the checking task starts here.
+- **A run that this session still sends is left alone:** Open drops the start's outcome, and the
+  checking task reads the run once it is launched.
 - **Runs of other sessions:** see
   [Two sessions on one run](app-sessions.md#two-sessions-on-one-run).
 
@@ -543,7 +565,12 @@ with refusals_shown():
 ## Retrieve the results
 
 `RunJobs` retrieves the results of each run that ends, in a job, with no call of yours: when the
-checking task reads the end, after a cancel, and after Open.
+checking task reads the end, after a cancel, and after Open. Each session looks at the records as
+they change, and every 30 s (`RunChecks(every=...)`): a retrieval that a closed session left goes
+on in another one. Each session retrieves the ended runs of every study, not only of its own.
+One session at a time retrieves a run (see
+[Two sessions on one run](app-sessions.md#two-sessions-on-one-run)). While no session is open,
+such as a web app with no tab, the runs are checked, and the ended ones wait for a session.
 
 - **The results go to `<input folder>/results/<run ID>/`,** and those of a later attempt to
   `results/<run ID>.2/`. `jobs.results_folder(record)` returns the folder of the record's
@@ -553,12 +580,12 @@ checking task reads the end, after a cancel, and after Open.
   of the same name deeper in the input folder is yours: it is sent.
 - **The files that your computer retrieved before are left out.** The machine's `retrieved` file
   says which they are.
-- **Big results wait for the user.** Above the machine's `retrieve_choose_mb`, nothing comes.
-  The transfer state is `waiting_for_choice`, and the main view shows "The run … ended: choose
-  the files to retrieve." Then call `jobs.retrieve(record.attempt, files)` with the files
-  chosen ([`RetrieveDialog`](app-views.md#choose-and-see-the-results) asks the user). The
-  transfer state is `waiting_to_retrieve` once the call returns: a Retry asked right after the
-  choice is accepted.
+- **Big results wait for the user.** Above the machine's `retrieve_choose_mb`, nothing comes. The
+  transfer state is `waiting_for_choice`, and the main view of the session that retrieves the run
+  shows "The run … ended: choose the files to retrieve." Then call
+  `jobs.retrieve(record.attempt, files)` with the files chosen
+  ([`RetrieveDialog`](app-views.md#choose-and-see-the-results) asks the user). The transfer state is
+  `waiting_to_retrieve` once the call returns: a Retry asked right after the choice is accepted.
 - **The choice always keeps the run's log, `log`, ticked.** Pass `always_retrieve=("*.json",)`
   to `RunJobs` to keep other files ticked too.
 - **Each attempt of a run is retrieved apart,** into its own folder. `jobs.transfer_progress`
@@ -612,8 +639,8 @@ into `results/<run ID>/copies/<local time>/`.
 
 ### Keep a log of what the app did
 
-A run's record keeps the last error only. Give `RunJobs` the place of each attempt's `remote.log`,
-for a diagnostic of a send or a retrieval that failed:
+A run's record keeps the last error only. Give `RunChecks` the place of each attempt's
+`remote.log`, for a diagnostic of a send or a retrieval that failed:
 
 <!-- not run -->
 ```python
@@ -623,7 +650,7 @@ def remote_log(attempt: hpc.Attempt) -> Path:
     return folder / "remote.log"
 
 
-jobs = RunJobs(main_view, model.runs.records, machines, add_to_study, remote_log=remote_log)
+CHECKS = RunChecks(records_file, machines, remote_log=remote_log)
 ```
 
 - **The log holds the commands and the transfers of the run:** the checks of its start, its send,
@@ -635,8 +662,9 @@ jobs = RunJobs(main_view, model.runs.records, machines, add_to_study, remote_log
 - **The repeated commands aren't there:** the reads of the states, and the new tries of a run that
   waits for its cores. A try that fails for another reason is there each time. Nor are the live
   log, a takeover, and a removal that the user asks for.
-- **`RunJobs` calls the function in a job's thread,** at each of these steps. The function makes
-  the folder: in a folder that doesn't exist, nothing is written, with a warning.
+- **`RunJobs` and the checking task call the function in a job's thread,** at each of these steps.
+  The function makes the folder: in a folder that doesn't exist, nothing is written, with a
+  warning.
 - **In the run's input folder, don't make the missing parents.** After the user moves the study,
   they would make its old folder again, and the results would go there.
 
@@ -657,13 +685,15 @@ def transfer_ended(record: RunRecord) -> None:
         read_diagnostic(jobs.results_folder(record))
 
 
-jobs = RunJobs(main_view, model.runs.records, machines, add_to_study, transfer_ended=transfer_ended)
+jobs = RunJobs(main_view, model.runs.records, CHECKS, add_to_study, transfer_ended=transfer_ended)
 ```
 
 - **It is called for each attempt whose transfer state becomes `retrieved`, `partly_retrieved`,
   `failed`, `send_canceled`, `destination_missing` or `taken_over`,** with its record. A send
   that failed has no `execution`, nor does a `send_canceled` run: it never started. A failed
   retrieval keeps its execution state.
+- **For `taken_over`, it is called at the next Open only:** the checking task writes the state,
+  and it has no session's function to call.
 - **It is called again each time the attempt comes back to one of these states,** such as a
   failed retrieval retrieved again: `failed`, then `retrieved`.
 - **`waiting_for_choice` gets no call:** the files come once the user chooses. Nor do `removed`
@@ -675,8 +705,9 @@ jobs = RunJobs(main_view, model.runs.records, machines, add_to_study, transfer_e
   make its work such that a second call does no harm.
 - **Closing the app can cut a call,** or stop the calls of `follow`. The next Open calls it
   again.
-- **The run may not be in the open study:** a run whose `add_to_study` failed, or a study that
-  Open replaced during the job. Check it, as above.
+- **The run may not be in the open study:** a run whose `add_to_study` failed, a run of another
+  study that this session retrieved, or a study that Open replaced during the job. Check it, as
+  above.
 - **An exception that it raises is logged,** and the transfer's state stays as it is.
 - **The order of the calls, and the calls of other sessions:** see
   [The calls of `transfer_ended`](app-sessions.md#the-calls-of-transfer_ended).

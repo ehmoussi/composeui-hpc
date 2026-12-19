@@ -31,6 +31,7 @@ from composeui_hpc.runner.model import (
 from composeui_hpc.runner.providers import PlainProvider
 from examples import app as example
 from tests.app.example import Example
+from tests.app.runs import run_service, stop_apps
 from tests.conftest import remote_path
 
 if TYPE_CHECKING:
@@ -45,10 +46,14 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     folder = tmp_path / "home"
     monkeypatch.setenv(example.HOME_VARIABLE, str(folder))
     monkeypatch.setenv("HOME", str(tmp_path))  # the machines' bookings
-    monkeypatch.setattr(example, "CHECK_EVERY_S", 0.05)
+    monkeypatch.setattr(example.CHECKS, "every", 0.05)
+    run_service(example.CHECKS.service)
     yield folder
-    for pid in tmp_path.glob("**/workspace/*/pid"):
-        subprocess.run(["pkill", "-KILL", "-s", pid.read_text().strip()], check=False)  # noqa: S603, S607
+    try:
+        stop_apps()  # the app's checks could launch a run after the kill, or read the user's home
+    finally:
+        for pid in tmp_path.glob("**/workspace/*/pid"):
+            subprocess.run(["pkill", "-KILL", "-s", pid.read_text().strip()], check=False)  # noqa: S603, S607
 
 
 @pytest.fixture
@@ -181,10 +186,15 @@ def test_a_run_past_its_time_limit_is_tried_again_without_it(
     assert record.execution.execution is ExecutionState.completed
 
 
-def _results_wait_for_a_choice(app: Example, home: Path, machine: str) -> None:
+def _results_wait_for_a_choice(home: Path, machine: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """Make every result of ``machine`` wait for the user's choice."""
     if machine == "local":
-        app.app.local = attrs.evolve(app.app.local, retrieve_choose_mb=0)
+        made = example.local_machine
+
+        def chosen(folder: Path) -> Machine:
+            return attrs.evolve(made(folder), retrieve_choose_mb=0)
+
+        monkeypatch.setattr(example, "local_machine", chosen)
     else:
         local = example.local_machine(home)
         (server,) = (m for m in load_machines(home / "machines.json", local) if m.name == machine)
@@ -192,11 +202,11 @@ def _results_wait_for_a_choice(app: Example, home: Path, machine: str) -> None:
 
 
 def test_the_files_of_a_run_are_read_again_once_the_last_ones_are_retrieved(
-    open_app: Callable[[], Example], home: Path, machine: str
+    open_app: Callable[[], Example], home: Path, machine: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The machine removes the folder then: no row, nor a removal that would count lost files."""
     app = open_app()
-    _results_wait_for_a_choice(app, home, machine)
+    _results_wait_for_a_choice(home, machine, monkeypatch)
     run_id = app.run(machine, steps=1)
     app.wait_for_transfer(run_id, TransferState.waiting_for_choice)
     app.select(run_id)
@@ -236,11 +246,15 @@ def test_a_study_opened_again_finds_its_run_and_retrieves_it(
 
 
 def test_a_run_taken_over_brings_its_results_into_the_case_s_folder(
-    open_app: Callable[[], Example], home: Path, machine: str, tmp_path: Path
+    open_app: Callable[[], Example],
+    home: Path,
+    machine: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Take over asks for a case folder first; the run's results then go there."""
     app = open_app()
-    _results_wait_for_a_choice(app, home, machine)
+    _results_wait_for_a_choice(home, machine, monkeypatch)
     run_id = app.run(machine, steps=1)
     app.wait_for_transfer(run_id, TransferState.waiting_for_choice)
     provider = app.app.jobs.provider(machine)

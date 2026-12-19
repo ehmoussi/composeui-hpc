@@ -146,7 +146,8 @@ does it read the run's state, and retrieve the run once it has ended.
 
 **On the computer that lost the run.** Its checking task reads which computer holds each run.
 At its next read, a run that another computer took over gets the transfer state `taken_over`,
-before it ends, and the app's `transfer_ended` is called.
+before it ends. The app's `transfer_ended` is called for it at the next Open: the checking task
+runs in the app's service, outside any session.
 
 - **The checking task no longer checks or launches the run.** The run goes on for the other
   computer.
@@ -158,7 +159,9 @@ before it ends, and the app's `transfer_ended` is called.
 ## Two sessions on one run
 
 The sessions of the app on your computer share the run records. Each session has its own
-`RunJobs`, and its own checking tasks.
+`RunJobs`. The checking tasks are the app's, in its service: one per machine, whatever the number
+of sessions. Two apps that run at once on your computer, such as two windows of the desktop app,
+each have their own.
 
 **A claim keeps one transfer to one session.** A session that sends, launches or retrieves an
 attempt holds the attempt's *claim* until the transfer's last state is written.
@@ -167,8 +170,8 @@ attempt holds the attempt's *claim* until the transfer's last state is written.
   the machine.
 - **A claim is a file in the folder `<records' file>-transfers`,** beside the records' file.
 - **The system releases the claim if that app crashes:** at once on Linux, maybe a little later
-  on Windows. The transfer is then a cut one. A cut send ends at the next Open, and a cut
-  retrieval goes on at the next Open or check.
+  on Windows. The transfer is then a cut one. A cut send ends at the next Open. A cut retrieval
+  goes on in another session that is open, at its next look, or at the next Open.
 
 **What the other sessions do meanwhile.**
 
@@ -196,6 +199,8 @@ function `transfer_ended`. These rules say when it is called, and in which order
   on the run, such as "Retrieve into…" for a folder gone. That retrieval's call then comes after
   this one.
 - **A transfer that Open drops still calls it when it ends.**
+- **The checking task calls no session's function:** a run that it finds `taken_over` gets its
+  call at the next Open.
 - **Another session's jobs call that session's function.** A second session on the same study
   gets the call at its next Open. Use `model.runs.records.changed`, the signal of the
   `RunRecordTable`, to see the change earlier.
