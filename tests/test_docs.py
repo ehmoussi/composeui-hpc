@@ -485,19 +485,9 @@ def test_the_testing_page_s_tests_pass(tmp_path: Path, monkeypatch: pytest.Monke
 
 
 _DRIVE_THE_APP = """
-import sys
-
 from composeui.core.application import ModelApplication
 
 import minimal_app as app
-
-shown = []
-build = ModelApplication(
-    build_main_view=app.AppView, build_model=app.Model, setup_model=app.connect
-)
-main_view, model = build.main_view, build.model
-main_view.app.error = shown.append  # an error the app would show
-main_view.sidebar.run.clicked.emit()
 
 
 def ended():
@@ -508,12 +498,23 @@ def ended():
     return transfer is not None and transfer.value in ("retrieved", "failed")
 
 
-main_view.jobs.wait(120, until=ended)
-record = model.runs.records.get(model.study.runs.ids()[0])
-print(record.execution.execution.value, record.transfer.value, shown)
-main_view.jobs.cancel()
-main_view.jobs.wait(30)
-model.close()
+shown = []
+build = ModelApplication(
+    build_main_view=app.AppView,
+    build_model=app.Model,
+    setup_model=app.connect,
+    services=[app.CHECKS.service],  # as run(..., services=[...]) does
+)
+with build:  # runs the services, as run does
+    main_view, model = build.main_view, build.model
+    main_view.app.error = shown.append  # an error the app would show
+    main_view.sidebar.run.clicked.emit()
+    main_view.jobs.wait(120, until=ended)
+    record = model.runs.records.get(model.study.runs.ids()[0])
+    print(record.execution.execution.value, record.transfer.value, shown)
+    main_view.jobs.cancel()
+    main_view.jobs.wait(30)
+    model.close()
 """
 
 

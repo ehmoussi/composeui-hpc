@@ -6,14 +6,20 @@ the fake ``ssh``.
 
 from __future__ import annotations
 
+import contextlib
 import sys
+import threading
+import time
+import weakref
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional, Union
 
 import attrs
+from composeui.core.services import running_services
 from composeui.core.view import MainView
+from typing_extensions import override
 
-from composeui_hpc.app import RunJobs
+from composeui_hpc.app import RunChecks, RunJobs
 from composeui_hpc.runner.model import (
     Command,
     EarlierInput,
@@ -27,15 +33,167 @@ from composeui_hpc.runner.model import (
 )
 
 if TYPE_CHECKING:
-    from composeui.core.jobs import Job
+    from collections.abc import Generator, Sequence
+
+    from composeui.core.jobs import Job, Jobs
+    from composeui.core.services import Service
 
     from composeui_hpc.app import RunRecord, RunRecordTable
+    from composeui_hpc.app.checks import Round
     from composeui_hpc.runner.model import Attempt
     from composeui_hpc.runner.transfers import FileList
 
 SOLVER = Path(__file__).resolve().parents[2] / "examples" / "solver.py"
 DEADLINE_S = 30
 GATE = "release"  # the file in the run folder that lets a held solver end
+#: the file of each test's records, for the service of their checks
+RECORDS_FILES: weakref.WeakKeyDictionary[RunRecordTable, Path] = weakref.WeakKeyDictionary()
+#: what closes each test's records, as an app's stop does
+RECORDS_CLOSES: weakref.WeakKeyDictionary[RunRecordTable, Callable[[], None]] = (
+    weakref.WeakKeyDictionary()
+)
+_RUNNING: list[contextlib.ExitStack] = []
+#: the jobs of the test's main views and services: a service's stop forgets its jobs' threads
+ALL_JOBS: weakref.WeakSet[Jobs] = weakref.WeakSet()
+
+
+def recorded(init: Callable[[Jobs, MainView], None]) -> Callable[[Jobs, MainView], None]:
+    """Return ``Jobs.__init__`` that keeps each ``Jobs`` made in ``ALL_JOBS``, for ``stop_apps``."""
+
+    def record(jobs: Jobs, main_view: MainView) -> None:
+        init(jobs, main_view)
+        ALL_JOBS.add(jobs)
+
+    return record
+
+
+@contextlib.contextmanager
+def services_of_the_test() -> Generator[None, None, None]:
+    """Run the services that the test starts with ``run_service``, until its end."""
+    with contextlib.ExitStack() as stack:
+        _RUNNING.append(stack)
+        try:
+            yield
+        finally:
+            _RUNNING.pop()
+
+
+def run_service(service: Service[Any]) -> None:
+    """Run ``service`` until the end of the test, as the app's ``run`` does."""
+    _RUNNING[-1].enter_context(running_services(service))
+
+
+#: seconds of each turn of ``stop_apps``: a turn's wait can hand over a change of the records
+_STOP_TURN_S = 1.0
+#: the main views of the test's apps, whose jobs end before the records close
+_MAIN_VIEWS: list[MainView] = []
+
+
+def follow_records(main_view: MainView) -> None:
+    """Note that the jobs of ``main_view`` follow the test's records, until ``stop_apps``."""
+    _MAIN_VIEWS.append(main_view)
+
+
+def stop_apps() -> None:
+    """End the jobs of the test's apps, then their services, as Close does.
+
+    Call it before the test's machine goes: a round of the checks could launch a run after.
+    """
+    while _MAIN_VIEWS:
+        main_view = _MAIN_VIEWS.pop()
+        # a change of the records that the wait hands over can start a look again: cancel it
+        deadline = time.monotonic() + DEADLINE_S
+        while True:
+            main_view.jobs.cancel()
+            try:
+                main_view.jobs.wait(_STOP_TURN_S)
+                break
+            except TimeoutError:
+                if time.monotonic() > deadline:
+                    raise
+    if _RUNNING:
+        _RUNNING[-1].close()
+    # the stop forgets the rounds that go on: wait for their threads, as they can book and launch
+    deadline = time.monotonic() + DEADLINE_S
+    while any(jobs.has_workers for jobs in list(ALL_JOBS)):
+        assert time.monotonic() < deadline, "a job's thread didn't end"
+        time.sleep(0.01)
+
+
+def close_records(records: RunRecordTable) -> None:
+    """Close ``records``, as the app's stop does: its ``RunJobs`` hears of no change since."""
+    RECORDS_CLOSES[records]()
+
+
+class CountedChecks(RunChecks):
+    """The checks of a test's app, which keep what each round of the service did."""
+
+    def __init__(
+        self,
+        records: RunRecordTable,
+        machines: Callable[[], Sequence[Machine]],
+        *,
+        computer: Optional[str],
+        remote_log: Optional[Callable[[Attempt], Path]],
+    ) -> None:
+        """Check the runs of ``records`` every 50 ms."""
+        super().__init__(
+            RECORDS_FILES[records],
+            machines,
+            every=0.05,
+            computer=computer,
+            remote_log=remote_log,
+        )
+        self._rounds_lock = threading.Lock()
+        self._rounds: list[Round] = []
+        self._errors: list[Exception] = []
+
+    @property
+    def rounds(self) -> tuple[Round, ...]:
+        """Return the rounds that have ended, in their order."""
+        with self._rounds_lock:
+            return tuple(self._rounds)
+
+    @property
+    def errors(self) -> tuple[Exception, ...]:
+        """Return the errors that the rounds raised, such as a machine that didn't answer."""
+        with self._rounds_lock:
+            return tuple(self._errors)
+
+    def stopped(self) -> bool:
+        """Return whether the last round read no run going on: the service stops after it.
+
+        A round that starts later, such as for a run launched since, comes after it.
+        """
+        rounds = self.rounds
+        return len(rounds) > 0 and rounds[-1].going_on == 0
+
+    @override
+    def read_states(
+        self, records: RunRecordTable, machine: str, taken_over: Callable[[Attempt], None]
+    ) -> Round:
+        try:
+            checked = super().read_states(records, machine, taken_over)
+        except Exception as error:
+            with self._rounds_lock:
+                self._errors.append(error)
+            raise
+        with self._rounds_lock:
+            self._rounds.append(checked)
+        return checked
+
+
+def run_checks(
+    records: RunRecordTable,
+    machines: Callable[[], Sequence[Machine]],
+    *,
+    computer: Optional[str] = "laptop",
+    remote_log: Optional[Callable[[Attempt], Path]] = None,
+) -> CountedChecks:
+    """Return the checks of ``records``, every 50 ms, their service running until the end."""
+    checks = CountedChecks(records, machines, computer=computer, remote_log=remote_log)
+    run_service(checks.service)
+    return checks
 
 
 class App:
@@ -51,11 +209,13 @@ class App:
         case: Optional[Path] = None,
         results: str = "results",
         remote_log: Optional[Callable[[Attempt], Path]] = None,
+        checks: Optional[CountedChecks] = None,
     ) -> None:
         """Start and follow the runs of ``machine`` in ``records``, checked every 50 ms.
 
         ``computer`` names the computer that the app runs on. ``case`` is the input folder of
-        the runs that ``run`` starts: their results go to its folder ``results``.
+        the runs that ``run`` starts: their results go to its folder ``results``. ``checks``
+        are those of another session of the same app: by default, the app has its own.
         """
         self.records = records
         self.machine = machine
@@ -66,22 +226,63 @@ class App:
         self.ended: list[tuple[str, TransferState]] = []
         #: called after each ``transfer_ended``, in its job's thread: a test can hold it there
         self.on_ended: Callable[[RunRecord], None] = lambda _: None
-        self.jobs = RunJobs(
-            self.main_view,
-            records,
-            lambda: [self.machine],
-            self.study.append,
-            computer=computer,
-            every=0.05,
-            retry_delay=0.01,
-            results=results,
-            transfer_ended=self._transfer_ended,
-            remote_log=remote_log,
-        )
+        if checks is None:
+            checks = run_checks(
+                records, lambda: [self.machine], computer=computer, remote_log=remote_log
+            )
+        #: the checks of the app, which its service runs
+        self.checks = checks
+        self._results = results
+        self._jobs: Optional[RunJobs] = None
+
+    @property
+    def jobs(self) -> RunJobs:
+        """Return the app's ``RunJobs``, built at the first use unless the test gave its own.
+
+        A ``RunJobs`` follows the records as it is built: a test that gives its own leaves
+        none other in the main view.
+        """
+        if self._jobs is None:
+            follow_records(self.main_view)
+            self._jobs = RunJobs(
+                self.main_view,
+                self.records,
+                self.checks,
+                self.study.append,
+                retry_delay=0.01,
+                results=self._results,
+                transfer_ended=self._transfer_ended,
+            )
+        return self._jobs
+
+    @jobs.setter
+    def jobs(self, jobs: RunJobs) -> None:
+        follow_records(self.main_view)
+        self._jobs = jobs
 
     def wait(self, until: Callable[[], bool]) -> None:
         """Hand the jobs' results to the main thread until ``until()`` is true."""
         self.main_view.jobs.wait(DEADLINE_S, until=until)
+
+    def checked(self) -> frozenset[str]:
+        """Return the machines that the service checks, once it has read the records' changes."""
+        found: list[frozenset[str]] = []
+        self.main_view.jobs.start(_checked, self.checks).finished.connect(found.append)
+        self.wait(lambda: bool(found))
+        return found[0]
+
+    def wait_unchecked(self, machine: str) -> None:
+        """Wait until a round reads none of the machine's runs going on, and the checks stop."""
+        self.wait(self.checks.stopped)
+        deadline = time.monotonic() + DEADLINE_S
+        while machine in self.checked():
+            assert time.monotonic() < deadline, f"the service still checks {machine}"
+
+    def wait_checked(self, machine: str) -> None:
+        """Wait until the service checks the machine, such as for a run just followed again."""
+        deadline = time.monotonic() + DEADLINE_S
+        while machine not in self.checked():
+            assert time.monotonic() < deadline, f"the service doesn't check {machine}"
 
     def _transfer_ended(self, record: RunRecord) -> None:
         self.ended.append((record.attempt.name, record.transfer))
@@ -158,4 +359,17 @@ def request(
         command=Command(sys.executable, (str(SOLVER), *solver_args)),
         input_folder=input_folder or LocalPath("/home/user/case"),
         resources=Resources(threads=threads, allowed_cores=allowed_cores),
+    )
+
+
+def _checked(job: Job[frozenset[str], None], checks: RunChecks) -> frozenset[str]:
+    """Return the machines that the service of ``checks`` checks; in a job."""
+    # the service tells no one what it checks: the test reads its tasks
+    return checks.service.call(
+        job,
+        lambda checker: frozenset(
+            name
+            for name, task in checker._tasks.items()  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+            if task.is_repeating
+        ),
     )

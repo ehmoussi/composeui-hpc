@@ -141,7 +141,12 @@ These are common answers, grouped by kind. Your table can need another one.
   the main thread. Check, on the main thread, that the run and the session it reports to still
   exist.
 - **Closing the app cancels its jobs, not its runs.** A canceled checking job leaves every run in
-  its last state. Open starts the checking again.
+  its last state. The checking jobs run in the app's service: Open and New don't stop them, and
+  the app's next start starts them again. A session's own jobs, such as its look for the ended
+  runs, stop at Open: `follow` starts them again.
+- **A service has no session.** What it writes, every session sees through `changed`. What it
+  finds, such as a run `taken_over`, calls no session's function: a session hears of it at its
+  next Open, or by reading the records.
 - **A `Task` makes a second click do nothing,** but a second app, or a second computer, can still
   act on the same run. The run folder must refuse what the app cannot.
 - **Record before you send.** The local record is written before anything leaves the computer, so

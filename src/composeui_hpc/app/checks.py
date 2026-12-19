@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import functools
 import logging
 import threading
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Callable, Optional, Union
 
 import attrs
+from composeui.core.services import Service, ServiceContext, service
+from composeui.core.sqlitemodel import DatabaseModel, shared
 
-from composeui_hpc.app.records import let_go
+from composeui_hpc.app.records import RunRecords, let_go
 from composeui_hpc.runner.bookings import BookingError, cores_wanted
 from composeui_hpc.runner.machines import MachinesError, transport_for
 from composeui_hpc.runner.model import Attempt, ConnectionState, ExecutionState, TransferState
@@ -24,8 +27,10 @@ from composeui_hpc.runner.transport.errors import TransportError
 from composeui_hpc.runner.transport.remotelog import HeldTransport
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
     from pathlib import Path
+
+    from composeui.core.jobs import Job, Jobs, Task
 
     from composeui_hpc.app.records import RunRecord, RunRecordTable
     from composeui_hpc.runner.model import Machine
@@ -59,31 +64,68 @@ class Round:
 
 
 class RunChecks:
-    """How this computer reaches the machines and checks their runs: each ``RunJobs`` has its own.
+    """The check of the runs of this computer, for the whole app: one per app, as its service.
 
-    ``machines`` gives the machines as they are now. ``computer`` names this computer in the
-    run folders: ``None`` for its network name. ``clock`` gives the time of the records.
-    ``remote_log`` gives the ``remote.log`` of an attempt, or ``None`` for none.
+    The service, ``service``, checks each machine that has runs going on, every ``every``
+    seconds, whatever the number of sessions: it reads their states and launches the waiting
+    runs. Pass it to ComposeUI's ``run``, as ``services=[checks.service]``, and give the
+    ``RunChecks`` to each session's ``RunJobs``.
+
+    ``records`` is the file of the run records, as the app's model gives it to
+    ``shared(RunRecords, location=...)``. ``machines`` gives the machines as they are now.
+    ``computer`` names this computer in the run folders: ``None`` for its network name.
+    ``clock`` gives the time of the records. ``remote_log`` gives the ``remote.log`` of an
+    attempt, or ``None`` for none.
     """
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 (each setting is a keyword argument with a default)
         self,
+        records: Union[Path, Callable[[], Path]],
         machines: Callable[[], Sequence[Machine]],
         *,
+        every: float = 30.0,
         computer: Optional[str] = None,
         clock: Callable[[], datetime] = utc_now,
         remote_log: Optional[Callable[[Attempt], Path]] = None,
     ) -> None:
-        """Keep the settings of the checks."""
-        self._machines = machines
+        """Keep the settings of the checks, and make their service."""
+        #: gives the machines as they are now
+        self.machines = machines
+        #: seconds between two checks of a machine
+        self.every = every
         self.computer = computer
         self.clock = clock
         self._remote_log = remote_log
-        # the takeovers that the jobs of the ``RunJobs`` that owns these checks start and end: a
-        # holder read across one of them may be the one before it (``taken_over``)
+
+        class Records(DatabaseModel):
+            runs = shared(RunRecords, location=records)
+
+        self._model = Records
+        # the takeovers that the sessions' jobs start and end: a holder read across one of
+        # them may be the one before it (``taken_over``)
         self._takeovers_lock = threading.Lock()
         self._takeovers = 0
         self._taking: set[str] = set()
+
+        def run_checks(context: ServiceContext) -> Iterator[_Checker]:
+            """Check the machines that have runs going on, until the app stops."""
+            model = self._model()
+            try:
+                context.use_model(model)
+                checker = _Checker(self, model.runs.records, context.jobs)
+                model.runs.records.changed.connect(checker.look)
+                # another app on this computer writes the same file, without a ``changed`` here
+                looking = context.jobs.task(_wait, every=self.every)
+                looking.finished.connect(lambda _none: checker.look())
+                # its first round ends at once: a look that raises, such as for machines that
+                # can't be read, is logged then, and doesn't fail the service's start
+                looking.start()
+                yield checker
+            finally:
+                model.close()
+
+        #: the service of the app that checks the machines: pass it to ``run``
+        self.service: Service[_Checker] = service(run_checks)
 
     def provider(self, name: str) -> PlainProvider:
         """Return the provider of the machine ``name``, which acts as this app's computer.
@@ -91,7 +133,7 @@ class RunChecks:
         Raise ``RequestRefusedError`` when the machine is no longer in the list of machines,
         and ``MachinesError`` for one that this version can't reach.
         """
-        machine = next((machine for machine in self._machines() if machine.name == name), None)
+        machine = next((machine for machine in self.machines() if machine.name == name), None)
         if machine is None:
             msg = f"The machine {name} is no longer in the list of machines."
             raise RequestRefusedError(msg)
@@ -124,7 +166,7 @@ class RunChecks:
         return self.through(provider.machine, held.to_file(path))
 
     def start_takeover(self, run_id: str) -> None:
-        """Note that a job of the ``RunJobs`` that owns these checks takes the run over now."""
+        """Note that a job of a session takes the run over now."""
         with self._takeovers_lock:
             self._taking.add(run_id)
             self._takeovers += 1
@@ -149,10 +191,10 @@ class RunChecks:
     ) -> None:
         """Record that another computer holds a run that goes on, as ``error`` says.
 
-        ``takeovers`` is ``takeovers()`` before the holder was read. If a job of the ``RunJobs``
-        that owns these checks took a run over since then, or takes this one over now, the
-        holder read may be the one before: nothing is written, and the next check or cancel
-        reads it again. Nor is anything written over another transfer state, such as a removal.
+        ``takeovers`` is ``takeovers()`` before the holder was read. If a job of a session took
+        a run over since then, or takes this one over now, the holder read may be the one
+        before: nothing is written, and the next check or cancel reads it again. Nor is
+        anything written over another transfer state, such as a removal.
         """
         with self._takeovers_lock:
             if attempt.run_id in self._taking or self._takeovers != takeovers:
@@ -229,6 +271,60 @@ class RunChecks:
         finally:
             if not waits:
                 self.logged(held, attempt)
+
+
+class _Checker:
+    """The service's checks: a repeating task per machine that has runs going on.
+
+    It lives on the service's thread: ComposeUI calls its methods there, one at a time.
+    """
+
+    def __init__(self, checks: RunChecks, records: RunRecordTable, jobs: Jobs) -> None:
+        self._checks = checks
+        self._records = records
+        self._jobs = jobs
+        self._tasks: dict[str, Task[int, [str], None]] = {}
+
+    def look(self) -> None:
+        """Check each machine that has runs going on, unless it is checked already.
+
+        The service calls it as it starts, once the records change, such as a run that a
+        session has just launched, and every ``every`` seconds, for the runs of another app on
+        this computer.
+        """
+        # machines that can't be read raise: ComposeUI logs it, and the next look reads again
+        for name in [machine.name for machine in self._checks.machines()]:
+            task = self._tasks.get(name)
+            # a round's programming error ends the repeat without ``finished``: start it again
+            if (task is None or not task.is_repeating) and self._records.unfinished(name):
+                if task is None:
+                    task = self._jobs.task(self._read_states, every=self._checks.every)
+                    task.finished.connect(functools.partial(self._stop, name))
+                    self._tasks[name] = task
+                task.start(name)
+
+    def _read_states(self, _job: Job[int, None], machine: str) -> int:
+        """Read the states of the machine's runs, and launch the waiting ones; in a job.
+
+        Return how many runs go on.
+        """
+        checked = self._checks.read_states(self._records, machine, lambda _attempt: None)
+        if checked.refusal is not None:
+            raise checked.refusal
+        return checked.going_on
+
+    def _stop(self, machine: str, going_on: int) -> None:
+        """Stop checking ``machine`` once none of its runs goes on.
+
+        The round that read none may have read before a run started: read the records again.
+        """
+        if going_on > 0 or self._records.unfinished(machine):
+            return
+        self._tasks.pop(machine).cancel()
+
+
+def _wait(_job: Job[None, None]) -> None:
+    """Do nothing: the round of the service's look, whose end looks at the records again."""
 
 
 def _follows(records: RunRecordTable, record: RunRecord) -> bool:

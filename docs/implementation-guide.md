@@ -1208,25 +1208,44 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   nothing), records the run, calls `add_to_study`, then `provider.send` and `provider.launch`
   apart (§13). A dropped connection retries the send from the start, `SEND_RETRIES` times; any
   other error fails it at once.
-- One checking job per machine: a ComposeUI `Task` with `every` (§2), in `RunJobs.checks`. It
-  calls `provider.observe(...)` for `records.unfinished(machine)`, writes only the states that
-  changed, and launches the runs that wait for cores, in their order. A failure changes
-  `ConnectionState` only, and the task's backoff slows the next read. It stops once no run of
-  the machine goes on.
-- `RunJobs.follow(run_ids)`, from `MainView.loaded`: it restarts the checks, so the waiting
-  queue comes back. A run cut in `waiting_to_send` or `sending` is `failed` and its folder
-  removed; a run cut between the send and the launch gets `unknown`, which the check reads.
+- One checking job per machine, for the whole app (done): a ComposeUI `Task` with `every` (§2), in
+  the service of `RunChecks` (`app/checks.py`), one per app. The app gives `RunChecks` the records'
+  file, the machines, `every`, `computer`, `clock` and `remote_log`, then passes `checks.service` to
+  `run(services=[...])` and the same `RunChecks` to each session's `RunJobs`. The service builds its
+  own model on the records' file (`ServiceContext.use_model`). It starts a machine's task as it
+  starts, at each `changed` of the records, and every `every` seconds, for each machine with
+  `records.unfinished(machine)`. The task calls `provider.observe(...)` for these runs, writes only
+  the states that changed, and launches the runs that wait for cores, in their order. A failure
+  changes `ConnectionState` only, and the task's backoff slows the next read. It stops once no run
+  of the machine goes on.
+- Each `RunJobs` retrieves the runs that ended: a job reads `records.ended(machine)` at each
+  `changed` of the records (`Task.start_latest`), and a repeating `Task` every `every` seconds,
+  for a retrieval that a closed session left.
+- Pitfall: a write can emit `changed` at once, on the writing thread, under the locks of
+  `RunJobs`, such as `relocate`'s. A slot that takes these locks, such as `_start_retrieval`,
+  waits for ever. So the slot only starts a job, which reads the records.
+- Pitfall: the service has no session's function: a run that it finds `taken_over` gets the call
+  of `transfer_ended` at the next `follow` only.
+- Pitfall: `changed` stays in one process. Another app on this computer writes the same file
+  without a `changed` here, and Open no longer starts a check. So the service also looks at the
+  records every `every` seconds.
+- Pitfall: a job that raises a programming error, such as a `TypeError`, ends its task's repeat
+  without `finished`. The look starts a machine's task again when it no longer repeats.
+- `RunJobs.follow(run_ids)`, from `MainView.loaded`: it starts the look for the ended runs again,
+  which Open cancels. The checks of the service go on through Open. A run cut in
+  `waiting_to_send` or `sending` is `failed` and its folder removed; a run cut between the send
+  and the launch gets `unknown`, which the check reads.
 - `RunJobs.cancel(run_id)` (done): a job that calls `provider.cancel`, then reads the run's state
   and records it. One cancel per run at a time: a second returns `None`. `can_cancel(record)`
   refuses an ended run, an abandoned one, and one taken over.
-- A run that another computer holds (done): the check, or the refused cancel, writes `taken_over`
-  and calls `transfer_ended`. `let_go(transfer)` in `app/records.py` names the two states,
-  `taken_over` and `abandoned`, that end the checks, the launches and the cancels of a run whose
-  last execution state still says that it goes on.
+- A run that another computer holds (done): the check, or the refused cancel, writes `taken_over`.
+  The cancel calls `transfer_ended`; the check can't (see the service above). `let_go(transfer)`
+  in `app/records.py` names the two states, `taken_over` and `abandoned`, that end the checks,
+  the launches and the cancels of a run whose last execution state still says that it goes on.
 - Pitfall: a check can read the old holder, then write after this app took the run back. Nothing
-  would read the run again. The `RunChecks` of each `RunJobs` (`app/checks.py`) counts the
-  takeovers that its jobs start and end: a holder read across one of them, or during the
-  takeover of this run, is dropped. It doesn't see the takeover of another session of the app:
+  would read the run again. The app's `RunChecks` (`app/checks.py`) counts the takeovers that
+  the jobs of its sessions start and end: a holder read across one of them, or during the
+  takeover of this run, is dropped. It doesn't see the takeover of another app on this computer:
   take the run over again then.
 - The transfers of another session or app on this computer (done): the records are shared, but
   `_sending` and `_retrieving` are one `RunJobs`'s. `RunRecordTable.claim(attempt)` takes the
@@ -1278,7 +1297,7 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   state: each app that tests `retrieved` would miss most of its runs, as machines remove them by
   default. `removed_from_machine` leaves out `send_canceled`, whose folder can stay on a machine
   that doesn't answer.
-- `RunJobs(remote_log=...)` (done): the `remote.log` of each attempt (§11). `RunChecks.held`
+- `RunChecks(remote_log=...)` (done): the `remote.log` of each attempt (§11). `RunChecks.held`
   (`app/checks.py`) keeps the commands of a provider in a `HeldTransport`, and `RunChecks.logged`
   writes them to the attempt's file, then logs there. The checks of a start are held until the
   run is recorded; the launch of a waiting run until it starts or fails. `RunJobs.provider` stays
@@ -1391,10 +1410,11 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   start while the dialog is open.
 - `RunJobs.remove(runs)` and `RunJobs.take_over(run, folder, add_to_study=...)`. A removed run
   gets the transfer state `removed`, which holds no machine.
-- Pitfall: the machine's checking task can run already when a run is taken over. It would
+- Pitfall: the session's look for the ended runs can run already when a run is taken over. It would
   retrieve the run before the app's `add_to_study` has returned. `RunJobs` keeps the runs that it
   takes over in `_taking`: until the job ends, nothing of them is retrieved, copied, relocated or
-  tried again, and the machine's check goes on.
+  tried again. `RunChecks.start_takeover` tells the service: a holder read across the takeover
+  writes no `taken_over`.
 - Pitfall: a new record is `waiting_to_send`. An app stopped during `add_to_study` would leave a
   cut send, and `follow` removes the folder of one. So the record is `sent` at once.
 - Pitfall: a read of the stored runs that the user left, by another selection, can still end

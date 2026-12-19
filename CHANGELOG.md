@@ -40,8 +40,8 @@ release until version 1.0.
   now holds a claim on it until the transfer's last state is written. A retrieval that removes
   the run's folder holds it until the folder is removed. The claim is a file in the folder
   `<records' file>-transfers`, which the system releases if that app crashes. A transfer cut by
-  a crash ends at the next Open for a send, and goes on at the next Open or check for a
-  retrieval.
+  a crash ends at the next Open for a send. A cut retrieval goes on in another session that is
+  open, or at the next Open.
 - **ComposeUI comes from one commit:** the `ui` extra installs ComposeUI from GitHub, at a
   commit after its 0.5.0. ComposeUI HPC uses its `Form...View` rows, which ComposeUI 0.5.0
   hasn't. Before, the extra installed ComposeUI from its `main` branch, and a later install
@@ -52,6 +52,17 @@ release until version 1.0.
   started the run, or nowhere when it didn't exist here. Pass a function of yours to
   `take_over_clicked`, in place of `jobs.take_over`. `add_to_study=` gives the call a function of
   its own, as for `run`, called before anything is retrieved.
+- **One check of the runs for the whole app:** `RunChecks(records, machines, every=...)`, in
+  `composeui_hpc.app`, checks the runs of every session, one task per machine. Pass
+  `checks.service` to `run(services=[...])`. `RunJobs(main_view, records, checks, add_to_study)`
+  takes it in place of `machines`. Its `every`, `computer`, `clock` and `remote_log` move to
+  `RunChecks`, and `RunJobs.checks` is gone.
+  - **The checks start as the app starts,** for each machine with runs that go on, also the runs
+    of a study that isn't open. Open and New no longer stop them.
+  - **Each session retrieves the ended runs of every study,** as the records change and every
+    `every` seconds. So `transfer_ended` and "choose the files" can come in a session whose study
+    doesn't hold the run.
+  - **A run that the check finds taken over** gets its `transfer_ended` call at the next Open.
 - **`RemoteFiles` has a box for each file,** and one that ticks them all. "Fetch a copy" and
   "Retrieve" act on the files ticked, which `selected_files` gives. Its `files` is now a
   `RecordTableView`, without `selected_ids`. A `RemoteFileRow` has a `chosen` field, its `size` is
@@ -88,10 +99,10 @@ release until version 1.0.
   total and the biggest files, for a run that needs each of its files.
 - **The cores that a run got:** `RunRecord.cores` and `RunState.cores`, in `taskset` syntax, such as
   `8-15`, and `None` until the run is launched. A run that ended before this version has none.
-- **A `remote.log` for each run:** `RunJobs(remote_log=...)` gets the path of an attempt's log from
-  the app, and writes there what it did for the run on its machine: the checks of its start, its
-  send, launch, cancel and retrieval. A `LoggingTransport` that can't write its file no longer
-  fails the command.
+- **A `remote.log` for each run:** `RunChecks(remote_log=...)` gets the path of an attempt's log
+  from the app. The app layer writes there what it did for the run on its machine: the checks of
+  its start, its send, launch, cancel and retrieval. A `LoggingTransport` that can't write its
+  file no longer fails the command.
 - **Test a machine from a terminal:** `run_check_command(machines, name, hooks)` runs Test
   connection for the command line of your app. It prints each step as it ends, and returns the exit
   code.

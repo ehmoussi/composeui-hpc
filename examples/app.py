@@ -54,7 +54,7 @@ from composeui.core.view import (
 )
 from typing_extensions import override
 
-from composeui_hpc.app import RunJobs, RunRecords
+from composeui_hpc.app import RunChecks, RunJobs, RunRecords
 from composeui_hpc.app.views import (
     MachineSelector,
     MachinesScreen,
@@ -160,6 +160,16 @@ def local_machine(folder: Path) -> Machine:
         tmpdir=root / "tmp",
         environments=(Environment(name="dev", path=root / "solver"),),
     )
+
+
+def machines() -> tuple[Machine, ...]:
+    """Return the machines as ``machines.json`` has them now, after the local one."""
+    folder = home()
+    return load_machines(folder / "machines.json", local_machine(folder))
+
+
+#: the check of the runs, for the whole app: its service runs once, whatever the sessions
+CHECKS = RunChecks(records_file, machines, every=CHECK_EVERY_S)
 
 
 def install_help(machine: Machine, environment: Environment) -> tuple[HelpLine, ...]:
@@ -443,9 +453,8 @@ class ExampleApp:
         self.jobs = RunJobs(
             main_view,
             model.runs.records,
-            self.machines,
+            CHECKS,
             model.study.runs.add,
-            every=CHECK_EVERY_S,
             always_retrieve=("result.json",),
         )
         #: the run whose next attempt waits for its resources, or for the choice of its files
@@ -470,7 +479,7 @@ class ExampleApp:
 
     def machines(self) -> tuple[Machine, ...]:
         """Return the machines as ``machines.json`` has them now, after the local one."""
-        return load_machines(self.machines_path, self.local)
+        return machines()
 
     def machine(self, name: str) -> Optional[Machine]:
         """Return the machine named ``name``, or ``None``."""
@@ -866,7 +875,7 @@ def connect(main_view: ExampleMainView, model: Model) -> None:
 
 def main() -> None:
     """Run the app on the backend that the command line names."""
-    run(ExampleMainView, build_model=Model, setup_model=connect)
+    run(ExampleMainView, build_model=Model, setup_model=connect, services=[CHECKS.service])
 
 
 if __name__ == "__main__":

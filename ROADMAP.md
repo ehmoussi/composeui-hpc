@@ -75,8 +75,8 @@ machine, a transport, a scheduler or a run folder belongs in the companion.
 
 | ComposeUI item | Horizon | What the companion does with it |
 | --- | --- | --- |
-| Repeating jobs | Landed | Checks machines and schedulers every N seconds, with a backoff; restarted by `loaded` |
-| Services of the app | Next | One checker per machine for the whole process, shared by the web sessions |
+| Repeating jobs | Landed | Checks machines and schedulers every N seconds, with a backoff; the service starts them as the app starts |
+| Services of the app | Landed | One checker per machine for the whole app, shared by its sessions: the service of `RunChecks` |
 | Following a log file | Next | Local logs; remote logs use the transport's stream (section 8) |
 | Points added to a series | Next | Draws a solver's residual live |
 | A folder browser | Next | Shows a run's output folder, with download |
@@ -100,7 +100,9 @@ first, as requests #33 to #38 of its `composeui-requests.md`:
 
 A task that waits without holding a thread, and tasks restarted on reopen, are ComposeUI's
 "Repeating jobs": a `Task` with `every`, `backoff` and `max_wait`. The companion's checking job
-per machine is one.
+per machine is one. It runs in a "Service of the app", once for the whole app: the app passes
+`RunChecks.service` to `run(services=[...])`, and each session's `RunJobs` gets the same
+`RunChecks`. The sessions still retrieve the runs that ended, each in its own jobs.
 
 ## 3. The frontier with the apps
 
@@ -984,9 +986,10 @@ wait. The lines belong to one `RunJobs`: two sessions of the app can send at onc
 
 ### Diagnosis: `remote.log`
 
-Each attempt can have its `remote.log`, at the place that the app gives (`RunJobs(remote_log=...)`):
-the commands that the companion ran for it through a transport, with their time, duration, exit code
-and error output, and the size of each transfer. No key and no environment values.
+Each attempt can have its `remote.log`, at the place that the app gives
+(`RunChecks(remote_log=...)`): the commands that the companion ran for it through a transport,
+with their time, duration, exit code and error output, and the size of each transfer. No key and
+no environment values.
 
 - **It starts before the run has its ID.** The commands that check the machine are held, then
   written once the run is recorded. A run refused before that leaves no file.
@@ -1060,7 +1063,8 @@ resources change. Its send doesn't wait for the retrieval of the earlier attempt
 - The run's log is streamed, from byte N after a reconnection.
 - Once the run folder is gone, such as removed after its retrieval, the log comes from its
   retrieved copy. Without a copy, the view says so: it isn't an error.
-- One checking job per machine reads the states of its unfinished runs in one command: `state`,
+- One checking job per machine, for the whole app, reads the states of its unfinished runs
+  in one command: `state`,
   `exit_code`, whether `pid` is alive, and `holder`: a run that another computer took over is no
   longer followed here (section 10). On a scheduler, `squeue` and `sacct`.
 - It writes only the states that changed. Each command has a timeout. A failed check changes the
@@ -1070,8 +1074,8 @@ resources change. Its send doesn't wait for the retrieval of the earlier attempt
 
 1. You close the app. Its jobs are cancelled. The remote runs go on.
 2. You open the study the next day. `loaded` fires.
-3. Its callback reads the study's run IDs, reads their run folders, and starts the checking jobs
-   again.
+3. Its callback reads the study's run IDs and their run folders. Since the app started, its
+   service checks each machine that has runs going on, whatever the study that is open.
 4. Runs still going are shown running, and their log is followed again from byte 0.
 5. Runs ended while the app was closed are retrieved, or wait for the user's file choice, with a
    notification.

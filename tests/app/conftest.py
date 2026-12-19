@@ -8,11 +8,19 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Callable, Union
 
 import pytest
+from composeui.core.jobs import Jobs
 from composeui.core.sqlitemodel import DatabaseModel, shared
 
 from composeui_hpc.app import RunRecords
 from composeui_hpc.runner.model import ALL_CORES, SSH, Environment, Local, Machine
-from tests.app.runs import DEADLINE_S, App
+from tests.app.runs import (
+    RECORDS_CLOSES,
+    RECORDS_FILES,
+    App,
+    recorded,
+    services_of_the_test,
+    stop_apps,
+)
 from tests.conftest import remote_path
 
 if TYPE_CHECKING:
@@ -21,6 +29,14 @@ if TYPE_CHECKING:
     from composeui.core.view import MainView
 
     from composeui_hpc.app import RunRecordTable
+
+
+@pytest.fixture(autouse=True)
+def services(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Run the services that the test starts, such as its apps' checks, until its end."""
+    monkeypatch.setattr(Jobs, "__init__", recorded(Jobs.__init__))
+    with services_of_the_test():
+        yield
 
 
 @pytest.fixture
@@ -35,11 +51,16 @@ def new_records(tmp_path: Path) -> Iterator[Callable[[], RunRecordTable]]:
     def open_records() -> RunRecordTable:
         model = Model()
         models.append(model)
+        RECORDS_FILES[model.runs.records] = tmp_path / "runs.sqlite"
+        RECORDS_CLOSES[model.runs.records] = model.close
         return model.runs.records
 
     yield open_records
-    for model in models:
-        model.close()
+    try:
+        stop_apps()
+    finally:
+        for model in models:
+            model.close()
 
 
 @pytest.fixture
@@ -56,7 +77,9 @@ def other_records(tmp_path: Path) -> Iterator[RunRecordTable]:
         runs = shared(RunRecords, location=tmp_path / "other-runs.sqlite")
 
     model = Model()
+    RECORDS_FILES[model.runs.records] = tmp_path / "other-runs.sqlite"
     yield model.runs.records
+    stop_apps()
     model.close()
 
 
@@ -88,9 +111,12 @@ def machine(
         environments=(Environment(name="dev", path=PurePosixPath("/opt/solver")),),
         remove_after_retrieval=False,
     )
-    # the session outlives run.sh: the solver is in it too
-    for pid in workspace.glob("*/pid"):
-        subprocess.run(["pkill", "-KILL", "-s", pid.read_text().strip()], check=False)  # noqa: S603, S607
+    try:
+        stop_apps()  # their checks could launch a run after the kill
+    finally:
+        # the session outlives run.sh: the solver is in it too
+        for pid in workspace.glob("*/pid"):
+            subprocess.run(["pkill", "-KILL", "-s", pid.read_text().strip()], check=False)  # noqa: S603, S607
 
 
 @pytest.fixture
@@ -116,6 +142,4 @@ def app(records: RunRecordTable, machine: Machine, tmp_path: Path) -> Iterator[A
     study.mkdir()
     app = App(records, machine, case=study)
     yield app
-    for task in app.jobs.checks.values():
-        task.cancel()
-    app.main_view.jobs.wait(DEADLINE_S)
+    stop_apps()

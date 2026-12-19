@@ -5,6 +5,7 @@ The views are in ``composeui_hpc.app.views``.
 
 from __future__ import annotations
 
+from composeui_hpc.app.checks import RunChecks
 from composeui_hpc.app.jobs import (
     LogConnection,
     LogEvent,
@@ -49,6 +50,7 @@ __all__ = [
     "NotReachable",
     "Reach",
     "Reachable",
+    "RunChecks",
     "RunIdTakenError",
     "RunJobs",
     "RunRecord",

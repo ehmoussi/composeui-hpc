@@ -11,6 +11,7 @@ import json
 import os
 import shutil
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -21,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional, Union
 import attrs
 import pytest
 
-from composeui_hpc.app import RunJobs, RunRecordTable, removed_from_machine
+from composeui_hpc.app import RunChecks, RunJobs, RunRecordTable, removed_from_machine
 from composeui_hpc.app import jobs as jobs_module
 from composeui_hpc.app.jobs import (
     LogConnection,
@@ -64,6 +65,7 @@ from composeui_hpc.runner.providers import (
     WaitingForCoresError,
 )
 from composeui_hpc.runner.runfolder import RequestFile, create_run_folder, run_script
+from composeui_hpc.runner.serialization import to_json
 from composeui_hpc.runner.transfers import (
     SMALL_TRANSFER_BYTES,
     DestinationMissingError,
@@ -81,8 +83,9 @@ from composeui_hpc.runner.transport import (
     LocalTransport,
     SSHErrorKind,
     SSHTransport,
+    TransportError,
 )
-from tests.app.runs import DEADLINE_S, GATE, App, request
+from tests.app.runs import DEADLINE_S, GATE, RECORDS_FILES, App, request
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -90,6 +93,7 @@ if TYPE_CHECKING:
     from composeui.core.jobs import Job
 
     from composeui_hpc.app import RunRecord
+    from composeui_hpc.app.checks import Round
     from composeui_hpc.runner.locks import FileClaim
 
 
@@ -117,14 +121,14 @@ def test_a_run_is_recorded_and_in_the_study_before_anything_is_sent(app: App) ->
         seen.append((app.records.get(run_id).transfer, _workspace(app)))
         app.study.append(run_id)
 
-    app.jobs = RunJobs(app.main_view, app.records, lambda: [app.machine], add_to_study, every=0.05)
+    app.jobs = RunJobs(app.main_view, app.records, app.checks, add_to_study)
 
     run_id = app.run()
 
     assert seen == [(TransferState.waiting_to_send, [])]
     assert app.study == [run_id]
     assert app.wait_for(run_id, ExecutionState.completed).exit_code == 0
-    app.wait(lambda: "server" not in app.jobs.checks)  # nothing goes on: the checks stop
+    app.wait_unchecked("server")  # nothing goes on: the checks stop
     record = app.wait_for_transfer(run_id, TransferState.retrieved)
     assert record.connection is ConnectionState.connected
 
@@ -230,8 +234,8 @@ def test_a_retry_that_another_session_has_just_started_is_refused_here_without_i
     the attempt from the other session only.
     """
     run_id = app.run("--steps", "1", "--exit-code", "3")
-    app.wait_for(run_id, ExecutionState.failed)
-    app.main_view.jobs.wait(DEADLINE_S)  # its retrieval and its call have ended
+    app.wait_for_transfer(run_id, TransferState.retrieved)
+    app.wait(lambda: bool(app.ended))  # its retrieval and its call have ended
     ended = list(app.ended)
     claim = RunRecordTable.claim
 
@@ -313,9 +317,8 @@ def test_a_dropped_send_is_tried_again_from_the_start_and_the_run_starts(
     app.jobs = RunJobs(
         app.main_view,
         app.records,
-        lambda: [app.machine],
+        app.checks,
         app.study.append,
-        every=0.05,
         run_files=lambda _attempt: {"app.json": b'{"steps": 2}'},
     )
 
@@ -399,7 +402,7 @@ def test_a_study_that_can_t_add_the_run_fails_it_before_the_send(app: App) -> No
         msg = "the study's database is full"
         raise OSError(msg)
 
-    app.jobs = RunJobs(app.main_view, app.records, lambda: [app.machine], full_study)
+    app.jobs = RunJobs(app.main_view, app.records, app.checks, full_study)
 
     error = app.outcome(app.jobs.run(request()))
 
@@ -422,9 +425,8 @@ def test_a_run_id_recorded_already_is_drawn_again(
 
     monkeypatch.setattr("secrets.token_hex", token_hex)
     now = datetime.now(timezone.utc)
-    app.jobs = RunJobs(
-        app.main_view, app.records, lambda: [app.machine], app.study.append, clock=lambda: now
-    )
+    app.checks.clock = lambda: now
+    app.jobs = RunJobs(app.main_view, app.records, app.checks, app.study.append)
     first = app.run()
 
     second = app.run()
@@ -453,29 +455,105 @@ def test_a_run_waits_for_its_cores_and_starts_once_they_are_free(app: App) -> No
     Until then, each round tries it, and it keeps waiting.
     """
     app.machine = _with_cores(app.machine, (max(os.sched_getaffinity(0)),))
-    readings: list[None] = []  # a round reads the machines first, and one runs at a time
-
-    def machines() -> list[Machine]:
-        readings.append(None)
-        return [app.machine]
-
-    app.jobs = RunJobs(app.main_view, app.records, machines, app.study.append, every=0.05)
     first = app.run("--wait-for", f"../{GATE}")
     app.wait_for(first, ExecutionState.running)
 
     second = app.run()
 
     app.wait_for(second, ExecutionState.waiting_for_cores)
-    # a round that began after the wait was recorded has ended: it tried the run, cores taken
-    begun = len(readings)
-    app.wait(lambda: len(readings) >= begun + 2)
-    assert app.jobs.checks["server"].error is None
+    # a round that began after the wait was recorded has ended: it tried the run, cores taken.
+    # The machine's rounds come one at a time, so the second one from now began after it
+    begun = len(app.checks.rounds)
+    app.wait(lambda: len(app.checks.rounds) >= begun + 2)
+    assert all(each.refusal is None for each in app.checks.rounds)
+    assert app.checks.errors == ()
     waiting = app.records.get(second).execution
     assert waiting is not None
     assert waiting.execution is ExecutionState.waiting_for_cores
     (app.folder(first) / GATE).touch()
     app.wait_for(first, ExecutionState.completed)
     app.wait_for(second, ExecutionState.completed)
+
+
+#: another app on this computer, which records a launched run in the records' file, then stops
+_OTHER_APP = """
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+from composeui.core.sqlitemodel import DatabaseModel, shared
+
+from composeui_hpc.app import RunRecords
+from composeui_hpc.runner.model import Attempt, ExecutionState, Run, RunState, TransferState
+from composeui_hpc.runner.serialization import from_json
+
+
+class Model(DatabaseModel):
+    runs = shared(RunRecords, location=Path(sys.argv[1]))
+
+
+model = Model()
+records = model.runs.records
+attempt = from_json(sys.stdin.read(), Attempt)
+now = datetime.now(timezone.utc)
+records.add(Run(id=attempt.run_id, request=attempt.request, computer="laptop"), attempt, now)
+records.set_transfer(attempt, TransferState.sent, now)
+records.observe(attempt, RunState(ExecutionState.unknown, now))
+model.close()
+"""
+
+
+def test_a_run_that_another_app_launched_is_checked_without_a_change_here(app: App) -> None:
+    """Another app on this computer writes the records' file, and stops: nothing tells it here.
+
+    The service looks at the records every ``every`` seconds, and reads the run to its end.
+    """
+    attempt = _attempt(app, "elsewhere")
+    provider = _provider(app.machine)
+    provider.send(attempt)
+    provider.launch(attempt)
+
+    subprocess.run(  # noqa: S603 (this Python, on the test's own script)
+        [sys.executable, "-c", _OTHER_APP, str(RECORDS_FILES[app.records])],
+        input=to_json(attempt),
+        text=True,
+        check=True,
+        timeout=DEADLINE_S,
+    )
+
+    assert app.wait_for("elsewhere", ExecutionState.completed).exit_code == 0
+
+
+# the job's thread raises the error again, once ComposeUI has ended the task's repeat
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_a_round_s_programming_error_doesn_t_stop_the_checks_of_its_machine(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ComposeUI ends the repeat of a job that raises such an error, without ``finished``.
+
+    The service's next look checks the machine again, and reads the run to its end.
+    """
+    read_states = RunChecks.read_states
+    broken = threading.Event()
+
+    def once_broken(
+        checks: RunChecks,
+        records: RunRecordTable,
+        machine: str,
+        taken_over: Callable[[Attempt], None],
+    ) -> Round:
+        if not broken.is_set():
+            broken.set()
+            msg = "a bug of the provider"
+            raise TypeError(msg)
+        return read_states(checks, records, machine, taken_over)
+
+    monkeypatch.setattr(RunChecks, "read_states", once_broken)
+
+    run_id = app.run()
+
+    assert app.wait_for(run_id, ExecutionState.completed).exit_code == 0
+    assert [type(error) for error in app.checks.errors] == [TypeError]
 
 
 def test_a_run_started_next_is_launched_first_also_when_moved_during_a_read(
@@ -492,9 +570,8 @@ def test_a_run_started_next_is_launched_first_also_when_moved_during_a_read(
     def clock() -> datetime:  # a second a reading: the runs' IDs sort as they are made
         return start + timedelta(seconds=next(ticks))
 
-    app.jobs = RunJobs(
-        app.main_view, app.records, lambda: [app.machine], app.study.append, every=0.05, clock=clock
-    )
+    app.checks.clock = clock
+    app.jobs = RunJobs(app.main_view, app.records, app.checks, app.study.append)
     first = app.run("--wait-for", f"../{GATE}")
     app.wait_for(first, ExecutionState.running)
     runs = [first]
@@ -564,9 +641,8 @@ def test_cores_freed_during_a_round_go_to_the_run_ahead_not_to_one_behind(
     def clock() -> datetime:  # a second a reading: the runs' IDs sort as they are made
         return start + timedelta(seconds=next(ticks))
 
-    app.jobs = RunJobs(
-        app.main_view, app.records, lambda: [app.machine], app.study.append, every=0.05, clock=clock
-    )
+    app.checks.clock = clock
+    app.jobs = RunJobs(app.main_view, app.records, app.checks, app.study.append)
     first = app.run("--wait-for", f"../{GATE}")
     app.wait_for(first, ExecutionState.running)
     runs = [first]
@@ -616,9 +692,8 @@ def test_a_small_run_that_passes_a_waiting_one_uses_up_the_cores_free_at_its_wai
     def clock() -> datetime:  # a second a reading: the runs' IDs sort as they are made
         return start + timedelta(seconds=next(ticks))
 
-    app.jobs = RunJobs(
-        app.main_view, app.records, lambda: [app.machine], app.study.append, every=0.05, clock=clock
-    )
+    app.checks.clock = clock
+    app.jobs = RunJobs(app.main_view, app.records, app.checks, app.study.append)
     held = [app.run("--wait-for", f"../{GATE}") for _ in range(2)]
     for run_id in held:
         app.wait_for(run_id, ExecutionState.running)
@@ -678,9 +753,8 @@ def test_a_run_behind_a_waiting_one_starts_on_other_allowed_cores(app: App) -> N
     def clock() -> datetime:  # a second a reading: the runs' IDs sort as they are made
         return start + timedelta(seconds=next(ticks))
 
-    app.jobs = RunJobs(
-        app.main_view, app.records, lambda: [app.machine], app.study.append, every=0.05, clock=clock
-    )
+    app.checks.clock = clock
+    app.jobs = RunJobs(app.main_view, app.records, app.checks, app.study.append)
     held = [app.run("--wait-for", f"../{GATE}", allowed_cores=(core,)) for core in (one, other)]
     runs = list(held)
     try:
@@ -732,9 +806,8 @@ def test_a_run_behind_takes_no_core_freed_during_the_round_of_the_run_ahead(
     def clock() -> datetime:  # a second a reading: the runs' IDs sort as they are made
         return start + timedelta(seconds=next(ticks))
 
-    app.jobs = RunJobs(
-        app.main_view, app.records, lambda: [app.machine], app.study.append, every=0.05, clock=clock
-    )
+    app.checks.clock = clock
+    app.jobs = RunJobs(app.main_view, app.records, app.checks, app.study.append)
     held = [app.run("--wait-for", f"../{GATE}", allowed_cores=(core,)) for core in (one, other)]
     runs = list(held)
     try:
@@ -788,38 +861,32 @@ def test_a_waiting_run_that_can_t_start_holds_no_other_back(app: App) -> None:
     cores = sorted(os.sched_getaffinity(0))[-2:]
     app.machine = _with_cores(app.machine, tuple(cores))
     one_core = _with_cores(app.machine, tuple(cores[:1]))
-    read_one_core = threading.Event()
-
-    def machines() -> list[Machine]:
-        if app.machine is one_core:
-            read_one_core.set()
-        return [app.machine]
-
     start = datetime.now(timezone.utc)
     ticks = itertools.count()
 
     def clock() -> datetime:  # a second a reading: the runs' IDs sort as they are made
         return start + timedelta(seconds=next(ticks))
 
-    app.jobs = RunJobs(
-        app.main_view, app.records, machines, app.study.append, every=0.05, clock=clock
-    )
+    app.checks.clock = clock
+    app.jobs = RunJobs(app.main_view, app.records, app.checks, app.study.append)
     first = app.run("--wait-for", f"../{GATE}", threads=2)
     app.wait_for(first, ExecutionState.running)
     stuck = app.run(threads=2)
     behind = app.run()
     app.wait_for(behind, ExecutionState.waiting_for_cores)
     # the user takes a core out of the machine: the stuck run can no longer be booked. A
-    # round that read the two cores before must end first, or it would launch the stuck run
+    # round that read the two cores before must end first, or it would launch the stuck run:
+    # the machine's rounds come one at a time, so the second one after this started after it
     app.machine = one_core
-    app.wait(read_one_core.is_set)
+    before = len(app.checks.rounds)
+    app.wait(lambda: len(app.checks.rounds) >= before + 2)
 
     (app.folder(first) / GATE).touch()
 
     app.wait_for(behind, ExecutionState.completed)
-    check = app.jobs.checks["server"]
-    app.wait(lambda: check.error is not None)
-    assert isinstance(check.error, BookingError)
+    app.wait(lambda: any(each.refusal is not None for each in app.checks.rounds))
+    refusal = next(each.refusal for each in app.checks.rounds if each.refusal is not None)
+    assert isinstance(refusal, BookingError)
     stuck_state = app.records.get(stuck).execution
     assert stuck_state is not None
     assert stuck_state.execution is ExecutionState.waiting_for_cores
@@ -834,9 +901,9 @@ def test_a_launch_that_can_t_book_leaves_the_run_sent_for_the_checking_job(
 
     run_id = app.run()
 
-    check = app.jobs.checks["server"]
-    app.wait(lambda: check.error is not None)
-    assert isinstance(check.error, BookingError)
+    app.wait(lambda: any(each.refusal is not None for each in app.checks.rounds))
+    refusal = next(each.refusal for each in app.checks.rounds if each.refusal is not None)
+    assert isinstance(refusal, BookingError)
     record = app.records.get(run_id)
     assert record.transfer is TransferState.sent
     assert record.execution is not None
@@ -944,10 +1011,9 @@ def test_open_fails_a_send_that_the_app_s_stop_cut_and_removes_its_folder(
 
 
 def test_open_during_a_send_leaves_the_send_alone_and_follows_the_run(app: App) -> None:
-    """The run is in the study, ``waiting_to_send``: its send goes on, then Open's check reads it.
+    """The run is in the study, ``waiting_to_send``: its send goes on, then the check reads it.
 
-    Open drops the start's outcome, so only ``follow`` can start the check of its machine, and
-    that check must not stop while the run is still sent.
+    Open drops the start's outcome: the service's check reads the run once it is launched.
     """
     entered, release = threading.Event(), threading.Event()
 
@@ -956,14 +1022,12 @@ def test_open_during_a_send_leaves_the_send_alone_and_follows_the_run(app: App) 
         entered.set()
         assert release.wait(DEADLINE_S)
 
-    app.jobs = RunJobs(app.main_view, app.records, lambda: [app.machine], held_study, every=0.05)
+    app.jobs = RunJobs(app.main_view, app.records, app.checks, held_study)
     app.jobs.run(request())
     assert entered.wait(DEADLINE_S)
     try:
         app.main_view.jobs.drop()  # as Open does
         app.jobs.follow(app.study)
-        check = app.jobs.checks["server"]
-        app.wait(lambda: check.has_result)  # a round has read no run going on
     finally:
         release.set()
 
@@ -992,7 +1056,7 @@ def test_open_in_another_session_leaves_a_send_that_goes_on_alone(
         run_id = held.sent[0]
         assert app.records.get(run_id).transfer is TransferState.sending
 
-        other = App(app.records, app.machine, case=app.case)
+        other = App(app.records, app.machine, case=app.case, checks=app.checks)
         other.jobs.follow([run_id])
         other.main_view.jobs.wait(DEADLINE_S)  # each job that its Open started has ended
     finally:
@@ -1173,7 +1237,7 @@ def test_open_follows_the_study_s_runs_and_launches_a_sent_one(app: App) -> None
     app.jobs.follow(["colleague-s", "ended", "failed", "sent"])
 
     app.wait_for(run.id, ExecutionState.completed)
-    app.wait(lambda: "server" not in app.jobs.checks)  # nothing goes on: the checks stop
+    app.wait_unchecked("server")  # nothing goes on: the checks stop
     assert app.records.get(ended.id).execution == completed
     assert not (app.folder(ended.id) / "pid").exists()  # never launched
     assert app.records.get(failed.id).execution is None
@@ -2101,7 +2165,7 @@ def test_a_run_taken_over_is_recorded_here_held_and_followed_to_its_end(
     record = app.records.get(run_id)
     assert (record.run.computer, record.transfer) == ("desktop", TransferState.sent)
     assert _stored(app)[run_id].holder == "laptop"
-    assert "server" in app.jobs.checks
+    app.wait_checked("server")
     (app.folder(run_id) / GATE).touch()
     assert app.wait_for(run_id, *ENDED).execution is ExecutionState.completed
 
@@ -2132,7 +2196,10 @@ def _take_elsewhere(app: App, run_id: str) -> None:
 
 
 def test_a_run_taken_over_while_it_goes_on_is_let_go_at_the_next_check(app: App) -> None:
-    """It is ``taken_over`` before it ends, and the app is told; the run goes on."""
+    """It is ``taken_over`` before it ends, and the app is told at Open; the run goes on.
+
+    The service of the checks writes it: it has no session's function to call.
+    """
     run_id = app.run("--wait-for", f"../{GATE}")
     app.wait_for(run_id, ExecutionState.running)
 
@@ -2141,7 +2208,10 @@ def test_a_run_taken_over_while_it_goes_on_is_let_go_at_the_next_check(app: App)
     record = app.wait_for_transfer(run_id, TransferState.taken_over)
     assert record.transfer_reason is not None
     assert "desktop" in record.transfer_reason
-    app.wait(lambda: "server" not in app.jobs.checks)
+    app.wait_unchecked("server")
+    assert app.ended == []
+    app.jobs.follow([run_id])
+    app.wait(lambda: bool(app.ended))
     assert app.ended == [(run_id, TransferState.taken_over)]
     assert app.records.get(run_id).execution == record.execution
     assert record.execution is not None
@@ -2194,19 +2264,36 @@ def test_a_waiting_run_taken_over_isn_t_launched_here(
     monkeypatch.setattr(PlainProvider, "observe", taken_before_read)
 
     record = app.wait_for_transfer(second, TransferState.taken_over)
-    app.wait(lambda: "server" not in app.jobs.checks)
+    app.wait_unchecked("server")
 
     assert record.execution is not None
     assert record.execution.execution is ExecutionState.waiting_for_cores
     assert not (app.folder(second) / "launched").exists()
 
 
-def test_the_cancel_of_a_run_taken_over_fails_and_leaves_it_to_its_holder(app: App) -> None:
+def _no_check_reads(app: App, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every read of the states fail, as when the machine doesn't answer.
+
+    Return once a round has failed: the round that read before goes on no more. The machine's
+    rounds come one at a time.
+    """
+
+    def fail(_provider: PlainProvider, _refs: Sequence[RunRef]) -> dict[RunRef, ObservedRun]:
+        msg = "the machine doesn't answer"
+        raise TransportError(msg)
+
+    failed = len(app.checks.errors)
+    monkeypatch.setattr(PlainProvider, "observe", fail)
+    app.wait(lambda: len(app.checks.errors) > failed)
+
+
+def test_the_cancel_of_a_run_taken_over_fails_and_leaves_it_to_its_holder(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The user clicks Cancel before a check sees the takeover: the run goes on to its end."""
     run_id = app.run("--wait-for", f"../{GATE}")
     app.wait_for(run_id, ExecutionState.running)
-    app.jobs.checks["server"].cancel()  # no check reads the new holder first
-    app.main_view.jobs.wait(DEADLINE_S)
+    _no_check_reads(app, monkeypatch)  # no check reads the new holder first
     _take_elsewhere(app, run_id)
 
     outcome = app.outcome(app.jobs.cancel(run_id))
@@ -2349,17 +2436,30 @@ def test_an_ended_run_taken_over_is_retrieved_into_the_folder_given(
 
 
 def test_nothing_of_a_run_is_retrieved_until_its_takeover_has_added_it(
-    app: App, tmp_path: Path
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The machine's check reads the end of the run taken back meanwhile, also after an Open.
 
-    It goes on until the takeover ends, then retrieves the run. The run's other actions, which
-    would use its old folder, are refused.
+    The session's looks leave it until the takeover ends, then retrieve the run. The run's other
+    actions, which would use its old folder, are refused.
     """
     here = tmp_path / "here"
     here.mkdir()
     run_id = app.run("--wait-for", f"../{GATE}", "--exit-code", "3")
     app.wait_for(run_id, ExecutionState.running)
+    # no check reads the run until the takeover starts: it would find it taken over first.
+    # The test reads it, on the main thread
+    observe, unread = PlainProvider.observe, threading.Event()
+
+    def held(provider: PlainProvider, refs: Sequence[RunRef]) -> dict[RunRef, ObservedRun]:
+        if not unread.is_set() and threading.current_thread() is not threading.main_thread():
+            msg = "the machine doesn't answer"
+            raise TransportError(msg)
+        return observe(provider, refs)
+
+    failed = len(app.checks.errors)
+    monkeypatch.setattr(PlainProvider, "observe", held)
+    app.wait(lambda: len(app.checks.errors) > failed)  # the round that read before has ended
     PlainProvider(app.machine, LocalTransport(), computer="desktop").take_over(
         app.records.get(run_id).ref
     )
@@ -2371,6 +2471,7 @@ def test_nothing_of_a_run_is_retrieved_until_its_takeover_has_added_it(
         assert release.wait(DEADLINE_S)
 
     app.jobs.take_over(stored, here, add_to_study=add_to_study)
+    unread.set()
     try:
         app.wait(entered.is_set)
         assert app.jobs.copy(run_id, ()) is None
@@ -2383,10 +2484,20 @@ def test_nothing_of_a_run_is_retrieved_until_its_takeover_has_added_it(
         with pytest.raises(RequestRefusedError, match="taken over"):
             app.jobs.retry(run_id, Resources())
         app.main_view.jobs.drop()  # as Open does: the takeover goes on, its outcome is lost
-        app.jobs.follow([run_id])
-        rounds: list[int] = []
-        app.jobs.checks["server"].finished.connect(rounds.append)
-        app.wait(lambda: len(rounds) >= 2)
+        looks: list[str] = []
+        ended = RunRecordTable.ended
+
+        def looked(records: RunRecordTable, machine: str) -> tuple[RunRecord, ...]:
+            looks.append(machine)
+            return ended(records, machine)
+
+        monkeypatch.setattr(RunRecordTable, "ended", looked)
+        app.jobs.follow([run_id])  # which tries to retrieve the run that has ended
+        app.wait_unchecked("server")  # the check has read its end
+        # the session's looks for the ended runs find it then, and leave it to the takeover:
+        # each look is counted as it starts, so those from now began after the end
+        begun = len(looks)
+        app.wait(lambda: len(looks) >= begun + 2)
         assert app.ended == []
         assert not (here / "results").exists()
     finally:
@@ -2519,12 +2630,7 @@ def test_each_attempt_is_sent_with_the_app_s_files_made_for_it(app: App) -> None
         }
 
     app.jobs = RunJobs(
-        app.main_view,
-        app.records,
-        lambda: [app.machine],
-        app.study.append,
-        every=0.05,
-        run_files=run_files,
+        app.main_view, app.records, app.checks, app.study.append, run_files=run_files
     )
     run_id = app.run("case.json", inputs=build_file_list(case))
     first = app.wait_for_transfer(run_id, TransferState.retrieved)
@@ -2554,7 +2660,7 @@ def test_a_run_whose_app_s_files_can_t_be_made_is_failed_before_its_send(app: Ap
         raise OSError(msg)
 
     app.jobs = RunJobs(
-        app.main_view, app.records, lambda: [app.machine], app.study.append, run_files=run_files
+        app.main_view, app.records, app.checks, app.study.append, run_files=run_files
     )
 
     error = app.outcome(app.jobs.run(request()))
@@ -2748,14 +2854,14 @@ def test_an_abandoned_run_lets_its_machine_go_and_is_followed_again_once_it_answ
         app.jobs.cancel(run_id)
     with pytest.raises(RequestRefusedError, match="no longer holds its machine"):
         app.jobs.abandon(run_id)
-    app.wait(lambda: "server" not in app.jobs.checks)
+    app.wait_unchecked("server")
     assert app.folder(run_id).exists()
 
     app.machine = machine
     assert app.outcome(app.jobs.follow_again(run_id)) == run_id
 
     assert app.records.get(run_id).transfer is TransferState.sent
-    assert "server" in app.jobs.checks
+    app.wait_checked("server")
     (app.folder(run_id) / GATE).touch()
     app.wait_for(run_id, ExecutionState.completed)
     app.wait_for_transfer(run_id, TransferState.retrieved)
@@ -2802,7 +2908,7 @@ def test_a_run_can_t_be_abandoned_while_this_app_sends_it(app: App) -> None:
         entered.set()
         assert release.wait(DEADLINE_S)
 
-    app.jobs = RunJobs(app.main_view, app.records, lambda: [app.machine], held_study, every=0.05)
+    app.jobs = RunJobs(app.main_view, app.records, app.checks, held_study)
     app.jobs.run(request())
     assert entered.wait(DEADLINE_S)
     try:
@@ -2816,10 +2922,12 @@ def test_a_run_can_t_be_abandoned_while_this_app_sends_it(app: App) -> None:
 
 
 def _abandoned(app: App, run_id: str, execution: ExecutionState) -> None:
-    """Record a run, its folder made, that the user abandoned in ``execution``."""
-    _record(app, run_id, TransferState.sent)
+    """Record a run, its folder made, that the user abandoned in ``execution``.
+
+    It is abandoned before its state is written: one that has ended would be retrieved first.
+    """
+    _record(app, run_id, TransferState.abandoned)
     app.records.observe(_attempt(app, run_id), RunState(execution, _T0))
-    app.jobs.abandon(run_id)
 
 
 def test_open_neither_checks_nor_retrieves_an_abandoned_run(app: App) -> None:
@@ -2830,7 +2938,9 @@ def test_open_neither_checks_nor_retrieves_an_abandoned_run(app: App) -> None:
     app.jobs.follow(["running", "ended"])
     app.main_view.jobs.wait(DEADLINE_S)
 
-    assert app.jobs.checks == {}
+    assert "server" not in app.checked()  # once the service has read the records
+    assert app.checks.rounds == ()
+
     assert [app.records.get(run_id).transfer for run_id in ("running", "ended")] == [
         TransferState.abandoned,
         TransferState.abandoned,
@@ -2870,7 +2980,7 @@ def test_a_run_abandoned_between_the_read_and_the_launch_isn_t_launched(
     app.wait(abandoned.is_set)
     (app.folder(first) / GATE).touch()
     app.wait_for(first, ExecutionState.completed)
-    app.wait(lambda: "server" not in app.jobs.checks)
+    app.wait_unchecked("server")
 
     assert second not in tried_after
     assert app.records.get(second).transfer is TransferState.abandoned
@@ -2896,8 +3006,7 @@ def test_a_run_taken_over_while_abandoned_isn_t_followed_again(
     assert app.records.get(run_id).transfer is TransferState.taken_over
     assert app.ended == [(run_id, TransferState.taken_over)]
     (app.folder(run_id) / GATE).touch()
-    for task in elsewhere.jobs.checks.values():
-        task.cancel()
+    elsewhere.main_view.jobs.cancel()
     elsewhere.main_view.jobs.wait(DEADLINE_S)
 
 
@@ -2923,10 +3032,9 @@ def test_a_run_abandoned_during_the_read_that_finds_it_taken_over_stays_abandone
 
     monkeypatch.setattr(PlainProvider, "observe", abandoned_after_read)
     app.wait(abandoned.is_set)
-    app.wait(lambda: "server" not in app.jobs.checks)
+    app.wait_unchecked("server")
 
     assert app.records.get(run_id).transfer is TransferState.abandoned
-    assert app.ended == []
     (app.folder(run_id) / GATE).touch()
 
 
@@ -2980,10 +3088,10 @@ def test_a_run_abandoned_in_another_session_during_its_send_stays_abandoned(app:
         entered.set()
         assert release.wait(DEADLINE_S)
 
-    app.jobs = RunJobs(app.main_view, app.records, lambda: [app.machine], held_study, every=0.05)
+    app.jobs = RunJobs(app.main_view, app.records, app.checks, held_study)
     job = app.jobs.run(request())
     assert entered.wait(DEADLINE_S)
-    other_session = App(app.records, app.machine, app.main_view)
+    other_session = App(app.records, app.machine, app.main_view, checks=app.checks)
     try:
         other_session.jobs.abandon(app.study[0])
     finally:
@@ -3035,7 +3143,7 @@ def test_open_calls_the_app_again_for_each_attempt_whose_transfer_has_ended(app:
             raise OSError(msg)
 
     app.jobs = RunJobs(
-        app.main_view, app.records, lambda: [app.machine], app.study.append, transfer_ended=ended
+        app.main_view, app.records, app.checks, app.study.append, transfer_ended=ended
     )
 
     app.jobs.follow([transfer.value for transfer in (*_FINAL, *others)])
@@ -3059,7 +3167,7 @@ def test_a_canceled_job_doesn_t_call_the_app(app: App) -> None:
         go_on.wait(DEADLINE_S)
 
     app.jobs = RunJobs(
-        app.main_view, app.records, lambda: [app.machine], app.study.append, transfer_ended=ended
+        app.main_view, app.records, app.checks, app.study.append, transfer_ended=ended
     )
     app.jobs.follow([transfer.value for transfer in _FINAL[:2]])
     assert first.wait(DEADLINE_S)

@@ -63,6 +63,7 @@ sys.path.insert(0, str(ROOT))  # the reference app, from the clone
 import uvicorn  # noqa: E402
 from composeui.core.application import ModelApplication  # noqa: E402
 from composeui.core.registry import RendererType  # noqa: E402
+from composeui.core.services import running_services  # noqa: E402
 from composeui.core.study import open_study, save_study  # noqa: E402
 from composeui.core.view import MainView, View  # noqa: E402
 from composeui.qtcore.qtapplication import QtModelApplication  # noqa: E402
@@ -71,7 +72,7 @@ from composeui.webcore.webapplication import WebModelApplication  # noqa: E402
 from playwright.sync_api import Page, sync_playwright  # noqa: E402
 from qtpy.QtWidgets import QAbstractScrollArea, QApplication  # noqa: E402
 
-from composeui_hpc.runner.machines import save_machines  # noqa: E402
+from composeui_hpc.runner.machines import load_machines, save_machines  # noqa: E402
 from composeui_hpc.runner.model import (  # noqa: E402
     SSH,
     Environment,
@@ -228,8 +229,6 @@ class Driver:
 
     def close(self) -> None:
         """Close the app: its jobs are canceled, its runs go on."""
-        for task in self.app.jobs.checks.values():
-            task.cancel()
         self.main_view.jobs.cancel()
         self.model.close()
 
@@ -238,7 +237,9 @@ def _wait_for_choice(driver: Driver, study: Study) -> None:
     """Make two runs whose results wait for the choice of their files, then retrieve a part."""
     # their results are bigger than the machine's limit
     home = _HOME / "app"
-    driver.app.local = attrs.evolve(driver.app.local, retrieve_choose_mb=1)
+    local = attrs.evolve(example.local_machine(home), retrieve_choose_mb=1)
+    # every session's machines come from the app's checks
+    example.CHECKS.machines = lambda: load_machines(home / "machines.json", local)
     for name in ("choose", "partly"):
         run_id = driver.run(steps=4, step_time=1.0)
         # the fields are written while the run goes on: its results are whole once it ends
@@ -258,7 +259,7 @@ def _wait_for_choice(driver: Driver, study: Study) -> None:
             choice.content.files.edit_cell(row, 0, "False")
     choice.accept()
     driver.transfer(study.partly, TransferState.retrieved)
-    driver.app.local = example.local_machine(home)
+    example.CHECKS.machines = example.machines
 
 
 def make_study() -> Study:
@@ -268,7 +269,7 @@ def make_study() -> Study:
     cluster = _cluster()
     save_machines(home / "machines.json", example.local_machine(home), [cluster])
     study = Study(_HOME / f"plate{example.ExampleMainView.extension}", _new_case(), cluster)
-    example.CHECK_EVERY_S = 0.2  # the solver's runs are short: their ends come soon
+    example.CHECKS.every = 0.2  # the solver's runs are short: their ends come soon
     application = ModelApplication(
         build_main_view=example.ExampleMainView,
         build_model=example.Model,
@@ -311,11 +312,10 @@ def make_study() -> Study:
     driver.wait(lambda: bool(copies))
     driver.fill(steps=8, step_time=0.5)  # the case as the user left it
     save_study(driver.main_view, driver.model, study.file)
-    for task in driver.app.jobs.checks.values():
-        task.cancel()
+    driver.main_view.jobs.cancel()
     driver.main_view.jobs.wait(DEADLINE_S)  # the jobs end before their records close
     driver.close()
-    example.CHECK_EVERY_S = 5.0
+    example.CHECKS.every = 5.0
     return study
 
 
@@ -880,11 +880,13 @@ def main() -> None:
         parser.error(f"unknown scenes: {', '.join(sorted(unknown))}")
     chosen = [scene for scene in available if not names or scene.name in names]
     IMAGES.mkdir(parents=True, exist_ok=True)
-    study = make_study()
-    try:
-        capture(chosen, study, args.renderer)
-    finally:
-        study.stop()
+    # the apps of the scenes are built without run(): the block runs the check of their runs
+    with running_services(example.CHECKS.service):
+        study = make_study()
+        try:
+            capture(chosen, study, args.renderer)
+        finally:
+            study.stop()
 
 
 if __name__ == "__main__":

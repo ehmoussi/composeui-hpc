@@ -13,7 +13,7 @@ import shutil
 import threading
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 import attrs
 import pytest
@@ -25,7 +25,7 @@ from composeui_hpc.app import jobs as jobs_module
 from composeui_hpc.runner.model import ExecutionState, LocalPath, Resources, TransferState
 from composeui_hpc.runner.providers import PlainProvider, RequestRefusedError
 from composeui_hpc.runner.transfers import DestinationMissingError, build_file_list
-from tests.app.runs import DEADLINE_S, GATE, App, request
+from tests.app.runs import DEADLINE_S, GATE, App, close_records, request, run_checks
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Sequence
@@ -174,7 +174,7 @@ def test_the_folder_of_the_results_must_be_one_folder_s_name(
 ) -> None:
     """A path, or a name that isn't a folder's, is refused when ``RunJobs`` is built."""
     with pytest.raises(ValueError, match="must be one folder's name"):
-        RunJobs(MainView(), records, list, lambda _: None, results=results)
+        RunJobs(MainView(), records, run_checks(records, list), lambda _: None, results=results)
 
 
 def test_a_folder_kept_after_its_retrieval_records_the_files_retrieved(app: App) -> None:
@@ -559,9 +559,7 @@ def test_a_retrieval_canceled_while_it_waits_to_try_again_stays_as_it_was(
     run_id = _ended(app, choose=True)
     files = _results(app, run_id).files
     monkeypatch.setenv("FAKE_SSH_FAIL", "refused")
-    jobs = RunJobs(
-        app.main_view, records, lambda: [app.machine], app.study.append, retry_delay=3600
-    )
+    jobs = RunJobs(app.main_view, records, app.checks, app.study.append, retry_delay=3600)
     job = jobs.retrieve(app.records.get(run_id).attempt, files)
     assert job is not None
     errors: list[Exception] = []
@@ -575,8 +573,11 @@ def test_a_retrieval_canceled_while_it_waits_to_try_again_stays_as_it_was(
     assert app.records.get(run_id).transfer is TransferState.retrieving
 
 
-def test_open_retrieves_a_run_whose_retrieval_the_app_s_stop_cut(app: App) -> None:
-    """A run left ``retrieving`` is listed again, and what isn't here yet comes."""
+def test_a_run_whose_retrieval_the_app_s_stop_cut_is_retrieved_again(app: App) -> None:
+    """A run left ``retrieving`` is listed again, and what isn't here yet comes.
+
+    The session's next look retrieves it, at Open or every ``every`` seconds.
+    """
     run_id = _ended(app, choose=True)
     app.machine = attrs.evolve(app.machine, retrieve_choose_mb=2048)
     _cut(app, run_id)
@@ -589,13 +590,16 @@ def test_open_retrieves_a_run_whose_retrieval_the_app_s_stop_cut(app: App) -> No
 
 
 def test_a_retrieval_that_the_app_s_stop_cut_goes_on_into_the_study_s_new_folder(
-    app: App, tmp_path: Path
+    app: App, tmp_path: Path, new_records: Callable[[], RunRecordTable]
 ) -> None:
     """The app opens the study's copy: no job holds the old folder, which still exists."""
     run_id = _ended(app, choose=True)
-    _cut(app, run_id)
+    app.main_view.jobs.cancel()
+    app.main_view.jobs.wait(DEADLINE_S)
+    close_records(app.records)  # the session closes
     machine = attrs.evolve(app.machine, retrieve_choose_mb=2048)
-    opened = App(app.records, machine, app.main_view)
+    opened = App(new_records(), machine)
+    _cut(opened, run_id)
     moved = tmp_path / "archive"
     shutil.copytree(_case(app), moved)
 
@@ -971,7 +975,7 @@ def test_a_run_retrieved_here_can_t_be_abandoned_and_another_session_s_abandon_s
         assert entered.wait(DEADLINE_S)
         with pytest.raises(RequestRefusedError, match="while it is sent or retrieved"):
             app.jobs.abandon(run_id)
-        App(app.records, app.machine, app.main_view).jobs.abandon(run_id)
+        App(app.records, app.machine, app.main_view, checks=app.checks).jobs.abandon(run_id)
     finally:
         release.set()
     _outcome(app, job)
@@ -1007,7 +1011,7 @@ def test_a_run_that_another_session_retrieves_isn_t_retrieved_again_from_its_ope
         retrieve(provider, ref, files, destination, progress=progress)
 
     monkeypatch.setattr(PlainProvider, "retrieve", counted)
-    other = App(app.records, app.machine, case=app.case)
+    other = App(app.records, app.machine, case=app.case, checks=app.checks)
     try:
         job = app.jobs.retrieve(app.records.get(run_id).attempt, _results(app, run_id).files)
         assert entered.wait(DEADLINE_S)
@@ -1045,7 +1049,7 @@ def test_a_run_that_another_session_removes_once_retrieved_isn_t_retrieved_from_
         remove(provider, ref)
 
     monkeypatch.setattr(PlainProvider, "remove", held)
-    other = App(app.records, app.machine, case=app.case)
+    other = App(app.records, app.machine, case=app.case, checks=app.checks)
     try:
         job = app.jobs.retrieve(app.records.get(run_id).attempt, files)
         assert entered.wait(DEADLINE_S)

@@ -87,7 +87,7 @@ src/composeui_hpc/
                    # and ssh_errors/, what OpenSSH prints)
   app/             # the app layer on ComposeUI, `ui` extra (built: __init__.py)
     records.py     # RunRecords (built)
-    checks.py      # RunChecks: the machines, and the check of their runs (built)
+    checks.py      # RunChecks: the machines, and the service that checks their runs (built)
     jobs.py        # the ComposeUI jobs that drive the runner (built)
     views/         # the views (built: runs.py, machines.py, connection.py, transfers.py,
                    # selector.py, resources.py, preview.py, details.py, texts.py)

@@ -20,7 +20,7 @@ from composeui_hpc.runner.model import ExecutionState, Local, TransferState
 from composeui_hpc.runner.providers import PlainProvider, WaitingForCoresError
 from composeui_hpc.runner.transfers import build_file_list
 from composeui_hpc.runner.transport import ConnectionFailedError
-from tests.app.runs import DEADLINE_S, GATE, App, request
+from tests.app.runs import DEADLINE_S, GATE, App, request, stop_apps
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -76,18 +76,12 @@ def new_app(
     study = tmp_path / "study"
     study.mkdir()
     (study / "case.json").write_text("{}")
-    apps: list[App] = []
 
     def make(remote_log: Callable[[Attempt], Path]) -> App:
-        app = App(records, machine, case=study, remote_log=remote_log)
-        apps.append(app)
-        return app
+        return App(records, machine, case=study, remote_log=remote_log)
 
     yield make
-    for app in apps:
-        for task in app.jobs.checks.values():
-            task.cancel()
-        app.main_view.jobs.wait(DEADLINE_S)
+    stop_apps()
 
 
 @pytest.fixture

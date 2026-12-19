@@ -82,8 +82,6 @@ class Example:
 
     def close(self) -> None:
         """Close the app: its jobs end, its runs go on."""
-        for task in self.app.jobs.checks.values():
-            task.cancel()
         self.main_view.jobs.cancel()
         self.main_view.jobs.wait(DEADLINE_S)
         self.model.close()
