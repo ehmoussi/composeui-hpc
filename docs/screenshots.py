@@ -693,7 +693,9 @@ def textual_svg(scene: Scene, study: Study) -> TextualShot:
             box = None
             if scene.dialog is not None:
                 # the modal screen's first widget is the dialog's frame
-                region = textual_app.screen.children[0].region
+                frame = textual_app.screen.children[0]
+                # inside the frame's border: its color, 80% opaque, shows the screen under it
+                region = frame.region.shrink(frame.styles.border.spacing)
                 box = (region.x, region.y, region.width, region.height)
             return TextualShot(str(textual_app.export_screenshot()), box)
 
@@ -779,6 +781,15 @@ _DIALOG_HIDDEN = """() => Math.max(0, ...Array.from(
 ))"""
 
 
+# the open dialog alone, on a transparent page: its round corners show the page of the docs
+_DIALOG_ALONE = """
+html, body, dialog[open], dialog[open]::backdrop { background: transparent !important; }
+body * { visibility: hidden; }
+dialog[open], dialog[open] * { visibility: visible; }
+dialog[open] > .modal-box { box-shadow: none !important; }
+"""
+
+
 def _web_unscroll(page: Page) -> None:
     """Make the page taller by what the open dialog scrolls, until it shows whole."""
     height = WINDOW[1]
@@ -796,7 +807,10 @@ def web_screenshot(browser: Browser, scene: Scene, study: Study, path: Path) -> 
     shown: list[Driver] = []
     with _serve(_web_app(scene, study, shown)) as url:
         context = browser.new_context(
-            viewport={"width": WINDOW[0], "height": WINDOW[1]}, color_scheme="light"
+            viewport={"width": WINDOW[0], "height": WINDOW[1]},
+            color_scheme="light",
+            # the app's policy refuses a <style> element: the dialog alone needs one
+            bypass_csp=scene.dialog is not None,
         )
         page = context.new_page()
         page.goto(f"{url}/{scene.route}")
@@ -816,7 +830,11 @@ def web_screenshot(browser: Browser, scene: Scene, study: Study, path: Path) -> 
         else:
             _web_unscroll(page)
             # the dialog alone, without the page under it
-            page.locator("dialog[open] > .modal-box").last.screenshot(path=str(path))
+            page.add_style_tag(content=_DIALOG_ALONE)
+            page.wait_for_timeout(300)
+            page.locator("dialog[open] > .modal-box").last.screenshot(
+                path=str(path), omit_background=True
+            )
         context.close()
         for driver in shown:
             driver.close()

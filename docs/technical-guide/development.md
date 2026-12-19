@@ -134,3 +134,6 @@ make screenshots SCENES="runs copies"  # some of them
   Chromium. Chromium shows the web page too.
 - **A dialog's image shows the dialog alone, whole.** The script makes the window or the
   terminal taller until nothing in the dialog scrolls, then cuts the image to the dialog's frame.
+  On the web, the script hides the page under the dialog, so the round corners are transparent.
+  On Textual, the image stops inside the frame's border, whose color lets the screen under the
+  dialog show through.
