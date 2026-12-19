@@ -33,7 +33,8 @@ if TYPE_CHECKING:
     from composeui.core.jobs import Job
 
     from composeui_hpc.app import RunRecord
-    from composeui_hpc.runner.model import Machine, RunRef
+    from composeui_hpc.runner.locks import FileClaim
+    from composeui_hpc.runner.model import Attempt, Machine, RunRef
     from composeui_hpc.runner.providers import RunResults
     from composeui_hpc.runner.transfers import RemoteFile
 
@@ -976,6 +977,113 @@ def test_a_run_retrieved_here_can_t_be_abandoned_and_another_session_s_abandon_s
     _outcome(app, job)
 
     assert app.records.get(run_id).transfer is TransferState.abandoned
+
+
+def test_a_run_that_another_session_retrieves_isn_t_retrieved_again_from_its_open(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session retrieves the run; another session opens the study meanwhile.
+
+    The records are shared: the other session sees the run ``retrieving``, and leaves it to the
+    session that retrieves it. The run is received once, and its state goes from ``retrieving``
+    to ``retrieved`` only.
+    """
+    run_id = _ended(app, choose=True)
+    # the other session would retrieve it whole, without the user's choice
+    app.machine = attrs.evolve(app.machine, retrieve_choose_mb=2048)
+    entered, release = _held_retrievals(monkeypatch)
+    received: list[str] = []
+    retrieve = PlainProvider.retrieve
+
+    def counted(
+        provider: PlainProvider,
+        ref: RunRef,
+        files: Sequence[RemoteFile],
+        destination: Path,
+        *,
+        progress: Optional[Callable[[int], None]] = None,
+    ) -> None:
+        received.append(ref.folder.name)
+        retrieve(provider, ref, files, destination, progress=progress)
+
+    monkeypatch.setattr(PlainProvider, "retrieve", counted)
+    other = App(app.records, app.machine, case=app.case)
+    try:
+        job = app.jobs.retrieve(app.records.get(run_id).attempt, _results(app, run_id).files)
+        assert entered.wait(DEADLINE_S)
+        assert app.records.get(run_id).transfer is TransferState.retrieving
+        before = len(_events(app, run_id))
+
+        other.jobs.follow([run_id])
+        other.main_view.jobs.wait(DEADLINE_S)  # each job that its Open started has ended
+    finally:
+        release.set()
+    _outcome(app, job)
+
+    assert len(received) == 1
+    assert _events(app, run_id)[before:] == ["retrieved"]
+
+
+def test_a_run_that_another_session_removes_once_retrieved_isn_t_retrieved_from_here(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session has retrieved the run, and removes its folder; the user of another chooses files.
+
+    The records are shared: the other session sees the run ``retrieved``, which "Retrieve
+    into…" allows. Its retrieval doesn't start while the folder is being removed, and is refused
+    once it is: the run stays ``retrieved``.
+    """
+    run_id = _ended(app, choose=True)
+    files = _results(app, run_id).files
+    app.machine = attrs.evolve(app.machine, remove_after_retrieval=True)
+    entered, release = threading.Event(), threading.Event()
+    remove = PlainProvider.remove
+
+    def held(provider: PlainProvider, ref: RunRef) -> None:
+        entered.set()
+        assert release.wait(DEADLINE_S)
+        remove(provider, ref)
+
+    monkeypatch.setattr(PlainProvider, "remove", held)
+    other = App(app.records, app.machine, case=app.case)
+    try:
+        job = app.jobs.retrieve(app.records.get(run_id).attempt, files)
+        assert entered.wait(DEADLINE_S)
+        assert app.records.get(run_id).transfer is TransferState.retrieved
+
+        assert other.jobs.retrieve(app.records.get(run_id).attempt, files) is None
+    finally:
+        release.set()
+    _outcome(app, job)
+
+    with pytest.raises(RequestRefusedError, match="can't be retrieved"):
+        other.jobs.retrieve(app.records.get(run_id).attempt, files)
+    record = app.records.get(run_id)
+    assert record.transfer is TransferState.retrieved
+    assert removed_from_machine(record)
+
+
+def test_a_choice_of_files_whose_folder_another_session_removed_meanwhile_is_refused(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user chose files of a run ``retrieved``; another session removed its folder since.
+
+    The record is read again once the claim is taken: the retrieval is refused, and the run
+    stays ``retrieved``.
+    """
+    run_id = _ended(app)
+    files = _results(app, run_id).files
+    claim = RunRecordTable.claim
+
+    def removed_meanwhile(records: RunRecordTable, claimed: Attempt) -> Optional[FileClaim]:
+        records.set_removed_after_retrieval(claimed)
+        return claim(records, claimed)
+
+    monkeypatch.setattr(RunRecordTable, "claim", removed_meanwhile)
+    with pytest.raises(RequestRefusedError, match="can't be retrieved"):
+        app.jobs.retrieve(app.records.get(run_id).attempt, files)
+
+    assert app.records.get(run_id).transfer is TransferState.retrieved
 
 
 def test_a_retrieval_that_open_drops_calls_the_app_when_it_ends(

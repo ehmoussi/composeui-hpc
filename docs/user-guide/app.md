@@ -249,6 +249,10 @@ if can_retry(record):
 - **Another computer can try the same run again first.** Its attempt's folder is then on the
   machine: the retry is refused, and nothing of it stays recorded here. Take the other
   computer's attempt over from the Machines screen to follow it.
+- **Another session or app on your computer can try the same run again at the same time.** The
+  first one sends the attempt. The job of the other fails with `RequestRefusedError`: "Another
+  session or app on this computer is sending the run <run ID>.2." When the first one's send
+  ended a moment before, the message says that it "has just started" the run.
 
 ## Find the runs again after Open
 
@@ -271,6 +275,13 @@ main_view.loaded.connect(lambda: jobs.follow(model.study.runs.ids()))
   checking task reads its folder, and launches it when its cores are free.
 - **A run that this app still sends** is left alone, and its machine is checked: Open drops the
   start's outcome, so the checking task starts here.
+- **A run that another session or app on your computer sends, launches or retrieves now** is
+  left alone too. The records are shared, and that session holds the attempt's claim until the
+  transfer's last state is written. A retrieval that removes the run's folder holds it until
+  the folder is removed from the machine. A claim is a file in the folder
+  `<records' file>-transfers`, beside the records' file. The system releases it if that app
+  crashes: at once on Linux, maybe a little later on Windows. The transfer is then a cut one: a
+  cut send ends at the next Open, and a cut retrieval goes on at the next Open or check.
 - **`transfer_ended` is called again** for each attempt whose transfer has ended (see
   [Act once the results are back](#act-once-the-results-are-back)).
 

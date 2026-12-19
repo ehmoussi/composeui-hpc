@@ -79,6 +79,7 @@ src/composeui_hpc/
     transfers.py   # file lists, tar streams and their checks, the queue (built)
     bookings.py    # cores under flock, the queue of waiting runs (built)
     bookings_remote.py  # the booking script, run by the machine's python3 (built)
+    locks.py       # file locks of this computer, which a crash releases (built)
     check.py       # Test connection and its help (built)
     hooks.py       # the app's version probe and checks (built)
     worker.py      # report_progress, report_metrics: standard library only

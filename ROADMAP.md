@@ -1106,6 +1106,8 @@ command that started in another folder than on a server.
 | The connection drops while sending | 3 retries from the start, each after removing the folder that the drop left, then `failed`, and the remote folder removed when the machine answers |
 | The machine refuses the send, such as for its free space | `failed` at once, with the reason; the run folder is removed |
 | The app stopped while sending | On Open, `failed` ("the app stopped while it sent the run"), and the remote folder removed. A machine that doesn't answer: tried again at the next Open. A send that this app still runs is left alone, and its machine is checked |
+| Another session or app on this computer sends, launches or retrieves the run | Each transfer holds its attempt's claim, a file lock in the folder `<records' file>-transfers` beside the records' file, until its last state is written, and a retrieval until the folder that it removes is gone. Open and a check don't end, mark or retrieve a claimed attempt, and read the record again once they claim it. Open doesn't follow a run that another session sends: the session that sends it does, and this one at its next Open. The system releases the claim of an app that crashed, on Windows maybe a little later: its transfer is then a cut one. A cut send ends at the next Open; a cut retrieval goes on at the next Open or check |
+| Two sessions or apps on this computer try one run again at once | The first claims the new attempt and sends it. The other's retry is refused, and nothing of it is recorded |
 | An input changes before its send | `failed`, with the file's name, and the remote folder removed: never sent in silence. Not tried again. The small files that the app holds (`FileList.holding`) are sent as they were at Run |
 | Another study is opened while a run is started | A send that goes on isn't stopped, but a dropped connection then fails it without another try. A run that waits for its turn is `failed`, with the reason, and Retry sends it. A run whose checks go on isn't recorded |
 | Cancel before the launch | The job that sends the run stops, removes the remote folder, and records `send_canceled`. A machine that doesn't answer: the reason says that the folder may remain. Refused for a run that another session sends |
@@ -1334,6 +1336,7 @@ composeui-hpc/
 │   │   ├── transfers.py # file lists, tar streams and their checks, the queue
 │   │   ├── bookings.py  # cores under flock, the queue of waiting runs
 │   │   ├── bookings_remote.py  # the booking script, run by the machine's python3
+│   │   ├── locks.py     # file locks of this computer, which a crash releases
 │   │   ├── check.py     # Test connection and its help
 │   │   ├── hooks.py     # the app's version probe and checks
 │   │   └── worker.py    # report_progress, report_metrics

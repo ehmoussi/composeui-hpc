@@ -90,6 +90,7 @@ if TYPE_CHECKING:
     from composeui.core.jobs import Job
 
     from composeui_hpc.app import RunRecord
+    from composeui_hpc.runner.locks import FileClaim
 
 
 ENDED = tuple(state for state in ExecutionState if state.ended)
@@ -197,6 +198,59 @@ def test_a_retry_whose_earlier_run_is_gone_is_refused_before_its_attempt_is_reco
 
     assert isinstance(error, EarlierRunGoneError)
     assert [record.attempt.number for record in app.records.attempts(second)] == [1]
+
+
+def test_a_retry_that_another_session_starts_at_the_same_time_is_refused_here(
+    app: App,
+) -> None:
+    """Both would make the attempt 2: the one that claims it first sends it, the other says why.
+
+    The test holds the attempt's claim, as the other session would.
+    """
+    run_id = app.run("--steps", "1", "--exit-code", "3")
+    app.wait_for(run_id, ExecutionState.failed)
+    claim = app.records.claim(attrs.evolve(app.records.get(run_id).attempt, number=2))
+    assert claim is not None
+    try:
+        error = app.outcome(app.jobs.retry(run_id, Resources()))
+    finally:
+        claim.release()
+
+    assert isinstance(error, RequestRefusedError)
+    assert str(error) == (f"Another session or app on this computer is sending the run {run_id}.2.")
+    assert [record.attempt.number for record in app.records.attempts(run_id)] == [1]
+
+
+def test_a_retry_that_another_session_has_just_started_is_refused_here_without_its_call(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The other session recorded the attempt 2, and its send failed, during this one's checks.
+
+    Its claim is free: this retry is refused as the attempt is recorded, and the app hears of
+    the attempt from the other session only.
+    """
+    run_id = app.run("--steps", "1", "--exit-code", "3")
+    app.wait_for(run_id, ExecutionState.failed)
+    app.main_view.jobs.wait(DEADLINE_S)  # its retrieval and its call have ended
+    ended = list(app.ended)
+    claim = RunRecordTable.claim
+
+    def started_meanwhile(records: RunRecordTable, claimed: Attempt) -> Optional[FileClaim]:
+        if claimed.number == 2 and records.get(run_id).attempt.number == 1:
+            now = datetime.now(timezone.utc)
+            records.add_attempt(claimed, now)
+            records.set_transfer(claimed, TransferState.failed, now)
+        return claim(records, claimed)
+
+    monkeypatch.setattr(RunRecordTable, "claim", started_meanwhile)
+    error = app.outcome(app.jobs.retry(run_id, Resources()))
+    app.main_view.jobs.wait(DEADLINE_S)
+
+    assert isinstance(error, RequestRefusedError)
+    assert str(error) == (
+        f"Another session or app on this computer has just started the run {run_id}.2."
+    )
+    assert app.ended == ended
 
 
 @pytest.mark.parametrize("machine", ["ssh"], indirect=True)
@@ -356,7 +410,11 @@ def test_a_study_that_can_t_add_the_run_fails_it_before_the_send(app: App) -> No
 def test_a_run_id_recorded_already_is_drawn_again(
     app: App, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Another machine gave the same ID: the second run gets a new one, and both are kept."""
+    """Another machine gave the same ID: the second run gets a new one, and both are kept.
+
+    The claim that the second run took on the ID drawn first is let go: the first run's own
+    retrieval takes it.
+    """
     drawn = iter(["00000000", "00000000", "11111111"])
 
     def token_hex(_nbytes: int) -> str:
@@ -374,6 +432,7 @@ def test_a_run_id_recorded_already_is_drawn_again(
     assert first.endswith("-00000000")
     assert second.endswith("-11111111")
     assert app.study == [first, second]
+    app.wait_for_transfer(first, TransferState.retrieved)
 
 
 def _with_cores(machine: Machine, cores: tuple[int, ...]) -> Machine:
@@ -878,6 +937,10 @@ def test_open_fails_a_send_that_the_app_s_stop_cut_and_removes_its_folder(
     assert app.records.get(run.id).transfer_reason == "The app stopped while it sent the run."
     assert _workspace(app) == []
     assert app.ended == [("cut", TransferState.failed)]
+    app.main_view.jobs.wait(DEADLINE_S)
+    claim = app.records.claim(app.records.get(run.id).attempt)  # Open let it go
+    assert claim is not None
+    claim.release()
 
 
 def test_open_during_a_send_leaves_the_send_alone_and_follows_the_run(app: App) -> None:
@@ -912,6 +975,105 @@ def test_open_during_a_send_leaves_the_send_alone_and_follows_the_run(app: App) 
             (app.study[0],),
         ).fetchall()
     assert [row[0] for row in rows][:3] == ["waiting_to_send", "sending", "sent"]
+
+
+def test_open_in_another_session_leaves_a_send_that_goes_on_alone(
+    app: App, mesh: FileList, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session sends the run; another session opens the study while its bytes pass.
+
+    The records are shared: the other session sees the run ``sending``, and leaves it to the
+    session that sends it. The run is sent, launched, and ends.
+    """
+    held = HeldSend(monkeypatch, "while")
+    app.jobs.run(request(), mesh)
+    try:
+        assert held.arrived.wait(DEADLINE_S)
+        run_id = held.sent[0]
+        assert app.records.get(run_id).transfer is TransferState.sending
+
+        other = App(app.records, app.machine, case=app.case)
+        other.jobs.follow([run_id])
+        other.main_view.jobs.wait(DEADLINE_S)  # each job that its Open started has ended
+    finally:
+        held.release.set()
+
+    assert app.wait_for(run_id, *ENDED).execution is ExecutionState.completed
+    with app.records.reading() as db:
+        rows = db.execute(
+            "SELECT value FROM events WHERE run_id = ? AND kind = 'transfer' ORDER BY id",
+            (run_id,),
+        ).fetchall()
+    assert [row[0] for row in rows][:3] == ["waiting_to_send", "sending", "sent"]
+
+
+def test_open_leaves_a_sent_run_to_the_app_that_launches_it(app: App) -> None:
+    """Another app on this computer has sent the run, and launches it: it holds its claim.
+
+    Open doesn't make its state unknown: the app that launches it writes the state it reads.
+    The test holds the attempt's claim, as the other app would.
+    """
+    run = _record_sent(app, "sent")
+    claim = app.records.claim(app.records.get(run.id).attempt)
+    assert claim is not None
+    try:
+        app.jobs.follow([run.id])
+
+        assert app.records.get(run.id).execution is None
+        app.main_view.jobs.wait(DEADLINE_S)  # each job that Open started has ended
+        assert app.records.get(run.id).execution is None
+    finally:
+        claim.release()
+
+
+def test_open_leaves_a_launch_that_ended_as_it_read_it(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Open read the run ``sent``; the other app's launch ended before Open claimed it.
+
+    Once claimed, the record says ``running``: Open doesn't make its state unknown.
+    """
+    run = _record_sent(app, "sent")
+    claim = RunRecordTable.claim
+
+    def launched_meanwhile(records: RunRecordTable, claimed: Attempt) -> Optional[FileClaim]:
+        state = RunState(ExecutionState.running, datetime.now(timezone.utc))
+        records.observe(claimed, state)
+        return claim(records, claimed)
+
+    monkeypatch.setattr(RunRecordTable, "claim", launched_meanwhile)
+    app.jobs.follow([run.id])
+    execution = app.records.get(run.id).execution
+    app.main_view.jobs.wait(DEADLINE_S)  # each job that Open started has ended
+
+    assert execution is not None
+    assert execution.execution is ExecutionState.running
+    monkeypatch.undo()
+    free = app.records.claim(app.records.get(run.id).attempt)  # Open released it
+    assert free is not None
+    free.release()
+
+
+def test_open_leaves_a_send_that_ended_as_it_read_it(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Open read the run ``sending``; the other session's send ended before Open claimed it.
+
+    Once claimed, the record says ``sent``: the run isn't failed, and its folder stays.
+    """
+    run = _record(app, "cut", TransferState.sending)
+    claim = RunRecordTable.claim
+
+    def sent_meanwhile(records: RunRecordTable, claimed: Attempt) -> Optional[FileClaim]:
+        records.set_transfer(claimed, TransferState.sent, datetime.now(timezone.utc))
+        return claim(records, claimed)
+
+    monkeypatch.setattr(RunRecordTable, "claim", sent_meanwhile)
+    app.jobs.follow([run.id])
+    app.main_view.jobs.wait(DEADLINE_S)  # each job that Open started has ended
+
+    assert app.records.get(run.id).transfer is TransferState.sent
+    assert app.folder(run.id).exists()
 
 
 @pytest.mark.parametrize("start", ["run", "retry"])

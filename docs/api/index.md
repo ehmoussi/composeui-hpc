@@ -50,6 +50,7 @@ providers
 runfolder
 transfers
 bookings
+locks
 ```
 
 ```{toctree}

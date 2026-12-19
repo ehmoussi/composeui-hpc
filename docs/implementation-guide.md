@@ -1243,6 +1243,25 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   would read the run again. `RunJobs` counts the takeovers that it starts and ends: a holder read
   across one of them, or during the takeover of this run, is dropped. It doesn't see the takeover
   of another session of the app: take the run over again then.
+- The transfers of another session or app on this computer (done): the records are shared, but
+  `_sending` and `_retrieving` are one `RunJobs`'s. `RunRecordTable.claim(attempt)` takes the
+  attempt's claim, a `flock` (`msvcrt.locking` on Windows) on a file of the folder
+  `<records' file>-transfers`, with `try_claim` of `runner/locks.py`. A send takes it before it
+  records the attempt, a retrieval before it starts. Both release it once their last state is
+  written. A retrieval that removes the run's folder keeps it until the removal ends, or another
+  session would retrieve from a folder that goes. Open, the end of a cut send and the start of a
+  retrieval leave a claimed attempt alone (§13).
+- Pitfall: a free claim doesn't prove a cut transfer. Its holder may have just written its last
+  state: read the record again once claimed, also for a retrieval of the files that the user
+  chose. The claim is held while the work goes on, never taken to test, released, then acted on.
+  A retry that claims an attempt that another session has just sent finds it recorded
+  (`AttemptTakenError`): it is refused, without the call of `transfer_ended`, which is that
+  session's.
+- Pitfall: two opens of one file must conflict in one process too, since the sessions of a web
+  app share it: `flock`, not `lockf`, whose POSIX locks are per process. A holder removes the
+  file while it holds it, on Windows just after it releases it, since Windows refuses to remove
+  an open file. `try_claim` takes the lock again when the file it locked was removed meanwhile,
+  unlike `lock` of `machines.json.lock`, whose file is never removed for this reason.
 - A cancel during a send (done): the job that sends the run owns it until the launch is over.
   `cancel` only marks its `_Send` (`asked`) and wakes the job, which stops, removes the folder and
   writes `send_canceled`. After the launch, the job reads the mark once more under the lock, and
