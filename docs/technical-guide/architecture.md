@@ -6,7 +6,8 @@ reasons, is in the [roadmap](../../ROADMAP.md): this page links to its sections 
 ## The modules
 
 The runner layer, `composeui_hpc.runner`, is built. The app layer, `composeui_hpc.app`, holds
-the run records and the jobs; its views are planned.
+the run records, the jobs and the views. The worker module, the command line, WSL and SLURM are
+planned.
 
 | Module | Holds |
 | --- | --- |
@@ -27,6 +28,7 @@ the run records and the jobs; its views are planned.
 | `app.records` | `RunRecords`: the local record of each run, in a `shared` ComposeUI database (§12) |
 | `app.checks` | `RunChecks`: how this computer reaches the machines, and one check of a machine's runs (§13) |
 | `app.jobs` | `RunJobs`: the ComposeUI jobs that start the runs, check them, and find them after Open (§13) |
+| `app.views` | The views: the runs and their log, the details of a run, the machines, Test connection, the choice of a machine and its resources, the transfers (§14) |
 
 ## The rules between the parts
 
