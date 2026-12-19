@@ -139,6 +139,32 @@ jobs:
         with:
           path: docs/_build/html
 
+  # the check of this workflow that main's ruleset requires, with `commits` of pull-request.yml:
+  # a matrix gives its jobs names that change with the matrix, such as `check (3.9)`, so this
+  # job stands for all of them. It runs even when a job it needs failed or was canceled, and
+  # then fails
+  required:
+    name: Required checks
+    if: always()
+    needs: [check, sshd-ubuntu, typecheck, old-tarfile, windows, docs]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify the required jobs passed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+
+          results = json.loads(os.environ["RESULTS"])
+          failed = {job: r["result"] for job, r in results.items() if r["result"] != "success"}
+          if failed:
+              print(json.dumps(results, indent=2))
+              sys.exit(f"Required checks did not pass: {failed}")
+          PY
+
   # the site the docs job built, on GitHub Pages
   pages:
     if: github.event_name == 'push'

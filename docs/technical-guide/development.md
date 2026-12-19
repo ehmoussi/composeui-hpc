@@ -15,6 +15,32 @@ uv sync --group dev --all-extras   # the `ui` extra installs a commit of Compose
 
 Always run the tools through `uv run`, or the `make` targets below, never a global Python.
 
+Run `make hooks` once in a clone. It sets git's `core.hooksPath` to `.githooks/`, whose hooks
+check a commit's branch and message against a part of the rules of `AGENTS.md` ("Commits" and
+"Pull requests"):
+
+- `pre-commit` refuses a commit on `main`, and a branch name with a slash or the name Claude, in
+  any case.
+- `commit-msg` refuses a message with a body or trailers, such as `Co-Authored-By`, and a subject
+  that is not capitalized or ends with a period.
+
+## The checks of a pull request
+
+Two workflows run on each pull request:
+
+- **`ci.yml`** runs the checks, the tests and the documentation's build. Its job "Required checks"
+  passes only when the other jobs that run on a pull request pass. A job of a matrix has a name
+  that changes with the matrix, such as `check (3.9)`, so the ruleset requires this one job in
+  their place.
+- **`pull-request.yml`** runs the hooks of `.githooks/` on the branch's name and on each commit's
+  message. Its job `commits` also refuses a `fixup!` commit: fold it into its commit first.
+
+The ruleset of `main`, in the repository's settings on GitHub, requires a pull request and the
+two checks "Required checks" and `commits`. It refuses a push to `main`, a forced push, and a
+merge commit. It allows only "Rebase and merge": each commit of the pull request comes on `main`
+as it is, its message the subject alone. It does not require an up-to-date branch: a pull request
+without a conflict merges as it is.
+
 ## Commands
 
 ```bash
@@ -29,6 +55,7 @@ make check     # format + lint_fix + mypy + pyright + pyrefly + ty
 make test      # pytest in parallel (pytest-xdist), with coverage of src/
 make docs      # the documentation site, in docs/_build/html
 make screenshots  # the views' images of the user guide, in docs/images/
+make hooks     # git's hooks of .githooks/ in this clone
 ```
 
 Run a single test file or test:

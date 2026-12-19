@@ -31,6 +31,10 @@ SLURM.
   ```
 
 - Always run tools through `uv run` (or the `make` targets below), never a global Python.
+- Run `make hooks` once in a clone: the hooks of `.githooks/` refuse a commit on `main`, a
+  branch name with a slash or the name Claude, in any case, a message with a body or trailers
+  (so no `Co-Authored-By`), and a subject that is not capitalized or ends with a period. In a
+  pull request, the workflow `pull-request.yml` also refuses a `fixup!` commit.
 
 ## Commands
 
@@ -44,6 +48,7 @@ make pyrefly   # pyrefly, strict preset, on the tests only
 make ty        # ty, every rule an error, on the tests only
 make check     # format + lint_fix + mypy + pyright + pyrefly + ty
 make test      # pytest in parallel (pytest-xdist), with coverage of src/
+make hooks     # git's hooks of .githooks/ in this clone (core.hooksPath)
 ```
 
 Run a single test file or test:
@@ -327,6 +332,9 @@ skill. It holds the writing rules, which document owns what, and the checks.
 - One commit, one feature or fix: its code, tests and docs together, and its `CHANGELOG.md` line
   if users see the change.
 - Stage the files of the change by name: never `git add -A`, which takes unrelated files.
+- The hooks of `.githooks/` (`make hooks`) and the workflow
+  `.github/workflows/pull-request.yml` check a part of these rules (see "Setup"). The others,
+  such as a short and imperative subject, are yours to keep.
 - **A fix to a commit that is not merged goes into that commit,** not into a new commit such as
   "Fix mypy". Commit it with `git commit --fixup=<commit>`, then fold it in with
   `git rebase --autosquash $(git merge-base HEAD origin/main)`. This base keeps the branch where
@@ -350,11 +358,11 @@ pull request; never merge one yourself.
 
 ### Wait for the pull requests that conflict
 
-Each push runs the whole CI: the tests on each Python from 3.9 to 3.15, and the end-to-end tests
-on the `sshd` image. `main` does not require an up-to-date branch, so a pull request without a
-conflict merges as it is. A conflict makes the pull request that merges second rebase and run the
-CI again. Before you push, find the open pull requests that conflict with your branch, and wait
-for them:
+Each push runs the whole CI: the tests on each Python from 3.9 to 3.15, the end-to-end tests on
+the `sshd` image, and the checks of the branch and its commits. `main` does not require an
+up-to-date branch, so a pull request without a conflict merges as it is. A conflict makes the pull
+request that merges second rebase and run the CI again. Before you push, find the open pull
+requests that conflict with your branch, and wait for them:
 
 1. List the pull requests that are not drafts and were updated in the last 7 days:
    `gh pr list --search "draft:false updated:>=$(date -d '7 days ago' +%F)" --json number,headRefName`.

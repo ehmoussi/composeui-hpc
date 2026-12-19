@@ -35,6 +35,11 @@ ty:
 .PHONY: check
 check: format lint_fix mypy pyright pyrefly ty
 
+# git's hooks of .githooks/ in this clone: a commit's branch and message follow AGENTS.md
+.PHONY: hooks
+hooks:
+	git config core.hooksPath .githooks
+
 # the test workers (pytest-xdist): a number, such as `make test PYTEST_WORKERS=8` on a machine
 # that runs out of memory with a worker per CPU
 PYTEST_WORKERS ?= auto
