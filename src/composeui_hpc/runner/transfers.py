@@ -2,7 +2,7 @@
 
 The inputs go to the run folder's ``inputs/`` and ``external/`` (ROADMAP §10, §11). The results
 are read from its ``run/``, checked member by member, and unpacked beside their destination
-first, in ``.<run-id>.partial/``: a failed retrieval never leaves a file half-written in place.
+first, in ``.<run folder>.partial/``: a failed retrieval never leaves a file half-written in place.
 """
 
 from __future__ import annotations
