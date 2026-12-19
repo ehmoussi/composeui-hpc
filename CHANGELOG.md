@@ -63,7 +63,7 @@ release until version 1.0.
   by the user. The transfer state stays `retrieved` in the first case, as before.
   `can_retrieve` refuses both. A folder removed after its retrieval by an older version isn't
   noted.
-- The records move to version 7 as they open. An app with an older ComposeUI HPC then refuses them.
+- The records move to version 8 as they open. An app with an older ComposeUI HPC then refuses them.
 - `RemoteFiles` no longer logs an error for a run whose folder is gone from its machine. It says so
   in the view.
 - **"Remove copies" works while the run goes on.** `RunJobs.remove_copies` raises
@@ -118,11 +118,13 @@ Runs on a Linux server over SSH and on your computer, detached, found again afte
 
 - **Machines and environments** in `machines.json`, with the local machine that the app gives
   and the user's changes to it: workspace, cores and environments. Export and import of a
-  machine without its personal settings: user name, workspace and cores.
+  machine without its personal settings: user name, workspace and cores. A machine's workspace,
+  temporary folder and memory cgroup are full paths: a relative one is refused.
 - **Transports:** the system's OpenSSH as a process, and the local machine. Each `ssh` error is
   classified, with its help.
 - **Test connection** checks a machine step by step, with the app's version probe and checks,
-  and tells what to fix.
+  and tells what to fix. An app whose runs never cap their memory skips the `memory_cap` step
+  (`CheckHooks.caps_memory`).
 - **External inputs of one name,** such as the databases of two earlier runs, are each sent:
   the second goes to `external.2/<name>`.
 - **Named inputs:** a request can name the files and folders of its input folder to send,
@@ -133,12 +135,16 @@ Runs on a Linux server over SSH and on your computer, detached, found again afte
   on the machine once retrieved, for the runs that continue it.
 - **Runs on a plain machine:** a run folder with `run.sh`, detached with `setsid`, pinned to its
   cores, with caps on time and memory. States, a live log, cancel, retry with other resources.
+- **The memory cap of a run** is a cgroup of its own, under the machine's `memory_cgroup`, or
+  else `systemd-run --user`. A run killed for its memory in a cgroup is `out_of_memory`. Where
+  neither works, the run goes on without a cap, and `RunState.memory_cap` says so.
 - **Core bookings** under `flock`, shared by the apps of one account: two runs never get the
   same cores, and a run waits for its cores.
 - **Sending and retrieving:** the inputs and the app's files, the results with safe unpacking,
   the sizes to decide on, and an input's path on the machine.
-- **Stored runs:** the runs of a machine are listed, removed, or taken over by another
-  computer.
+- **Stored runs:** the runs of a machine are listed with their sizes on disk (`stored_sizes`),
+  removed, or taken over by another computer. Only the computer that holds a run cancels,
+  retrieves or removes it: the others get `RunTakenOverError`, and their app lets the run go.
 
 #### The app layer, on ComposeUI
 
