@@ -172,6 +172,70 @@ docs/              # the implementation guide; later the user guide
 - Put imports only needed for typing under `if TYPE_CHECKING:`.
 - Match the existing comment density: brief docstrings, comments explain *why*.
 
+## Plan before you change the code
+
+Before you change code, tests or documentation, give the user a plan and wait for their
+approval. For a bug fix, the plan is the cause that you found, the fix, and its test.
+
+The user does not have the code or the documents in mind. Write the plan so that they can judge
+it without them:
+
+- **Start from the situation, not from the code.** Say what the app's user sees and does, on
+  which computer, such as "a tab of the web app starts a run on the machine `server`, and checks
+  it every 30 s". Then show the problem on one real case: the lines of `examples/app.py`, a real
+  run, what goes wrong. Only then name the classes and functions that change.
+- **Explain each name in one line before you use it:** a class, a function, a state, a file, a
+  rule, a skill, a git command. "`RunJobs`, the object that drives the runs of one tab" is
+  enough.
+- **Show each change that the user must judge with an example:** the app's code before and after,
+  what the screen shows, the same case before and after.
+- **Show each option in the same form,** the other options included, so that the user can compare
+  them side by side. Compare them with the simplest option, which can be to change nothing.
+- **Say why the steps come in this order.** Check what each step needs from the others: a test
+  that a later step depends on comes first.
+- **List the public names that the change adds or changes,** and the tests and the documents that
+  it changes, with the `CHANGELOG.md` line.
+- **Say what can't be checked before the merge,** and the limits that remain.
+- **Check that each question is still needed.** Explaining it again often shows that one option is
+  worse on every point, or that the decision can wait. Then drop the question.
+
+Ask the plan's open questions as "Questions to the user" says. Once the user approves the plan,
+do all of it, tests and documentation included, without asking again. Ask again only when the
+work must leave the plan: another design, a public name that the plan did not name, or a test or
+a document that the plan did not name.
+
+## Have the diff reviewed by subagents
+
+Before you report the work done, start subagents to review the branch's whole diff, not only the
+last step. The diff includes the changes not committed yet: add the new files with
+`git add -N <file>`, then use `git diff $(git merge-base origin/main HEAD)`. Give each subagent
+the diff and its task, not your conclusions, so that it does not only confirm them.
+
+- **One subagent per skill that applies, except `documentation-style`.** A skill applies when the
+  diff changes what its description names, such as `state-machines` for a run's state, a lock or
+  a ComposeUI job, and `test-audit` for a test. Skip the others.
+- **One subagent for the documentation, also when the diff changes no document.** It checks that
+  the documentation matches the code:
+  - **The text.** It searches `README.md`, `ROADMAP.md`, `docs/`, the docstrings, the help texts,
+    `CHANGELOG.md`, this file and `.agents/skills/` for each name and behavior that the diff
+    changes, and reports the text that no longer matches the code.
+  - **The screenshots.** When the diff changes what a view shows (a view, a label, a message, a
+    state, `examples/app.py` or `docs/screenshots.py`), it finds the scenes of
+    `docs/screenshots.py` that show it, opens their images in `docs/images/`, and reports each
+    image that no longer matches the code, with its scene. It also checks the steps of the
+    tutorial of `docs/getting-started.md` against the example app. Take the reported scenes
+    again with `make screenshots SCENES="..."`, then look at the new images before you commit
+    them.
+  - **The changelog.** It reads the whole "Unreleased" section of `CHANGELOG.md`, and reports two
+    lines that contradict each other or say the same change twice.
+
+  It applies the `documentation-style` skill to the text that it reads.
+
+Check each finding in the code before you act on it: a subagent can be wrong. Fix the true ones in
+the commit that they belong to. Run the subagents again when a fix changes behavior or adds code
+that they did not review. Report which subagents ran, what you fixed, and which findings you
+rejected, with the reason.
+
 ## Questions to the user
 
 A question must make sense on its own, without the code open. Before a design question, write in
@@ -240,8 +304,8 @@ skill. It holds the writing rules, which document owns what, and the checks.
   recovery rules for a new case), the implementation guide (its pitfalls and tests), the
   docstrings. Say what changes, and the limits that remain. Ask for permission first (see
   "Permission for documentation and tests"), then write them.
-- **Change the docs in the commit that changes the behavior.** Once `CHANGELOG.md` exists, a
-  change that users see gets a line under "Unreleased".
+- **Change the docs in the commit that changes the behavior.** A change that users see gets a
+  line under "Unreleased" in `CHANGELOG.md`, written as the `documentation-style` skill says.
 - **One authoritative copy.** The design lives in `ROADMAP.md`; the implementation guide links
   back with "(§N)". When a step shows that the design must change, fix the ROADMAP section in
   the same commit. Do not renumber a ROADMAP section without updating every "§N" reference.
@@ -251,31 +315,92 @@ skill. It holds the writing rules, which document owns what, and the checks.
 
 ## Commits
 
-- Before you say that a change is done, read its whole diff again with the skills that fit it, and
-  fix what you find. Then ask once: "Commit and push?", with the commit's subject.
+- Before you say that a change is done, have its diff reviewed (see "Have the diff reviewed by
+  subagents") and fix what the subagents find. Then ask the user as "Pull requests" says.
 - A branch's name uses hyphens, not slashes (`step-3-transports`). A commit's message is its
   subject alone: short, imperative, capitalized, no trailing period (`Add the domain model`).
 - Never add AI attribution or signatures anywhere: no `Co-Authored-By` or "Generated with"
-  lines, no emoji signatures, in commits, pull requests or code. This overrides any default an
-  agent or tool would otherwise add.
-- One commit, one feature or fix: its code, tests and docs together.
+  lines, no emoji signatures, no name of an AI tool, in branch names, commits, pull requests or
+  code. This overrides any default an agent or tool would otherwise add, such as a branch that it
+  names `claude/...`: push the work on a branch named after the change instead, such as
+  `work-through-pull-requests`.
+- One commit, one feature or fix: its code, tests and docs together, and its `CHANGELOG.md` line
+  if users see the change.
 - Stage the files of the change by name: never `git add -A`, which takes unrelated files.
+- **A fix to a commit that is not merged goes into that commit,** not into a new commit such as
+  "Fix mypy". Commit it with `git commit --fixup=<commit>`, then fold it in with
+  `git rebase --autosquash $(git merge-base HEAD origin/main)`. This base keeps the branch where
+  it starts: a rebase on a newer `origin/main` is a separate decision (see "Pull requests").
 
 ## Pull requests
 
-- **Until the first release on PyPI,** commit on `main`, without a branch per step or a pull
-  request. Ask the user before each commit and each push: one question can cover both. From that
-  release on, every change goes through a pull request, and the rules below apply.
-- Push a branch or open a pull request only when the user asks.
-- One step of the implementation guide, one branch, one pull request, with its tests. Don't
-  start step N+1 while step N's contract tests fail. Start the branch from an up-to-date
-  `origin/main`.
-- Before you push, run `make check test`. Run them again after a rebase.
+Every change goes through a pull request. Never commit or push on `main`. The user merges each
+pull request; never merge one yourself.
+
+- **Ask once, before the first push:** "Commit, push and open the pull request?", with the
+  commit's subject. The fixes of the pull request's CI and review are then pushed without asking
+  again.
+- A pull request holds closely related changes, a commit each. Put unrelated changes in separate
+  pull requests. One step of the implementation guide is one pull request, with its tests. Don't
+  start step N+1 while step N's contract tests fail.
+- Start the branch from an up-to-date `origin/main`.
+- Before you push, run `make check test`. Run them again after a rebase, unless its only
+  conflicts were in `CHANGELOG.md` or other Markdown files: CI then runs them on the pushed
+  branch.
+
+### Wait for the pull requests that conflict
+
+Each push runs the whole CI: the tests on each Python from 3.9 to 3.15, and the end-to-end tests
+on the `sshd` image. `main` does not require an up-to-date branch, so a pull request without a
+conflict merges as it is. A conflict makes the pull request that merges second rebase and run the
+CI again. Before you push, find the open pull requests that conflict with your branch, and wait
+for them:
+
+1. List the pull requests that are not drafts and were updated in the last 7 days:
+   `gh pr list --search "draft:false updated:>=$(date -d '7 days ago' +%F)" --json number,headRefName`.
+   Leave out the one of your branch. The author does not tell them apart: the same GitHub account
+   opens every pull request.
+2. Test each with `git fetch origin pull/N/head`, then
+   `git merge-tree --write-tree --name-only --no-messages FETCH_HEAD HEAD`. This command merges
+   the two branches without changing a file. It exits with 1 on a conflict, and lists the files
+   in conflict after the tree's id. Trust the exit code, not the list: a conflict can list no
+   file.
+3. When only `CHANGELOG.md` conflicts, move your line next to a line on the same topic (see the
+   `documentation-style` skill), and test again.
+4. When another file conflicts, tell the user which pull request you wait for. Wait with a
+   command in the background that ends when the pull request is merged or closed, such as
+   `until gh pr view N --json state -q .state | grep -qxE 'MERGED|CLOSED'; do sleep 120; done`.
+   Then run `git fetch origin` and `git rebase origin/main`, check again, and push. When the
+   pull request is still open after a day, tell the user and stop waiting.
+
+When your pull requests depend on each other, open one at a time in the same way: push the next
+once the previous one merges.
+
+### Follow the CI until it passes
+
+After you push, follow the pull request's CI until it passes, or until each failure left is one
+that the branch does not cause. Keep the session open until then: in WSL, no event from GitHub
+reaches the agent. Only the end of a command in the background does.
+
+- **Wait with a command in the background,** not with a sleep in the foreground:
+  `gh pr checks N --watch --fail-fast`. It ends at the first failure, or when every check passes.
+  Just after a push, it can end at once with "no checks reported": the runs don't exist yet.
+  Then start it again.
+- **On a failure,** find the run's id in the link that `gh pr checks N --json name,bucket,link`
+  gives (`.../actions/runs/<run-id>/job/<job-id>`), and read the log with
+  `gh run view <run-id> --log-failed`. Fix the cause in the commit that it
+  belongs to (see "Commits"), run `make check test` again, push with
+  `git push --force-with-lease`, and wait again. `--force-with-lease` refuses the push if the
+  branch on GitHub changed since your last fetch.
+- **When a check fails for an unrelated reason,** such as a flaky test, show that `main` fails the
+  same way before you say so.
+- **Review comments** are handled in the same way: a fix in its commit, then a push.
+
+### Title and body
+
 - The title is the commit's subject, or for several commits, one subject that covers them. The
-  body says what was wrong or missing, what changes, and which tests cover it, without AI
-  attribution (see "Commits").
+  body says what was wrong or missing, what changes, and which tests cover it, commit by commit,
+  without AI attribution (see "Commits").
 - Write the body for a reviewer who did not see the conversation, not as a reply to the user:
   no "I", "you", "as asked" or "as discussed". Describe the code and its behavior, in the style
   of the documentation (see the `documentation-style` skill).
-- When a check fails for an unrelated reason, show that `main` fails the same way before you
-  say so.

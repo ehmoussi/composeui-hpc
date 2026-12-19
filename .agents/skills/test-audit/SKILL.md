@@ -344,13 +344,14 @@ focused commits, each passing validation on its own.
    the tar refusal, Windows for the client side).
 8. Inspect `git diff --numstat`; report production and examples separately from
    tests and test support.
-9. After final audit edits, run the `code-review` skill on the diff.
+9. After final audit edits, have the diff reviewed by subagents, as AGENTS.md says in "Have the
+   diff reviewed by subagents".
 
 ## Landing and continuation
 
-Commit, push, or open a PR only when authorized. Commit subjects are short,
-imperative and capitalized, one focused change per commit (implementation steps
-land as `Step N: ...`). After landing, refresh from the current branch and rerun
+Commit, push, or open a PR only as AGENTS.md says in "Pull requests". Commit
+subjects are short, imperative and capitalized, one focused change per commit.
+After landing, refresh from the current branch and rerun
 read-only discovery for the next high-confidence batch.
 
 ## Handoff
