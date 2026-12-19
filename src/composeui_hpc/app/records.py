@@ -7,7 +7,7 @@ the same run twice. The run folder on the machine stays the authority: the recor
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Callable, ClassVar, Optional
 
 import attrs
@@ -16,6 +16,7 @@ from composeui.core.sqlitemodel import SqliteDatabase, SqliteTable, table
 from typing_extensions import assert_never
 
 from composeui_hpc.runner import serialization
+from composeui_hpc.runner.locks import try_claim
 from composeui_hpc.runner.model import (
     Attempt,
     ConnectionState,
@@ -33,6 +34,8 @@ from composeui_hpc.runner.model import (
 if TYPE_CHECKING:
     import sqlite3
     from collections.abc import Collection, Iterator, Mapping, Sequence
+
+    from composeui_hpc.runner.locks import FileClaim
 
 __all__ = [
     "AttemptTakenError",
@@ -326,6 +329,22 @@ class RunRecordTable(SqliteTable):
         if not rows:
             raise KeyError(attempt_name(run_id, number))
         return _record(rows[0])
+
+    def claim(self, attempt: Attempt) -> Optional[FileClaim]:
+        """Take the claim of the attempt's transfer, or return ``None`` while another holds it.
+
+        A session that sends or retrieves an attempt holds its claim until its last state is
+        written, or until the attempt's folder is removed once retrieved: another session or app
+        on this computer that reads the transfer going on leaves it alone. A transfer state that
+        goes on with its claim free was cut, such as by a crash: the system released the claim.
+        It is a file in the folder ``<records' file>-transfers``, removed as it is released.
+        Read the record again once the claim is taken: its holder may have just ended.
+        """
+        with self.reading() as db:
+            _, _, name = db.execute("PRAGMA database_list").fetchone()
+        folder = Path(name).with_name(f"{Path(name).name}-transfers")
+        folder.mkdir(exist_ok=True)
+        return try_claim(folder / f"{attempt.name}.lock")
 
     def attempts(self, run_id: str) -> tuple[RunRecord, ...]:
         """Return the records of the run's attempts recorded here, by number.

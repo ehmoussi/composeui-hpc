@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import errno
 import json
 import os
 import sys
@@ -16,6 +15,7 @@ from typing_extensions import assert_never
 
 from composeui_hpc.runner import serialization
 from composeui_hpc.runner.cores import CoreListError, format_cores, parse_cores
+from composeui_hpc.runner.locks import lock, unlock
 from composeui_hpc.runner.model import (
     ALL_CORES,
     SSH,
@@ -33,35 +33,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from composeui_hpc.runner.transport import Transport
-
-if sys.platform == "win32":  # pragma: no cover (the Windows run of the tests covers it)
-    import msvcrt
-
-    def _try_lock(fd: int) -> bool:
-        try:
-            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
-        except OSError as exc:
-            if exc.errno != errno.EDEADLOCK:
-                raise
-            return False
-        return True
-
-    def _lock(fd: int) -> None:
-        # LK_LOCK gives up after about 10 s: keep waiting, as flock does.
-        while not _try_lock(fd):
-            pass
-
-    def _unlock(fd: int) -> None:
-        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-
-else:
-    import fcntl
-
-    def _lock(fd: int) -> None:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-
-    def _unlock(fd: int) -> None:
-        fcntl.flock(fd, fcntl.LOCK_UN)
 
 
 class MachinesError(ValueError):
@@ -158,11 +129,11 @@ def _locked(path: Path) -> Iterator[None]:
     """
     fd = os.open(path.with_name(f"{path.name}.lock"), os.O_RDWR | os.O_CREAT, 0o644)
     try:
-        _lock(fd)
+        lock(fd)
         try:
             yield
         finally:
-            _unlock(fd)
+            unlock(fd)
     finally:
         os.close(fd)
 

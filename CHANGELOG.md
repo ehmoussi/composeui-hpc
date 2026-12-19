@@ -31,7 +31,17 @@ release until version 1.0.
   removed from its machine, `retrieve` refuses with a reason.
 - **A click on a run whose send has just failed is no longer lost.** Retry did nothing, and
   `relocate` refused, until `transfer_ended` returned. Both now work as soon as the run shows
-  `failed` or `send_canceled`.
+  `failed` or `send_canceled`. When two sessions or apps on your computer retry the run at the
+  same time, the first one sends the attempt, and the job of the other fails with
+  `RequestRefusedError`, also when the first one's send has just ended.
+- **A run that another session or app on your computer sends or retrieves is left alone.** Open
+  in a second session retrieved again a run that the first one was retrieving, and could end a
+  send that the first one was still doing. The session that sends, launches or retrieves a run
+  now holds a claim on it until the transfer's last state is written. A retrieval that removes
+  the run's folder holds it until the folder is removed. The claim is a file in the folder
+  `<records' file>-transfers`, which the system releases if that app crashes. A transfer cut by
+  a crash ends at the next Open for a send, and goes on at the next Open or check for a
+  retrieval.
 - **ComposeUI comes from one commit:** the `ui` extra installs ComposeUI from GitHub, at a
   commit after its 0.5.0. ComposeUI HPC uses its `Form...View` rows, which ComposeUI 0.5.0
   hasn't. Before, the extra installed ComposeUI from its `main` branch, and a later install

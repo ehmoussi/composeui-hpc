@@ -77,6 +77,7 @@ if TYPE_CHECKING:
     from composeui_hpc.app.records import RunRecordTable
     from composeui_hpc.runner.check import CheckResult
     from composeui_hpc.runner.hooks import CheckHooks
+    from composeui_hpc.runner.locks import FileClaim
     from composeui_hpc.runner.model import Attempt, Machine, Resources, RunRequest
     from composeui_hpc.runner.providers.base import RunResults, StoredRun, StoredRuns, StoredSizes
     from composeui_hpc.runner.transfers import ListedFile, RemoteFile
@@ -712,6 +713,14 @@ def _unsuccessful(execution: ExecutionState) -> bool:
     assert_never(execution)
 
 
+def _not_retrievable(attempt: Attempt) -> RequestRefusedError:
+    """Return the refusal of a retrieval that ``can_retrieve`` refuses."""
+    return RequestRefusedError(
+        f"The run {attempt.name} can't be retrieved: it goes on, it is retrieved now, "
+        "another computer took it over, or its folder was removed."
+    )
+
+
 def can_copy(record: RunRecord) -> bool:
     """Return whether the user can fetch a copy of the run's files: it is sent, and goes on."""
     return _goes_on(record)
@@ -749,9 +758,11 @@ class _SendCanceledError(Exception):
 class _Send:
     """The send and the launch of an attempt by a job of this process."""
 
-    def __init__(self, machine: str, job: Job[str, int], *, retry: bool) -> None:
+    def __init__(self, machine: str, job: Job[str, int], claim: FileClaim, *, retry: bool) -> None:
         self.machine = machine
         self.job = job
+        #: the attempt's claim: another session or app leaves its send alone until let go
+        self.claim = claim
         #: a retry's send: the run is in ``_retrying`` until the send lets it go
         self.retry = retry
         #: the send let its attempt go (``_let_go``), with its call of ``transfer_ended`` if any
@@ -786,9 +797,11 @@ class _GaveUpError(Exception):
 class _Retrieval:
     """The retrieval of an attempt by a job of this process: its own mark in ``_retrieving``."""
 
-    def __init__(self, record: RunRecord) -> None:
+    def __init__(self, record: RunRecord, claim: FileClaim) -> None:
         self.record = record
         self.attempt = record.attempt
+        #: the attempt's claim: another session or app leaves its retrieval alone until released
+        self.claim = claim
         #: its last state is written (``_last``), with its call of ``transfer_ended`` if any
         self.written = False
         self.ended: Optional[_EndedCall] = None
@@ -1014,11 +1027,12 @@ class RunJobs:
         """Start the run's next attempt with ``resources`` and ``inputs``; on the main thread.
 
         Return the job, as ``run`` does, or ``None`` while a retry of the run is being started.
-        The attempt is the same run, on its machine, with its environment and command; only the
-        resources change. Its send waits for the machine's other sends only, even while an
+        The attempt is the same run, on its machine, with its environment and command; only
+        the resources change. Its send waits for the machine's other sends only, even while an
         earlier attempt is retrieved. Raise ``KeyError`` for a run that isn't recorded, and
         ``RequestRefusedError`` for a run that ``can_retry`` refuses, or that this ``RunJobs``
-        takes over now.
+        takes over now. The job fails with ``RequestRefusedError`` when another session or app
+        on this computer starts the same attempt: it sends it now, or has just started it.
         """
         record = self._records.get(run_id)
         inputs = self._without_results(inputs)
@@ -1188,7 +1202,9 @@ class RunJobs:
         """Retrieve ``files`` of a run's attempt in a job, into ``into`` or ``results_folder``.
 
         Call it on the main thread. Return the job, or ``None`` while a retrieval of the
-        attempt goes on: until its last state is written, such as ``destination_missing``.
+        attempt goes on, here or in another session or app on this computer: until its last
+        state is written, such as ``destination_missing``, or until its folder is removed once
+        all retrieved.
         Raise ``RequestRefusedError`` for an attempt that ``can_retrieve`` refuses, or whose
         folder is being removed from its machine once all retrieved. The attempt is
         ``waiting_to_retrieve`` once this returns, so that a choice of files ends at once. The
@@ -1205,11 +1221,7 @@ class RunJobs:
                 raise RequestRefusedError(msg)
         record = self._records.attempt(attempt.run_id, attempt.number)
         if not can_retrieve(record):
-            msg = (
-                f"The run {attempt.name} can't be retrieved: it goes on, it is retrieved now, "
-                "another computer took it over, or its folder was removed."
-            )
-            raise RequestRefusedError(msg)
+            raise _not_retrievable(attempt)
         return self._start_retrieval(record, tuple(files), into)
 
     def copy(self, run_id: str, files: Sequence[RemoteFile]) -> Optional[Job[Path, int]]:
@@ -1348,9 +1360,10 @@ class RunJobs:
         """Follow the study's runs again, such as after Open: call it on the main thread.
 
         The runs that go on are checked again, each machine's in one task. A run whose send
-        the app's stop cut is marked failed, and its folder is removed from the machine. The
-        app's ``transfer_ended`` is called again, in a job, for each attempt whose transfer has
-        ended.
+        the app's stop cut is marked failed, and its folder is removed from the machine. A send,
+        a launch or a retrieval that another session or app on this computer holds the claim of
+        goes on there, and is left alone (``RunRecordTable.claim``). The app's
+        ``transfer_ended`` is called again, in a job, for each attempt whose transfer has ended.
         """
         interrupted: list[RunRecord] = []
         machines: set[str] = set()
@@ -1372,11 +1385,26 @@ class RunJobs:
             if record.execution is None:
                 if not _launch_cut(record.transfer):
                     continue  # a send that failed: run.sh never started
-                # sent, and its launch cut: whether run.sh started, only the folder knows
-                state = RunState(ExecutionState.unknown, self._clock())
-                self._records.observe(record.attempt, state)
+                self._unknown_launch(record)
             machines.add(machine)
         self._resume(machines, ended, interrupted, records)
+
+    def _unknown_launch(self, record: RunRecord) -> None:
+        """Note that whether ``record``'s sent run started, only its folder knows.
+
+        Unless another session or app launches it now: it holds the attempt's claim.
+        """
+        claim = self._records.claim(record.attempt)
+        if claim is None:
+            return
+        try:
+            # read again, once claimed: its launch may have just ended
+            now = self._records.attempt(record.run.id, record.attempt.number)
+            if now.execution is None and _launch_cut(now.transfer):
+                state = RunState(ExecutionState.unknown, self._clock())
+                self._records.observe(record.attempt, state)
+        finally:
+            claim.release()
 
     def _resume(
         self,
@@ -1491,7 +1519,17 @@ class RunJobs:
                 self._retrying.discard(run_id)
             raise
         try:
-            self._records.add_attempt(attempt, self._clock())
+            try:
+                self._records.add_attempt(attempt, self._clock())
+            except AttemptTakenError as error:
+                # another session or app made it, and sent it, during this one's checks: the
+                # attempt is that one's, and so is the call of ``transfer_ended``
+                self._let_go(send, attempt, lambda: None, ask=False)
+                msg = (
+                    "Another session or app on this computer has just started the run "
+                    f"{attempt.name}."
+                )
+                raise RequestRefusedError(msg) from error
             self._deliver(send, provider, attempt, inputs)
         except RunFolderExistsError as error:
             msg = (
@@ -1589,8 +1627,16 @@ class RunJobs:
         )
 
     def _mark(self, job: Job[str, int], attempt: Attempt, *, retry: bool = False) -> _Send:
-        """Mark ``attempt`` as sent or launched by ``job``: Open leaves it alone."""
-        send = _Send(attempt.request.machine, job, retry=retry)
+        """Mark ``attempt`` as sent or launched by ``job``: Open leaves it alone.
+
+        Take its claim too, for the other sessions and apps. Raise ``RequestRefusedError``
+        while another holds it, such as one that tries the run again at the same time.
+        """
+        claim = self._records.claim(attempt)
+        if claim is None:
+            msg = f"Another session or app on this computer is sending the run {attempt.name}."
+            raise RequestRefusedError(msg)
+        send = _Send(attempt.request.machine, job, claim, retry=retry)
         with self._sending_lock:
             self._sending[attempt.name] = send
         return send
@@ -1598,13 +1644,17 @@ class RunJobs:
     def _unmark(self, attempt: Attempt) -> None:
         """Let Open read ``attempt`` again: a run ID taken, before anything was sent."""
         with self._sending_lock:
-            del self._sending[attempt.name]
+            send = self._sending.pop(attempt.name)
+        send.claim.release()
 
-    def _let_go(self, send: _Send, attempt: Attempt, write: Callable[[], None]) -> None:
+    def _let_go(
+        self, send: _Send, attempt: Attempt, write: Callable[[], None], *, ask: bool = True
+    ) -> None:
         """Write a send's last state with ``write``, and let the attempt go, in one step.
 
         A click that the state allows, such as Retry or a new input folder, is then never
-        refused while ``transfer_ended`` runs: its call comes after (``_end_send``). Once only.
+        refused while ``transfer_ended`` runs: its call comes after (``_end_send``), unless
+        not ``ask``, for an attempt that isn't this send's. Once only.
         """
         # under the turns' lock too: a call that ends meanwhile sees this one's turn taken
         with self._sending_lock, self._ended_turns:
@@ -1612,10 +1662,11 @@ class RunJobs:
                 return
             write()
             del self._sending[attempt.name]
+            send.claim.release()  # once its state is written: a session that takes it reads it
             if send.retry:
                 self._retrying.discard(attempt.run_id)
             send.let_go = True
-            send.ended = self._ask_ended(attempt)
+            send.ended = self._ask_ended(attempt) if ask else None
 
     def _end_send(self, send: _Send, attempt: Attempt) -> None:
         """Let the attempt go once its send and launch ended, then call ``transfer_ended``."""
@@ -1641,6 +1692,9 @@ class RunJobs:
                 self._unmark(attempt)
                 if retry == _NEW_IDS - 1:  # pragma: no cover (32 random bits, taken 3 times)
                     raise
+            except BaseException:  # pragma: no cover (no test makes the records' write fail)
+                self._unmark(attempt)  # its claim too: no session nor app would read it again
+                raise
             else:
                 return attempt, send
         raise AssertionError  # pragma: no cover (the loop returns or raises)
@@ -2038,22 +2092,39 @@ class RunJobs:
                 self._ended_turns.notify_all()
 
     def _end_cut(self, interrupted: Sequence[RunRecord]) -> None:
-        """Mark failed the runs whose send was cut, and remove their folders; in a job's thread."""
+        """Mark failed the runs whose send was cut, and remove their folders; in a job's thread.
+
+        A send that another session or app holds the claim of goes on: it stays as it is.
+        """
         for record in interrupted:
-            reason = "The app stopped while it sent the run."
+            claim = self._records.claim(record.attempt)
+            if claim is None:
+                continue
             try:
-                provider = self.provider(record.run.request.machine)
-                self._logged(provider, record.attempt).remove(record.ref)
-            except TransportError:
-                continue  # the machine doesn't answer: the run stays as it is, for the next Open
-            except (ProviderError, UnreadableError, RequestRefusedError, MachinesError) as error:
-                reason = f"{reason} Its folder on the machine is kept: {error}"
-            self._records.set_transfer(
-                record.attempt,
-                TransferState.failed,
-                self._clock(),
-                reason=reason,
-            )
+                self._end_claimed_cut(record)
+            finally:
+                claim.release()
+
+    def _end_claimed_cut(self, record: RunRecord) -> None:
+        """Mark failed a run whose send was cut, and remove its folder, once its claim is taken."""
+        # read again, once claimed: a send that has just ended wrote its last state
+        now = self._records.attempt(record.run.id, record.attempt.number)
+        if not _interrupted(now.transfer):
+            return
+        reason = "The app stopped while it sent the run."
+        try:
+            provider = self.provider(record.run.request.machine)
+            self._logged(provider, record.attempt).remove(record.ref)
+        except TransportError:
+            return  # the machine doesn't answer: the run stays as it is, for the next Open
+        except (ProviderError, UnreadableError, RequestRefusedError, MachinesError) as error:
+            reason = f"{reason} Its folder on the machine is kept: {error}"
+        self._records.set_transfer(
+            record.attempt,
+            TransferState.failed,
+            self._clock(),
+            reason=reason,
+        )
 
     def _retrieve_ended(self, machine: str) -> None:
         """Retrieve the ended runs of ``machine`` that wait for it; on the main thread."""
@@ -2066,6 +2137,9 @@ class RunJobs:
     ) -> Optional[Job[None, int]]:
         """Start the job that retrieves the attempt, unless one does already.
 
+        Another session or app retrieves it while it holds its claim: none starts here. Once
+        claimed, the record is read again: with ``files``, raise ``RequestRefusedError`` if
+        ``can_retrieve`` now refuses it, such as a folder removed since.
         With ``files``, the user's choice, the attempt waits to be retrieved from now on: a
         retry asked right after the choice finds it made, before the job's thread begins.
         """
@@ -2073,18 +2147,36 @@ class RunJobs:
         with self._sending_lock, self._transfers_lock:
             if name in self._retrieving or record.run.id in self._taking:
                 return None
-            if files is None:
-                # read again: a retrieval that ended since the check's read wrote its last state
-                try:
-                    record = self._records.attempt(record.run.id, record.attempt.number)
-                except KeyError:  # pragma: no cover (forgotten since the read: another session)
-                    return None
-                if not _retrieves(record.transfer):
-                    return None
-            retrieval = self._retrieving[name] = _Retrieval(record)
-        if files is not None:
-            self._set_transfer(record.attempt, TransferState.waiting_to_retrieve)
-        return self._main_view.jobs.start(self._retrieve, retrieval, files, into)
+            claim = self._records.claim(record.attempt)
+            if claim is None:
+                return None
+            # read again, once claimed: a retrieval that ended since the read, here or in
+            # another session, wrote its last state, and may have removed the folder
+            try:
+                record = self._records.attempt(record.run.id, record.attempt.number)
+            except KeyError:  # pragma: no cover (forgotten since the read: another session)
+                claim.release()
+                return None
+            except BaseException:  # pragma: no cover (no test makes the records' read fail)
+                claim.release()  # else no session nor app would retrieve it until this one ends
+                raise
+            if files is None and not _retrieves(record.transfer):
+                claim.release()
+                return None
+            if files is not None and not can_retrieve(record):
+                claim.release()
+                raise _not_retrievable(record.attempt)
+            retrieval = self._retrieving[name] = _Retrieval(record, claim)
+        try:
+            if files is not None:
+                self._set_transfer(record.attempt, TransferState.waiting_to_retrieve)
+            # once started, the job's function runs, and releases the claim
+            return self._main_view.jobs.start(self._retrieve, retrieval, files, into)
+        except BaseException:  # pragma: no cover (no test makes the records' write fail)
+            with self._transfers_lock:
+                del self._retrieving[name]
+            claim.release()  # else no session nor app would retrieve it until this one ends
+            raise
 
     def _report(self, attempt: Attempt, done: int, total: int) -> None:
         """Show the bytes of a transfer, at most ``total``: tar's headers aren't in it."""
@@ -2112,10 +2204,12 @@ class RunJobs:
             # the record says why: such as a folder gone, or a machine no longer listed
             self._last(retrieval, TransferState.failed, error)
         finally:
-            # no last state, such as a cancel when the app closes: the attempt stays as it is
+            # no last state, such as a cancel when the app closes: the attempt stays as it is,
+            # and the next session or Open that reads it retrieves it
             with self._transfers_lock:
                 if self._retrieving.get(attempt.name) is retrieval:
                     del self._retrieving[attempt.name]
+            retrieval.claim.release()
             if not retrieval.written:
                 self._ended(attempt)
             elif retrieval.ended is not None:
@@ -2144,6 +2238,10 @@ class RunJobs:
                 del self._retrieving[name]
                 if removes:
                     self._removing.add(name)
+                else:
+                    # a removal keeps the claim until it ends (``_retrieve``): another session
+                    # doesn't retrieve from a folder that is being removed
+                    retrieval.claim.release()
                 retrieval.written = True
                 retrieval.ended = self._ask_ended(retrieval.attempt)
 

@@ -20,6 +20,7 @@ the run records and the jobs; its views are planned.
 | `runner.transfers` | File lists, free space, safe unpacking, the transfer queue (§11) |
 | `runner.bookings` | Core bookings under `flock`, the queue of waiting runs (§9) |
 | `runner.bookings_remote` | The booking script, run by the machine's `python3` |
+| `runner.locks` | Locks on files of this computer, which a crash releases: `machines.json`, the claims of the transfers |
 | `runner.check` | Test connection and its help (§8) |
 | `runner.hooks` | The app's version probe and checks (§3) |
 | `testing` | `fake_ssh`: the fake `ssh` of the library's tests and of the apps' (§16) |
