@@ -11,6 +11,8 @@
 
 .. automodule:: composeui_hpc.app.views.selector
 
+.. automodule:: composeui_hpc.app.views.resources
+
 .. automodule:: composeui_hpc.app.views.preview
 
 .. automodule:: composeui_hpc.app.views.details

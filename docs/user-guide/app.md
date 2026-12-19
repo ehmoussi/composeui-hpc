@@ -537,6 +537,8 @@ def show_log() -> None:
 
 
 model.runs.records.changed.connect(show_runs)
+model.study.runs.changed.connect(show_runs)  # a run added to the study
+main_view.loaded.connect(show_runs)  # the study just opened
 main_view.runs.table.selection_changed.connect(show_log)
 main_view.runs.cancel_clicked.connect(cancel)  # a function that calls jobs.cancel
 ```
@@ -554,7 +556,7 @@ The run table, with the log of the run selected, which goes on:
   state is in a column of its own: execution, transfer and connection. "Last seen" is the time
   the execution state was read.
 - **The selection stays on its run** when the records change.
-- **Cancel is enabled only for a run that `can_cancel` accepts.** `cancel_clicked` gives the
+- **"Cancel run" is enabled only for a run that `can_cancel` accepts.** `cancel_clicked` gives the
   run's ID.
 - **Retrieve… is enabled only for a run that `can_retrieve` accepts.** `retrieve_clicked` gives
   the run's ID: open the choice of its files (see below).
@@ -718,7 +720,7 @@ main_view.details.attempt_selected.connect(show_log)
   details are those of the attempt selected: the last one first, and a later one that comes
   takes its place. An earlier attempt that the user selects stays selected, and
   `attempt_selected` gives its record: show its log.
-- **Cancel is enabled only for a run that `can_cancel` accepts.** `cancel_clicked` gives the
+- **"Cancel run" is enabled only for a run that `can_cancel` accepts.** `cancel_clicked` gives the
   run's ID. **"Abandon run…"** is enabled while an attempt holds its machine
   (`can_abandon`): it asks the user first, then `abandon_clicked` gives the run's ID. **"Follow
   again"** is enabled for a run abandoned (`can_follow_again`): `follow_again_clicked` gives its
@@ -904,12 +906,11 @@ main_view.connection.versions_found.connect(save_versions)  # with with_versions
 main_view.connection.cores_found.connect(screen.show_cores)
 ```
 
-- **Add, Edit and Import open one dialog.** Import fills it with the shared settings of the
-  file; the user fills in the user name, workspace and cores. OK checks the fields: a name, an
-  address, a workspace, folders that start with `/`, a core list, environments with a name and a
-  folder each. Then
-  the screen emits `machine_saved`. After an add or an import, start Test connection on the new
-  machine.
+- **"Add…", "Edit…" and "Import…" open one dialog.** "Import…" fills it with the shared
+  settings of the file; the user fills in the user name, workspace and cores. "Save" checks the
+  fields: a name, an address, a workspace, folders that start with `/`, a core list,
+  environments with a name and a folder each. Then the screen emits `machine_saved`. After an
+  add or an import, start Test connection on the new machine.
 - **The dialog has a tab per topic.** Connection holds the name, the address, the folders and
   the cores, and opens first. Environments holds a table, a row per environment, whose name
   and folder the user edits in place; the setup lines of the row selected are under it.
@@ -924,7 +925,7 @@ main_view.connection.cores_found.connect(screen.show_cores)
   retrieved can be removed. Then `jobs.provider` and `jobs.log` refuse its runs with
   `RequestRefusedError`, and so do Retry and Retrieve. Catch the refusal in each slot and show
   it: an error that leaves a slot stops the slots after it.
-- **Export** gives a file, `<name>.json`, with `export_machine`'s text. The local machine can't
+- **"Export…"** gives a file, `<name>.json`, with `export_machine`'s text. The local machine can't
   be exported or removed. A WSL machine can't be edited in this version.
 - **Edit on the local machine changes its workspace, cores and environments only.** The other
   fields are locked, and the dialog says so. `machine_saved` gives the local machine edited:
@@ -936,7 +937,9 @@ main_view.connection.cores_found.connect(screen.show_cores)
   user selects it and copies it. Stop ends the test once its step has ended. A successful test
   emits `versions_found` with the machine's name and the versions found. The view shows the
   versions that changed since the last test: save them with `with_versions`. Of the local
-  machine, only the versions of the user's environments, own or edited, are saved.
+  machine, the versions of the user's environments are saved, and a version read for an
+  environment that the app gives without a version, while its folder and setup lines stay the
+  same. A version that the app gives wins.
 - **A machine without a core list shows the cores that its account may use,** such as
   `all — 0-5`, once Test connection has read them. `cores_found` gives the machine tested and
   these cores, even when a later step fails, but not after Stop: give them to
@@ -966,7 +969,7 @@ machine's provider; it reads the runs in a job. Another machine selected cancels
 
 - **One table shows the run folders, sorted by name:** by label, then by date. A folder that
   can't be read, such as one from a newer version, has its reason in the "Problem" column.
-- **Remove** acts on runs that this computer holds and that have ended. It asks first, then
+- **"Remove runs"** acts on runs that this computer holds and that have ended. It asks first, then
   emits `remove_runs_clicked`. `jobs.remove(runs)` removes them in a job. A run that the machine
   refuses, such as one taken over since the read, stays; the job fails with the first refusal,
   after it removes the others. The record of each removed run gets the transfer state

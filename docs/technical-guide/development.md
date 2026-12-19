@@ -95,10 +95,11 @@ and branches.
 ## The documentation
 
 The site is built with [Sphinx](https://www.sphinx-doc.org/), [MyST](https://myst-parser.readthedocs.io/)
-for the Markdown pages, and the [Furo](https://pradyunsg.me/furo/) theme:
+for the Markdown pages, and the [Furo](https://pradyunsg.me/furo/) theme. `make docs` installs
+the `docs` group and the extras itself. Don't run `uv sync --group docs`: it leaves out the
+extras, so it removes ComposeUI, and the tests of the app layer then skip.
 
 ```bash
-uv sync --group docs
 make docs      # any warning fails the build
 ```
 
