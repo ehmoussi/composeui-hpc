@@ -4,6 +4,19 @@ This page shows what happens on the machine during a run: the run folder, `run.s
 the core bookings, how the state is read, and what the transports do. You don't need it to
 start runs. Read it to understand a run's files, or to find out why a run behaves as it does.
 
+A few words of Linux come back on this page:
+
+- **A session** is a group of processes. A new session has no terminal, so the end of the
+  connection that started it doesn't stop it. `run.sh` leads the session of its run, and the
+  processes of the command join it.
+- **`setsid`** starts a program as the leader of a new session, and **`nohup`** makes it ignore
+  the hang-up signal of a closed terminal.
+- **`flock`** holds a lock on a file: of two programs that take it, the second waits for the
+  first to let it go.
+- **`noclobber`** (`set -C`) is the shell option that refuses to overwrite a file that exists:
+  of two programs that create the same file, one only succeeds.
+- **A cgroup** is a Linux group of processes that the kernel holds to a memory limit.
+
 ## The run folder
 
 On a plain machine, each attempt has a run folder in the machine's workspace. The run folder is
@@ -13,7 +26,8 @@ and a newer app can follow an older app's runs.
 ```text
 <workspace>/<run-id>/
   inputs/           the copy of the input folder
-  external/         inputs from outside the input folder, if any
+  external/         inputs from outside the input folder, if any; external.2/ for a second
+                    input of the same name
   earlier/          the copies of the inputs from earlier runs, if any
   run/              the command's working folder, and its log run/log
   run.sh            the wrapper that runs the command under its caps
@@ -22,14 +36,16 @@ and a newer app can follow an older app's runs.
   cores             the run's booked cores
   memory_cap        cgroup, systemd or uncapped: how the memory was capped, with a memory limit
   cgroup            the path of the run's cgroup, when run.sh made one
-  launched          written once, when run.sh starts: a run never starts twice
+  launched          created once by the launch, just before it starts run.sh: a run never
+                    starts twice
   boot_id           the machine's boot when run.sh started, written before pid
   pid               run.sh's process, the leader of the run's session
-  cancel_requested  written by a cancel, or by run.sh when it gets TERM
+  cancel_requested  written by a cancel, or by run.sh when it gets TERM, INT or HUP
   canceled          the cancel reached the run before its command ended
   out_of_memory     the kernel killed the run for its memory limit, in its cgroup
-  exit_code         written when the command ends
-  state             sent, running or ended
+  exit_code         written by run.sh when it ends, or by a cancel that had to kill run.sh
+  state             sent by the provider once the inputs are sent; running, then ended, by
+                    run.sh, or ended by a cancel that had to kill it
   retrieved         each retrieval: the computer, its time, its files; a format version
   lock              the lock of a takeover, a retrieval, a removal or run.sh's pid, with flock
 ```
@@ -37,18 +53,41 @@ and a newer app can follow an older app's runs.
 - **Each attempt of a run has its folder.** A run tried again runs in `<workspace>/<run-id>.2/`,
   then `.3`. The folder of the first attempt keeps its name, `<run-id>`.
 - **The folder is private.** It is made with `umask 077`: only the account can read it.
-- **Each file is written beside, then moved.** A reader never finds an empty `pid` or
-  `exit_code`.
-- **Format versions.** `request.json` and `retrieved` carry a format version. A newer version
-  of ComposeUI HPC reads the folders of an older one. An older version refuses a newer folder's
-  `request.json` with `NewerFormatError`, and leaves the folder alone.
+- **Each file is written beside, then moved,** or created at once, as `launched` is. A reader
+  never finds an empty `pid` or `exit_code`.
+- **Format versions.** `request.json` and `retrieved` carry a format version. `request.json` is
+  written in the oldest format that holds the fields that the request uses. A newer version of
+  ComposeUI HPC reads the folders of an older one. An older version refuses a folder in a newer
+  format with `NewerFormatError`, and leaves the folder alone. So it still reads a newer
+  version's run that uses no new field.
+
+## A run's life on the machine
+
+The files of the run folder come in this order, each written by one part of ComposeUI HPC:
+
+1. **The send makes the run folder.** The provider makes the workspace if it is missing. Then, in
+   one command, it makes the folder with `holder`, `request.json`, `run.sh`, and the app's files
+   in `run/`. It sends the inputs into `inputs/` and `external/`, then writes `sent` to `state`.
+2. **The booking chooses the cores.** Under `flock`, the booking script writes the run's
+   `cores`. When too few cores are free, the run waits, `sent` without `launched`.
+3. **The launch starts `run.sh`.** It creates `launched` with `noclobber`, then starts `run.sh`
+   with `setsid nohup`, and waits for its `pid`.
+4. **`run.sh` runs the command.** It writes `boot_id`, `pid`, `running` to `state`, and, with a
+   memory limit, `memory_cap`. Once the command ends, it writes `out_of_memory` or `canceled` if
+   they apply, then `exit_code`, then `ended` to `state`.
+   [What `run.sh` does](#what-runsh-does) gives each step.
+5. **A cancel of a run that hasn't ended** writes `cancel_requested`. If it has to kill
+   `run.sh`, it writes `canceled`, `exit_code` `137` and `ended` itself.
+6. **A retrieval** writes `retrieved`, with the computer, its time and its files.
+7. **A removal** moves the folder to a hidden `.removing-<folder>` beside it, then deletes it.
 
 ## What `run.sh` does
 
-`run.sh` is the wrapper of the run, written for each attempt. `run_script` in
-`composeui_hpc.runner.runfolder` writes it. In order, it:
+`run.sh` is the wrapper of the run, written for each attempt. The provider writes it. In order, it:
 
-1. Sets `umask 077`, and traps `TERM`, `INT` and `HUP`.
+1. Sets `umask 077`, and traps `TERM`, `INT` and `HUP`. The trap writes `cancel_requested`.
+   Before the command starts, it keeps the command from starting. While the command runs, it
+   sends `TERM` to the command. After the time limit, it leaves the run to `timeout`.
 2. Takes the run folder's `lock`, and writes `boot_id`, then `pid`. If a removal took the
    folder away meanwhile, it ends there, with the exit code `90`, and starts nothing.
 3. Enters `run/`, and sends its output to `run/log`. If `run/` is missing, it writes the exit
@@ -56,7 +95,8 @@ and a newer app can follow an older app's runs.
 4. Writes `running` to `state`.
 5. Copies the inputs from earlier runs into `earlier/`, one at a time, each in the background
    so that a cancel ends it. A copy that fails ends the run with the exit code `91`
-   (`EXIT_EARLIER_INPUT`), its reason in the log; a cancel ends it with `143`.
+   (`EXIT_EARLIER_INPUT`), its reason in the log; a cancel ends it with `143`. The cores are
+   booked during the copies, and the time limit doesn't count them.
 6. Runs the environment's setup lines, as given.
 7. Sets `OMP_NUM_THREADS` to the threads, `TMPDIR` to the machine's `tmpdir`, and the
    environment's `bin` first on `PATH`. It turns off the MPI libraries' own binding.
@@ -86,6 +126,8 @@ timeout --kill-after=30 <time limit> \
   <command>
 ```
 
+`$chpc_dir` is the run folder, in `run.sh`'s own variables.
+
 - **A machine's `memory_cgroup` comes first,** if it holds `cgroup.procs`, as a cgroup does. The
   command runs in `<memory_cgroup>/chpc-<run-id>-<attempt>`, in place of `systemd-run`. That cgroup
   has the run's `memory.max`, a `memory.swap.max` of `0`, and `memory.oom.group`: the whole run ends
@@ -94,10 +136,11 @@ timeout --kill-after=30 <time limit> \
 - **The run's cgroup goes once the command has ended.** `run.sh` tries for 3 s at most: the
   kernel frees the processes of a run killed for memory, or canceled, a moment later. Where
   `run.sh` was killed first, the removal of the run folder removes the cgroup. A process left in
-  it keeps it, until a later removal or the machine's reboot. So does a process that a cancel's
-  `TERM` doesn't reach, such as a solver under a shell, until the cancel's `KILL`.
-- **The account's sessions must start in a cgroup under `memory_cgroup`,** not in it: a cgroup
-  that gives its controllers to its children holds no process. A process moves only between two
+  the cgroup keeps the cgroup until a later removal or the machine's reboot. A solver under a
+  shell, which the cancel's `TERM` doesn't reach, also keeps it until the cancel's `KILL`.
+- **For the administrator: the account's sessions must start in a cgroup under
+  `memory_cgroup`,** not in it: a cgroup that gives its controllers to its children holds no
+  process. A process moves only between two
   cgroups of the account's. In a container, the entrypoint, as root, makes the cgroup, gives it
   to the account, and puts `sshd` in a cgroup under it. Docker mounts the cgroups read-only:
   the entrypoint needs `--cap-add SYS_ADMIN` to mount them again writable.
@@ -124,9 +167,14 @@ does to a run.
   lowest free cores among those that the run may use, and writes the run's `cores` file and its
   booking. Two apps can't book the same cores. The booking script runs on the machine's
   `python3`, which can be as old as 3.6.
-- **A booking ends with its run.** It is stale when its folder is gone, when `exit_code` is
-  written, when its `pid` is from another boot or is no longer its `run.sh` with no process left
-  in its session, or when it has no `pid` 5 minutes after the booking.
+- **A booking ends with its run.** It is stale, and its cores are free again, when:
+  - its run folder is gone;
+  - its `exit_code` is written;
+  - its `pid` is from another boot;
+  - its `pid` file holds no number;
+  - the process `pid` is another program than its `run.sh`;
+  - the process `pid` is gone, and no process is left in its session;
+  - it has no `pid` 5 minutes after the booking.
 - **A run booked again keeps its cores**, as its `run.sh` may already read them.
 - **A run that waits for its cores** is `sent`, without a `launched` file.
 - **With `hpc.ALL_CORES`,** the booking script reads the cores that the account's processes may
@@ -154,7 +202,7 @@ matches gives the state:
 | no `pid`, `sent` without `launched` | `waiting_for_cores` |
 | no `pid`, otherwise | `submitting` |
 | `pid`, the session gone, with `cancel_requested` | `canceled` |
-| `pid`, the session gone, no `exit_code` | `machine_stopped` |
+| `pid`, the session gone, no `exit_code` | `machine_stopped`, "The machine stopped during the run: its process is gone, with no exit code." Usually a reboot: `boot_id` differs |
 | no folder | `unknown`, "The remote copy no longer exists (perhaps retrieved from another computer)." |
 
 **A `pid` alone is not the run.** The process `pid` must be the folder's `run.sh`, on the same
@@ -163,9 +211,9 @@ boot. Without it, the run's session must still hold a process.
 ## Transports
 
 A transport runs commands on a machine and moves files to and from it. It doesn't schedule.
-The transports are in `composeui_hpc.runner.transport`. Beside `SSHTransport` and
-`LocalTransport`, `LoggingTransport(inner, path)` runs the `inner` transport and logs each
-command (see [Log a run's commands](runs.md#log-a-runs-commands)).
+Beside `hpc.SSHTransport` and `hpc.LocalTransport`, `hpc.LoggingTransport(inner, path)` runs
+the `inner` transport and logs each command
+(see [Log a run's commands](runs.md#log-a-runs-commands)).
 
 ```python
 import composeui_hpc as hpc
@@ -177,8 +225,9 @@ print(completed.returncode, completed.stdout.decode())
 
 - **`run(command, timeout=, stdin=)`** runs a command, given as a list, and waits for it. It
   returns a `Completed`: the exit code, the output, the error output and the duration. A
-  command that fails returns its exit code. Without `stdin`, the command gets an empty standard
-  input, never the app's.
+  command that fails returns its exit code. Past `timeout`, `run` raises `CommandTimeoutError`.
+  When `ssh` itself can't connect, `SSHTransport.run` raises `ConnectionFailedError`. Without
+  `stdin`, the command gets an empty standard input, never the app's.
 - **`stream(command)`** returns the argv that runs the command, for the caller to run and read
   as it goes, such as with ComposeUI's `Job.run_process`.
 - **`send_tar` and `receive_tar`** move files in one tar stream. `receive_tar` never unpacks the
@@ -192,7 +241,6 @@ when `compress` is on. The command is one line, each argument quoted with `shlex
 **Shared connections.** On Linux and macOS, the commands of a machine share one connection
 (`ControlMaster=auto`, `ControlPersist=60`). The sockets are in `$XDG_RUNTIME_DIR/chpc`, or in
 `/tmp/chpc-<uid>` when that path is too long for a socket, or when `$XDG_RUNTIME_DIR` doesn't
-exist. The folder must belong to the account
-and have mode 700: otherwise `SSHTransport` raises `TransportError` and runs nothing, as another
-account could use the open connections. Windows' OpenSSH has no `ControlMaster`: there each
-command opens its own connection, slower but working.
+exist. The folder must belong to the account and have mode 700: otherwise `SSHTransport` raises
+`TransportError` and runs nothing, as another account could use the open connections. Windows'
+OpenSSH has no `ControlMaster`: there each command opens its own connection, slower but working.
