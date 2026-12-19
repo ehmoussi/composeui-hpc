@@ -7,20 +7,24 @@ to a Linux server over SSH. Last, you try the reference app: the same solver in 
 ## Install
 
 ComposeUI HPC needs Python 3.9 or newer. It is not on PyPI yet: install it from a clone of the
-repository, which this page uses for the fake solver of `examples/`.
+repository, which this page uses for the fake solver of `examples/`. Install it in a virtual
+environment: a recent Debian or Ubuntu refuses `pip install` into the system's Python.
 
 ```bash
 git clone https://github.com/ehmoussi/composeui-hpc
 cd composeui-hpc
-pip install .            # the runner layer: attrs and cattrs only
+python3 -m venv .venv
+. .venv/bin/activate
+pip install .            # the runner layer: attrs, cattrs and typing-extensions only
 ```
 
-In your own app, depend on the GitHub repository instead:
+In a new terminal, activate the environment again with `. .venv/bin/activate`. In your own app,
+depend on the GitHub repository instead:
 `composeui-hpc @ git+https://github.com/ehmoussi/composeui-hpc.git`.
 
-You don't need [ComposeUI](https://github.com/ehmoussi/composeui): this page, like the whole runner layer, works in any
-Python program.
-`pip install ".[ui]"` adds ComposeUI, for the app layer: see [In a ComposeUI app](user-guide/app.md).
+You don't need [ComposeUI](https://github.com/ehmoussi/composeui): this page, like the whole
+runner layer, works in any Python program. `pip install ".[ui]"` adds ComposeUI, for the app
+layer: see [In a ComposeUI app](user-guide/app.md).
 
 To retrieve results, the Python on your computer must be recent enough to unpack files safely
 (`tarfile.data_filter`):
@@ -47,19 +51,27 @@ cd tutorial
 
 The six steps below build one script, step by step. [The whole script](#the-whole-script) puts
 them together: copy it into `first_run.py`, and run it from the `tutorial` folder with
-`python first_run.py`. It works on Linux, with the tools that a run needs on its machine:
-`taskset`, `timeout`, `setsid`, `nohup`, `flock`, `pgrep`, `pkill` and `python3`.
+`python first_run.py`.
+
+Your computer is the machine here, so it needs what a run needs on its machine: Linux, `sh`, and
+these tools: `tar`, `taskset`, `timeout`, `setsid`, `nohup`, `flock`, `tail`, `pgrep`, `pkill`
+and `python3`. On Windows, run the tutorial in WSL, or skip to
+[Run it on a server over SSH](#run-it-on-a-server-over-ssh). macOS lacks `taskset`.
 
 ![first_run.py describes the machine, the provider and the request (steps 1 to 3). Step 4 sends the case folder's files to the run folder on the machine and starts run.sh there. Step 5 brings back the log and the run's state. Step 6 retrieves the results into the case folder.](images/first-run.svg)
 
 ### 1. Describe the machine
 
-Every name of the library is in one namespace, imported as `hpc`, as NumPy is as `np`.
+Every name of the library is in one namespace, imported as `hpc`, as NumPy is imported as
+`np`.
 
 A `Machine` says where runs go. Here it is your computer (`hpc.Local()`): its runs book their
 cores among all the cores of your computer, so that two runs never share one. Its workspace is
-the folder where each run gets its own run folder: the first run makes it. An `Environment` is
-an installation of the solver: here, the system's Python.
+the folder where each run gets its own run folder: the first run makes it. Its `tmpdir` is the
+folder that a run gets as `TMPDIR`, for its temporary files.
+
+An `Environment` is an installation of the solver. Its `path` is the folder of that
+installation: its `bin` comes first on the run's `PATH`. Here it is `/usr`, the system's Python.
 
 ```python
 import subprocess
@@ -93,7 +105,8 @@ provider = hpc.PlainProvider(machine, hpc.LocalTransport())
 ```
 
 **More:** [The plain provider](user-guide/providers.md#the-plain-provider): how it runs a command,
-what the machine needs, its methods and its settings.
+what the machine needs, and its settings.
+[The methods of a provider](user-guide/providers.md#the-methods-of-a-provider) lists what it does.
 
 ### 3. Say what to run
 
@@ -122,7 +135,9 @@ what `check` refuses.
 Each start of a run is an `Attempt`: `new_attempt` gives the first one, with a new run ID and a
 folder in the workspace. `start` sends the inputs, then starts the run detached: if your script
 stops now, the run goes on. Keep the `RunRef` that it returns. With it, you find the run again
-later, even after a restart.
+later, even after a restart. This script doesn't keep it: in an app, the run records keep it
+([Record the runs](user-guide/app.md#record-the-runs)). Without them, the machine's
+[stored runs](user-guide/stored-runs.md#list-the-runs-of-a-machine) list it.
 
 ```python
 attempt = provider.new_attempt(request)
@@ -218,7 +233,7 @@ provider.retrieve(ref, files, here / "case")
 Run the script. It prints the solver's log, then `completed 0`:
 
 ```text
-fake solver · 2 threads · 5 steps · cores 0,1,2,3
+fake solver · 2 threads · 5 steps · cores 0,1
 step 1/5 · residual 1.0e-01
 ...
 step 5/5 · residual 1.0e-05
@@ -226,13 +241,37 @@ done, exit code 0
 completed 0
 ```
 
-The `case/` folder now holds `log` and `result.json`. The run folder in `work/` holds what the
+The run books 2 cores, one per thread: their numbers can differ on your computer. The `case/`
+folder now holds `log` and `result.json`. The run folder in `work/` holds what the
 run left on the machine: see [How runs work](user-guide/how-runs-work.md).
+
+**If the script fails,** read its error first: `check` names what the request lacks, and `start`
+names the folder or the command that failed. Test connection then checks your computer step by
+step, and says what to do at each failure:
+
+```python
+for result in hpc.check_machine(machine, hpc.LocalTransport()):
+    print(result.step.value, result.message)
+```
+
+See [Test connection](user-guide/test-connection.md).
 
 ## Run it on a server over SSH
 
-To run on a Linux server, change only the machine and the transport. The rest of the script
-stays the same, with `machine="server"` in the request.
+To run on a Linux server, you need an account on it that you reach with `ssh`, with a key and
+no password prompt. If you don't have one yet, make a key and install it on the server once:
+
+```bash
+ssh-keygen -t ed25519                     # press Enter to keep the default file
+ssh-copy-id user@server.example.org       # asks for your password on the server, once
+ssh user@server.example.org true          # must print nothing and ask nothing
+```
+
+If you gave the key a passphrase, unlock it once per session with `ssh-add`: ComposeUI HPC
+can't type it for you.
+
+Then change only the machine and the transport. The rest of the script stays the same, with
+`machine="server"` in the request.
 
 ```python
 import composeui_hpc as hpc
@@ -252,8 +291,7 @@ provider = hpc.PlainProvider(machine, hpc.transport_for(machine))
   kind has: the address and the cores.
 - **`address`** is anything that `ssh` accepts: `user@host`, or a `Host` alias of your
   `~/.ssh/config`, with its port, key and `ProxyJump`. ComposeUI HPC uses your system's `ssh`.
-- **The login must work without a prompt:** use a key, unlocked in an agent if it has a
-  passphrase.
+- **The login must work without a prompt,** as the last command above checks.
 - **`cores`** lists the cores that your runs may use, or is `hpc.ALL_CORES` for all the cores
   of the server. Each run is pinned to its share of them, and two of your runs never share a
   core. When none are free, `start` raises
@@ -280,13 +318,17 @@ The images below show the app on the web. Qt and Textual show the same views.
 
 ### 1. Start the app
 
-The app needs [uv](https://docs.astral.sh/uv/). From the clone of the repository, install the
-development dependencies and the renderers of ComposeUI, then start the app:
+The app needs [uv](https://docs.astral.sh/uv/). From the clone of the repository, install
+ComposeUI with its renderers, then start the app. The `screenshots` group holds ComposeUI with
+its three renderers, the web, Qt and Textual, that the `ui` extra leaves out:
 
 ```bash
-uv sync --group dev --group screenshots --all-extras
+uv sync --group screenshots --all-extras
 uv run python examples/app.py
 ```
+
+`uv sync` makes its own `.venv` in the clone, in place of the one of [Install](#install). Run
+`deactivate` first if that one is active.
 
 Open the address that the app prints. `--backend qt` shows the app in a window, and
 `--backend textual` in the terminal.
@@ -298,7 +340,7 @@ there as it starts: the environment `dev`.
 ### 2. Describe the case
 
 1. Make an empty folder for the case, such as `tutorial/app-case`.
-2. In **Case folder**, choose this folder. The app sends it to the machine.
+2. In **Case folder**, choose this folder. The app sends it to the machine at each run.
 3. Set **Steps** to 8 and **Time per step** to 0.5 s. Keep **Exit code** and **Memory used**
    at 0.
 
@@ -307,12 +349,15 @@ there as it starts: the environment `dev`.
 1. Click **Run…**. The app writes the settings into `case.json`, in the case folder.
 2. Select the machine `local` and its environment `dev`, then click **Choose**. A machine that
    can't be reached is grayed out. An environment shows the version of the solver that Test
-   connection read, and a note when this app wasn't tested with it.
+   connection read, and a note when this app wasn't tested with it. On a first start, no test
+   has run yet: `dev` shows "dev — version unknown", and you can choose it all the same. The
+   image shows `local` with more environments, and a second machine, after a test.
 
    ![The choice of a machine and of its environment](images/machine-selector-web.png)
 
 3. Set the resources: threads, MPI ranks, a memory limit and a time limit. An empty limit means
-   no limit. Click **Continue**.
+   no limit. **Allowed cores** limits the cores that the run may book; keep it empty for all of
+   them. Click **Continue**.
 
    ![The resources of the run](images/resources-dialog-web.png)
 
@@ -384,37 +429,43 @@ folders stored on the machine selected, with the disk space that each one uses.
 
 ![The Machines page](images/machines-web.png)
 
-1. Click **Add…**. In the **Connection** tab, fill in the server's name, its address, its
-   workspace and its temporary folder. The address is anything that `ssh` accepts, such as a
-   `Host` of your `~/.ssh/config`.
+1. Click **Add…**. In the **Connection** tab, fill in the server's name, its address, such as
+   `user@server.example.org`, its workspace and its temporary folder. The address is anything
+   that `ssh` accepts, such as a `Host` of your `~/.ssh/config`. **Cores** is a core list, such
+   as `0-7`, or `all` for all the cores that your account may use.
 
    ![The connection of a machine](images/machine-dialog-web.png)
 
-2. In the **Environments** tab, add an environment, such as `fake` in `/opt/fake`. Its setup
-   lines run before the solver, such as `module load openmpi`.
+2. In the **Environments** tab, add an environment, such as `fake` in `/home/user/fake`, a folder
+   of your account on the server. Its setup lines run before the solver, such as
+   `module load openmpi`.
 
    ![The environments of a machine](images/machine-environments-web.png)
 
 3. Click **Save**, then **Test connection**.
 
+The images of these two tabs show another server, `cluster`, with its own values.
+
 On a new server, the environment's folder doesn't exist yet. Test connection stops at the
-environment, and its help gives the command that makes it, such as `mkdir -p /opt/fake`. Run it
-on the server, then click **Test connection** again.
+environment, and its help gives the command that makes it, such as `mkdir -p /home/user/fake`.
+Run it on the server, then click **Test connection** again.
 
 The fake solver isn't on the server yet, so Test connection stops at the check
 `fake-solver in <environment>`. Its help gives the commands that install the solver from your
 computer, such as:
 
 ```bash
-ssh alice@server 'mkdir -p /opt/fake/bin'
-scp examples/solver.py alice@server:/opt/fake/bin/fake-solver
-ssh alice@server 'chmod +x /opt/fake/bin/fake-solver'
+ssh user@server.example.org 'mkdir -p /home/user/fake/bin'
+scp examples/solver.py user@server.example.org:/home/user/fake/bin/fake-solver
+ssh user@server.example.org 'chmod +x /home/user/fake/bin/fake-solver'
 ```
 
 Copy them into a terminal, then click **Test connection** again. The test reads the solver's
 version, `fake solver 1.0`, and the app saves it with the machine.
 
-![Test connection of the machine selected, each step passed](images/test-connection-web.png)
+The image shows the same test on the machine `local`, with each step passed:
+
+![Test connection of the machine local, each step passed](images/test-connection-web.png)
 
 The **Transfers** tab of a machine sets when the app asks you:
 
