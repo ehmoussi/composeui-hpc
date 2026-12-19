@@ -58,7 +58,10 @@ ALL_JOBS: weakref.WeakSet[Jobs] = weakref.WeakSet()
 
 
 def recorded(init: Callable[[Jobs, MainView], None]) -> Callable[[Jobs, MainView], None]:
-    """Return ``Jobs.__init__`` that keeps each ``Jobs`` made in ``ALL_JOBS``, for ``stop_apps``."""
+    """Return a ``Jobs.__init__`` that keeps each ``Jobs`` made in ``ALL_JOBS``.
+
+    ``wait_for_job_threads`` waits for their threads.
+    """
 
     def record(jobs: Jobs, main_view: MainView) -> None:
         init(jobs, main_view)
@@ -113,7 +116,15 @@ def stop_apps() -> None:
                     raise
     if _RUNNING:
         _RUNNING[-1].close()
-    # the stop forgets the rounds that go on: wait for their threads, as they can book and launch
+    wait_for_job_threads()
+
+
+def wait_for_job_threads() -> None:
+    """Wait until the jobs in ``ALL_JOBS`` have no thread alive, those of a stopped service too.
+
+    A service forgets its jobs when it stops, such as a round of the checks that goes on. That
+    round can still book cores and launch a run.
+    """
     deadline = time.monotonic() + DEADLINE_S
     while any(jobs.has_workers for jobs in list(ALL_JOBS)):
         assert time.monotonic() < deadline, "a job's thread didn't end"

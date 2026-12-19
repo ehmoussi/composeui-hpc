@@ -80,6 +80,21 @@ def opened(control_root: Path) -> Iterator[list[Example]]:
 
 
 @pytest.fixture
+def fake_ssh(fake_ssh: Path, opened: list[Example], home: Path) -> Iterator[Path]:
+    """Play the server with the fake ``ssh``, until the apps and their checks have stopped.
+
+    Once the fake ``ssh`` ends, ``ssh`` is this computer's again: an app still open would reach
+    for a real ``server``.
+    """
+    del home  # its service of the checks runs: stop it here, before the fake ssh goes
+    yield fake_ssh
+    for app in opened:
+        if not app.is_closed:
+            app.close()
+    stop_apps()
+
+
+@pytest.fixture
 def open_app(home: Path, case: Path, opened: list[Example]) -> Callable[[], Example]:
     """Return a function that starts the app, its case folder filled in."""
     del home  # requested for its environment only

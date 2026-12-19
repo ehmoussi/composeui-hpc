@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import logging
 import os
 import shutil
 import sqlite3
@@ -21,6 +22,9 @@ from typing import TYPE_CHECKING, Any, Callable, Optional, Union
 
 import attrs
 import pytest
+from composeui.core.application import Application
+from composeui.core.services import ServiceError
+from composeui.core.view import MainView
 
 from composeui_hpc.app import RunChecks, RunJobs, RunRecordTable, removed_from_machine
 from composeui_hpc.app import jobs as jobs_module
@@ -85,7 +89,7 @@ from composeui_hpc.runner.transport import (
     SSHTransport,
     TransportError,
 )
-from tests.app.runs import DEADLINE_S, GATE, RECORDS_FILES, App, request
+from tests.app.runs import DEADLINE_S, GATE, RECORDS_FILES, App, CountedChecks, request
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -111,6 +115,29 @@ def _provider(machine: Machine) -> PlainProvider:
 
 def _workspace(app: App) -> list[Path]:
     return list(Path(app.machine.workspace.as_posix()).iterdir())
+
+
+def test_an_app_that_runs_no_service_of_its_checks_logs_why(
+    app: App, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An app that doesn't pass the checks' service to ``run(services=[...])`` logs why."""
+    checks = CountedChecks(app.records, lambda: [app.machine], computer="laptop", remote_log=None)
+    # an app that ComposeUI built, as ``run`` builds it, without the service
+    main_view = Application(build_main_view=MainView).main_view
+    forgot = App(app.records, app.machine, main_view, checks=checks)
+
+    def refused() -> list[BaseException]:
+        return [
+            record.exc_info[1]
+            for record in caplog.records
+            if isinstance(record.exc_info, tuple) and isinstance(record.exc_info[1], ServiceError)
+        ]
+
+    with caplog.at_level(logging.ERROR):
+        forgot.jobs = RunJobs(main_view, app.records, checks, forgot.study.append)
+        forgot.wait(lambda: bool(refused()))
+
+    assert "`run(services=[...])`" in str(refused()[0])
 
 
 def test_a_run_is_recorded_and_in_the_study_before_anything_is_sent(app: App) -> None:

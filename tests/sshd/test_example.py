@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 import attrs
 import pytest
+from composeui.core.jobs import Jobs
 from composeui.core.services import running_services
 from composeui.core.study import open_study, save_study
 
@@ -31,6 +32,7 @@ from composeui_hpc.runner.model import (
 from composeui_hpc.runner.transport import SSHTransport
 from examples import app as example
 from tests.app.example import Example
+from tests.app.runs import recorded, wait_for_job_threads
 from tests.sshd.conftest import HOST, unique_folder
 
 if TYPE_CHECKING:
@@ -117,19 +119,26 @@ def server(
 
 
 @pytest.fixture
-def opened(server: Server, tmp_path: Path) -> Iterator[list[Example]]:
+def opened(
+    server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[list[Example]]:
     """Hold the apps that a test starts, their case in ``case/``; close those still open after.
 
     The check of their runs runs meanwhile, as ``run`` runs it: once the app's folder is set.
+    The check's rounds end before the server's folder is removed.
     """
     del server  # requested for the app's folder
     (tmp_path / "case").mkdir()
+    monkeypatch.setattr(Jobs, "__init__", recorded(Jobs.__init__))
     apps: list[Example] = []
-    with running_services(example.CHECKS.service):
-        yield apps
-        for app in apps:
-            if not app.is_closed:
-                app.close()
+    try:
+        with running_services(example.CHECKS.service):
+            yield apps
+            for app in apps:
+                if not app.is_closed:
+                    app.close()
+    finally:
+        wait_for_job_threads()
 
 
 def _start(opened: list[Example], case: Path) -> Example:
