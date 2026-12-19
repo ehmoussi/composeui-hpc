@@ -324,8 +324,8 @@ focused commits, each passing validation on its own.
    revert the break.
 3. For a test that waits on a detached run, a log or another process, slow that
    work down: make the fake solver sleep before writing its log or exiting. For a
-   test of the app layer, also delay `app/jobs.py` just before each job lets its
-   run go (the `discard` or `del` of its mark, such as in `_last`), and before
+   test of the app layer, also delay `app/jobs.py` and `app/checks.py` just before
+   each job lets its run go (the `discard` or `del` of its mark, such as in `_last`), and before
    each call of the app (`transfer_ended`). The test must still pass; a test that
    waits on time fails. Revert the delay.
 4. For concurrency tests (bookings, cancel during `sent`, two readers of

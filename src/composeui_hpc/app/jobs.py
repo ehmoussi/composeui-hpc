@@ -12,7 +12,6 @@ import shutil
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional, TypeVar, Union
 
@@ -22,6 +21,7 @@ from composeui.core.signal import Signal
 from composeui.core.view import LogType, T
 from typing_extensions import assert_never
 
+from composeui_hpc.app.checks import RunChecks, other_than, utc_now
 from composeui_hpc.app.records import (
     AttemptTakenError,
     RunIdTakenError,
@@ -31,7 +31,7 @@ from composeui_hpc.app.records import (
     removed_from_machine,
     waits_for_cores,
 )
-from composeui_hpc.runner.bookings import BookingError, cores_wanted
+from composeui_hpc.runner.bookings import BookingError
 from composeui_hpc.runner.check import check_machine
 from composeui_hpc.runner.machines import MachinesError, transport_for
 from composeui_hpc.runner.model import (
@@ -65,10 +65,10 @@ from composeui_hpc.runner.transfers import (
     build_file_list,
 )
 from composeui_hpc.runner.transport.errors import TransportError
-from composeui_hpc.runner.transport.remotelog import HeldTransport
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping, Sequence
+    from datetime import datetime
     from pathlib import PurePosixPath
 
     from composeui.core.jobs import Job, Task
@@ -81,7 +81,6 @@ if TYPE_CHECKING:
     from composeui_hpc.runner.model import Attempt, Machine, Resources, RunRequest
     from composeui_hpc.runner.providers.base import RunResults, StoredRun, StoredRuns, StoredSizes
     from composeui_hpc.runner.transfers import ListedFile, RemoteFile
-    from composeui_hpc.runner.transport import Transport
 
 __all__ = [
     "LogConnection",
@@ -146,10 +145,6 @@ _COPY_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}")
 REACH_TIMEOUT_S = 30.0
 
 
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
 def _launch_cut(transfer: TransferState) -> bool:
     """Return whether a run in ``transfer``, never read on its machine, may have started there."""
     if transfer is TransferState.sent:
@@ -198,11 +193,6 @@ def _goes_on(record: RunRecord) -> bool:
         and not record.execution.execution.ended
         and not let_go(record.transfer)
     )
-
-
-def _other_than(transfer: TransferState) -> tuple[TransferState, ...]:
-    """Return the transfer states but ``transfer``: a write that expects it skips the others."""
-    return tuple(state for state in TransferState if state is not transfer)
 
 
 def can_abandon(record: RunRecord) -> bool:
@@ -464,57 +454,6 @@ def read_stored_sizes(job: Job[StoredSizes, None], provider: PlainProvider) -> S
         return provider.stored_sizes()
     finally:
         job.raise_if_canceled()
-
-
-def _try_launch(
-    provider: PlainProvider, attempt: Attempt
-) -> Union[WaitingForCoresError, ProviderError, BookingError, None]:
-    """Launch a waiting run; return why it can't start or waits, or ``None`` when it starts."""
-    try:
-        provider.launch(attempt)
-    except (WaitingForCoresError, ProviderError, BookingError) as error:
-        return error
-    return None
-
-
-def _launch_line(
-    launch: Callable[[Attempt], Union[WaitingForCoresError, ProviderError, BookingError, None]],
-    line: Sequence[Attempt],
-) -> Optional[Exception]:
-    """Launch the waiting runs in the line's order; return the first error that isn't a wait.
-
-    Once a run waits, a run behind it is tried only when it fits in the cores that were free
-    then, among those that it may use, less those of the runs launched since, and it is booked
-    among them only: cores freed later go to the run ahead, at the next round. A run that can't
-    start for another reason holds no other back.
-    """
-    room: Optional[set[int]] = None  # the cores that the runs behind a waiting one may take
-    errors: list[Exception] = []
-    for attempt in line:
-        resources = attempt.request.resources
-        wanted = cores_wanted(resources)
-        allowed = resources.allowed_cores
-        usable = room if room is None or allowed is None else room.intersection(allowed)
-        if usable is None:
-            error = launch(attempt)
-        elif wanted > len(usable):
-            continue
-        else:
-            # booked in the room only: the booking takes the lowest free cores, and a core freed
-            # since could be one that the run ahead waits for. The run folder keeps its request.
-            room_only = attrs.evolve(resources, allowed_cores=tuple(sorted(usable)))
-            error = launch(
-                attrs.evolve(attempt, request=attrs.evolve(attempt.request, resources=room_only))
-            )
-        if isinstance(error, WaitingForCoresError):
-            room = set(error.free) if room is None else room.intersection(error.free)
-        elif error is not None:
-            errors.append(error)
-        elif room is not None and usable is not None:
-            # the booking's cores: the lowest of the room, unless another app booked some of
-            # them since; the room then keeps cores that this booking took, as a count did
-            room.difference_update(sorted(usable)[:wanted])
-    return next(iter(errors), None)
 
 
 def _interrupted(transfer: TransferState) -> bool:
@@ -891,7 +830,7 @@ class RunJobs:
         every: float = 30.0,
         always_retrieve: Sequence[str] = (),
         results: str = RESULTS_FOLDER,
-        clock: Callable[[], datetime] = _now,
+        clock: Callable[[], datetime] = utc_now,
         retry_delay: float = RETRIEVE_RETRY_DELAY_S,
         run_files: Optional[Callable[[Attempt], Mapping[str, bytes]]] = None,
         transfer_ended: Optional[Callable[[RunRecord], None]] = None,
@@ -913,10 +852,9 @@ class RunJobs:
         self.transfer_progress = Signal[str, int, int]()
         self._main_view = main_view
         self._records = records
-        self._machines = machines
+        self._checks = RunChecks(machines, computer=computer, clock=clock, remote_log=remote_log)
         self._add_to_study = add_to_study
         self._transfer_ended = transfer_ended
-        self._computer = computer
         self._every = every
         self._clock = clock
         #: the checking task of each machine, by its name, while it has runs that go on
@@ -930,9 +868,6 @@ class RunJobs:
         # the runs that a job of this process takes over now, with their machines: nothing of
         # them is retrieved, copied or tried again until the app has added them to its study
         self._taking: dict[str, str] = {}
-        # how many of these jobs started or ended: a holder read across one of them may be the
-        # one before it (``_taken_over``)
-        self._takeovers = 0
         self._sending_lock = threading.Lock()
         # the runs that a job of this process cancels now: a second cancel waits for the first
         self._canceling: set[str] = set()
@@ -959,7 +894,6 @@ class RunJobs:
         self._slots: dict[str, JobSlots] = {}
         self._retry_delay = retry_delay
         self._run_files = run_files
-        self._remote_log = remote_log
 
     def inputs(self, request: RunRequest) -> FileList:
         """Return the files to send for ``request``: ``build_file_list`` without the results.
@@ -1169,7 +1103,7 @@ class RunJobs:
                     record.attempt,
                     TransferState.abandoned,
                     self._clock(),
-                    unless=_other_than(record.transfer),
+                    unless=other_than(record.transfer),
                 )
 
     def follow_again(self, run_id: str) -> Job[str, None]:
@@ -1318,7 +1252,7 @@ class RunJobs:
         with self._sending_lock, self._transfers_lock:
             self._check_folder_free(run_id)
             self._taking[run_id] = run.ref.machine
-            self._takeovers += 1
+            self._checks.start_takeover(run_id)
         job = self._main_view.jobs.start(
             self._take_over, run, LocalPath(str(folder)), add_to_study or self._add_to_study
         )
@@ -1440,36 +1374,17 @@ class RunJobs:
         Raise ``RequestRefusedError`` when the machine is no longer in the list of machines,
         and ``MachinesError`` for one that this version can't reach.
         """
-        machine = next((machine for machine in self._machines() if machine.name == name), None)
-        if machine is None:
-            msg = f"The machine {name} is no longer in the list of machines."
-            raise RequestRefusedError(msg)
-        return self._through(machine, transport_for(machine))
+        return self._checks.provider(name)
 
-    def _through(self, machine: Machine, transport: Transport) -> PlainProvider:
-        return PlainProvider(machine, transport, computer=self._computer, clock=self._clock)
+    def _read_states(self, _job: Job[int, None], machine: str) -> int:
+        """Read the states of the machine's runs that go on, and launch the waiting ones.
 
-    def _held(self, provider: PlainProvider) -> PlainProvider:
-        """Return ``provider`` with its commands held, for ``_logged`` to write them later."""
-        if self._remote_log is None:
-            return provider
-        return self._through(provider.machine, HeldTransport(provider.transport))
-
-    def _logged(self, provider: PlainProvider, attempt: Attempt) -> PlainProvider:
-        """Return ``provider`` with its commands written to the attempt's ``remote.log``.
-
-        The commands that ``_held`` kept are written there first.
+        Return how many runs go on. The app hears of the runs that another computer took over.
         """
-        if self._remote_log is None:
-            return provider
-        transport = provider.transport
-        held = transport if isinstance(transport, HeldTransport) else HeldTransport(transport)
-        try:
-            path = self._remote_log(attempt)
-        except Exception:
-            _LOGGER.exception("The app's remote_log failed for the run %s", attempt.name)
-            return self._through(provider.machine, held.inner)
-        return self._through(provider.machine, held.to_file(path))
+        checked = self._checks.read_states(self._records, machine, self._ended)
+        if checked.refusal is not None:
+            raise checked.refusal
+        return checked.going_on
 
     def _start(
         self,
@@ -1480,7 +1395,7 @@ class RunJobs:
     ) -> str:
         """Check, record, send and launch a run, in a job's thread; return its ID."""
         inputs = _dated(inputs)
-        provider = self._held(self.provider(request.machine))
+        provider = self._checks.held(self.provider(request.machine))
         self._check_start(job, provider, request)
         attempt, send = self._record(job, provider, request)
         run_id = attempt.run_id
@@ -1550,7 +1465,7 @@ class RunJobs:
             # it changed since the click, such as taken over
             msg = f"The run {run_id} can't be tried again now."
             raise RequestRefusedError(msg)
-        provider = self._held(self.provider(record.run.request.machine))
+        provider = self._checks.held(self.provider(record.run.request.machine))
         attempt = provider.next_attempt(record.attempt, resources)
         self._check_start(job, provider, attempt.request)
         return provider, attempt
@@ -1569,7 +1484,7 @@ class RunJobs:
         """
         try:
             first()
-            provider = self._logged(provider, attempt)
+            provider = self._checks.logged(provider, attempt)
             self._send_in_line(send, provider, attempt, inputs)
             send.raise_if_asked()
         except Exception as error:
@@ -1792,96 +1707,6 @@ class RunJobs:
                 return  # a run that has ended is retrieved once it is taken over
         self.checks.pop(machine).cancel()
 
-    def _read_states(self, _job: Job[int, None], machine: str) -> int:
-        """Read the states of the machine's runs that go on, and launch the waiting ones.
-
-        Return how many runs go on. A failed read changes the connection state only, also when
-        the machine can't be reached at all, such as one removed from the list of machines. A
-        run that another computer holds now is ``taken_over``: it isn't launched here, and the
-        next round leaves it out.
-        """
-        going_on = self._records.unfinished(machine)
-        if not going_on:
-            return 0
-        takeovers = self._takeovers
-        try:
-            provider = self.provider(machine)
-            runs = provider.observe([record.ref for record in going_on])
-        except (ProviderError, TransportError, RequestRefusedError, MachinesError):
-            for record in going_on:
-                self._records.set_connection(record.attempt, ConnectionState.lost, self._clock())
-            raise
-        waits: set[str] = set()  # read waiting now: a run launched last round is read running
-        for record in going_on:
-            self._records.set_connection(record.attempt, ConnectionState.connected, self._clock())
-            observed = runs.get(record.ref)
-            if observed is None:
-                continue
-            self._records.observe(record.attempt, observed.state)
-            # a folder without a holder is nobody else's: its run is still followed
-            if observed.holder is not None and observed.holder != provider.computer:
-                error = RunTakenOverError(record.ref, observed.holder)
-                self._taken_over(record.attempt, error, takeovers)
-                self._ended(record.attempt)
-            elif observed.state.execution is ExecutionState.waiting_for_cores:
-                waits.add(record.attempt.name)
-        # the line is read again once the states are written: a run moved ahead during the read
-        # keeps its place. The first error that isn't a wait fails the round, after the
-        # launches. A run that the user abandoned since the read stays as it is
-        refusal = _launch_line(
-            lambda attempt: self._launch_waiting(provider, attempt),
-            [
-                record.attempt
-                for record in self._records.waiting(machine)
-                if record.attempt.name in waits and self._follows(record)
-            ],
-        )
-        if refusal is not None:
-            raise refusal
-        return len(going_on)
-
-    def _taken_over(self, attempt: Attempt, error: RunTakenOverError, takeovers: int) -> None:
-        """Record that another computer holds a run that goes on, as ``error`` says.
-
-        ``takeovers`` is ``_takeovers`` before the holder was read. If this app took a run over
-        since then, or takes this one over now, the holder read may be the one before: nothing
-        is written, and the next check or cancel reads it again. Nor is anything written over
-        another transfer state, such as a removal.
-        """
-        with self._sending_lock:
-            if attempt.run_id in self._taking or self._takeovers != takeovers:
-                return
-            self._records.set_transfer(
-                attempt,
-                TransferState.taken_over,
-                self._clock(),
-                reason=str(error),
-                unless=_other_than(TransferState.sent),
-            )
-
-    def _launch_waiting(
-        self, provider: PlainProvider, attempt: Attempt
-    ) -> Union[WaitingForCoresError, ProviderError, BookingError, None]:
-        """Launch a waiting run, as ``_try_launch`` does, and log it unless it still waits.
-
-        Each check tries again: the log of a run that waits for hours would only say so.
-        """
-        held = self._held(provider)
-        waits = False
-        try:
-            error = _try_launch(held, attempt)
-            waits = isinstance(error, WaitingForCoresError)
-            return error
-        finally:
-            if not waits:
-                self._logged(held, attempt)
-
-    def _follows(self, record: RunRecord) -> bool:
-        """Return whether this app still follows the attempt of ``record``, as recorded now."""
-        attempt = record.attempt
-        now = self._records.attempt(attempt.run_id, attempt.number)
-        return not let_go(now.transfer)
-
     def _follow_again(self, _job: Job[str, None], run_id: str, records: Sequence[RunRecord]) -> str:
         """Follow the abandoned attempts again, once their folders are read; in a job's thread."""
         provider = self.provider(records[0].run.request.machine)
@@ -1895,7 +1720,7 @@ class RunJobs:
         cut: list[RunRecord] = []
         for record, holder in zip(records, holders):
             # an attempt that is no longer abandoned, such as removed meanwhile, stays
-            unless = _other_than(TransferState.abandoned)
+            unless = other_than(TransferState.abandoned)
             if record.execution is None:
                 # its send was cut, and run.sh never started: end it as Open does
                 self._records.set_transfer(
@@ -1923,7 +1748,9 @@ class RunJobs:
     def _cancel(self, _job: Job[None, None], record: RunRecord) -> None:
         """Cancel a run, then record the state it ended in; in a job's thread."""
         try:
-            provider = self._logged(self.provider(record.run.request.machine), record.attempt)
+            provider = self._checks.logged(
+                self.provider(record.run.request.machine), record.attempt
+            )
             self._cancel_launched(provider, record.attempt)
         finally:
             with self._canceling_lock:
@@ -1936,11 +1763,11 @@ class RunJobs:
         Raise ``RunTakenOverError``, once recorded, for a run that another computer holds.
         """
         ref = RunRef(machine=provider.machine.name, folder=attempt.folder)
-        takeovers = self._takeovers
+        takeovers = self._checks.takeovers()
         try:
             provider.cancel(ref)
         except RunTakenOverError as error:
-            self._taken_over(attempt, error, takeovers)
+            self._checks.taken_over(self._records, attempt, error, takeovers)
             raise
         # the cancel returns once the run has ended: its end, or a crossing exit code
         state = provider.states([ref]).get(ref)
@@ -1998,7 +1825,7 @@ class RunJobs:
         finally:
             with self._sending_lock:
                 del self._taking[run_id]
-                self._takeovers += 1
+                self._checks.end_takeover(run_id)
         return run_id
 
     def _record_taken(self, run: StoredRun, attempt: Attempt, folder: LocalPath) -> None:
@@ -2114,7 +1941,7 @@ class RunJobs:
         reason = "The app stopped while it sent the run."
         try:
             provider = self.provider(record.run.request.machine)
-            self._logged(provider, record.attempt).remove(record.ref)
+            self._checks.logged(provider, record.attempt).remove(record.ref)
         except TransportError:
             return  # the machine doesn't answer: the run stays as it is, for the next Open
         except (ProviderError, UnreadableError, RequestRefusedError, MachinesError) as error:
@@ -2195,7 +2022,7 @@ class RunJobs:
         """List the run's results unless ``files`` are given, then retrieve them; in a job."""
         record, attempt = retrieval.record, retrieval.attempt
         try:
-            provider = self._logged(self.provider(record.run.request.machine), attempt)
+            provider = self._checks.logged(self.provider(record.run.request.machine), attempt)
             if files is None:
                 files = self._wanted(job, provider, retrieval)
             if files is not None:
@@ -2391,7 +2218,9 @@ class RunJobs:
     def _copy(self, job: Job[Path, int], record: RunRecord, files: tuple[RemoteFile, ...]) -> Path:
         """Copy ``files`` into a new folder of the run's copies, and return it; in a job."""
         try:
-            provider = self._logged(self.provider(record.run.request.machine), record.attempt)
+            provider = self._checks.logged(
+                self.provider(record.run.request.machine), record.attempt
+            )
             name = self._clock().astimezone().strftime(_COPY_NAME)
             destination = _made(self.results_folder(record)) / COPIES_FOLDER / name
             destination.mkdir(parents=True, exist_ok=True)

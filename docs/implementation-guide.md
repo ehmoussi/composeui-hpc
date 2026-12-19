@@ -1240,9 +1240,10 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   `taken_over` and `abandoned`, that end the checks, the launches and the cancels of a run whose
   last execution state still says that it goes on.
 - Pitfall: a check can read the old holder, then write after this app took the run back. Nothing
-  would read the run again. `RunJobs` counts the takeovers that it starts and ends: a holder read
-  across one of them, or during the takeover of this run, is dropped. It doesn't see the takeover
-  of another session of the app: take the run over again then.
+  would read the run again. The `RunChecks` of each `RunJobs` (`app/checks.py`) counts the
+  takeovers that its jobs start and end: a holder read across one of them, or during the
+  takeover of this run, is dropped. It doesn't see the takeover of another session of the app:
+  take the run over again then.
 - The transfers of another session or app on this computer (done): the records are shared, but
   `_sending` and `_retrieving` are one `RunJobs`'s. `RunRecordTable.claim(attempt)` takes the
   attempt's claim, a `flock` (`msvcrt.locking` on Windows) on a file of the folder
@@ -1293,11 +1294,11 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   state: each app that tests `retrieved` would miss most of its runs, as machines remove them by
   default. `removed_from_machine` leaves out `send_canceled`, whose folder can stay on a machine
   that doesn't answer.
-- `RunJobs(remote_log=...)` (done): the `remote.log` of each attempt (§11). `_held` keeps the
-  commands of a provider in a `HeldTransport`, and `_logged` writes them to the attempt's file, then
-  logs there. The checks of a start are held until the run is recorded; the launch of a waiting run
-  until it starts or fails. `RunJobs.provider` stays without a log: the views and the reads of the
-  states use it. Tests: `tests/app/test_run_logs.py`.
+- `RunJobs(remote_log=...)` (done): the `remote.log` of each attempt (§11). `RunChecks.held`
+  (`app/checks.py`) keeps the commands of a provider in a `HeldTransport`, and `RunChecks.logged`
+  writes them to the attempt's file, then logs there. The checks of a start are held until the
+  run is recorded; the launch of a waiting run until it starts or fails. `RunJobs.provider` stays
+  without a log: the views and the reads of the states use it. Tests: `tests/app/test_run_logs.py`.
 - `RunJobs.log(run_id)` and `stream_log` (done): the run's `LogStream`, and the function of the
   job that streams it with `Job.run_process`. It reports `LogText` and `LogConnection` values.
   After each stop, it reads the run's state: an ended run ends the stream; a state read that
