@@ -1,0 +1,741 @@
+# The views
+
+The views of `composeui_hpc.app.views` show the runs, ask the user before a run or a transfer,
+and manage the machines. They keep no machine and no record of their own: your app gives them
+what to show, and connects their signals to `RunJobs`.
+
+**What the samples use.** The samples continue the minimal app of
+[In a ComposeUI app](app.md#a-minimal-app):
+
+- `AppView`, its main view, gets each view as a field.
+- `App`, its wiring, gets the methods of each sample. `App.__init__` makes the connections.
+- `self.jobs` is its `RunJobs`, `self.model` its model, `self.refusals_shown()` shows a refusal,
+  and `self.error` shows an error.
+- `self.jobs.provider(machine)` returns the provider of a machine: the object that starts,
+  checks and cancels its runs ([Providers](providers.md)). It refuses a machine that the list
+  of machines no longer has.
+- `self.machines()` returns the machines, as the minimal app's lambda gives them to `RunJobs`.
+  Give `RunJobs` `self.machines` in place of the lambda.
+
+The samples add these imports to the minimal app's, and this method to `App`:
+
+```python
+from typing import Any, Callable
+
+from composeui.core.jobs import Job
+
+from composeui_hpc.app import RunRecord
+```
+
+```python
+def machines(self) -> tuple[hpc.Machine, ...]:
+    """Return the machines as machines.json has them now, after the local one."""
+    return hpc.load_machines(APP_FOLDER / "machines.json", LOCAL)
+```
+
+The reference app, [`examples/app.py`](../../examples/app.py), wires every view of this page. The
+images of this page show it, on the web, Qt and Textual.
+
+## Show the runs and their log
+
+The minimal app shows them already: `RunTable` with the study's runs, and `RunLog` with the log
+of the run selected. Show the bytes of each transfer in the run's row too:
+
+```python
+self.jobs.transfer_progress.connect(main_view.runs.show_progress)
+```
+
+The run table, with the log of the run selected, which goes on:
+
+| Web | Qt | Textual |
+| --- | --- | --- |
+| ![The run table and the log on the web](../images/runs-web.png) | ![The run table and the log on Qt](../images/runs-qt.png) | ![The run table and the log on Textual](../images/runs-textual.png) |
+
+- **`RunTable` shows the records that you give it,** a row each, in their order, with the
+  number of each run's last attempt. Give it the study's records again after each change.
+- **A run of the study that isn't recorded on your computer has no record:** leave it out. Such
+  a run comes from a study made on another computer.
+- **Each state is in a column of its own:** execution, transfer and connection. "Last seen" is
+  the time the execution state was read.
+- **The selection stays on its run** when the records change.
+- **"Cancel run" is enabled only for a run that `can_cancel` accepts.** `cancel_clicked` gives the
+  run's ID.
+- **"Retrieve…" is enabled only for a run that `can_retrieve` accepts.** `retrieve_clicked` gives
+  the run's ID: open the choice of its files (see
+  [Choose and see the results](#choose-and-see-the-results)).
+- **`RunTable.show_progress(run_id, done, total)` shows the bytes of a transfer** in the run's
+  row, such as "Retrieving: 40.0 MB / 120.0 MB".
+- **`RunLog.follow(stream)` shows a run's log from its start,** in place of the log shown.
+  While the stream reconnects, "Connection lost, reconnecting…" shows above the log.
+- **A stream that fails shows "The log stopped:" and the reason.** `RunLog.stop()` stops the
+  stream and keeps the text.
+- **A log that is nowhere says so:** "No more log: the run folder is gone from the machine, and
+  no copy of its log is on this computer."
+
+| Web | Qt | Textual |
+| --- | --- | --- |
+| ![A log gone on the web](../images/log-gone-web.png) | ![A log gone on Qt](../images/log-gone-qt.png) | ![A log gone on Textual](../images/log-gone-textual.png) |
+
+## Choose where to run, and see a run
+
+Four more views come before a run, or show one run:
+
+- `MachineSelector`, the choice of a machine and of its environment;
+- `ResourcesDialog`, the resources of the request;
+- `SubmissionPreview`, the *preview*: the script that starts the run, before anything is sent;
+- `RunDetails`, the details of the run selected, with Retry.
+
+Put them in your main view:
+
+```python
+from composeui_hpc.app.views import (
+    MachineSelector,
+    ResourcesDialog,
+    RunDetails,
+    SubmissionPreview,
+)
+
+
+@define_view
+class AppView(MainView):
+    ...  # the fields of the minimal app, then:
+    selector: MachineSelector = Factory(MachineSelector)
+    resources: ResourcesDialog = Factory(ResourcesDialog)
+    preview: SubmissionPreview = Factory(SubmissionPreview)
+    details: RunDetails = Factory(RunDetails)
+```
+
+Run now opens the choice of a machine. The app keeps two values while a dialog is open: the
+request whose machine is chosen, and the run whose next attempt waits for its resources. Set
+each once its dialog is open: a refusal then leaves nothing waiting. In `App`:
+
+```python
+import attrs
+
+TESTED = ("1.*",)  # the versions of the solver that your app was tested with
+
+
+class App:
+    def __init__(self, main_view: AppView, model: Model) -> None:
+        ...  # as in the minimal app, then:
+        self.waiting: Optional[hpc.RunRequest] = None  # the request whose machine is chosen
+        self.retrying: Optional[str] = None  # the run whose next attempt waits
+        main_view.selector.chosen.connect(self.chosen)
+        main_view.resources.chosen.connect(self.resources_chosen)
+        main_view.resources.rejected.connect(self.forget_retry)
+        main_view.preview.run_clicked.connect(self.send)
+        main_view.runs.table.selection_changed.connect(self.show_details)
+        model.runs.records.changed.connect(self.show_details)
+        details = main_view.details
+        details.cancel_clicked.connect(self.cancel)
+        details.run_again_clicked.connect(self.choose_machine)
+        details.retry_clicked.connect(self.retry)
+        details.attempt_selected.connect(self.show_attempt_log)
+
+    def start(self) -> None:
+        """Choose the machine of a new run of the case's folder."""
+        request = hpc.RunRequest(
+            machine="",  # chosen next
+            environment="",
+            command=hpc.Command("python3", ("../inputs/solver.py", "../inputs/case.json")),
+            input_folder=hpc.LocalPath(str(CASE_FOLDER)),
+        )
+        self.choose_machine(request)
+
+    def choose_machine(self, request: hpc.RunRequest) -> None:
+        """Open the choice of a machine: a new run's, or a run's for "Run again on…"."""
+        choice = None
+        if request.machine:  # "Run again on…": the run's machine and environment
+            environment = hpc.EnvironmentChoice(request.environment)
+            choice = hpc.MachineChoice(request.machine, environment=environment)
+        with self.refusals_shown():
+            self.main_view.selector.choose(self.machines(), TESTED, choice)
+            self.waiting = request
+
+    def chosen(self, machine: str, environment: str) -> None:
+        """Edit the resources of the request on the machine chosen."""
+        if self.waiting is None:
+            return  # a choice from before Open
+        request = attrs.evolve(self.waiting, machine=machine, environment=environment)
+        self.waiting = None
+        with self.refusals_shown():
+            self.main_view.resources.edit(request, self.jobs.provider(machine))
+
+    def resources_chosen(self, request: hpc.RunRequest) -> None:
+        """Show the script of a new run, or try a run again with the resources chosen."""
+        run_id, self.retrying = self.retrying, None
+        with self.refusals_shown():
+            if run_id is None:
+                self.main_view.preview.preview(request, self.jobs.provider(request.machine))
+            else:
+                job = self.jobs.retry(run_id, request.resources, self.inputs(request))
+                if job is not None:
+                    job.failed.connect(self.error)
+
+    def inputs(self, request: hpc.RunRequest) -> hpc.FileList:
+        """Return the files to send, with the case file as it is now."""
+        case_file = Path(request.input_folder) / "case.json"
+        return self.jobs.inputs(request).holding([case_file])
+
+    def send(self, request: hpc.RunRequest) -> None:
+        """Start the run that the preview shows."""
+        with self.refusals_shown():
+            self.jobs.run(request, self.inputs(request)).failed.connect(self.error)
+
+    def retry(self, run_id: str) -> None:
+        """Edit the resources of the run's next attempt."""
+        record = self.model.runs.records.get(run_id)
+        with self.refusals_shown():
+            provider = self.jobs.provider(record.run.request.machine)
+            self.main_view.resources.edit(record.attempt.request, provider)
+            self.retrying = run_id  # once the dialog is open: a refusal leaves no retry waiting
+
+    def forget_retry(self) -> None:
+        self.retrying = None
+
+    def show_details(self) -> None:
+        """Show the details of the run selected."""
+        run_id = self.main_view.runs.selected_run
+        records = () if run_id is None else self.model.runs.records.attempts(run_id)
+        self.main_view.details.show(records)
+
+    def show_attempt_log(self, record: RunRecord) -> None:
+        """Show the log of the attempt that the user selected in the details."""
+        with self.refusals_shown():
+            self.main_view.log.follow(self.jobs.log(record.run.id, record.attempt.number))
+```
+
+- **`inputs` holds the case file:** the user can edit it while the send waits. `holding` raises
+  `InputsError` for a file that isn't among the inputs, and `refusals_shown()` shows it. See
+  [Start and follow](app.md#start-and-follow).
+- **In `opened`, set `self.waiting` and `self.retrying` to `None`:** a dialog of the study that
+  Open replaced leaves nothing waiting.
+
+  ```python
+  def opened(self) -> None:
+      """Follow the runs of the study just opened."""
+      self.waiting = self.retrying = None
+      self.jobs.follow(self.model.study.runs.ids())
+      self.show_runs()
+  ```
+
+- **`retry` opens the resources at once.** A run whose choice of files waits is refused then:
+  the next section opens its choice first.
+- **The details' "Abandon run…" and "Follow again"** are in
+  [Several sessions and computers](app-sessions.md#abandon-a-run-whose-machine-never-comes-back).
+
+### The choice of a machine
+
+- **`MachineSelector.choose(machines, tested, choice)` opens the choice of a machine,** and
+  runs `true` on each machine at once, as Run does. Each machine shows "Checking…", then
+  "Reachable", or "Not reachable" with its reason.
+- **A machine that doesn't answer is grayed,** and "Choose" refuses it: "Check again" checks
+  all the machines again. A machine still checked can be chosen: Run checks it again. Closing
+  the dialog stops the checks.
+- **`ssh_failure_label(error.kind)` gives the same reason to your own dialogs,** such as "it
+  didn't answer", in the app's language. `error` is the `ConnectionFailedError` that fails a run
+  whose machine doesn't answer.
+- **The environments of the machine selected show their version,** such as `stable — 18.1.4`,
+  as Test connection read it. A version that Test connection never read says so.
+- **`tested` holds the versions that your app was tested with,** as patterns: `*` stands for any
+  text. A version that no pattern matches shows "Not tested with this app.", and can still be
+  chosen. Without patterns, no version has a warning.
+- **`choice` selects the study's machine and environment** as the dialog opens: the
+  `MachineChoice` that the study saved, or a run's for "Run again on…". See
+  [A study's choice of machine](machines.md#a-studys-choice-of-machine).
+- **The dialog finds it as `match_choice` does:** the machine by host, then by name, and the
+  environment by name, then by version. So "Choose" without a click keeps the study's choice
+  when both are found.
+- **What it selects instead:** without `choice`, or when no machine matches, the first machine
+  and its first environment. When the machine matches but no environment does, the machine
+  and its first environment.
+- **A machine found by name on another host is selected without a word.** Call `match_choice`
+  first, and ask the user when its `host_differs` is true.
+- **"Choose" emits `chosen`** with the names of the machine and the environment.
+
+| Web | Qt | Textual |
+| --- | --- | --- |
+| ![The choice of a machine on the web](../images/machine-selector-web.png) | ![The choice of a machine on Qt](../images/machine-selector-qt.png) | ![The choice of a machine on Textual](../images/machine-selector-textual.png) |
+
+### The resources
+
+- **`ResourcesDialog.edit(request, provider)` shows the resources of a request,** to change
+  them before it runs:
+  - its threads and its MPI ranks;
+  - its memory, such as `8 GB` or `512 MB`;
+  - its time limit, such as `2 h` or `1 h 30 min`;
+  - its allowed cores, such as `40-55`.
+- **An empty memory, time limit or allowed cores sets no limit.**
+- **The machine checks each change.** A request that it refuses, such as one that takes more
+  cores than it has, or allows cores that it hasn't, shows why, and can't continue.
+- **"Continue" emits `chosen`** with the request and its new resources.
+
+| Web | Qt | Textual |
+| --- | --- | --- |
+| ![The resources of a request on the web](../images/resources-dialog-web.png) | ![The resources of a request on Qt](../images/resources-dialog-qt.png) | ![The resources of a request on Textual](../images/resources-dialog-textual.png) |
+
+### The preview
+
+- **`SubmissionPreview.preview(request, provider)` shows the script that starts the run:**
+  `run.sh` on a plain machine, as the provider's `script` writes it. Nothing is sent, and
+  nothing runs on the machine.
+- **Only the run's ID and its folder differ:** they are drawn again when the run starts.
+- **The user reads, searches and copies the script.** "Run" emits `run_clicked` with the
+  request.
+- **A request that the machine refuses,** such as for an environment that it lacks, shows why,
+  and can't run.
+- **The preview stops a double click on Run:** each call of `jobs.run` starts a run.
+
+| Web | Qt | Textual |
+| --- | --- | --- |
+| ![The preview of a request on the web](../images/submission-preview-web.png) | ![The preview of a request on Qt](../images/submission-preview-qt.png) | ![The preview of a request on Textual](../images/submission-preview-textual.png) |
+
+### The details of a run
+
+- **`RunDetails.show(records)` shows the details of a run,** from the records of its attempts,
+  in place of those shown. `show(())` shows no run. The details are:
+  - who started it, its machine and environment, its command and its input folder;
+  - its cores, its allowed cores when it has them, its memory and its time limit;
+  - its attempt and its folder;
+  - each state apart: the execution state, with the native state, its reason, the exit code and
+    the time it was read; the transfer state, with its reason; the connection state.
+- **From two attempts, a table lists them,** each with its resources and its states. The
+  details are those of the attempt selected: the last one first, and a later one that comes
+  takes its place.
+- **An earlier attempt that the user selects stays selected,** and `attempt_selected` gives its
+  record: show its log.
+- **"Cancel run" is enabled only for a run that `can_cancel` accepts.** `cancel_clicked` gives the
+  run's ID.
+- **"Abandon run…" is enabled while an attempt holds its machine** (`can_abandon`). It asks the
+  user first, then `abandon_clicked` gives the run's ID.
+- **"Follow again" is enabled for a run abandoned** (`can_follow_again`):
+  `follow_again_clicked` gives its ID.
+- **"Run again on…" emits `run_again_clicked`** with the request of the run's last attempt:
+  choose a machine, change its resources, then start a new run. The first run doesn't change.
+- **"Retry…" is enabled for a run that `can_retry` accepts,** and for one whose choice of files
+  waits: `retry_clicked` gives the run's ID. Open the choice of its files first if it waits,
+  then the resources, then call `jobs.retry`. The preview doesn't come: it would draw another
+  run's ID.
+- **"Retrieve…" acts on the attempt selected,** once `can_retrieve` accepts it, such as an
+  earlier attempt whose retrieval failed: `retrieve_clicked` gives its record.
+- **The request state, `cancel_requested`, isn't recorded on your computer:** the details don't
+  show it.
+
+The details of a failed run tried again, with its two attempts:
+
+| Web | Qt | Textual |
+| --- | --- | --- |
+| ![The details of a run on the web](../images/run-details-web.png) | ![The details of a run on Qt](../images/run-details-qt.png) | ![The details of a run on Textual](../images/run-details-textual.png) |
+
+## Choose and see the results
+
+Three more views ask the user before a transfer, or show a run's files:
+
+- `SendDialog`, the confirmation before a big send;
+- `RetrieveDialog`, the choice of the files to retrieve;
+- `RemoteFiles`, the files of the run selected, on its machine.
+
+Put them in your main view:
+
+```python
+from composeui_hpc.app.views import RemoteFiles, RetrieveDialog, SendDialog, confirms_send
+
+
+@define_view
+class AppView(MainView):
+    ...  # the fields above, then:
+    send: SendDialog = Factory(SendDialog)
+    choice: RetrieveDialog = Factory(RetrieveDialog)
+    files: RemoteFiles = Factory(RemoteFiles)
+```
+
+Then extend `App`. `send` now asks before a big send, and `retry` opens the choice of the files
+first when it waits:
+
+```python
+class App:
+    def __init__(self, main_view: AppView, model: Model) -> None:
+        ...  # as above, then:
+        main_view.send.send_clicked.connect(self.run_inputs)
+        main_view.runs.retrieve_clicked.connect(self.choose_run)
+        main_view.details.retrieve_clicked.connect(self.choose)
+        main_view.choice.retrieve_clicked.connect(self.retrieve)
+        main_view.choice.rejected.connect(self.forget_retry)
+        files = main_view.files
+        main_view.runs.table.selection_changed.connect(self.read_selected)
+        files.files_wanted.connect(self.read_files)
+        files.retrieve_clicked.connect(self.retrieve_files)
+        files.copy_clicked.connect(self.copy)
+        files.remove_copies_clicked.connect(self.remove_copies)
+        files.remove_run_clicked.connect(self.remove_run)
+
+    def send(self, request: hpc.RunRequest) -> None:
+        """Start the run that the preview shows: above the machine's limit, ask first."""
+        with self.refusals_shown():
+            inputs = self.inputs(request)
+            machine = next((m for m in self.machines() if m.name == request.machine), None)
+            if machine is not None and confirms_send(machine, inputs):
+                self.main_view.send.confirm(request, inputs)
+            else:
+                self.run_inputs(request, inputs)
+
+    def run_inputs(self, request: hpc.RunRequest, inputs: hpc.FileList) -> None:
+        """Start a run with the files confirmed."""
+        self.jobs.run(request, inputs).failed.connect(self.error)
+
+    def retry(self, run_id: str) -> None:
+        """Try a run again: its files first if their choice waits, then its resources."""
+        record = self.model.runs.records.get(run_id)
+        with self.refusals_shown():
+            if record.transfer is hpc.TransferState.waiting_for_choice:
+                self.open_choice(record)
+            else:
+                provider = self.jobs.provider(record.run.request.machine)
+                self.main_view.resources.edit(record.attempt.request, provider)
+            self.retrying = run_id
+
+    def choose_run(self, run_id: str) -> None:
+        self.choose(self.model.runs.records.get(run_id))
+
+    def choose(self, record: RunRecord) -> None:
+        """Open the choice of the files to retrieve of an ended run."""
+        with self.refusals_shown():
+            self.open_choice(record)
+
+    def open_choice(self, record: RunRecord) -> None:
+        provider = self.jobs.provider(record.run.request.machine)
+        into = self.jobs.results_folder(record)
+        self.main_view.choice.choose(record, provider, into, self.jobs.always_retrieve)
+
+    def retrieve(
+        self, attempt: hpc.Attempt, files: tuple[hpc.RemoteFile, ...], into: Optional[Path]
+    ) -> None:
+        """Retrieve the files chosen; a retry that waited for them edits its resources next."""
+        with self.refusals_shown():
+            self.then_read(attempt.run_id, self.jobs.retrieve(attempt, files, into))
+        run_id, self.retrying = self.retrying, None
+        if run_id is not None:
+            self.retry(run_id)  # sets self.retrying again once the resources are open
+
+    def read_selected(self) -> None:
+        run_id = self.main_view.runs.selected_run
+        if run_id is None:
+            self.main_view.files.clear()
+        else:
+            self.read_files(run_id)
+
+    def read_files(self, run_id: str) -> None:
+        """Read the files of the run on its machine."""
+        record = self.model.runs.records.get(run_id)
+        with self.refusals_shown():
+            provider = self.jobs.provider(record.run.request.machine)
+            self.main_view.files.read(record, provider, self.jobs.copies(run_id))
+
+    def retrieve_files(self, attempt: hpc.Attempt, files: tuple[hpc.RemoteFile, ...]) -> None:
+        with self.refusals_shown():
+            self.then_read(attempt.run_id, self.jobs.retrieve(attempt, files))
+
+    def copy(self, run_id: str, files: tuple[hpc.RemoteFile, ...]) -> None:
+        with self.refusals_shown():
+            self.then_read(run_id, self.jobs.copy(run_id, files))
+
+    def remove_copies(self, run_id: str) -> None:
+        with self.refusals_shown():
+            self.then_read(run_id, self.jobs.remove_copies(run_id))
+
+    def remove_run(self, run: hpc.StoredRun) -> None:
+        with self.refusals_shown():
+            self.then_read(run.attempt.run_id, self.jobs.remove([run]))
+
+    def then_read(self, run_id: str, job: Optional[Job[Any, Any]]) -> None:
+        """Read the run's files again once the job ends, if they still show."""
+        if job is None:
+            return  # a transfer of this run goes on
+        job.failed.connect(self.error)
+        job.finished.connect(lambda _result: self.read_again(run_id))
+
+    def read_again(self, run_id: str) -> None:
+        if self.main_view.runs.selected_run == run_id:
+            self.read_files(run_id)
+```
+
+### The confirmation before a send
+
+- **`SendDialog` comes before a send above the machine's `send_confirm_mb`.** `confirms_send`
+  says whether it must. The dialog shows the total and the 10 biggest files, each ticked.
+- **The user unticks the files to leave out:** the total follows. "Send" emits `send_clicked`
+  with the request and the files kept.
+- **When a run needs each of its files, call `confirm(request, inputs, choosable=False)`.** The
+  files then have no box, and all of them go.
+
+| Web | Qt | Textual |
+| --- | --- | --- |
+| ![The confirmation before a send on the web](../images/send-dialog-web.png) | ![The confirmation before a send on Qt](../images/send-dialog-qt.png) | ![The confirmation before a send on Textual](../images/send-dialog-textual.png) |
+
+### The choice of the results
+
+- **`RetrieveDialog.choose(record, provider, into, always)` reads the files** that your computer
+  hasn't retrieved, each ticked. The files that `always` matches stay ticked.
+- **"Retrieve into" holds `into`:** give it `jobs.results_folder(record)`.
+- **"Retrieve" refuses nothing ticked, an empty folder, and a run that `can_retrieve` no longer
+  accepts.** It emits `retrieve_clicked` with the run's attempt, the files, and the folder:
+  `None` when the user kept `into`.
+
+| Web | Qt | Textual |
+| --- | --- | --- |
+| ![The choice of the results on the web](../images/retrieve-dialog-web.png) | ![The choice of the results on Qt](../images/retrieve-dialog-qt.png) | ![The choice of the results on Textual](../images/retrieve-dialog-textual.png) |
+
+### The files of a run
+
+- **`RemoteFiles.read(record, provider, copies)` shows the run's files on its machine,** with
+  "Yes" for those that your computer retrieved. Give it `jobs.copies(run_id)`. `clear()` shows
+  no run.
+- **"Fetch a copy" acts on a run that goes on, "Retrieve" on an ended run,** both on the files
+  ticked. The ticks stay when the same run is read again.
+- **"Refresh" emits `files_wanted` with the run's ID:** read the run again.
+- **Read it again too once a retrieval, a copy or a removal ends:** the files and the buttons
+  follow the last read. `then_read` above does it.
+- **A run folder that is gone shows "The run's folder is no longer on the machine."** The
+  machine isn't asked when `removed_from_machine(record)` is true.
+- **`RemoteFiles` has two removals, and both ask first.** "Remove copies" deletes the copies from
+  your computer, also while the run goes on.
+- **"Remove from the machine…" deletes the folder of an ended run from its machine,** with every
+  file, ticked or not. Its question counts the files that aren't retrieved: they are lost. What
+  your computer retrieved stays.
+
+The files of an ended run, two of them not retrieved yet:
+
+| Web | Qt | Textual |
+| --- | --- | --- |
+| ![The files of an ended run on the web](../images/remote-files-web.png) | ![The files of an ended run on Qt](../images/remote-files-qt.png) | ![The files of an ended run on Textual](../images/remote-files-textual.png) |
+
+The files of a run that goes on, with "Fetch a copy":
+
+| Web | Qt | Textual |
+| --- | --- | --- |
+| ![The files of a run that goes on on the web](../images/copies-web.png) | ![The files of a run that goes on on Qt](../images/copies-qt.png) | ![The files of a run that goes on on Textual](../images/copies-textual.png) |
+
+## Manage the machines
+
+`MachinesScreen` shows the machines and the runs stored on the machine selected.
+`TestConnection` shows each step of Test connection as it ends. Put them in your main view:
+
+```python
+from composeui_hpc.app.views import MachinesScreen, TestConnection
+
+
+@define_view
+class AppView(MainView):
+    ...  # the fields above, then:
+    machines: MachinesScreen = Factory(MachinesScreen)
+    connection: TestConnection = Factory(TestConnection)
+```
+
+Your app holds `machines.json`, the records and `RunJobs`, and connects the views' signals to
+them. Give the screen the machines, with the runs that hold each one:
+
+```python
+def show_machines(self) -> None:
+    """Show the machines, with the runs that hold each one."""
+    try:
+        machines = self.machines()
+    except hpc.MachinesError as error:
+        self.main_view.machines.show_error(str(error))
+        return
+    records = self.model.runs.records
+    holding = {m.name: records.holding(m.name) for m in machines}
+    retrieved = {m.name: records.retrieved(m.name) for m in machines}
+    self.main_view.machines.show(machines, holding, retrieved)
+```
+
+- **`RunRecordTable.holding(name)` returns the IDs of the machine's runs that hold it:** those
+  that go on, wait, or aren't completely retrieved. A run that the user abandoned, or that
+  another computer took over, doesn't hold it. `holds_machine(record)` tells it for one record.
+- **`RunRecordTable.retrieved(name)` returns the names of the machine's attempts whose results
+  are retrieved:** their folders' names, `Attempt.name`, such as `<run ID>` or `<run ID>.2`.
+
+The Machines screen, with the runs stored on the machine selected:
+
+| Web | Qt | Textual |
+| --- | --- | --- |
+| ![The Machines screen on the web](../images/machines-web.png) | ![The Machines screen on Qt](../images/machines-qt.png) | ![The Machines screen on Textual](../images/machines-textual.png) |
+
+Then connect the signals. `self.hooks` is your app's part of Test connection: its version probe
+and its extra checks, such as the reference app's `Hooks()`. See
+[The three hooks of an app](core-concepts.md#the-three-hooks-of-an-app). "Take over" is wired
+in [Take a run over](app-sessions.md#take-a-run-over).
+
+```python
+from composeui.core.model import RefusedError
+
+
+class App:
+    def __init__(self, main_view: AppView, model: Model) -> None:
+        ...  # as above, then:
+        self.hooks: Optional[hpc.CheckHooks] = None  # your app's, such as the reference app's
+        screen = main_view.machines
+        screen.machine_saved.connect(self.save_machine)
+        screen.machine_removed.connect(self.remove_machine)
+        screen.test_clicked.connect(self.test)
+        screen.stored_runs_wanted.connect(self.read_stored)
+        screen.remove_runs_clicked.connect(self.remove_runs)
+        main_view.connection.versions_found.connect(self.save_versions)
+        main_view.connection.cores_found.connect(screen.show_cores)
+        model.runs.records.changed.connect(self.show_machines)
+        self.show_machines()
+
+    def update(self, change: Callable[[tuple[hpc.Machine, ...]], list[hpc.Machine]]) -> None:
+        hpc.update_machines(APP_FOLDER / "machines.json", LOCAL, change)
+        self.show_machines()
+
+    def save_machine(self, old: Optional[str], machine: hpc.Machine) -> None:
+        """Save a machine added, imported or edited: old is None for a new machine."""
+
+        def change(machines: tuple[hpc.Machine, ...]) -> list[hpc.Machine]:
+            if old is None:
+                return [*machines, machine]
+            current = next(m for m in machines if m.name == old)
+            hpc.check_change(current, machine, self.model.runs.records.holding(old))
+            return [machine if m.name == old else m for m in machines]
+
+        try:
+            self.update(change)
+        except hpc.MachinesError as error:
+            raise RefusedError(str(error)) from error  # the dialog shows it, and stays open
+        if old is None:
+            self.test(machine)
+
+    def remove_machine(self, name: str) -> None:
+        """Remove a machine that no run holds."""
+
+        def change(machines: tuple[hpc.Machine, ...]) -> list[hpc.Machine]:
+            current = next(m for m in machines if m.name == name)
+            hpc.check_change(current, None, self.model.runs.records.holding(name))
+            return [m for m in machines if m.name != name]
+
+        try:
+            self.update(change)
+        except hpc.MachinesError as error:
+            self.main_view.machines.show_error(str(error))
+
+    def test(self, machine: hpc.Machine) -> None:
+        self.main_view.connection.start(machine, self.hooks)
+
+    def save_versions(self, name: str, versions: dict[str, str]) -> None:
+        """Save the versions that Test connection found."""
+        self.update(
+            lambda ms: [hpc.with_versions(m, versions) if m.name == name else m for m in ms]
+        )
+
+    def read_stored(self, name: str) -> None:
+        """Read the runs stored on a machine."""
+        try:
+            provider = self.jobs.provider(name)
+        except (hpc.RequestRefusedError, hpc.MachinesError) as error:
+            self.main_view.machines.show_error(str(error))
+            return
+        self.main_view.machines.read_stored(provider)
+
+    def remove_runs(self, runs: tuple[hpc.StoredRun, ...]) -> None:
+        self.then_refresh(self.jobs.remove(runs))
+
+    def then_refresh(self, job: Job[Any, Any]) -> None:
+        """Read the runs of the machine again once the job ends."""
+        job.finished.connect(lambda _result: self.main_view.machines.refresh())
+        job.failed.connect(self.refresh_failed)
+
+    def refresh_failed(self, error: Exception) -> None:
+        self.main_view.machines.show_error(str(error))
+        self.main_view.machines.refresh()
+```
+
+### The dialog of a machine
+
+- **"Add…", "Edit…" and "Import…" open one dialog.** "Import…" fills it with the shared
+  settings of the file; the user fills in the user name, workspace and cores.
+- **"Save" checks the fields:** a name, an address, a workspace, folders that start with `/`, a
+  core list, environments with a name and a folder each. Then the screen emits
+  `machine_saved`. After an add or an import, start Test connection on the new machine, as
+  `save_machine` does.
+- **The dialog has a tab per topic.** It opens on Connection.
+  - **Connection** holds the name, the address, the workspace, the temporary folder, the cores,
+    and the memory cgroup.
+  - **Environments** holds a table, a row per environment, whose name and folder the user edits
+    in place. The setup lines of the row selected are under it.
+  - **Transfers** holds the compression, the sizes above which a send or a retrieval asks first,
+    the removal after retrieval, and "Warn when the workspace passes", in GB.
+- **The dialog of a machine with runs locks its name, address and workspace,** and names the
+  runs. Remove is disabled.
+- **A run can start while the dialog is open:** check again with `check_change` in
+  `update_machines`, as `save_machine` does. A `RefusedError` from `save_machine` keeps the
+  dialog open, with its message.
+- **"Remove" asks first.** `machine_removed` gives the machine's name. A refusal that your app
+  shows with `screen.show_error` appears above the machines.
+- **The runs of a removed machine stay in the run table.** A machine whose runs are all
+  retrieved can be removed. Then `jobs.provider` and `jobs.log` refuse its runs with
+  `RequestRefusedError`, and so do Retry and Retrieve: `refusals_shown()` shows the refusal.
+- **"Export…" gives a file, `<name>.json`,** with `export_machine`'s text. The local machine
+  can't be exported or removed. A WSL machine can't be edited in this version.
+- **"Edit…" on the local machine changes its workspace, cores and environments only.** The other
+  fields are locked, and the dialog says so.
+- **`machine_saved` gives the local machine edited:** `update_machines` saves what differs from
+  the app's (see [The local machine's settings](machines.md#the-local-machines-settings)). Its
+  refusal of an environment that the app gives keeps the dialog open, with its message. The
+  local machine's folders may start with a drive, such as `C:/`.
+
+The dialog of Edit, on its Connection tab and its Environments tab:
+
+| Web | Qt | Textual |
+| --- | --- | --- |
+| ![The dialog of a machine on the web](../images/machine-dialog-web.png) | ![The dialog of a machine on Qt](../images/machine-dialog-qt.png) | ![The dialog of a machine on Textual](../images/machine-dialog-textual.png) |
+
+| Web | Qt | Textual |
+| --- | --- | --- |
+| ![The environments of a machine on the web](../images/machine-environments-web.png) | ![The environments of a machine on Qt](../images/machine-environments-qt.png) | ![The environments of a machine on Textual](../images/machine-environments-textual.png) |
+
+### Test connection
+
+- **Test connection stops at the first failure.** Each command of a help shows in a field: the
+  user selects it and copies it. Stop ends the test once its step has ended.
+- **A successful test emits `versions_found`** with the machine's name and the versions found.
+  The view shows the versions that changed since the last test: save them with `with_versions`.
+- **Of the local machine, the versions of the user's environments, own or edited, are saved.**
+  A version read for an environment that the app gives without one is saved too, while that
+  environment's folder and setup lines stay the same. A version that the app gives wins.
+- **A machine without a core list shows the cores that its account may use,** such as
+  `all — 0-5`, once Test connection has read them.
+- **`cores_found` gives the machine tested and these cores,** even when a later step fails, but
+  not after Stop: give them to `screen.show_cores`.
+- **The screen keeps the cores until the app closes,** not in `machines.json`: a container's
+  cores can change at each start. They leave the table when the machine gets another address
+  or a core list.
+
+Test connection on the local machine:
+
+| Web | Qt | Textual |
+| --- | --- | --- |
+| ![Test connection on the web](../images/test-connection-web.png) | ![Test connection on Qt](../images/test-connection-qt.png) | ![Test connection on Textual](../images/test-connection-textual.png) |
+
+### The runs stored on a machine
+
+The screen asks for the runs when a machine is selected, with `stored_runs_wanted`. Give it the
+machine's provider, as `read_stored` does: it reads the runs in a job. Another machine selected
+cancels the read.
+
+- **One table shows the run folders, sorted by name:** by label, then by date. A folder that
+  can't be read, such as one from a newer version, has its reason in the "Problem" column.
+- **The screen reads the sizes of the folders too,** and shows the workspace's total under the
+  table, such as "Your workspace on server holds 12.0 GB." Above the machine's "Warn when the
+  workspace passes", it says so as a warning, and asks the user to remove the runs that they no
+  longer need.
+- **"Remove runs" acts on runs that your computer holds and that have ended.** It asks first,
+  then emits `remove_runs_clicked`. `jobs.remove(runs)` removes them in a job.
+- **A run that the machine refuses stays,** such as one taken over since the read. The job fails
+  with the first refusal, after it removes the others. The record of each removed run gets the
+  transfer state `removed`.
+- **"Take over" acts on one run that another computer holds.** Connect `take_over_clicked` to a
+  function that gives the run a folder: see
+  [Take a run over](app-sessions.md#take-a-run-over).
+- **"Remove all retrieved" acts on the runs shown that your computer can remove and whose
+  results it retrieved.** It asks first, then emits `remove_runs_clicked` with them.
+- **Read the runs again with `screen.refresh()` once a job ends,** as `then_refresh` does.

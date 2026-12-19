@@ -1489,11 +1489,11 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   `assert_never` (see step 1's pitfalls). A new state then fails mypy in each view, instead of
   showing a blank cell.
 - The reference app (done, in `examples/app.py`): the views of §14 in one ComposeUI app, as
-  `docs/user-guide/app.md` wires them. A `SidebarView` holds the case and Run…; a `Router` has
-  a Runs page (`RunTable`, then `RunDetails`, `RunLog` and `RemoteFiles` in tabs) and a
-  Machines page. The model has `RunRecords` as a `shared` database, and the study's run IDs as
-  a `per_session` one: the study file holds them. `connect` is `run`'s `setup_model`: it
-  builds `ExampleApp`, which holds `RunJobs` and the views' signals.
+  `docs/user-guide/app.md` and `app-views.md` wire them. A `SidebarView` holds the case and Run…; a
+  `Router` has a Runs page (`RunTable`, then `RunDetails`, `RunLog` and `RemoteFiles` in tabs) and a
+  Machines page. The model has `RunRecords` as a `shared` database, and the study's run IDs as a
+  `per_session` one: the study file holds them. `connect` is `run`'s `setup_model`: it builds
+  `ExampleApp`, which holds `RunJobs` and the views' signals.
 - The three hooks: the command is `fake-solver ../inputs/case.json`. The version probe is
   `fake-solver --version`, and the app's check is `command -v fake-solver`, a check per
   environment, whose help gives the `ssh` and `scp` commands that install it. The app installs
