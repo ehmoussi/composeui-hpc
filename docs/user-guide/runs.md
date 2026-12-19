@@ -1,9 +1,14 @@
 # Run and follow
 
 A run is a command that runs on a machine, detached from the app. This page shows how to start
-a run, read its state, follow its log, and cancel it. [Getting started](../getting-started.md)
-puts these steps together in one script. To see what happens on the machine, read
-[How runs work](how-runs-work.md).
+a run, read its state, follow its log, cancel it, and try it again.
+[Getting started](../getting-started.md) puts these steps together in one script. To see what
+happens on the machine, read [How runs work](how-runs-work.md).
+
+Each example of this page goes on from the ones before it.
+[Reach the machine](#reach-the-machine) makes `server` and `provider`,
+[Make a request](#make-a-request) makes `request`, and [Start a run](#start-a-run) makes
+`attempt`, `inputs` and `ref`.
 
 ## Reach the machine
 
@@ -15,27 +20,40 @@ starts, follows and cancels runs through a transport.
 | `hpc.SSH` | `SSHTransport(address)`: the system's `ssh`, as a process | `PlainProvider` |
 | `hpc.Local` | `LocalTransport()`: a process on your computer, from its argv, without a shell | `PlainProvider` |
 
-`hpc.transport_for(machine)` makes the transport that the machine's kind needs. A WSL machine
-raises `MachinesError`: this version can't reach it yet.
-
-Runs on the local machine need Linux, as on a server. On Windows, `transport_for` raises
-`MachinesError` for the local machine: run on a Linux machine over SSH. A provider built on a
-`LocalTransport()` of its own refuses each request in `check` with `RequestRefusedError`,
-before anything is made.
+`hpc.transport_for(machine)` makes the transport that the machine's kind needs. The examples of
+this page use a server reached over SSH. [Machines and environments](machines.md) explains each
+field of a machine:
 
 ```python
+from pathlib import PurePosixPath
+
 import composeui_hpc as hpc
 
+server = hpc.Machine(
+    name="server",
+    kind=hpc.SSH(address="user@server.example.org", cores=hpc.ALL_CORES),
+    workspace=PurePosixPath("/scratch/user/my-app"),
+    tmpdir=PurePosixPath("/tmp"),
+    environments=(hpc.Environment(name="stable", path=PurePosixPath("/opt/solver/1.0")),),
+)
 transport = hpc.transport_for(server)
 provider = hpc.PlainProvider(server, transport)
 ```
 
-`PlainProvider` runs on a machine without a scheduler, and needs nothing installed there.
-[Providers](providers.md) explains how it runs a command, what the machine needs, its methods and
-its settings, and the provider for SLURM that is planned.
+`PlainProvider` runs on a machine without a scheduler. It needs no service and no agent there,
+only the standard Linux tools that [The plain provider](providers.md#the-plain-provider) lists.
+[Providers](providers.md) also explains how it runs a command, its methods and its settings,
+and the provider for SLURM that is planned.
 
-Each call blocks until the machine answers, and each command it runs has a timeout. In an app,
-call the runner from a worker thread, such as a ComposeUI job, never from the main thread.
+- **A WSL machine** makes `transport_for` raise `MachinesError`: this version can't reach it
+  yet.
+- **Runs on the local machine need Linux,** as on a server. On Windows, `transport_for` raises
+  `MachinesError` for the local machine: run on a Linux machine over SSH. A `PlainProvider` of
+  the local machine that runs on Windows refuses each request in `check` with
+  `RequestRefusedError`, before anything is made.
+- **Each call blocks until the machine answers,** and each command that it runs has a timeout.
+  In an app, call the runner from a worker thread, such as a ComposeUI job, never from the main
+  thread.
 
 ## Make a request
 
@@ -43,8 +61,6 @@ A `RunRequest` says what to run, where and with what. The app makes it when the 
 Run, and it doesn't change after that:
 
 ```python
-import composeui_hpc as hpc
-
 request = hpc.RunRequest(
     machine="server",
     environment="stable",
@@ -56,9 +72,12 @@ request = hpc.RunRequest(
 )
 ```
 
-- **The command runs in the run folder's `run/`.** The inputs are in `../inputs/`, the
-  external inputs in `../external/`, or `../external.2/` for the second of a name, and the
-  inputs from earlier runs in `../earlier/<earlier run folder's name>/`.
+- **The command runs in the run folder's `run/`.** The run folder is the run's own folder on the
+  machine: see [The run folder](how-runs-work.md#the-run-folder). Beside `run/`, the command
+  finds:
+  - the inputs, in `../inputs/`;
+  - the external inputs, in `../external/`, or `../external.2/` for the second of a name;
+  - the inputs from earlier runs, in `../earlier/<earlier run folder's name>/`.
 - **`Resources`** has `threads` (from 1), `ranks` (from 0, for a program without MPI),
   `memory_mb`, `time_limit_s` and `allowed_cores`. `None` sets no limit. See
   [Caps on time, memory and cores](#caps-on-time-memory-and-cores) and
@@ -69,18 +88,19 @@ request = hpc.RunRequest(
 - **`exclusions`** are patterns of files in the input folder that are not sent: see
   [List the inputs](transfers.md#list-the-inputs).
 - **`input_paths`** names the files and folders of the input folder to send, when the app knows
-  them: see [List the inputs](transfers.md#list-the-inputs). Without it, the whole folder is
-  sent.
+  them, as an `hpc.InputPaths(...)`: see [List the inputs](transfers.md#list-the-inputs).
+  Without it, the whole folder is sent.
 - **`earlier_inputs`** are files and folders that earlier runs wrote on the same machine. The
   machine copies them into the run, without the network: see
   [Take a file from an earlier run](transfers.md#take-a-file-from-an-earlier-run).
 - **`keep_on_machine=True`** keeps the run folder on the machine once everything is retrieved,
   for a later run that takes its files. The machine's `remove_after_retrieval` would remove it.
 - **`label`**, such as the study's name, starts the run's ID: `plate-20261213-142501-3f9a2c7e`.
-  You find the study's runs by it in the workspace and in `results/`. It holds letters, digits,
-  `_`, `.` and `-`, from a letter or a digit, at most 32 of them. Its part before the first `.`
-  can't be a name that Windows keeps for a device, such as `con` in `con.study`. `RunRequest` refuses another label with `ValueError`. Without a
-  label, the ID starts with the time.
+  You find the study's runs by it in the workspace, and in the app's `results/` folder. It holds
+  letters, digits, `_`, `.` and `-`, from a letter or a digit, at most 32 of them. Its part
+  before the first `.` can't be a name that Windows keeps for a device, such as `con` in
+  `con.study`. `RunRequest` refuses another label with `ValueError`. Without a label, the ID
+  starts with the time.
 
 `provider.check(request)` refuses a request that the machine can't run, before anything happens
 on the machine:
@@ -101,8 +121,6 @@ from the provider's clock, and nothing is made on the machine yet.
 ```python
 from pathlib import Path
 
-import composeui_hpc as hpc
-
 provider.check(request)
 
 attempt = provider.new_attempt(request)
@@ -121,11 +139,18 @@ except hpc.WaitingForCoresError as waiting:
 `start` sends the files of `inputs`, not the request's own fields: build the list from the
 request, as above, so that its exclusions, external inputs and `input_paths` apply.
 
-`start` checks the request, makes the workspace if it is missing, checks the free space, makes
-the run folder, sends the inputs, and starts the run detached. `progress` gets the bytes sent so
-far. `start` returns once `run.sh` has written its `pid`: from then on, a cancel reaches the run.
+`start` does these steps, in this order:
+
+1. It checks the request, as `check` does.
+2. It makes the workspace if it is missing, and checks that the machine can copy the inputs from
+   earlier runs.
+3. It checks the free space, makes the run folder, and sends the inputs. `progress` gets the
+   bytes sent so far.
+4. It books the run's cores, and starts the run detached.
+
+`start` returns once `run.sh` has written its `pid`: from then on, a cancel reaches the run.
 [A run, from start to end](../technical-guide/architecture.md#a-run-from-start-to-end) lists
-each step.
+each command.
 
 **A case file for the run,** such as one that names the inputs' paths on the machine, goes in
 `files`: `provider.start(attempt, inputs=inputs, files={"case.json": data})`. The command finds
@@ -141,32 +166,53 @@ restarts.
 **Send, then launch, to tell the errors apart.** `start` calls `provider.send(attempt, inputs,
 progress)`, then `provider.launch(attempt)`. An error of `send` removes the run folder, if the
 machine still answers: the run can start again from the start. An error of `launch` comes after
-the inputs are sent: the run is `sent`, and its state tells whether it started. An app calls the
-two apart.
+the inputs are sent: the run's transfer state is then `sent`, and its execution state tells
+whether it started. The run folder is kept: `run.sh` may still start. An app calls the two
+apart.
 
 **A run starts once.** A second launch of the same attempt, from your computer or another, is
-refused.
+refused with `BookingError`.
 
-To try again, such as with more memory, make an `Attempt` with the next number. The earlier
-attempts stay as they are. "Run again on…" makes a new run from an old run's request.
+## Try a run again
+
+To try a run again, such as with more memory, make the next attempt with `next_attempt`, then
+start it:
+
+```python
+import attrs
+
+more_memory = attrs.evolve(attempt.request.resources, memory_mb=16000)
+again = provider.next_attempt(attempt, more_memory)
+ref = provider.start(again, inputs=inputs)
+```
+
+- **Only the resources change.** `next_attempt` takes the whole `Resources`: change one field
+  with `attrs.evolve`, as above, so that the others, such as the time limit, stay. The machine,
+  the environment, the command and the inputs stay those of the run.
+- **The new attempt has a folder of its own,** `<run ID>.2` for the second one. The inputs are
+  sent again. The earlier attempts stay as they are.
+- **In a ComposeUI app,** Retry and "Run again on…" do this for you. "Run again on…" makes a
+  new run from an old run's request, such as on another machine: see
+  [Try a run again](app.md#try-a-run-again).
 
 ## Wait for cores
 
-Each run books `threads × max(ranks, 1)` cores of the machine's cores (`cores_wanted`): of its
-core list, or of all its cores with `hpc.ALL_CORES`. The cores are booked between one user's
-runs, across all their apps and computers. Between people, book the cores outside the app, such as on a booking site.
+Each run books `threads × max(ranks, 1)` cores of the machine's cores: of its core list, or of all
+its cores with `hpc.ALL_CORES`. The cores are booked between one user's runs, across all their apps
+and computers. Between people, book the cores outside the app, such as on a booking site.
 
 When the cores aren't free, `start` and `launch` raise `WaitingForCoresError`. The run is sent,
-and its state is `waiting_for_cores`, also for another computer and after the app restarts. The
-app calls `provider.launch(attempt)` again when one of its runs on the machine ends, and every
-30 s.
+and its state is `waiting_for_cores`, also for another computer and after the app restarts.
+
+**Nothing launches a waiting run by itself.** Call `provider.launch(attempt)` again later, such
+as when another of your runs on the machine ends. In a ComposeUI app, the app layer does it when
+one of its runs on the machine ends, and every `every` seconds of `RunJobs`, 30 s by default: see
+[Start and follow](app.md#start-and-follow).
 
 To show the cores of a machine, or how many are free before a run starts, ask the provider. Each
 call is one command on the machine:
 
 ```python
-import composeui_hpc as hpc
-
 provider.cores()  # 64: the cores that runs may use, with hpc.ALL_CORES read on the machine
 count = provider.free_cores()  # CoreCount(total=64, free=12): it books nothing
 print(f"{count.free} cores free of {count.total}")
@@ -226,6 +272,16 @@ The execution states of a run on a plain machine:
 state. `state.execution.ended` is true for the states that no longer change: `completed`,
 `failed`, `canceled`, `timeout`, `out_of_memory` and `machine_stopped`.
 
+A `RunState` holds:
+
+- **`execution`**, the state above, and **`reason`** and **`exit_code`** once the run has ended.
+- **`cores`**, the cores that the run got, in `taskset` syntax, such as `8-15`. They are `None`
+  until its launch.
+- **`memory_cap`**, how the run's memory is capped: see
+  [Caps on time, memory and cores](#caps-on-time-memory-and-cores).
+- **`observed_at`**, the time before the command ran. So an observation that crosses a cancel
+  counts as the older one.
+
 To block until a run has ended, call `wait`. It reads the state every `poll` seconds:
 
 ```python
@@ -234,25 +290,21 @@ state = provider.wait(ref, poll=5, timeout=3600)
 
 - **It returns the first state that has ended**, or `unknown` at once when the run folder is
   gone.
-- **It never launches a run** that waits for its cores: such a run keeps it waiting.
-- **After `timeout` seconds, it raises `TimeoutError`** with the last state seen. The run goes
-  on.
-- **A transport error is raised as it is.** The run goes on too: a later `wait` finds it.
+- **It never launches a run** that waits for its cores: such a run stays `waiting_for_cores`,
+  and `wait` goes on until its `timeout`, or for ever without one.
+- **After `timeout` seconds, it raises `TimeoutError`.** Its message names the last state seen.
+  The run goes on.
 
 In an app, a ComposeUI job that checks the runs of a machine at an interval is better than a
-`wait` per run: one `states` command reads them all.
+`wait` per run: one `states` command reads them all. `observe` also gives the computer that
+holds each run, in the same command. It returns an `ObservedRun` per run, with its `state` and
+its `holder`. See [Take a run over](stored-runs.md#take-a-run-over).
 
-- **`observe` also gives the computer that holds each run,** in the same command. It returns an
-  `ObservedRun` per run, with its `state` and its `holder`. See
-  [Take a run over](stored-runs.md#take-a-run-over).
-- **`observed_at`** is the time before the command ran. So an observation that crosses a cancel
-  counts as the older one.
-- **`cores`** are the cores that the run got, in `taskset` syntax, such as `8-15`. They are `None`
-  until its launch.
-- **A failed command raises.** A transport error is raised as it is. `ProviderError` says that
-  the states command itself failed. Neither changes a run's execution state: the app changes
-  its connection state, and tries again later (see
-  [Four states, kept apart](core-concepts.md#four-states-kept-apart)).
+**When the read fails,** `states`, `observe` and `wait` raise. A transport error is raised as it
+is. `ProviderError` says that the states command itself failed. Neither changes a run's
+execution state: the run goes on, and a later read finds it. An app changes the run's
+connection state, and tries again later (see
+[Four states, kept apart](core-concepts.md#four-states-kept-apart)).
 
 ## Follow the log
 
@@ -274,8 +326,31 @@ with subprocess.Popen(provider.follow_log(ref, offset=received), stdout=subproce
   such as on a lost connection, call `follow_log(ref, received)` to go on where it stopped.
 - **The stream ends with the run.** It runs `tail -F --pid` while `run.sh` runs. When the run
   has ended, or after a reboot, it sends the rest of the log and ends.
+- **The command exits with `hpc.LOG_GONE` (77) when the run folder is gone.** No more log comes:
+  read `tail.returncode` once the stream ends.
 - **In a ComposeUI app**, give the argv to `Job.run_process`, which streams, cancels and times
   out.
+
+## When a run fails
+
+A run that ends `failed`, `timeout`, `out_of_memory` or `machine_stopped` keeps its run folder
+and its log on the machine:
+
+1. Read `state.reason`, then the end of the log: [Follow the log](#follow-the-log) sends it
+   whole, also after the end.
+2. Fix the cause:
+   - A run `timeout` needs a longer time limit, and a run `out_of_memory` more memory.
+   - A run `failed` with the reason "The command was killed (signal KILL)." may need more time
+     or memory: see [Caps on time, memory and cores](#caps-on-time-memory-and-cores).
+   - A run `failed` with another reason usually needs its case, its environment or its command
+     fixed. The exit code `91` says that a run that `earlier_inputs` names is gone.
+   - A run `machine_stopped` lost its processes without an exit code, such as after a reboot of
+     the machine.
+3. Try the run again: [Try a run again](#try-a-run-again) keeps its input folder and its command,
+   and changes its resources. For another case, start a new run.
+
+The results that the run wrote before its end can still be retrieved: see
+[Retrieve the results](transfers.md#retrieve-the-results).
 
 ## Cancel a run
 
@@ -283,33 +358,40 @@ with subprocess.Popen(provider.follow_log(ref, offset=received), stdout=subproce
 provider.cancel(ref)
 ```
 
-`cancel` returns once the run has ended:
+`cancel` blocks until the run has ended:
 
 1. It writes `cancel_requested`.
-2. It sends `TERM` to `run.sh`, which forwards it to the command.
-3. After `cancel_grace`, it sends `KILL` to what is left of `run.sh`'s session, and writes
-   `canceled`, `exit_code` (`137`) and `state`.
+2. It sends `TERM` to `run.sh`, which forwards it to the command. A command that ends on the
+   `TERM` ends `canceled`, with the exit code that `run.sh` writes, such as `143`.
+3. After the provider's `cancel_grace`, 30 s by default, it sends `KILL` to what is left of
+   `run.sh`'s session. When `run.sh` wrote no exit code, the cancel writes the files `canceled`,
+   `exit_code` (`137`) and `state`, and the run ends `canceled`.
+
+Set the grace with `hpc.PlainProvider(server, transport, cancel_grace=10)`. A cancel can take up
+to the provider's `timeout`, plus the grace, plus 10 s.
 
 - **A run that has ended, whose session is gone, or whose folder is gone stays as it is.** A
   cancel at the end of a run leaves its exit code: `0` stays `completed`.
 - **A cancel before `run.sh` has written its `pid`** only marks the run. The run is then
   `canceled`. If `run.sh` starts later, it ends before the command starts.
 - **Only the computer that holds the run cancels it.** When another computer took the run over,
-  `cancel` raises `RunTakenOverError`, and the run goes on. Take it over first.
+  `cancel` raises `RunTakenOverError`, and the run goes on. Take it over first. A run that no
+  computer holds can be canceled from any computer.
 - **Killing the local `ssh` doesn't stop the remote run.** Only `cancel` does.
 
 ## Caps on time, memory and cores
 
 The command runs under these caps, when the request sets them:
 
-- **Time.** At `time_limit_s`, `timeout` sends `TERM`, then `KILL` 30 s later
-  (`KILL_AFTER_S`). A command that ends on the `TERM` gives the exit code `124`, and the state
-  `timeout`. A cancel after the time limit changes nothing: the run is still `timeout`.
+- **Time.** At `time_limit_s`, `timeout` sends `TERM`, then `KILL` 30 s later. A command that ends
+  on the `TERM` gives the exit code `124`, and the state `timeout`. A command that ignores the
+  `TERM` is killed: it gives the exit code `137`, and the state `failed`, not `timeout`. A cancel
+  after the time limit changes nothing: the run is still `timeout`.
 - **Memory.** A cgroup of the run's own, under the machine's `memory_cgroup`, or else
   `systemd-run --user --scope`, caps the whole run at `memory_mb`. Where neither works, the run
   goes on without a cap. Test connection warns before, and `RunState.memory_cap` says after the
-  start: `MemoryCap.cgroup`, `MemoryCap.systemd` or `MemoryCap.uncapped`, `None` while not
-  known.
+  start: `MemoryCap.cgroup`, `MemoryCap.systemd` or `MemoryCap.uncapped`. It is `None` for a run
+  that asked for no cap, and while it isn't known.
 - **Cores.** `taskset -c` pins the whole process tree to the run's booked cores. OpenMP threads
   and MPI ranks inherit them, and `OMP_NUM_THREADS` is set to `threads`. A process can still
   change its own affinity: Linux doesn't hold it on the booked cores, nor on `allowed_cores`.
@@ -323,24 +405,28 @@ killed (signal KILL).", not `out_of_memory`.
 
 ## Errors
 
-The calls of a provider raise these errors. None of them changes a run's execution state:
+The calls that start and follow a run raise these errors. None of them changes a run's
+execution state:
 
 | Error | Raised by | Meaning |
 | --- | --- | --- |
+| `InputsError` | `build_file_list` | An input can't be sent as it is: missing, or a link that leads out of the folder |
 | `RequestRefusedError` | `check`, `start` | The machine can't run the request as it is |
 | `UnsupportedResourcesError` | `check`, `start` | The request sets a resource that the provider can't apply |
-| `NotEnoughSpaceError` | `start` | The workspace has less free space than the inputs, before anything is made |
+| `ValueError` | `start` | An app's file in `files` would leave `run/` or overwrite the log, before anything runs on the machine |
+| `NotEnoughSpaceError` | `start` | The workspace has less free space than the inputs need, before the run folder is made |
+| `EarlierRunGoneError` | `start` | A run that `earlier_inputs` names is gone from the machine. It is a `RemoteCopyGoneError` |
 | `RunFolderExistsError` | `start` | A folder with this run ID exists: draw a new run ID and try again |
 | `RunFolderError` | `start` | The run folder couldn't be made |
+| `InputChangedError` | `start` | An input changed or was removed since the file list was dated: it isn't sent |
 | `WaitingForCoresError` | `start`, `launch` | The run is sent, and its cores aren't free: launch it later |
-| `BookingError` | `start`, `launch` | The bookings script failed, such as without `python3` or `flock`, or for a run that has started already |
+| `BookingError` | `start`, `launch`, `free_cores` | The bookings script failed, such as without `python3` or `flock`, or for a run that has started already |
 | `RunTakenOverError` | `cancel` | Another computer holds the run: it goes on |
-| `ProviderError` | `start`, `launch`, `states`, `cancel` | A command of the provider failed on the machine |
-| `TransportError` | every call | The transport couldn't bring a command to its end |
+| `ProviderError` | `start`, `launch`, `cores`, `states`, `observe`, `wait`, `cancel`, `results`, `remove`, `stored_runs`, `take_over` | A command of the provider failed on the machine |
+| `TransportError` | each call that runs a command | The transport couldn't bring a command to its end |
 
-A send that fails removes the run folder, so that a retry starts again from the start. An error
-of `launch` comes after the inputs are sent: the run is then `sent`, and the folder is kept, as
-`run.sh` may still start.
+`RunTakenOverError` is a `ProviderError`: `except hpc.ProviderError` catches it too. `check`,
+`new_attempt` and `next_attempt` run nothing on the machine, so they raise no `TransportError`.
 
 A transport raises only when it can't bring a command to its end. A command that fails returns
 its exit code. The three errors of a transport are `TransportError`s:
@@ -356,16 +442,15 @@ its exit code. The three errors of a transport are `TransportError`s:
 ## Log a run's commands
 
 To see what ComposeUI HPC did on a machine, wrap the transport in a `LoggingTransport`. It
-appends each command and transfer to a log file. Give each run its own `remote.log`, in the
-run's local folder:
+appends each command and transfer to a log file. Give each run its own `remote.log`, in a
+folder of yours, and make the folder first:
 
 ```python
-from pathlib import Path
-
-import composeui_hpc as hpc
-
-transport = hpc.LoggingTransport(hpc.transport_for(server), Path("runs") / run_id / "remote.log")
-provider = hpc.PlainProvider(server, transport)
+attempt = provider.new_attempt(request)  # a new run: the earlier one has started
+log = Path("runs") / attempt.run_id / "remote.log"
+log.parent.mkdir(parents=True, exist_ok=True)
+logged = hpc.PlainProvider(server, hpc.LoggingTransport(hpc.transport_for(server), log))
+ref = logged.start(attempt, inputs=inputs)
 ```
 
 Each entry has its time, its duration and its outcome:
@@ -379,8 +464,9 @@ Each entry has its time, its duration and its outcome:
 
 - **The log never fails a run.** An entry that can't be written, such as in a folder that is gone,
   is left out, with a warning on the logger `composeui_hpc.runner.transport.remotelog`.
-- **An entry is written when its command ends,** with the time of its start. The scripts that
-  ComposeUI HPC runs on the machine are in it whole.
+- **An entry is written when its command ends,** with the time of its start. The shell scripts
+  that ComposeUI HPC runs on the machine are in it whole. A script sent on the standard input,
+  such as the booking script, shows as its size in bytes.
 - **An app gets the log of each run from `RunJobs`:** see
   [Keep a log of what the app did](app.md#keep-a-log-of-what-the-app-did).
 - **No secrets.** The log never holds the standard input or output of a command: they can hold

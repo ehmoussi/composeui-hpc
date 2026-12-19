@@ -2,13 +2,27 @@
 
 A run's folder stays on the machine after the run ends, until it is removed. This page shows
 how to list the run folders of a machine, and how to take over a run that another computer
-started, to retrieve it on yours, then remove its remote copy.
+started, to retrieve it on yours, then remove its run folder.
+
+To follow the runs that your app started, keep their `RunRef`s: [Start a run](runs.md#start-a-run)
+says how. This page is for the runs that you have no record of, such as those of another computer.
+A ComposeUI app finds its own runs again after Open: see
+[Find the runs again after Open](app.md#find-the-runs-again-after-open).
+
+The examples use `hpc`, `server` and `provider`, as
+[Reach the machine](runs.md#reach-the-machine) makes them.
+
+**One computer holds each run:** the one that started it, at first. Its name is in the run
+folder's `holder` file. Only the computer that holds a run retrieves it, cancels it or removes
+it: see [Take a run over](#take-a-run-over). The provider names your computer with its
+`computer` setting, your computer's host name by default:
+`hpc.PlainProvider(server, transport, computer="desktop")`.
 
 ## List the runs of a machine
 
 `stored_runs` lists the run folders of the machine's workspace, with their states. It returns
 a `StoredRuns`: the runs it can read in `runs`, and the folders it can't read in `unreadable`.
-Each list is sorted by name.
+Each list is sorted by name. When the workspace can't be listed, it raises `ProviderError`.
 
 ```python
 stored = provider.stored_runs()
@@ -27,7 +41,7 @@ Each `StoredRun` holds:
 | `attempt` | The attempt, read from `request.json`: the run ID and the request |
 | `computer` | The computer that started the run |
 | `holder` | The computer that holds the run now |
-| `state` | The run's execution state, as `states()` reads it, or `None` |
+| `state` | The run's `RunState`, as `states()` reads it, with its execution state, or `None` |
 | `retrieved` | Each retrieval of the results: its `computer`, its `retrieved_at` time, its `files` |
 | `problem` | Why the `retrieved` file can't be read, or `None`. The run is still listed with its state |
 
@@ -62,8 +76,9 @@ read, it says why, and the runs stay usable.
 ## Folders that can't be read
 
 `stored_runs` lists every folder of the workspace, also those whose `request.json` it can't
-read. These are in `unreadable`, as `UnreadableFolder`s: their `ref`, `holder`, `retrieved`, and
-their `problem`, which says why. Their state isn't read.
+read. It leaves out the hidden folders, whose name starts with `.`, and the links. The folders
+that it can't read are in `unreadable`, as `UnreadableFolder`s: their `ref`, `holder`,
+`retrieved`, and their `problem`, which says why. Their state isn't read.
 
 | `problem` | Meaning |
 | --- | --- |
@@ -76,21 +91,21 @@ don't need it.
 
 ## Take a run over
 
-One computer holds each run: the one that started it, at first. Only the computer that holds a run
-retrieves it, cancels it or removes it. To retrieve on your desktop a run that your laptop
-started, take it over from the desktop:
+To retrieve on your desktop a run that your laptop started, take it over from the desktop. Each
+computer names itself with the provider's `computer` setting, as in
+[the start of this page](#stored-runs):
 
 ```python
 from pathlib import Path
-
-import composeui_hpc as hpc
 
 desktop = hpc.PlainProvider(server, hpc.transport_for(server), computer="desktop")
 run = next(run for run in desktop.stored_runs().runs if run.holder == "laptop")
 attempt = desktop.take_over(run.ref)  # the desktop holds the run now
 state = desktop.wait(run.ref)
 files = hpc.list_results(desktop.transport, run.ref.folder, timeout=30)
-desktop.retrieve(run.ref, files, Path("/home/user/studies/plate"))
+destination = Path("/home/user/studies/plate/results") / run.ref.folder.name
+destination.mkdir(parents=True, exist_ok=True)
+desktop.retrieve(run.ref, files, destination)
 ```
 
 `take_over` returns the run's attempt, read from its `request.json`: record it, as for a run
@@ -99,21 +114,21 @@ that you started. Taking over a run that your computer holds changes nothing.
 - **Any computer still follows the run.** `states`, `wait` and `follow_log` don't depend on the
   holder. `observe` reads the holder with the state.
 - **The computer that held the run sees its cancel and its retrieval refused.** The laptop's
-  `cancel` and `retrieve` raise `RunTakenOverError`, with `holder == "desktop"`. The run goes on,
-  and nothing is written. It isn't a failed transfer: its transfer state is `taken_over`. To cancel
-  or retrieve the run on the laptop, take it over again.
+  `cancel` and `retrieve` raise `RunTakenOverError`, with `holder == "desktop"`. The run goes
+  on, and nothing is written. It isn't a failed transfer: in a ComposeUI app, the run's transfer
+  state is `taken_over`. To cancel or retrieve the run on the laptop, take it over again.
 - **The last takeover holds the run.** When two computers take a run over, the second one
   holds it. The other one finds it out at its next `observe`, cancel or retrieval.
 
 ### One action at a time
 
-A takeover and a retrieval run under the run folder's lock, with `flock`. A retrieval holds the
-lock for the whole of its transfer, so no other computer takes the run over, or retrieves it,
-meanwhile.
+A takeover, a retrieval, a copy and a removal run under the run folder's lock, with `flock`. A
+retrieval holds the lock for the whole of its transfer, so no other computer takes the run over,
+retrieves it or removes it meanwhile.
 
-- **The lock waits for `timeout`.** When another app holds it longer, such as during a long
-  retrieval, the action raises `RunBusyError` and changes nothing. Try again once the other
-  action has ended.
+- **The lock waits for the provider's `timeout`,** 30 s by default. When another app holds it
+  longer, such as during a long retrieval, the action raises `RunBusyError` and changes nothing.
+  Try again once the other action has ended.
 - **A dropped connection frees the lock.** The processes on the machine that held it end with
   the connection. Nothing is retrieved, `holder` names one computer, whole, and a new try
   starts from the start.
@@ -121,7 +136,7 @@ meanwhile.
 | Error | Meaning |
 | --- | --- |
 | `RunTakenOverError` | Another computer holds the run, named in its `holder` |
-| `RunBusyError` | Another app retrieves the run, or takes it over, now |
+| `RunBusyError` | Another app retrieves the run, copies it, takes it over or removes it now |
 | `RemoteCopyGoneError` | The run folder no longer exists, perhaps retrieved from another computer. Another app may remove it while the action starts: the error is the same |
 | `NewerFormatError` | A newer version started the run: `take_over` leaves it alone |
 | `UnreadableError` | The folder's `request.json` is missing or damaged: `take_over` leaves it alone |
@@ -137,14 +152,16 @@ desktop.remove(run.ref)
 - **Only the computer that holds the run removes it.** On another computer, `remove` raises
   `RunTakenOverError`. Take the run over first.
 - **A run that goes on is kept.** `remove` raises `ProviderError`: cancel the run first.
+- **A run that another app retrieves is kept too.** `remove` waits for the run folder's lock,
+  then raises `RunBusyError`: try again once the retrieval has ended.
 - **A folder that ComposeUI HPC can't prove it made is kept.** Without `request.json`, or with
   one of another format, `remove` raises `UnreadableError`.
 - **The run's cgroup goes too,** if the run was capped in the machine's `memory_cgroup` and its
   `run.sh` couldn't remove it.
 - **A folder gone already stays so**, without an error. This is also true when another app
   removes it while `remove` starts.
-- **A run canceled before its start is removed at once.** Its `run.sh`, if it starts later,
-  finds the folder gone and starts nothing.
+- **A run canceled before its start, or waiting for its cores, is removed at once.** Its
+  `run.sh`, if it starts later, finds the folder gone and starts nothing.
 
 On the computer that held the run before, `states` then gives the run `unknown`, with the reason
 "The remote copy no longer exists (perhaps retrieved from another computer)." It is no failure:
