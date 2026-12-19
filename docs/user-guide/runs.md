@@ -106,12 +106,20 @@ import composeui_hpc as hpc
 provider.check(request)
 
 attempt = provider.new_attempt(request)
-inputs = hpc.build_file_list(Path(request.input_folder), request.exclusions)
+inputs = hpc.build_file_list(
+    Path(request.input_folder),
+    request.exclusions,
+    [Path(path) for path in request.external_inputs],
+    request.input_paths,
+)
 try:
     ref = provider.start(attempt, inputs=inputs, progress=lambda sent: print(sent, "bytes"))
 except hpc.WaitingForCoresError as waiting:
     ref = waiting.ref  # sent: launch it when cores free up (see "Wait for cores")
 ```
+
+`start` sends the files of `inputs`, not the request's own fields: build the list from the
+request, as above, so that its exclusions, external inputs and `input_paths` apply.
 
 `start` checks the request, makes the workspace if it is missing, checks the free space, makes
 the run folder, sends the inputs, and starts the run detached. `progress` gets the bytes sent so

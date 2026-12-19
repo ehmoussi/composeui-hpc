@@ -310,7 +310,8 @@ the folder's `retrieved` file records the files and your computer.
 2. It checks the destination: it must exist, and no folder or file of it may take a result's
    place.
 3. It checks the free space on your computer.
-4. It unpacks the stream into `destination/.<run-id>.partial/`. It checks each member before it
+4. It unpacks the stream into `destination/.<folder>.partial/`, where `<folder>` is the name of
+   the attempt's run folder, such as `<run-id>` or `<run-id>.2`. It checks each member before it
    writes it: a requested file, received once, a regular file or a link to a file received
    before. It unpacks with `tarfile`'s `filter="data"`.
 5. It moves each file into place, over an older copy, and removes the partial folder.
@@ -325,7 +326,7 @@ before it stay in place, and `PartlyRetrievedError` names both lists.
 | `NotEnoughSpaceError` | Your computer lacks the space: "N GB needed, M GB free" |
 | `UnsafeArchiveError` | A name or a member that isn't a requested file, such as a link out of the folder |
 | `PartlyRetrievedError` | Some files are in place, the others couldn't be moved there |
-| `RetrievalError` | The base of the errors above; alone, a result whose place is taken, or a Python that can't unpack safely |
+| `RetrievalError` | The base of `DestinationMissingError`, `UnsafeArchiveError` and `PartlyRetrievedError`, not of `NotEnoughSpaceError`; alone, a result whose place is taken, or a Python that can't unpack safely |
 | `RunTakenOverError` | Another computer holds the run, named in its `holder`: nothing was retrieved |
 | `RunBusyError` | Another app retrieves the run, or takes it over, now: try again once it has ended |
 | `RemoteCopyGoneError` | The run folder no longer exists, perhaps retrieved from another computer |
@@ -347,10 +348,13 @@ series, or Python 3.12 or newer." There is no unsafe fallback.
 A failed retrieval doesn't change the run's execution state: the run stays `completed`, and the
 remote copy stays on the machine. Retry it, or retrieve into another folder.
 
-`copy` gets the files of a run that goes on, as they are now, with the same checks:
+`copy` gets the files of a run that goes on, as they are now, with the same checks. Its
+destination must exist, as for `retrieve`:
 
 ```python
-provider.copy(ref, results.files, Path("/home/user/studies/plate/results/copy-1"))
+destination = Path("/home/user/studies/plate/results/copy-1")
+destination.mkdir(parents=True, exist_ok=True)
+provider.copy(ref, results.files, destination)
 ```
 
 A copy isn't a retrieval: the folder's `retrieved` file doesn't change, and the run goes on. A

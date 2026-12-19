@@ -152,8 +152,9 @@ hpc.update_machines(path, local, change)
 ```
 
 A study saves the version with its choice. Of the local machine, `machines.json` keeps the
-versions of the user's environments only, own or edited: keep the versions of the app's in your
-app, if it needs them.
+versions of the user's environments, and a version read for an environment that the app gives
+without a version, while its folder and setup lines stay the same. A version that the app gives
+wins.
 
 ## Test a machine from a terminal
 
@@ -168,7 +169,8 @@ sys.exit(hpc.run_check_command(machines, "server", SolverHooks()))
 ```
 
 It prints each step as it ends, with the help and the output of a problem. A line that starts with
-`$` is a command to copy:
+`$` is a command to copy. Here the solver is missing from the environment `stable`: its version
+probe fails, so the check `solver` runs and fails with its help:
 
 ```text
 ok       The ssh command is installed.
@@ -179,7 +181,6 @@ warning  Other accounts can open the workspace /scratch/user/my-app (mode 755), 
          Make the workspace private:
          $ chmod 700 /scratch/user/my-app
 ok       The tmpdir /tmp can be written to, 41.0 GB free.
-ok       The environment stable is ready, version fake solver 1.0.
 FAILED   The check solver failed on server.
          Install the solver in the environment's bin folder.
 ```

@@ -23,7 +23,7 @@ provider = hpc.PlainProvider(machine, hpc.LocalTransport())
 | Core counts | `CoreCount`, `PlainProvider.cores`, `PlainProvider.free_cores` | [bookings](bookings.md), [providers](providers.md) |
 | Runs and states | `RunRequest`, `Command`, `Resources`, `LocalPath`, `Run`, `Attempt`, `RunRef`, `new_run_id`, `RunState`, `ExecutionState`, `TransferState`, `ConnectionState`, `PlainProvider`, `Provider` | [model](model.md), [providers](providers.md) |
 | Transports | `SSHTransport`, `LocalTransport`, `LoggingTransport`, `Transport` | [transport](transport.md) |
-| Transfers | `build_file_list`, `FileList`, `list_results`, `RemoteFile`, `retrieve` | [transfers](transfers.md) |
+| Transfers | `build_file_list`, `FileList`, `list_results`, `machine_path`, `RemoteFile` | [transfers](transfers.md) |
 | Inputs from an earlier run | `EarlierInput`, `earlier_path`, `PlainProvider.check_earlier` | [model](model.md), [runfolder](runfolder.md), [providers](providers.md) |
 | The app's queues | `next_transfers`, `QueuedTransfer` | [transfers](transfers.md) |
 | Test connection | `check_machine`, `CheckResult`, `CheckSucceeded`, `CheckWarning`, `CheckFailed`, `CheckStep`, `found_versions`, `CheckHooks`, `ExtraCheck`, `HelpLine`, `Message` | [check](check.md), [hooks](hooks.md) |
