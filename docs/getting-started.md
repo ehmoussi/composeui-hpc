@@ -262,7 +262,8 @@ provider = hpc.PlainProvider(machine, hpc.transport_for(machine))
   `SSHTransport`, with the machine's `compress`.
 
 The server needs Linux, `sh`, and these tools: `tar`, `taskset`, `timeout`, `setsid`, `nohup`,
-`flock`, `tail`, `pgrep`, `pkill` and `python3`. To cap a run's memory, it also needs
+`flock`, `tail`, `pgrep`, `pkill` and `python3`. To cap a run's memory, it also needs a cgroup
+that the administrator gives your account (the machine's `memory_cgroup`), or
 `systemd-run --user`. ComposeUI HPC installs nothing there.
 
 If the run doesn't start, run [Test connection](user-guide/test-connection.md). It checks the
@@ -363,9 +364,9 @@ The solver's settings play the cases that an app must handle:
 
 - **An exit code other than 0** makes the run `failed`.
 - **A time limit shorter than the steps**, in the resources, makes the run `timeout`.
-- **More memory used than the memory limit** makes the run `failed`: the machine kills it.
-  This needs `systemd-run --user` on the machine. Without it, the run isn't capped, and the
-  **Details** tab says so.
+- **More memory used than the memory limit** makes the machine kill the run. In a cgroup of the
+  machine's `memory_cgroup`, the run is then `out_of_memory`. Under `systemd-run --user`, it is
+  `failed`. Without either, the run isn't capped, and the **Details** tab says so.
 
 Set **Exit code** to 3, then start a run. Once it has failed, select it. The **Details** tab
 shows each attempt, and why the run ended.

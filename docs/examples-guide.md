@@ -78,9 +78,11 @@ The solver's options play the cases that an app must handle:
 | A run that fails | `--exit-code 3` | `failed`, "The command ended with exit code 3." |
 | A run that lasts | `--steps 100 --step-time 1` | `running`, then `completed` |
 | A run past its time limit | `--steps 100 --step-time 1`, with `Resources(time_limit_s=5)` | `timeout` |
-| A run past its memory cap | `--memory 512`, with `Resources(memory_mb=64)` | `failed`, "The command was killed (signal KILL).", exit code 137 |
+| A run past its memory cap, in the machine's `memory_cgroup` | `--memory 512`, with `Resources(memory_mb=64)` | `out_of_memory`, "The run went past its memory limit." |
+| A run past its memory cap, under `systemd-run --user` | `--memory 512`, with `Resources(memory_mb=64)` | `failed`, "The command was killed (signal KILL).", exit code 137 |
 | A run held running | `--wait-for release` | `running` until `run/release` exists |
 | A hung run that a cancel kills | `--wait-for release --ignore-term` | `canceled`, after `cancel_grace` |
 
-The memory cap needs `systemd-run --user` on the machine. Without it, the run isn't capped
-(`memory_cap` is `uncapped`), and the solver holds its memory until it ends: `completed`.
+The memory cap needs a cgroup under the machine's `memory_cgroup`, or `systemd-run --user`.
+Without either, the run isn't capped (`memory_cap` is `uncapped`), and the solver holds its
+memory until it ends: `completed`.

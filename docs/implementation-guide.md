@@ -327,9 +327,10 @@ Done: `runner/runfolder.py`.
   version". The run's cores are in its `cores` file, written by the booking (step 9).
 - `FolderState`: the values of the `state` file, `sent`, `running` and `ended`. `state` holds
   one word: its format is the format of `request.json` (§10).
-- `run_script(request_file, environment, tmpdir) -> str`: the text of `run.sh`, filled with
-  `shlex.quote`d values. Each cap comes only with its resource: `timeout` with `time_limit_s`,
-  `systemd-run` with `memory_mb`. `taskset` is always there: every run is booked. A provider that
+- `run_script(request_file, environment, tmpdir, *, memory_cgroup=None) -> str`: the text of
+  `run.sh`, filled with `shlex.quote`d values. Each cap comes only with its resource: `timeout`
+  with `time_limit_s`, and with `memory_mb` a cgroup under `memory_cgroup`, else
+  `systemd-run --user`. `taskset` is always there: every run is booked. A provider that
   can't apply a cap refuses the request first, with `Resources.check`.
 - `create_run_folder(transport, request_file, script, *, timeout)`: one command makes the
   folder, its `run/`, `request.json` and `run.sh`, readable by the account only. The files
@@ -565,14 +566,15 @@ Done: `runner/providers/`, and the fake solver `examples/solver.py`.
   file appears; `--ignore-term` makes it ignore `TERM`; `--memory <MB>` makes it hold that
   memory, filled, past a memory cap.
 
-The states that the run folder's files give:
+The states that the run folder's files give. The first row that matches gives the state:
 
 | Files | Execution state |
 | --- | --- |
 | `exit_code` 0 | `completed`, also with `canceled`: the command ended on its own |
+| `exit_code` other, with `out_of_memory` | `out_of_memory`: the kernel killed the run's cgroup for its memory limit, also during a cancel or past the time limit |
 | `exit_code` other, with `canceled` | `canceled`: uutils' `timeout` gives 124 for a cancel too |
 | `exit_code` 124 | `timeout` |
-| `exit_code` 90, 137 or other | `failed`, with a reason |
+| `exit_code` 90, 91, 137 or other | `failed`, with a reason |
 | No `exit_code`, process alive | `running` |
 | No `pid`, `cancel_requested` | `canceled`: `run.sh`, if it starts, never starts the command |
 | No `pid` | `submitting`: `run.sh` is starting, or was never started |
@@ -627,8 +629,9 @@ Pitfalls:
 - **A container without an init** never reaps the processes of an ended run: `pgrep -s` then
   finds zombies until the grace ends. The `sshd` image of step 10 runs systemd, which reaps
   them.
-- **`137` without a cancel** is the memory cap, or the time limit's `KILL`: the code alone
-  doesn't tell which. It is `failed` for now; step 10 reads the scope's result.
+- **`137` without a cancel,** under `systemd-run`, is the memory cap or the time limit's `KILL`:
+  the code alone doesn't tell which, so the run is `failed`. In a cgroup of `memory_cgroup`,
+  `out_of_memory` tells them apart.
 
 Tests: `tests/contract/test_provider.py` takes a `provider` fixture, local and over the fake
 `ssh`, and runs the fake solver for real. A solver held by `--wait-for` keeps a run `running`

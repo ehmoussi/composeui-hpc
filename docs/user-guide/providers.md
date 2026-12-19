@@ -67,7 +67,8 @@ the run, not your program. [How runs work](how-runs-work.md) shows the folder an
 
 **What the machine needs.** Linux, `sh`, and these tools: `tar`, `taskset`, `timeout`,
 `setsid`, `nohup`, `flock`, `tail`, `pgrep`, `pkill` and `python3`. To cap a run's memory,
-also `systemd-run --user`. Nothing is installed there: no service, no daemon, no open port.
+also a cgroup that the administrator gives the account (`memory_cgroup`), or
+`systemd-run --user`. Nothing is installed there: no service, no daemon, no open port.
 [Test connection](test-connection.md) checks each tool.
 
 **What it doesn't do.**
