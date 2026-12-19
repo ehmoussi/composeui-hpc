@@ -6,18 +6,24 @@ computer, in a folder that plays the machine. Every address reaches that folder.
 
 ## Send, follow and retrieve
 
-Put it in a fixture, with a machine whose workspace is inside the folder. This example uses
-pytest, which the module itself doesn't need:
+Put `fake_ssh` in a fixture, with a machine whose workspace is inside the folder. This example
+uses pytest, which the module itself doesn't need:
 
 ```python
 from __future__ import annotations
 
+import shutil
+import sys
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 
 import composeui_hpc as hpc
 import pytest
 from composeui_hpc.testing import FakeSSH, fake_ssh
+
+pytestmark = pytest.mark.skipif(
+    sys.platform != "linux", reason="your computer plays the machine: it needs Linux"
+)
 
 
 @pytest.fixture
@@ -34,17 +40,50 @@ def server(ssh: FakeSSH) -> hpc.Machine:
         kind=hpc.SSH(address="server", cores=hpc.ALL_CORES),
         workspace=folder / "workspace",
         tmpdir=folder,
+        environments=(hpc.Environment(name="system", path=PurePosixPath("/usr")),),
     )
 ```
 
-The app then sends, follows and retrieves its runs on `server` as on a real machine:
+The app then sends, follows and retrieves its runs on `server` as on a real machine. This test
+runs the fake solver of [`examples/solver.py`](../../examples/solver.py), copied next to the
+test, waits for the run's end, and retrieves its results:
+
+```python
+SOLVER = Path(__file__).with_name("solver.py")  # a copy of examples/solver.py
+
+
+def test_a_run_brings_its_results_back(server: hpc.Machine, tmp_path: Path) -> None:
+    case = tmp_path / "case"
+    case.mkdir()
+    shutil.copy(SOLVER, case)
+    provider = hpc.PlainProvider(server, hpc.transport_for(server))
+    request = hpc.RunRequest(
+        machine="server",
+        environment="system",
+        command=hpc.Command("python3", ("../inputs/solver.py", "--steps", "2")),
+        input_folder=hpc.LocalPath(str(case)),
+        resources=hpc.Resources(threads=1),
+    )
+    ref = provider.start(provider.new_attempt(request), inputs=hpc.build_file_list(case))
+    try:
+        state = provider.wait(ref, timeout=60)
+    finally:
+        provider.cancel(ref)  # a run that has ended stays as it is
+
+    assert state.execution is hpc.ExecutionState.completed
+    files = hpc.list_results(provider.transport, ref.folder, timeout=30)
+    provider.retrieve(ref, files, case)
+    assert (case / "result.json").exists()
+```
+
+[Run and follow](runs.md) and [Send and retrieve](transfers.md) explain each call.
 
 - **The commands run as your account, with the folder as their `HOME`.** The core bookings of
   the runs go there, away from your own. `HOME` doesn't change for your app.
-- **They see your computer's programs, files and cores.** Put a fake solver in the folder, and
-  give its path to the environment or the command.
+- **They see your computer's programs, files and cores.** Send a fake solver with the inputs,
+  as above, or give its path to the environment or the command.
 - **A run is detached,** as on a machine: it goes on after the test. Wait for its end, or cancel
-  it, before the fixture ends.
+  it, before the fixture ends: the `finally` above cancels a run that a failed `wait` left.
 - **The caps depend on your computer.** Without a `memory_cgroup`, where `systemd-run --user`
   doesn't work, such as in a container, a run gets no memory cap, and Test connection says so
   with a warning.
@@ -74,11 +113,16 @@ def test_a_locked_key_tells_what_to_do(ssh: FakeSSH, server: hpc.Machine) -> Non
   `ssh -v` tells them apart (see
   [SSH failures and their help](test-connection.md#ssh-failures-and-their-help)).
 - **`timeout` fails at once,** with the message of a machine that didn't answer.
-- **A connection that drops during a command** can't be chosen.
+- **`fail` can't make a connection drop during a command.** Test that case on a real machine.
 
 ## Limits
 
-- **Windows:** `fake_ssh` raises `RuntimeError`, as it needs `sh`. Skip these tests there.
+- **Your computer plays the machine.** The commands run there, so the tests need Linux with the
+  tools that [Test connection](test-connection.md#the-steps) checks, such as `taskset`, `flock`
+  and `pgrep`. On macOS, a step fails: the `pytestmark` line of the example skips the tests
+  there.
+- **Windows:** `fake_ssh` raises `RuntimeError`, as it needs `sh`. The same `pytestmark` line
+  skips the tests there.
 - **One at a time in a process:** it changes `PATH` for the whole process, and puts it back at
   the end. Tests in separate processes, such as with pytest-xdist, don't disturb each other.
 - **It doesn't replace a test on a real machine:** it checks no key and reads no

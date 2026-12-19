@@ -1,9 +1,15 @@
 # Test connection
 
 Test connection checks a machine step by step, and stops at the first failure. Each failure
-comes with what to do, such as the command that installs your key. Run it when a run
-can't start, or after you import a machine. It is in
-`composeui_hpc.runner.check`.
+comes with what to do, such as the command that installs your key. Run it when a run can't
+start, or after you import a machine. Its functions are `hpc.check_machine` and
+`hpc.run_check_command`.
+
+**Your connection fails?** See [SSH failures and their help](#ssh-failures-and-their-help).
+
+The examples of this page use `server`, a `Machine` that you describe as
+[Machines and environments](machines.md) shows, and `SolverHooks`, the app's hooks of
+[The app's hooks](#the-apps-hooks) below.
 
 ## Run the checks
 
@@ -38,8 +44,9 @@ CheckSucceeded ready: 16 cores, stable — fake solver 1.0
 
 A `CheckResult` is one of three classes, one for each outcome of a step:
 
-- **`CheckSucceeded`**: the step passed. Its **`found`** is the version that the probe read, in
-  the `environment` step.
+- **`CheckSucceeded`**: the step passed. Its **`found`** is what the step found: the version that
+  the probe read, in the `environment` step, and the cores that the account may use, such as
+  `0-5`, in the `cores` step of a machine without a core list.
 - **`CheckWarning`**: the step passed, with a problem to fix. A warning doesn't stop the checks.
 - **`CheckFailed`**: the step failed, and the checks stop.
 
@@ -53,7 +60,8 @@ They all have:
 A warning and a failure also have:
 
 - **`help`**, a tuple of `HelpLine`. A line with `is_command` is a command to copy.
-- **`output`**, the output of the command that failed, for a reader who wants the details.
+- **`output`**, the output of the command that failed or gave the warning, for a reader who wants
+  the details. It keeps the last 4000 characters.
 
 `timeout` bounds each command (60 s by default). `windows` chooses the help for your computer's
 system, and fails the local machine at its `system` step: runs on your computer need Linux. By
@@ -67,17 +75,31 @@ The steps run in this order:
 | --- | --- |
 | `ssh_client` | The `ssh` command exists on your computer. `ssh` machines only |
 | `login` | The login works, with no prompt. `ssh` machines only |
-| `system` | The machine runs Linux, and has the tools of `TOOLS`. On Windows, `check_machine` fails the local machine here, before any command: runs on your computer need Linux. An app that reaches it through `transport_for` gets `MachinesError` instead, and the test doesn't start. The tools: `tar`, `taskset`, `timeout`, `setsid`, `nohup`, `flock`, `tail`, `pgrep`, `pkill`, `python3`. `tail` needs `-F` and `--pid`, `timeout` needs `--kill-after`: GNU's and uutils' have them |
-| `cores` | The machine's cores exist (`/sys/devices/system/cpu/online`). With `hpc.ALL_CORES`, the count of the cores that the account may use (`taskset -cp`), as the booking counts them: a container started with `--cpuset-cpus` allows fewer cores than are online. The result's `found` gives these cores, such as `0-5` |
+| `system` | The machine runs Linux, with the tools that runs need |
+| `cores` | The machine's cores exist. With `hpc.ALL_CORES`, the cores that the account may use |
 | `workspace` | The workspace exists or can be made, can be written to, and its free space. A workspace that other accounts can open is a warning |
-| `tmpdir` | The same for `tmpdir` |
+| `tmpdir` | The same for `tmpdir`, without the warning |
 | `environment` | Each environment, after its setup lines: its folder, then the app's version probe. The app's checks of the environment come with it (see below) |
 | `extra` | Each of the app's own checks |
-| `memory_cap` | Whether `systemd-run --user --scope` works, with the properties of a run's cap. If not, a warning: memory is not capped on this machine. With the machine's `memory_cgroup`, whether a cgroup can be made there and a process moved into it, in place of `systemd-run`. If not, a warning that says whether `systemd-run --user` caps the runs instead. Skipped for hooks whose `caps_memory` is `False` |
+| `memory_cap` | Whether a run's memory can be capped. If not, a warning. Skipped for hooks whose `caps_memory` is `False` |
 | `ready` | The summary: the cores, and each environment with its version |
 
-The `system` step needs `python3` for the core bookings. Machines that run a Python solver have
-it anyway.
+- **The tools of the `system` step** are `tar`, `taskset`, `timeout`, `setsid`, `nohup`,
+  `flock`, `tail`, `pgrep`, `pkill` and `python3`.
+  `tail` needs `-F` and `--pid`, and `timeout` needs `--kill-after`: GNU's and uutils' have them.
+  `python3` serves the core bookings. Machines that run a Python solver have it anyway.
+- **The local machine on Windows.** `check_machine` fails it at the `system` step, before any
+  command: runs on your computer need Linux. An app that reaches it through `transport_for`
+  gets `MachinesError` instead, and the test doesn't start.
+- **The cores.** The `cores` step reads `/sys/devices/system/cpu/online`. With `hpc.ALL_CORES`,
+  it counts the cores that the account may use (`taskset -cp`), as the booking counts them. A
+  container started with `--cpuset-cpus` allows fewer cores than are online. The result's
+  `found` gives these cores, such as `0-5`.
+- **The memory cap.** A *cgroup* is a Linux group of processes that the kernel holds to a memory
+  limit. With the machine's `memory_cgroup`, the step checks that a cgroup can be made there and
+  a process moved into it. If not, its warning says whether `systemd-run --user` caps the runs
+  instead. Without `memory_cgroup`, the step checks that
+  `systemd-run --user --scope` works, with the properties of a run's cap.
 
 When an environment's folder doesn't exist, the help shows the command that makes it on the
 machine, `mkdir -p <folder>`. Test connection doesn't make it: the folder is the solver's, and a
@@ -88,8 +110,8 @@ The `memory_cap` warning shows the command that fixes it on most machines:
 
 ## The app's hooks
 
-The app gives its part of Test connection with an object of the `CheckHooks` protocol, from
-`composeui_hpc.runner.hooks`. It has two methods and an attribute:
+The app gives its part of Test connection with an object of the `hpc.CheckHooks` protocol. It
+has two methods and an attribute:
 
 ```python
 from __future__ import annotations
@@ -129,15 +151,18 @@ class SolverHooks:
   (`Resources.memory_mb`). With `False`, Test connection skips the `memory_cap` step: an app that
   never caps memory gets no warning about it.
 - **A check with `environment` runs in that environment, and with it.** It runs after the
-  environment's step, before the next environment. When the version probe fails, the check runs
-  first: a solver that isn't installed fails the check, with your help, such as the command
+  environment's step, before the next environment. When the version probe fails, the
+  environment's checks run before the step fails, and the first check that fails is the one
+  shown. So a solver that isn't installed fails the check, with your help, such as the command
   that installs it. A missing environment folder still fails the `environment` step first.
 
 Without hooks, the `environment` step checks the environments' folders and setup lines only.
 
 The app keeps the versions that Test connection found in its machines.
 `found_versions(results)` gives them by environment name, and `with_versions(machine, versions)`
-returns the machine with them:
+returns the machine with them. `path` is the app's `machines.json`, and `local` the local
+machine that the app gives, as for
+`hpc.load_machines(path, local)`:
 
 ```python
 results = list(hpc.check_machine(server, transport, hooks=SolverHooks()))
@@ -165,6 +190,7 @@ hooks:
 ```python
 import sys
 
+machines = hpc.load_machines(path, local)
 sys.exit(hpc.run_check_command(machines, "server", SolverHooks()))
 ```
 
@@ -200,8 +226,10 @@ It returns the exit code of the command, for a script:
 
 ## Translate the texts
 
-`TestConnection` shows the messages and the help in the app's language. The text of a catalog
-can't hold a machine's name or a version, so a `Message` remembers its template and its values:
+In a ComposeUI app, `TestConnection`, the view of `composeui_hpc.app.views` (see
+[Test connection](app-views.md#test-connection)), shows the messages and the help in the app's
+language. The text of a catalog can't hold a machine's name or a version, so a `Message`
+remembers its template and its values:
 
 ```python
 message = hpc.Message("The check {name} passed.", name="solver")
@@ -225,23 +253,53 @@ Put the templates in your app's catalogs, such as `fr.json`:
 
 ## SSH failures and their help
 
-`ssh` runs with `BatchMode=yes`: it never asks for a password or a passphrase, and never accepts
-a host key for the user. When the login fails, `classify_ssh_error` reads `ssh`'s error output
-and gives an `SSHErrorKind`. Test connection shows the help of each kind:
+Four words of SSH come back in this section:
+
+- **A key** is a pair of files in `~/.ssh/`, such as `id_ed25519` and `id_ed25519.pub`. The
+  machine lets you in when it holds the public half, `.pub`, in its `~/.ssh/authorized_keys`.
+- **A passphrase** locks the private half of a key. `ssh` can't use a locked key alone.
+- **The agent**, `ssh-agent`, holds your keys unlocked for the session: you type the passphrase
+  once, with `ssh-add`.
+- **The host key** proves the machine's identity. `ssh` keeps the keys of the machines you
+  accepted in `~/.ssh/known_hosts`.
+
+ComposeUI HPC runs `ssh` with `BatchMode=yes`: it never asks for a password or a passphrase. It
+never accepts an unknown host key either, unless your `~/.ssh/config` says so, such as with
+`StrictHostKeyChecking accept-new`. When the login fails, ComposeUI HPC reads `ssh`'s error
+output and gives an `hpc.SSHErrorKind`. Test connection shows the message and the help of each kind:
 
 | Kind | Message | Help shown |
 | --- | --- | --- |
-| `login_refused` | The machine accepts none of your keys | `ssh-keygen -t ed25519`, then `ssh-copy-id <target>` (on Windows, the command that appends the key to `authorized_keys`), then test again |
-| `key_locked` | The key is locked by a passphrase, and no agent holds it unlocked | `ssh-add`. On Windows, first start the "OpenSSH Authentication Agent" service |
-| `key_permissions` | `ssh` ignores the key: other users can read its file | `chmod 600 <key>`. On Windows, the `icacls` command that removes the other users |
-| `host_unknown` | The host key is unknown | `ssh <target>` in a terminal: check the key with the administrator, and accept it |
-| `host_changed` | The host key has changed. This can be an attack | Ask the administrator before `ssh-keygen -R <host>` |
-| `name_not_found`, `timeout`, `refused`, `connection_lost` | The machine is out of reach | Check the machine's address, the network or VPN, and `~/.ssh/config` |
-| `unknown` | `ssh` couldn't reach the machine | `ssh <target>` in a terminal, to see more |
+| `login_refused` | "{machine} refused the login: it accepts none of your keys." | `ssh-keygen -t ed25519` if you have no key, then `ssh-copy-id <target>` (on Windows, the command that appends the key to `authorized_keys`), then test again |
+| `key_locked` | "The key is locked by a passphrase, and no agent holds it unlocked." | `ssh-add`. On Windows, first start the "OpenSSH Authentication Agent" service |
+| `key_permissions` | "ssh ignores the key: other users can read its file." | `chmod 600 <key>`. On Windows, the `icacls` command that removes the other users |
+| `host_unknown` | "The host key of {machine} is unknown: ssh never accepts one alone." | `ssh <target>` in a terminal: check the key with the administrator, and accept it |
+| `host_changed` | "The host key of {machine} has changed. This can be an attack." | Ask the administrator before `ssh-keygen -R <host>` |
+| `name_not_found` | "The name of {machine} wasn't found: {target}." | Check the machine's address, the network or VPN, and `~/.ssh/config` |
+| `timeout` | "{machine} didn't answer." | The same |
+| `refused` | "{machine} refused the connection: no SSH server answers on its port." | The same |
+| `connection_lost` | "The connection to {machine} was lost." | The same |
+| `unknown` | "ssh couldn't reach {machine}." | `ssh <target>` in a terminal, to see more |
+
+Some actions of the help are yours to do by hand:
+
+- **`ssh-copy-id` asks for the account's password once,** to install your key. After that, the
+  key logs you in.
+- **To accept a host key,** `ssh <target>` prints its fingerprint. Compare it with the one that
+  the machine's administrator gives you, then answer `yes`.
+- **`ssh-add` needs an agent.** When it says "Could not open a connection to your authentication
+  agent", start one first, in the same terminal: `eval "$(ssh-agent)"`. The app reaches the agent
+  through `SSH_AUTH_SOCK`: start the app from that terminal.
+
+Three more points:
 
 - **A locked key looks like a refused login.** With `BatchMode=yes`, `ssh` prints
   "Permission denied (publickey)" for both. After a refused login, Test connection runs
   `ssh -v` again: when the server accepts the key and the login still fails, the kind is
   `key_locked`.
+- **Two timeouts.** `ssh` gives up a connection after 15 s (`ConnectTimeout=15`): the kind is
+  `timeout`, "{machine} didn't answer.". A command that runs longer than Test connection's
+  `timeout`, 60 s by default, ends the test with "{machine} didn't answer within 60 s.", with
+  the same help.
 - **Windows' OpenSSH** writes its lines with CRLF, and translates the system's reasons into
   the console's language. The kinds are read from OpenSSH's own words, which stay in English.
