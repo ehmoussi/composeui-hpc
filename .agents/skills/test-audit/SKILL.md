@@ -132,6 +132,12 @@ on a fast machine and fails on a slow CI runner (Windows, Python 3.9).
 - **Cleanup:** every test that starts a run kills its session (`pkill -KILL -s
   <sid>`, or the provider's cancel) in a `finally` or a fixture finalizer, even
   when an assertion fails. A leftover solver makes a later test flaky.
+- **Stop the app before its machine goes.** A test of the app layer closes its
+  apps, then calls `stop_apps`: it ends their jobs and the service of their
+  checks, and waits for every job's thread. Do it before the fake `ssh` ends,
+  the `sshd` folder goes, or the test kills its runs. A service forgets its jobs
+  as it stops: a round of the checks can still book cores, launch a run, or
+  reach the real `ssh`.
 - **Without a file to watch,** poll the state the test reads, in a bounded loop,
   then assert it.
 - **A recorded state comes before the end of the work.** A retrieval's job

@@ -84,6 +84,11 @@ def test_a_run_brings_its_results_back(server: hpc.Machine, tmp_path: Path) -> N
   as above, or give its path to the environment or the command.
 - **A run is detached,** as on a machine: it goes on after the test. Wait for its end, or cancel
   it, before the fixture ends: the `finally` above cancels a run that a failed `wait` left.
+- **In a ComposeUI app, stop the app before `ssh` ends.** The service of your `RunChecks` (see
+  [In a ComposeUI app](app.md)) checks the runs until the app stops, and the app's jobs send and
+  retrieve them. Once `fake_ssh` ends, `ssh` is your computer's again: a check would reach a real
+  `server`. Close the app, and end ComposeUI's `running_services(checks.service)`, in a fixture
+  that requests `ssh`: pytest ends that fixture first.
 - **The caps depend on your computer.** Without a `memory_cgroup`, where `systemd-run --user`
   doesn't work, such as in a container, a run gets no memory cap, and Test connection says so
   with a warning.
@@ -127,3 +132,6 @@ def test_a_locked_key_tells_what_to_do(ssh: FakeSSH, server: hpc.Machine) -> Non
   the end. Tests in separate processes, such as with pytest-xdist, don't disturb each other.
 - **It doesn't replace a test on a real machine:** it checks no key and reads no
   `~/.ssh/config`.
+- **A round of the checks can outlive the app's service.** The end of `running_services` stops
+  the service, but doesn't wait for a round that is already in an `ssh` command. That round can
+  still reach `ssh` after the fixture ends.
