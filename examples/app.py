@@ -54,6 +54,7 @@ from composeui.core.view import (
 )
 from typing_extensions import override
 
+import composeui_hpc as hpc
 from composeui_hpc.app import RunChecks, RunJobs, RunRecords
 from composeui_hpc.app.views import (
     MachineSelector,
@@ -69,28 +70,6 @@ from composeui_hpc.app.views import (
     TestConnection,
     confirms_send,
 )
-from composeui_hpc.runner.hooks import ExtraCheck, HelpLine, Message
-from composeui_hpc.runner.machines import (
-    EnvironmentChoice,
-    MachineChoice,
-    MachinesError,
-    check_change,
-    load_machines,
-    update_machines,
-    with_versions,
-)
-from composeui_hpc.runner.model import (
-    WSL,
-    Command,
-    Environment,
-    Local,
-    LocalPath,
-    Machine,
-    RunRequest,
-    TransferState,
-)
-from composeui_hpc.runner.providers import RequestRefusedError
-from composeui_hpc.runner.transfers import InputsError
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -98,9 +77,6 @@ if TYPE_CHECKING:
     from composeui.core.jobs import Job
 
     from composeui_hpc.app import RunRecord
-    from composeui_hpc.runner.model import Attempt
-    from composeui_hpc.runner.providers import StoredRun
-    from composeui_hpc.runner.transfers import FileList, RemoteFile
 
 #: the variable that names the app's folder, in place of the one in the user's data
 HOME_VARIABLE = "COMPOSEUI_HPC_EXAMPLE_HOME"
@@ -150,38 +126,38 @@ def install_solver(folder: Path) -> Path:
     return folder
 
 
-def local_machine(folder: Path) -> Machine:
+def local_machine(folder: Path) -> hpc.Machine:
     """Return this computer as a machine: its runs and its solver are in the app's folder."""
     root = PurePosixPath(folder.as_posix())
-    return Machine(
+    return hpc.Machine(
         name="local",
-        kind=Local(),
+        kind=hpc.Local(),
         workspace=root / "workspace",
         tmpdir=root / "tmp",
-        environments=(Environment(name="dev", path=root / "solver"),),
+        environments=(hpc.Environment(name="dev", path=root / "solver"),),
     )
 
 
-def machines() -> tuple[Machine, ...]:
+def machines() -> tuple[hpc.Machine, ...]:
     """Return the machines as ``machines.json`` has them now, after the local one."""
     folder = home()
-    return load_machines(folder / "machines.json", local_machine(folder))
+    return hpc.load_machines(folder / "machines.json", local_machine(folder))
 
 
 #: the check of the runs, for the whole app: its service runs once, whatever the sessions
 CHECKS = RunChecks(records_file, machines, every=CHECK_EVERY_S)
 
 
-def install_help(machine: Machine, environment: Environment) -> tuple[HelpLine, ...]:
+def install_help(machine: hpc.Machine, environment: hpc.Environment) -> tuple[hpc.HelpLine, ...]:
     """Return the help of a fake solver missing from ``environment``: how to install it."""
     bin_folder = environment.path / "bin"
     solver = bin_folder / SOLVER_NAME
-    if isinstance(machine.kind, Local):
+    if isinstance(machine.kind, hpc.Local):
         text = "Start the app again: it installs the fake solver as {path}."
-        return (HelpLine(Message(text, path=solver)),)
-    if isinstance(machine.kind, WSL):
+        return (hpc.HelpLine(hpc.Message(text, path=solver)),)
+    if isinstance(machine.kind, hpc.WSL):
         text = "Copy {source} to {path}, then make it executable."
-        return (HelpLine(Message(text, source=SOLVER, path=solver)),)
+        return (hpc.HelpLine(hpc.Message(text, source=SOLVER, path=solver)),)
     address = machine.kind.address
 
     def on_machine(*argv: str) -> str:
@@ -189,12 +165,14 @@ def install_help(machine: Machine, environment: Environment) -> tuple[HelpLine, 
         return f"ssh {shlex.quote(address)} {shlex.quote(shlex.join(argv))}"
 
     return (
-        HelpLine("Install the fake solver in the environment's bin folder, from your computer:"),
-        HelpLine(on_machine("mkdir", "-p", str(bin_folder)), is_command=True),
-        HelpLine(
+        hpc.HelpLine(
+            "Install the fake solver in the environment's bin folder, from your computer:"
+        ),
+        hpc.HelpLine(on_machine("mkdir", "-p", str(bin_folder)), is_command=True),
+        hpc.HelpLine(
             f"scp {shlex.quote(str(SOLVER))} {shlex.quote(f'{address}:{solver}')}", is_command=True
         ),
-        HelpLine(on_machine("chmod", "+x", str(solver)), is_command=True),
+        hpc.HelpLine(on_machine("chmod", "+x", str(solver)), is_command=True),
     )
 
 
@@ -204,19 +182,19 @@ class Hooks:
     # the resources let the user give a memory limit: Test connection says if it can apply
     caps_memory = True
 
-    def version_probe(self, environment: Environment) -> Optional[Command]:
+    def version_probe(self, environment: hpc.Environment) -> Optional[hpc.Command]:
         """Return ``fake-solver --version``: the environment's ``bin`` is first on ``PATH``."""
         del environment
-        return Command(SOLVER_NAME, ("--version",))
+        return hpc.Command(SOLVER_NAME, ("--version",))
 
-    def extra_checks(self, machine: Machine) -> Sequence[ExtraCheck]:
+    def extra_checks(self, machine: hpc.Machine) -> Sequence[hpc.ExtraCheck]:
         """Return a check per environment that the fake solver is installed there."""
         return [
-            ExtraCheck(
-                name=Message(
+            hpc.ExtraCheck(
+                name=hpc.Message(
                     "{program} in {environment}", program=SOLVER_NAME, environment=environment.name
                 ),
-                command=Command("sh", ("-c", f"command -v {SOLVER_NAME}")),
+                command=hpc.Command("sh", ("-c", f"command -v {SOLVER_NAME}")),
                 environment=environment.name,
                 help=install_help(machine, environment),
             )
@@ -460,7 +438,7 @@ class ExampleApp:
         #: the run whose next attempt waits for its resources, or for the choice of its files
         self.retrying: Optional[str] = None
         #: the request whose machine is being chosen: the case's, or a run's for "Run again on…"
-        self._waiting: Optional[RunRequest] = None
+        self._waiting: Optional[hpc.RunRequest] = None
         self._wire_runs()
         self._wire_dialogs()
         self._wire_machines()
@@ -477,11 +455,11 @@ class ExampleApp:
         """Return the Machines screen."""
         return self.main_view.pages.machines.machines
 
-    def machines(self) -> tuple[Machine, ...]:
+    def machines(self) -> tuple[hpc.Machine, ...]:
         """Return the machines as ``machines.json`` has them now, after the local one."""
         return machines()
 
-    def machine(self, name: str) -> Optional[Machine]:
+    def machine(self, name: str) -> Optional[hpc.Machine]:
         """Return the machine named ``name``, or ``None``."""
         return next((m for m in self.machines() if m.name == name), None)
 
@@ -498,7 +476,7 @@ class ExampleApp:
         """
         try:
             yield
-        except (RequestRefusedError, MachinesError, InputsError) as error:
+        except (hpc.RequestRefusedError, hpc.MachinesError, hpc.InputsError) as error:
             self.error(error)
 
     def _on_failure(self, job: Optional[Job[Any, Any]]) -> None:
@@ -582,12 +560,12 @@ class ExampleApp:
             provider = self.jobs.provider(record.run.request.machine)
             self.runs_page.tabs.files.files.read(record, provider, self.jobs.copies(run_id))
 
-    def retrieve_files(self, attempt: Attempt, files: tuple[RemoteFile, ...]) -> None:
+    def retrieve_files(self, attempt: hpc.Attempt, files: tuple[hpc.RemoteFile, ...]) -> None:
         """Retrieve the files chosen in the run's files."""
         with self.refusals_shown():
             self._then_read_files(attempt.run_id, self.jobs.retrieve(attempt, files))
 
-    def copy(self, run_id: str, files: tuple[RemoteFile, ...]) -> None:
+    def copy(self, run_id: str, files: tuple[hpc.RemoteFile, ...]) -> None:
         """Copy the files chosen of a run that goes on."""
         with self.refusals_shown():
             self._then_read_files(run_id, self.jobs.copy(run_id, files))
@@ -597,7 +575,7 @@ class ExampleApp:
         with self.refusals_shown():
             self._then_read_files(run_id, self.jobs.remove_copies(run_id))
 
-    def remove_run(self, run: StoredRun) -> None:
+    def remove_run(self, run: hpc.StoredRun) -> None:
         """Remove the folder of an ended run from its machine."""
         with self.refusals_shown():
             self._then_read_files(run.attempt.run_id, self.jobs.remove([run]))
@@ -661,22 +639,24 @@ class ExampleApp:
         except OSError as error:
             self.error(error)
             return
-        request = RunRequest(
+        request = hpc.RunRequest(
             machine="",  # chosen next
             environment="",
-            command=Command(SOLVER_NAME, (f"../inputs/{CASE_FILE}",)),
-            input_folder=LocalPath(str(folder)),
+            command=hpc.Command(SOLVER_NAME, (f"../inputs/{CASE_FILE}",)),
+            input_folder=hpc.LocalPath(str(folder)),
         )
         self.choose_machine(request)
 
-    def choose_machine(self, request: RunRequest) -> None:
+    def choose_machine(self, request: hpc.RunRequest) -> None:
         """Choose the machine of a new run: the case's, or a run's for "Run again on…".
 
         "Run again on…" opens on the run's machine and environment.
         """
         self._waiting = request
         choice = (
-            MachineChoice(request.machine, environment=EnvironmentChoice(request.environment))
+            hpc.MachineChoice(
+                request.machine, environment=hpc.EnvironmentChoice(request.environment)
+            )
             if request.machine
             else None
         )
@@ -691,7 +671,7 @@ class ExampleApp:
         with self.refusals_shown():
             self.main_view.resources.edit(request, self.jobs.provider(machine))
 
-    def resources_chosen(self, request: RunRequest) -> None:
+    def resources_chosen(self, request: hpc.RunRequest) -> None:
         """Retry with the resources chosen, or show the script of a new run."""
         run_id, self.retrying = self.retrying, None
         with self.refusals_shown():
@@ -701,7 +681,7 @@ class ExampleApp:
             else:
                 self.main_view.preview.preview(request, self.jobs.provider(request.machine))
 
-    def send(self, request: RunRequest) -> None:
+    def send(self, request: hpc.RunRequest) -> None:
         """Send the case: above the machine's limit, the user confirms first."""
         with self.refusals_shown():
             inputs = self._inputs(request)
@@ -711,19 +691,19 @@ class ExampleApp:
             else:
                 self._run(request, inputs)
 
-    def _inputs(self, request: RunRequest) -> FileList:
+    def _inputs(self, request: hpc.RunRequest) -> hpc.FileList:
         """Return the inputs, with the case file as it is now: the next run may change it."""
         case = Path(request.input_folder) / CASE_FILE
         return self.jobs.inputs(request).holding([case])
 
-    def _run(self, request: RunRequest, inputs: FileList) -> None:
+    def _run(self, request: hpc.RunRequest, inputs: hpc.FileList) -> None:
         self._on_failure(self.jobs.run(request, inputs))
 
     def retry(self, run_id: str) -> None:
         """Try a run again: its files first if their choice waits, then its resources."""
         record = self.record(run_id)
         with self.refusals_shown():
-            if record.transfer is TransferState.waiting_for_choice:
+            if record.transfer is hpc.TransferState.waiting_for_choice:
                 self._open_choice(record)
             else:
                 self._edit_retry(run_id)
@@ -748,7 +728,7 @@ class ExampleApp:
         self.main_view.choice.choose(record, provider, into, self.jobs.always_retrieve)
 
     def retrieve(
-        self, attempt: Attempt, files: tuple[RemoteFile, ...], into: Optional[Path]
+        self, attempt: hpc.Attempt, files: tuple[hpc.RemoteFile, ...], into: Optional[Path]
     ) -> None:
         """Retrieve the files chosen; a retry that waited for them edits its resources next."""
         with self.refusals_shown():
@@ -778,7 +758,7 @@ class ExampleApp:
         """Show the machines, with the runs that hold each one."""
         try:
             machines = self.machines()
-        except MachinesError as error:
+        except hpc.MachinesError as error:
             self.machines_screen.show_error(str(error))
             return
         records = self.model.runs.records
@@ -788,24 +768,24 @@ class ExampleApp:
             {m.name: records.retrieved(m.name) for m in machines},
         )
 
-    def _update(self, change: Callable[[tuple[Machine, ...]], Sequence[Machine]]) -> None:
-        update_machines(self.machines_path, self.local, change)
+    def _update(self, change: Callable[[tuple[hpc.Machine, ...]], Sequence[hpc.Machine]]) -> None:
+        hpc.update_machines(self.machines_path, self.local, change)
         self.show_machines()
 
-    def save_machine(self, old: Optional[str], machine: Machine) -> None:
+    def save_machine(self, old: Optional[str], machine: hpc.Machine) -> None:
         """Save a machine added, imported or edited, under the rules of its runs."""
 
-        def change(machines: tuple[Machine, ...]) -> list[Machine]:
+        def change(machines: tuple[hpc.Machine, ...]) -> list[hpc.Machine]:
             if old is None:
                 return [*machines, machine]
             # the rules apply to the machine as the file has it now, with the runs as they are
             current = next(m for m in machines if m.name == old)
-            check_change(current, machine, self.model.runs.records.holding(old))
+            hpc.check_change(current, machine, self.model.runs.records.holding(old))
             return [machine if m.name == old else m for m in machines]
 
         try:
             self._update(change)
-        except MachinesError as error:
+        except hpc.MachinesError as error:
             raise RefusedError(str(error)) from error  # the dialog shows it, and stays open
         if old is None:
             self.test(machine)
@@ -813,17 +793,17 @@ class ExampleApp:
     def remove_machine(self, name: str) -> None:
         """Remove a machine that no run holds."""
 
-        def change(machines: tuple[Machine, ...]) -> list[Machine]:
+        def change(machines: tuple[hpc.Machine, ...]) -> list[hpc.Machine]:
             current = next(m for m in machines if m.name == name)
-            check_change(current, None, self.model.runs.records.holding(name))
+            hpc.check_change(current, None, self.model.runs.records.holding(name))
             return [m for m in machines if m.name != name]
 
         try:
             self._update(change)
-        except MachinesError as error:
+        except hpc.MachinesError as error:
             self.machines_screen.show_error(str(error))
 
-    def test(self, machine: Machine) -> None:
+    def test(self, machine: hpc.Machine) -> None:
         """Test the connection to a machine, with the fake solver's checks."""
         self.main_view.pages.machines.connection.start(machine, self.hooks)
 
@@ -833,18 +813,20 @@ class ExampleApp:
         Of the local machine, the app's own versions win: a version read is kept for an
         environment that the app gives without one.
         """
-        self._update(lambda ms: [with_versions(m, versions) if m.name == name else m for m in ms])
+        self._update(
+            lambda ms: [hpc.with_versions(m, versions) if m.name == name else m for m in ms]
+        )
 
     def read_stored(self, name: str) -> None:
         """Read the runs stored on a machine."""
         try:
             provider = self.jobs.provider(name)
-        except (RequestRefusedError, MachinesError) as error:
+        except (hpc.RequestRefusedError, hpc.MachinesError) as error:
             self.machines_screen.show_error(str(error))
             return
         self.machines_screen.read_stored(provider)
 
-    def take_over(self, stored: StoredRun) -> None:
+    def take_over(self, stored: hpc.StoredRun) -> None:
         """Take over a run that another computer holds, and add it to the study.
 
         Its results come into the case's folder: the folder of its request is a path of the
