@@ -70,6 +70,11 @@ release until version 1.0.
   "Retrieve" act on the files ticked, which `selected_files` gives. Its `files` is now a
   `RecordTableView`, without `selected_ids`. A `RemoteFileRow` has a `chosen` field, its `size` is
   in bytes, and its `retrieved` is a `bool`.
+- **The runs' table and the files of a run keep what follows them in view:** `RunTable.table`
+  is at most 300 pixels high, and `RemoteFiles.files` 400 pixels, on every backend. That is
+  about 7 and 10 rows on the web, 11 and 15 on Qt, and 18 and 24 on Textual. Past that, the
+  table scrolls its rows under its headers. Before, a run of 300 files put the buttons of the
+  Files tab below the window on Textual, and at the end of a long page on the web and Qt.
 - **Remove a run from its machine in `RemoteFiles`:** "Remove from the machine…" deletes the folder
   of an ended run, once the user confirms. Connect `remove_run_clicked` to `RunJobs.remove`.
 - **Know whether a run's folder is removed from its machine:** `removed_from_machine(record)`, in

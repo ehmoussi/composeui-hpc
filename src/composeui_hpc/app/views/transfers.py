@@ -421,8 +421,10 @@ class RemoteFiles(VerticalView):
 
     title: LabelView = child(LabelView, role=TextRole.SUBTITLE)
     notice: LabelView = child(LabelView, is_visible=False)
+    #: at most 400 pixels (about 10 rows on the web): the buttons stay in view, also for a run
+    #: of many files
     files: RecordTableView[RemoteFileRow] = Factory(
-        lambda: RecordTableView[RemoteFileRow](columns=_remote_columns())
+        lambda: RecordTableView[RemoteFileRow](columns=_remote_columns(), max_height=400)
     )
     buttons: RemoteFileButtons = Factory(RemoteFileButtons)
     confirm: DialogView = child(DialogView, kind=DialogKind.CONFIRM, is_destructive=True)
