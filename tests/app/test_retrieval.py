@@ -553,14 +553,16 @@ def test_a_retrieval_that_the_machine_never_answers_fails_then_can_be_tried_agai
 
 @pytest.mark.parametrize("machine", ["ssh"], indirect=True)
 def test_a_retrieval_canceled_while_it_waits_to_try_again_stays_as_it_was(
-    records: RunRecordTable, app: App, monkeypatch: pytest.MonkeyPatch
+    app: App, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The app closes during a retry: the run stays ``retrieving``, for the next Open."""
+    # the app's only ``RunJobs``: another one can read ``waiting_for_choice`` before this one
+    # releases the run's claim, and refuse the retrieval
+    app.jobs = RunJobs(app.main_view, app.records, app.checks, app.study.append, retry_delay=3600)
     run_id = _ended(app, choose=True)
     files = _results(app, run_id).files
     monkeypatch.setenv("FAKE_SSH_FAIL", "refused")
-    jobs = RunJobs(app.main_view, records, app.checks, app.study.append, retry_delay=3600)
-    job = jobs.retrieve(app.records.get(run_id).attempt, files)
+    job = app.jobs.retrieve(app.records.get(run_id).attempt, files)
     assert job is not None
     errors: list[Exception] = []
     job.failed.connect(errors.append)
