@@ -39,7 +39,9 @@ provider = hpc.PlainProvider(machine, hpc.LocalTransport())
 
 Every error is in `hpc` too, and all of them together in `hpc.errors`, such as
 `hpc.errors.WaitingForCoresError`. Each name is imported on its first use, so
-`import composeui_hpc` stays fast. The modules below hold the rest, which the guides don't need.
+`import composeui_hpc` stays fast. A type checker knows each name and its type, and refuses a
+name that `hpc` doesn't have, such as `hpc.Machin`. The modules below hold the rest, which the
+guides don't need.
 
 ```{toctree}
 :caption: The domain

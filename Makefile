@@ -19,8 +19,8 @@ mypy:
 		--package examples \
 		--show-traceback
 
-# pyright, pyrefly and ty check the tests only (`[tool.pyright]`, `[tool.pyrefly]` and
-# `[tool.ty]` in pyproject.toml)
+# pyright, pyrefly and ty check the tests (`[tool.pyright]`, `[tool.pyrefly]` and `[tool.ty]` in
+# pyproject.toml); pyright also checks the package's __init__.py
 .PHONY: pyright
 pyright:
 	uv run --locked --all-extras pyright

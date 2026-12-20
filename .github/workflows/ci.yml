@@ -58,7 +58,8 @@ jobs:
         env:
           COMPOSEUI_HPC_SSHD_BASE: "ubuntu:26.04"
 
-  # pyright, pyrefly and ty check the tests only, against Python 3.9 (`[tool.pyright]`)
+  # pyright, pyrefly and ty check the tests, and pyright also the package's __init__.py, against
+  # Python 3.9 (`[tool.pyright]`)
   typecheck:
     name: typecheck (${{ matrix.target }})
     runs-on: ubuntu-latest
