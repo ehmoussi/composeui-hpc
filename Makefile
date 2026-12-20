@@ -53,9 +53,12 @@ docs:
 
 # the screenshots of the views, on Qt, Textual and the web, into docs/images/; needs the
 # screenshots group's Chromium (`uv run --group screenshots playwright install chromium`).
-# Pass names to take only some of them: make screenshots SCENES="runs machines"
+# Pass names to take only some of them: make screenshots SCENES="runs machines". mypy checks
+# the script first: `make mypy` doesn't, as it would need this group in each CI job
 .PHONY: screenshots
 screenshots:
+	uv run --locked --all-extras --group screenshots mypy --config-file pyproject.toml \
+		docs/screenshots.py
 	QT_QPA_PLATFORM=offscreen uv run --group screenshots python docs/screenshots.py $(SCENES)
 
 .PHONY: test
