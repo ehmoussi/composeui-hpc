@@ -458,8 +458,8 @@ wheels = [
 
 [[package]]
 name = "composeui"
-version = "0.5.1.dev28+g729029871"
-source = { git = "https://github.com/ehmoussi/composeui.git?rev=7290298710cea8627568f85edf9f371a4b8b9d12#7290298710cea8627568f85edf9f371a4b8b9d12" }
+version = "0.5.1.dev49+g46f4e534c"
+source = { git = "https://github.com/ehmoussi/composeui.git?rev=46f4e534cfb8427fd081265c12491b17eba0ece6#46f4e534cfb8427fd081265c12491b17eba0ece6" }
 dependencies = [
     { name = "attrs" },
     { name = "cattrs", version = "25.3.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
@@ -555,7 +555,7 @@ screenshots = [
 requires-dist = [
     { name = "attrs", specifier = ">=26.1.0" },
     { name = "cattrs", specifier = ">=25.3.0" },
-    { name = "composeui", marker = "extra == 'ui'", git = "https://github.com/ehmoussi/composeui.git?rev=7290298710cea8627568f85edf9f371a4b8b9d12" },
+    { name = "composeui", marker = "extra == 'ui'", git = "https://github.com/ehmoussi/composeui.git?rev=46f4e534cfb8427fd081265c12491b17eba0ece6" },
     { name = "typing-extensions", specifier = ">=4.16.0" },
 ]
 provides-extras = ["ui"]
@@ -578,7 +578,7 @@ docs = [
     { name = "sphinx", specifier = ">=7.4.7" },
 ]
 screenshots = [
-    { name = "composeui", extras = ["pyside6", "tui", "web"], git = "https://github.com/ehmoussi/composeui.git?rev=7290298710cea8627568f85edf9f371a4b8b9d12" },
+    { name = "composeui", extras = ["pyside6", "tui", "web"], git = "https://github.com/ehmoussi/composeui.git?rev=46f4e534cfb8427fd081265c12491b17eba0ece6" },
     { name = "playwright", specifier = ">=1.60.0" },
 ]
 

@@ -132,6 +132,7 @@ def test_a_locked_key_tells_what_to_do(ssh: FakeSSH, server: hpc.Machine) -> Non
   the end. Tests in separate processes, such as with pytest-xdist, don't disturb each other.
 - **It doesn't replace a test on a real machine:** it checks no key and reads no
   `~/.ssh/config`.
-- **A round of the checks can outlive the app's service.** The end of `running_services` stops
-  the service, but doesn't wait for a round that is already in an `ssh` command. That round can
+- **A round of the checks can outlive the app's service, and the log says so.** The end of
+  `running_services` waits up to a few seconds for a round that is already in an `ssh` command.
+  After that, ComposeUI logs a warning that the service's jobs still run, and the round can
   still reach `ssh` after the fixture ends.

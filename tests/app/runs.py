@@ -7,6 +7,7 @@ the fake ``ssh``.
 from __future__ import annotations
 
 import contextlib
+import logging
 import sys
 import threading
 import time
@@ -35,7 +36,7 @@ from composeui_hpc.runner.model import (
 if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
 
-    from composeui.core.jobs import Job, Jobs
+    from composeui.core.jobs import Job
     from composeui.core.services import Service
 
     from composeui_hpc.app import RunRecord, RunRecordTable
@@ -53,27 +54,43 @@ RECORDS_CLOSES: weakref.WeakKeyDictionary[RunRecordTable, Callable[[], None]] = 
     weakref.WeakKeyDictionary()
 )
 _RUNNING: list[contextlib.ExitStack] = []
-#: the jobs of the test's main views and services: a service's stop forgets its jobs' threads
-ALL_JOBS: weakref.WeakSet[Jobs] = weakref.WeakSet()
 
 
-def recorded(init: Callable[[Jobs, MainView], None]) -> Callable[[Jobs, MainView], None]:
-    """Return a ``Jobs.__init__`` that keeps each ``Jobs`` made in ``ALL_JOBS``.
+class _StopsLate(logging.Handler):
+    """Keep ComposeUI's warnings of a service, or of its jobs, still running after their stop."""
 
-    ``wait_for_job_threads`` waits for their threads.
+    def __init__(self) -> None:
+        super().__init__(logging.WARNING)
+        self.messages: list[str] = []
+
+    @override
+    def emit(self, record: logging.LogRecord) -> None:
+        message = record.getMessage()
+        if "still run after the stop" in message or "doesn't stop" in message:
+            self.messages.append(message)
+
+
+@contextlib.contextmanager
+def stopped_in_time() -> Generator[None, None, None]:
+    """Fail when a service that the block stops, or one of its jobs, still runs after the stop.
+
+    ComposeUI waits about 6 seconds for them, then only logs a warning: a round of the checks
+    could then reach the machine after the test removed it.
     """
-
-    def record(jobs: Jobs, main_view: MainView) -> None:
-        init(jobs, main_view)
-        ALL_JOBS.add(jobs)
-
-    return record
+    late = _StopsLate()
+    logger = logging.getLogger("COMPOSEUI")
+    logger.addHandler(late)
+    try:
+        yield
+    finally:
+        logger.removeHandler(late)
+    assert not late.messages, late.messages
 
 
 @contextlib.contextmanager
 def services_of_the_test() -> Generator[None, None, None]:
     """Run the services that the test starts with ``run_service``, until its end."""
-    with contextlib.ExitStack() as stack:
+    with stopped_in_time(), contextlib.ExitStack() as stack:
         _RUNNING.append(stack)
         try:
             yield
@@ -101,32 +118,32 @@ def stop_apps() -> None:
     """End the jobs of the test's apps, then their services, as Close does.
 
     Call it before the test's machine goes: a round of the checks could launch a run after.
+    The end of the services waits a few seconds for the threads of their jobs, such as a round
+    that goes on: ``stopped_in_time`` fails the test when they still run.
     """
     while _MAIN_VIEWS:
-        main_view = _MAIN_VIEWS.pop()
-        # a change of the records that the wait hands over can start a look again: cancel it
-        deadline = time.monotonic() + DEADLINE_S
-        while True:
-            main_view.jobs.cancel()
-            try:
-                main_view.jobs.wait(_STOP_TURN_S)
-                break
-            except TimeoutError:
-                if time.monotonic() > deadline:
-                    raise
+        end_jobs(_MAIN_VIEWS.pop())
     if _RUNNING:
         _RUNNING[-1].close()
-    wait_for_job_threads()
 
 
-def wait_for_job_threads() -> None:
-    """Wait until the jobs in ``ALL_JOBS`` have no thread alive, those of a stopped service too.
+def end_jobs(main_view: MainView) -> None:
+    """Cancel the jobs of ``main_view``, and wait for their results, then for their threads.
 
-    A service forgets its jobs when it stops, such as a round of the checks that goes on. That
-    round can still book cores and launch a run.
+    A canceled job goes on until it next looks whether it was canceled, such as at the end of an
+    ``ssh`` command: it could still book cores, launch a run, or read the machine's folder.
     """
+    # a change of the records that the wait hands over can start a look again: cancel it
     deadline = time.monotonic() + DEADLINE_S
-    while any(jobs.has_workers for jobs in list(ALL_JOBS)):
+    while True:
+        main_view.jobs.cancel()
+        try:
+            main_view.jobs.wait(_STOP_TURN_S)
+            break
+        except TimeoutError:
+            if time.monotonic() > deadline:
+                raise
+    while main_view.jobs.has_workers:
         assert time.monotonic() < deadline, "a job's thread didn't end"
         time.sleep(0.01)
 
