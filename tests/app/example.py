@@ -6,16 +6,27 @@ for the jobs' results.
 
 from __future__ import annotations
 
+import contextlib
 from typing import TYPE_CHECKING, Callable, Optional
 
 from composeui.core.application import ModelApplication
 
 from examples import app as example
-from tests.app.runs import DEADLINE_S
+from tests.app.runs import DEADLINE_S, end_jobs
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from composeui_hpc.app import RunRecord
     from composeui_hpc.runner.model import TransferState
+
+
+def close_apps(apps: Sequence[Example]) -> None:
+    """Close the apps still open, each one also when another one's close fails."""
+    with contextlib.ExitStack() as closing:
+        for app in apps:
+            if not app.is_closed:
+                closing.callback(app.close)
 
 
 class Example:
@@ -82,7 +93,6 @@ class Example:
 
     def close(self) -> None:
         """Close the app: its jobs end, its runs go on."""
-        self.main_view.jobs.cancel()
-        self.main_view.jobs.wait(DEADLINE_S)
+        end_jobs(self.main_view)
         self.model.close()
         self.is_closed = True

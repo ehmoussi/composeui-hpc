@@ -21,7 +21,8 @@ dependencies = [
 
 [project.optional-dependencies]
 # a commit of ComposeUI after its 0.5.0, until a release of it has the `Form...View` rows
-ui = ["composeui @ git+https://github.com/ehmoussi/composeui.git@7290298710cea8627568f85edf9f371a4b8b9d12"]
+# and the stop of a service that waits for its jobs
+ui = ["composeui @ git+https://github.com/ehmoussi/composeui.git@46f4e534cfb8427fd081265c12491b17eba0ece6"]
 
 [dependency-groups]
 dev = [
@@ -39,7 +40,7 @@ dev = [
 # through Playwright for the web and for Textual's SVG (`uv run --group screenshots playwright
 # install chromium` once)
 screenshots = [
-    "composeui[pyside6,tui,web] @ git+https://github.com/ehmoussi/composeui.git@7290298710cea8627568f85edf9f371a4b8b9d12",
+    "composeui[pyside6,tui,web] @ git+https://github.com/ehmoussi/composeui.git@46f4e534cfb8427fd081265c12491b17eba0ece6",
     "playwright>=1.60.0",
 ]
 # the documentation site (`make docs`): Sphinx, MyST and the Furo theme

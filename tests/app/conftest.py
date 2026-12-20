@@ -8,7 +8,6 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Callable, Union
 
 import pytest
-from composeui.core.jobs import Jobs
 from composeui.core.sqlitemodel import DatabaseModel, shared
 
 from composeui_hpc.app import RunRecords
@@ -17,7 +16,6 @@ from tests.app.runs import (
     RECORDS_CLOSES,
     RECORDS_FILES,
     App,
-    recorded,
     services_of_the_test,
     stop_apps,
 )
@@ -32,9 +30,8 @@ if TYPE_CHECKING:
 
 
 @pytest.fixture(autouse=True)
-def services(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def services() -> Iterator[None]:
     """Run the services that the test starts, such as its apps' checks, until its end."""
-    monkeypatch.setattr(Jobs, "__init__", recorded(Jobs.__init__))
     with services_of_the_test():
         yield
 

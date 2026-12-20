@@ -7,6 +7,7 @@ computer, or over the fake ``ssh``.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import shlex
 import subprocess
@@ -30,7 +31,7 @@ from composeui_hpc.runner.model import (
 )
 from composeui_hpc.runner.providers import PlainProvider
 from examples import app as example
-from tests.app.example import Example
+from tests.app.example import Example, close_apps
 from tests.app.runs import run_service, stop_apps
 from tests.conftest import remote_path
 
@@ -74,9 +75,7 @@ def opened(control_root: Path) -> Iterator[list[Example]]:
     del control_root  # requested to be removed after the apps close
     apps: list[Example] = []
     yield apps
-    for app in apps:
-        if not app.is_closed:
-            app.close()
+    close_apps(apps)
 
 
 @pytest.fixture
@@ -88,10 +87,9 @@ def fake_ssh(fake_ssh: Path, opened: list[Example], home: Path) -> Iterator[Path
     """
     del home  # its service of the checks runs: stop it here, before the fake ssh goes
     yield fake_ssh
-    for app in opened:
-        if not app.is_closed:
-            app.close()
-    stop_apps()
+    with contextlib.ExitStack() as stopping:
+        stopping.callback(stop_apps)  # last, also when a close fails
+        stopping.callback(close_apps, opened)
 
 
 @pytest.fixture

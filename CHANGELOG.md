@@ -44,9 +44,10 @@ release until version 1.0.
   open, or at the next Open.
 - **ComposeUI comes from one commit:** the `ui` extra installs ComposeUI from GitHub, at a
   commit after its 0.5.0. ComposeUI HPC uses its `Form...View` rows, which ComposeUI 0.5.0
-  hasn't. Before, the extra installed ComposeUI from its `main` branch, and a later install
-  could get another ComposeUI. The fields of the views, such as those of `ResourcesDialog`, are
-  now ComposeUI's `Form...View`, such as `FormIntInputView`, in place of its `LabelRow...View`.
+  hasn't, and its stop of a service that waits for the service's jobs. Before, the extra
+  installed ComposeUI from its `main` branch, and a later install could get another ComposeUI.
+  The fields of the views, such as those of `ResourcesDialog`, are now ComposeUI's
+  `Form...View`, such as `FormIntInputView`, in place of its `LabelRow...View`.
 - **Take a run over into a folder of yours:** `RunJobs.take_over(run, folder)` now needs the run's
   input folder on this computer. Before, the results went to the folder of the computer that
   started the run, or nowhere when it didn't exist here. Pass a function of yours to
@@ -63,6 +64,8 @@ release until version 1.0.
     `every` seconds. So `transfer_ended` and "choose the files" can come in a session whose study
     doesn't hold the run.
   - **A run that the check finds taken over** gets its `transfer_ended` call at the next Open.
+  - **The app's stop waits for a check that goes on,** for up to a few seconds, before it closes
+    the records. After that, the log warns that the check still runs.
 - **`RemoteFiles` has a box for each file,** and one that ticks them all. "Fetch a copy" and
   "Retrieve" act on the files ticked, which `selected_files` gives. Its `files` is now a
   `RecordTableView`, without `selected_ids`. A `RemoteFileRow` has a `chosen` field, its `size` is
