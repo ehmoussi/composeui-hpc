@@ -72,14 +72,7 @@ from composeui.webcore.webapplication import WebModelApplication  # noqa: E402
 from playwright.sync_api import Page, sync_playwright  # noqa: E402
 from qtpy.QtWidgets import QAbstractScrollArea, QApplication  # noqa: E402
 
-from composeui_hpc.runner.machines import load_machines, save_machines  # noqa: E402
-from composeui_hpc.runner.model import (  # noqa: E402
-    SSH,
-    Environment,
-    ExecutionState,
-    Machine,
-    TransferState,
-)
+import composeui_hpc as hpc  # noqa: E402
 from examples import app as example  # noqa: E402
 
 if TYPE_CHECKING:
@@ -89,7 +82,6 @@ if TYPE_CHECKING:
     from starlette.applications import Starlette
 
     from composeui_hpc.app import RunRecord
-    from composeui_hpc.runner.transfers import RemoteFile
 
 
 # ---------------------------------------------------------------------------------------------
@@ -102,7 +94,7 @@ class Study:
 
     file: Path
     case: Path
-    cluster: Machine
+    cluster: hpc.Machine
     retrieved: str = ""
     failed: str = ""
     gone: str = ""
@@ -137,20 +129,20 @@ def _new_case() -> Path:
     return case
 
 
-def _cluster() -> Machine:
+def _cluster() -> hpc.Machine:
     """Return a cluster over SSH that no one answers at: the machines' list has it."""
-    return Machine(
+    return hpc.Machine(
         name="cluster",
-        kind=SSH(address="ada@cluster.example.org", cores=(0, 1, 2, 3, 4, 5, 6, 7)),
+        kind=hpc.SSH(address="ada@cluster.example.org", cores=(0, 1, 2, 3, 4, 5, 6, 7)),
         workspace=PurePosixPath("/scratch/ada/composeui-hpc"),
         tmpdir=PurePosixPath("/scratch/ada/tmp"),
         environments=(
-            Environment(
+            hpc.Environment(
                 name="stable",
                 path=PurePosixPath("/opt/fake-solver/1.0"),
                 setup=("module load openmpi/4.1", "export OMP_NUM_THREADS=1"),
             ),
-            Environment(name="dev", path=PurePosixPath("/opt/fake-solver/dev")),
+            hpc.Environment(name="dev", path=PurePosixPath("/opt/fake-solver/dev")),
         ),
     )
 
@@ -175,7 +167,7 @@ class Driver:
         """Return the run's record."""
         return self.model.runs.records.get(run_id)
 
-    def transfer(self, run_id: str, *states: TransferState) -> None:
+    def transfer(self, run_id: str, *states: hpc.TransferState) -> None:
         """Wait until the run's last attempt is in one of the transfer states ``states``."""
         self.wait(lambda: self.record(run_id).transfer in states)
 
@@ -183,7 +175,7 @@ class Driver:
         """Return the run's folder: the local machine is this computer."""
         return Path(self.record(run_id).attempt.folder.as_posix())
 
-    def files(self, run_id: str) -> tuple[RemoteFile, ...]:
+    def files(self, run_id: str) -> tuple[hpc.RemoteFile, ...]:
         """Return the run's files on the machine."""
         provider = self.app.jobs.provider("local")
         return provider.results(self.record(run_id).ref).files
@@ -239,7 +231,7 @@ def _wait_for_choice(driver: Driver, study: Study) -> None:
     home = _HOME / "app"
     local = attrs.evolve(example.local_machine(home), retrieve_choose_mb=1)
     # every session's machines come from the app's checks
-    example.CHECKS.machines = lambda: load_machines(home / "machines.json", local)
+    example.CHECKS.machines = lambda: hpc.load_machines(home / "machines.json", local)
     for name in ("choose", "partly"):
         run_id = driver.run(steps=4, step_time=1.0)
         # the fields are written while the run goes on: its results are whole once it ends
@@ -247,7 +239,7 @@ def _wait_for_choice(driver: Driver, study: Study) -> None:
         _write(driver.folder(run_id) / "run" / "fields" / "displacement.vtu", 3 * MB)
         _write(driver.folder(run_id) / "run" / "fields" / "stress.vtu", 5 * MB)
         setattr(study, name, run_id)
-        driver.transfer(run_id, TransferState.waiting_for_choice)
+        driver.transfer(run_id, hpc.TransferState.waiting_for_choice)
     # Retrieve…, with the fields left out
     driver.select(study.partly, 0)
     driver.main_view.pages.runs.runs.buttons.retrieve.clicked.emit()
@@ -258,7 +250,7 @@ def _wait_for_choice(driver: Driver, study: Study) -> None:
         if file.name.startswith("fields/"):
             choice.content.files.edit_cell(row, 0, "False")
     choice.accept()
-    driver.transfer(study.partly, TransferState.retrieved)
+    driver.transfer(study.partly, hpc.TransferState.retrieved)
     example.CHECKS.machines = example.machines
 
 
@@ -267,7 +259,7 @@ def make_study() -> Study:
     home = _HOME / "app"
     (home / "workspace").mkdir(parents=True, mode=0o700)  # private, as Test connection asks
     cluster = _cluster()
-    save_machines(home / "machines.json", example.local_machine(home), [cluster])
+    hpc.save_machines(home / "machines.json", example.local_machine(home), [cluster])
     study = Study(_HOME / f"plate{example.ExampleMainView.extension}", _new_case(), cluster)
     example.CHECKS.every = 0.2  # the solver's runs are short: their ends come soon
     application = ModelApplication(
@@ -280,26 +272,26 @@ def make_study() -> Study:
     driver = Driver(application.main_view, application.model)
     driver.fill(study.case)
     study.retrieved = driver.run(steps=4, step_time=0.1)
-    driver.transfer(study.retrieved, TransferState.retrieved)
+    driver.transfer(study.retrieved, hpc.TransferState.retrieved)
     study.failed = driver.run(steps=2, step_time=0.1, exit_code=3)
-    driver.transfer(study.failed, TransferState.retrieved)
+    driver.transfer(study.failed, hpc.TransferState.retrieved)
     # Retry… in its details, with a time limit: it fails again, as its case does
     driver.select(study.failed, 0)
     driver.main_view.pages.runs.tabs.details.details.buttons.retry.clicked.emit()
     driver.main_view.resources.content.time_limit.value = 3600
     driver.main_view.resources.accept()
     driver.wait(lambda: driver.record(study.failed).attempt.number > 1)
-    driver.transfer(study.failed, TransferState.retrieved)
+    driver.transfer(study.failed, hpc.TransferState.retrieved)
     # a run removed from the machine after its retrieval, whose log's copy is gone too
     study.gone = driver.run(steps=1, step_time=0.1, exit_code=0)
-    driver.transfer(study.gone, TransferState.retrieved)
+    driver.transfer(study.gone, hpc.TransferState.retrieved)
     (driver.app.jobs.results_folder(driver.record(study.gone)) / "log").unlink()
     _wait_for_choice(driver, study)
     study.going_on = driver.run(steps=3600, step_time=1.0)
     driver.wait(
         lambda: (
             (execution := driver.record(study.going_on).execution) is not None
-            and execution.execution is ExecutionState.running
+            and execution.execution is hpc.ExecutionState.running
         )
     )
     # Copy… in its files, while it goes on
@@ -397,9 +389,9 @@ def _selector(driver: Driver, study: Study) -> None:
     local = attrs.evolve(
         local,
         environments=(
-            Environment(name="stable", path=folder, version="fake solver 1.0"),
-            Environment(name="dev", path=folder, version="fake solver 2.0-beta"),
-            Environment(name="old", path=folder),
+            hpc.Environment(name="stable", path=folder, version="fake solver 1.0"),
+            hpc.Environment(name="dev", path=folder, version="fake solver 2.0-beta"),
+            hpc.Environment(name="old", path=folder),
         ),
     )
     driver.main_view.selector.choose([local, study.cluster], example.TESTED)
