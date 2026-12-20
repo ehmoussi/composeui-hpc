@@ -180,7 +180,7 @@ class Driver:
         provider = self.app.jobs.provider("local")
         return provider.results(self.record(run_id).ref).files
 
-    def fill(self, case: Optional[Path] = None, **settings: float) -> None:
+    def fill(self, case: Optional[Path] = None, /, **settings: float) -> None:
         """Fill in the case in the sidebar: its folder, and the solver's settings."""
         form = self.main_view.case.form
         if case is not None:
