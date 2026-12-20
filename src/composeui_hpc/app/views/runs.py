@@ -198,8 +198,9 @@ class RunTable(VerticalView):
     ID of an ended run whose files to choose: the app opens ``RetrieveDialog``.
     """
 
+    #: at most 300 pixels (about 7 rows on the web): the tabs of the run selected stay in view
     table: SourceTableView = child(
-        SourceTableView, column_formats={"last_seen": "%Y-%m-%d %H:%M:%S"}
+        SourceTableView, column_formats={"last_seen": "%Y-%m-%d %H:%M:%S"}, max_height=300
     )
     buttons: RunButtons = Factory(RunButtons)
     cancel_clicked: Signal[str] = Factory(Signal[str])
