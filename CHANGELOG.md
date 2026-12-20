@@ -101,6 +101,8 @@ release until version 1.0.
   or your tests build takes a `Message`.
 - **A fake `ssh` for an app's tests:** `composeui_hpc.testing.fake_ssh` plays an SSH machine in a
   folder, without a server, and fails as OpenSSH does when a test asks for it.
+- **The type checkers refuse a typo after `hpc.`:** they took a name such as `hpc.Machin` for an
+  `Any`, and the app failed only when it ran.
 - **Follow a study that moved:** `RunJobs.relocate(run_id, folder)` changes the input folder of a
   recorded run. Its next retrievals, its copies, its log and its retries then use the new folder.
 - **Confirm a send without boxes:** `SendDialog.confirm(request, files, choosable=False)` shows the

@@ -48,7 +48,7 @@ make format    # ruff format
 make lint      # ruff check
 make lint_fix  # ruff check --fix
 make mypy      # mypy strict on composeui_hpc, tests and examples, all extras installed
-make pyright   # pyright strict on the tests only
+make pyright   # pyright strict on the tests and the package's __init__.py
 make pyrefly   # pyrefly, strict preset, on the tests only
 make ty        # ty, every rule an error, on the tests only
 make check     # format + lint_fix + mypy + pyright + pyrefly + ty

@@ -119,10 +119,12 @@ warn_unreachable = false
 strict_equality = false
 disable_error_code = ["redundant-cast"]
 
-# pyright, pyrefly and ty check the tests only: mypy checks the package, the tests and the
-# examples, and the other checkers find what mypy misses in how the tests use the package's API
+# pyright, pyrefly and ty check the tests: mypy checks the package, the tests and the
+# examples, and the other checkers find what mypy misses in how the tests use the package's API.
+# pyright also checks the package's __init__.py: it refuses a name of __all__ that the file doesn't
+# import, which mypy accepts, and which would be missing for the apps' type checkers
 [tool.pyright]
-include = ["tests"]
+include = ["tests", "src/composeui_hpc/__init__.py"]
 pythonVersion = "3.9"
 typeCheckingMode = "strict"
 

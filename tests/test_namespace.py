@@ -35,9 +35,14 @@ def test_hpc_errors_is_the_errors_module() -> None:
 
 
 def test_an_unknown_name_is_an_attribute_error() -> None:
-    """A typo fails as on any module, and names the package."""
+    """A typo fails as on any module, and names the package.
+
+    The type checkers refuse it too: if they saw the package's ``__getattr__``, the typo would be
+    an ``Any`` for them, and mypy and ty would report these ignores as unused.
+    """
     with pytest.raises(AttributeError, match="module 'composeui_hpc' has no attribute 'Machin'"):
-        getattr(hpc, "Machin")  # noqa: B009 (a name that the type checkers would refuse)
+        # the access alone is what the test checks: B018 sees a useless expression
+        hpc.Machin  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]  # noqa: B018
 
 
 def test_completion_lists_every_exported_name() -> None:

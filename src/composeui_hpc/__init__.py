@@ -361,17 +361,21 @@ __all__ = [
 ]
 
 
-def __getattr__(name: str) -> Any:  # noqa: ANN401 (any exported object)
-    """Import an exported name from its module on its first use, then keep it here."""
-    if name == "errors":
-        value: Any = importlib.import_module("composeui_hpc.errors")
-    elif name in _MODULE_OF:
-        value = getattr(importlib.import_module(_MODULE_OF[name]), name)
-    else:
-        msg = f"module 'composeui_hpc' has no attribute {name!r}"
-        raise AttributeError(msg)
-    globals()[name] = value
-    return value
+# Hidden from the type checkers: they read the imports above, and a module's __getattr__ would
+# make any name, such as a typo, an Any for them.
+if not TYPE_CHECKING:
+
+    def __getattr__(name: str) -> Any:  # noqa: ANN401 (any exported object)
+        """Import an exported name from its module on its first use, then keep it here."""
+        if name == "errors":
+            value: Any = importlib.import_module("composeui_hpc.errors")
+        elif name in _MODULE_OF:
+            value = getattr(importlib.import_module(_MODULE_OF[name]), name)
+        else:
+            msg = f"module 'composeui_hpc' has no attribute {name!r}"
+            raise AttributeError(msg)
+        globals()[name] = value
+        return value
 
 
 def __dir__() -> list[str]:

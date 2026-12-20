@@ -43,7 +43,7 @@ make format    # ruff format
 make lint      # ruff check
 make lint_fix  # ruff check --fix
 make mypy      # mypy strict on composeui_hpc, tests and examples, all extras installed
-make pyright   # pyright strict on the tests only
+make pyright   # pyright strict on the tests and the package's __init__.py
 make pyrefly   # pyrefly, strict preset, on the tests only
 make ty        # ty, every rule an error, on the tests only
 make check     # format + lint_fix + mypy + pyright + pyrefly + ty
@@ -142,9 +142,10 @@ docs/              # the guides, the API reference and the screenshots (built)
   `# noqa: FBT001 (pytest parameter)`, or in a comment above it.
 - `mypy` must pass in strict mode, with the extra checks in `pyproject.toml`. `pyright`
   (strict), `pyrefly` (strict preset) and `ty` (every rule an error) must also pass on the
-  tests: they check only `tests/`. Fully type-annotate new code; the package ships `py.typed`.
-  Mark each method that overrides a base class's method with `@override` from
-  `typing_extensions`, below `@property` when the method has one.
+  tests: they check `tests/`, and pyright also checks `src/composeui_hpc/__init__.py`, where it
+  refuses a name of `__all__` that the file doesn't import. Fully type-annotate new code; the
+  package ships `py.typed`. Mark each method that overrides a base class's method with
+  `@override` from `typing_extensions`, below `@property` when the method has one.
 - Every Python module starts with `from __future__ import annotations` (after its docstring).
   Ruff enforces it (`required-imports`, rule I002) and `make lint_fix` adds it to a new file.
   Annotations are then strings, so don't quote them.
