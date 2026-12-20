@@ -123,6 +123,8 @@ make screenshots                    # every scene, on Qt, Textual and the web
 make screenshots SCENES="runs copies"  # some of them
 ```
 
+- **mypy checks the script before any scene,** and a type error stops `make screenshots`.
+  `make mypy` and CI don't check it: they would need the screenshots group in each job.
 - **The script makes a study first, for real.** It runs the fake solver of `examples/` on your
   computer through `RunJobs`: a run retrieved, a run that failed, one waiting for the choice of
   its files, one partly retrieved, and one that goes on. Its folders are in a temporary folder,
