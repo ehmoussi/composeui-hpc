@@ -42,7 +42,7 @@ SLURM.
 make format    # ruff format
 make lint      # ruff check
 make lint_fix  # ruff check --fix
-make mypy      # mypy strict on the composeui_hpc and tests packages, all extras installed
+make mypy      # mypy strict on composeui_hpc, tests and examples, all extras installed
 make pyright   # pyright strict on the tests only
 make pyrefly   # pyrefly, strict preset, on the tests only
 make ty        # ty, every rule an error, on the tests only

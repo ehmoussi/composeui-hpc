@@ -118,8 +118,8 @@ warn_unreachable = false
 strict_equality = false
 disable_error_code = ["redundant-cast"]
 
-# pyright, pyrefly and ty check the tests only: mypy checks the package and the tests, and the
-# other checkers find what mypy misses in how the tests use the package's API
+# pyright, pyrefly and ty check the tests only: mypy checks the package, the tests and the
+# examples, and the other checkers find what mypy misses in how the tests use the package's API
 [tool.pyright]
 include = ["tests"]
 pythonVersion = "3.9"

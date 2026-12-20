@@ -75,7 +75,7 @@ def main(argv: list[str] | None = None) -> int:
     Path("result.json").write_text(json.dumps({"steps": args.steps, "threads": threads}) + "\n")
     _say(f"done, exit code {args.exit_code}")
     del held
-    return args.exit_code
+    return int(args.exit_code)
 
 
 if __name__ == "__main__":

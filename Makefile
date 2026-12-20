@@ -16,6 +16,7 @@ mypy:
 		--config-file pyproject.toml \
 		--package composeui_hpc \
 		--package tests \
+		--package examples \
 		--show-traceback
 
 # pyright, pyrefly and ty check the tests only (`[tool.pyright]`, `[tool.pyrefly]` and
