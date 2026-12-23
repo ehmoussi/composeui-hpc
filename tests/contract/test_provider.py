@@ -1041,12 +1041,41 @@ def test_cores_that_can_t_be_counted_are_a_provider_error(
 def test_a_run_that_doesn_t_start_is_reported(
     provider: PlainProvider, on_path: Callable[[str, str], None]
 ) -> None:
-    """Without a working ``setsid``, ``run.sh`` never writes its pid: ``start`` says so."""
-    on_path("setsid", "exit 1\n")
-    provider.timeout = 1
+    """Without a working ``setsid``, ``run.sh`` never starts: ``launch`` says so.
 
-    with pytest.raises(ProviderError, match="setsid"):
-        _start(provider)
+    The run waits, and runs once ``setsid`` works: nothing can start it from the first launch.
+    """
+    can_start = Path(provider.machine.workspace.as_posix()).parent / "can-start"
+    on_path("setsid", f'[ -e "{can_start}" ] || exit 1\nexec {shutil.which("setsid")} "$@"\n')
+    attempt = _attempt(provider)
+    ref = RunRef(provider.machine.name, attempt.folder)
+    provider.send(attempt)
+
+    with pytest.raises(ProviderError, match=r"run\.sh ended before it started: are setsid"):
+        provider.launch(attempt)
+
+    assert provider.states([ref])[ref].execution is ExecutionState.waiting_for_cores
+    can_start.touch()
+    provider.launch(attempt)
+    _wait_for_state(provider, ref, ExecutionState.completed)
+
+
+def test_a_run_slow_to_start_is_never_launched_twice(provider: PlainProvider) -> None:
+    """The launch stops waiting for a ``run.sh`` that goes on: it may still start, and does."""
+    attempt = _attempt(provider)
+    ref = RunRef(provider.machine.name, attempt.folder)
+    provider.send(attempt)
+    timeout, provider.timeout = provider.timeout, 1
+    with (_folder(ref) / "lock").open("a") as lock:  # run.sh writes its pid under it
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with pytest.raises(ProviderError, match=r"run\.sh hasn't started yet"):
+            provider.launch(attempt)
+        provider.timeout = timeout
+        assert provider.states([ref])[ref].execution is ExecutionState.submitting
+        with pytest.raises(BookingError, match="started already"):
+            provider.launch(attempt)
+
+    _wait_for_state(provider, ref, ExecutionState.completed)
 
 
 def test_a_run_survives_the_process_that_started_it(provider: PlainProvider) -> None:

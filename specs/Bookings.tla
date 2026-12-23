@@ -129,11 +129,18 @@ PidRefused(r) ==
             /\ starts' = [starts EXCEPT ![r] = @ + 1]
             /\ UNCHANGED <<booking, command, lock>>
 
-\* such as without setsid, or when neither `pid` nor the removal of `launched` works
+\* run.sh ends before its `pid`, such as without setsid. The command that waits for it sees that
+\* its process has ended, removes `launched` and ends: in one step, as above. When no command
+\* waits any more, nothing removes `launched`: the run is lost
 NeverStarts(r) ==
     /\ phase[r] = "launched"
-    /\ phase' = [phase EXCEPT ![r] = "lost"]
-    /\ UNCHANGED <<booking, command, lock, starts>>
+    /\ IF \E c \in Computers : command[c] = r
+       THEN /\ phase' = [phase EXCEPT ![r] = "sent"]
+            /\ command' = [c \in Computers |-> IF command[c] = r THEN NoRun ELSE command[c]]
+            /\ lock' = IF lock # Free /\ command[lock] = r THEN Free ELSE lock
+       ELSE /\ phase' = [phase EXCEPT ![r] = "lost"]
+            /\ UNCHANGED <<command, lock>>
+    /\ UNCHANGED <<booking, starts>>
 
 \* the command has seen `pid`, or has waited too long for it, or found the run launched, or is
 \* stopped at any step before

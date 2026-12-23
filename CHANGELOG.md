@@ -21,6 +21,9 @@ release until version 1.0.
 - **A waiting run says why it can't start.** When a launch fails, such as on a full disk, the run
   table shows "Can't start yet", and the run's details give the reason. Before, the run showed
   "Waiting for cores", and only the app's log said why.
+- **A run whose `run.sh` can't start no longer shows "Starting" for ever.** Without `setsid` on the
+  machine, for example, the run was never launched again, and nothing said why. It now waits and
+  says why, as on a full disk, and starts once the tool is there.
 
 ## [0.1.0] - 2026-12-23
 
