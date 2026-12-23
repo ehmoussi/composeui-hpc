@@ -30,6 +30,7 @@ and a newer app can follow an older app's runs.
   run/              the command's working folder, and its log run/log
   run.sh            the wrapper that runs the command under its caps
   holder            the computer that holds the run
+  cannot_start      why the last launch failed, for every computer; blanks when it didn't
   request.json      the attempt, the computer that started it, a format version
   cores             the run's booked cores
   memory_cap        cgroup, systemd or uncapped: how the memory was capped, with a memory limit
@@ -53,9 +54,10 @@ and a newer app can follow an older app's runs.
 - **Each attempt of a run has its folder.** A run tried again runs in `<workspace>/<run-id>.2/`,
   then `.3`. The folder of the first attempt keeps its name, `<run-id>`.
 - **The folder is private.** It is made with `umask 077`: only the account can read it.
-- **Each file is written beside, then moved,** except two. `cancel_requested` is created empty, and
-  stays so. `launched` gets its name with a hard link, once it is filled. On a file system without
-  hard links, it is created empty, then filled. A reader never finds an empty `pid` or `exit_code`.
+- **Each file is written beside, then moved,** except three. `cancel_requested` is created empty,
+  and stays so. `cannot_start` is written in place. `launched` gets its name with a hard link, once
+  it is filled. On a file system without hard links, it is created empty, then filled. A reader
+  never finds an empty `pid` or `exit_code`.
 - **Format versions.** `request.json` and `retrieved` carry a format version. `request.json` is
   written in the oldest format that holds the fields that the request uses. A newer version of
   ComposeUI HPC reads the folders of an older one. An older version refuses a folder in a newer
@@ -67,9 +69,9 @@ and a newer app can follow an older app's runs.
 The files of the run folder come in this order, each written by one part of ComposeUI HPC:
 
 1. **The send makes the run folder.** The provider makes the workspace if it is missing. Then, in
-   one command, it makes the folder with `lock`, `holder`, `request.json`, `run.sh`, and the app's
-   files in `run/`. It sends the inputs into `inputs/` and `external/`, then writes `sent` to
-   `state`.
+   one command, it makes the folder with `lock`, `holder`, `cannot_start`, `request.json`, `run.sh`,
+   and the app's files in `run/`. It sends the inputs into `inputs/` and `external/`, then writes
+   `sent` to `state`.
 2. **The booking chooses the cores.** Under `flock`, the booking script writes the run's
    `cores`. When too few cores are free, the run waits, `sent` without `launched`.
 3. **The launch starts `run.sh`,** in the same command as the booking, under the same lock. It

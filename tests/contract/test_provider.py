@@ -28,6 +28,7 @@ from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
 from composeui_hpc.runner.bookings import (
+    BOOKINGS_FOLDER,
     Booked,
     Booking,
     BookingError,
@@ -1231,6 +1232,65 @@ def test_a_run_slow_to_start_is_never_launched_twice(provider: PlainProvider) ->
     _wait_for_state(provider, ref, ExecutionState.completed)
 
 
+def test_why_a_run_can_t_start_is_read_on_every_computer_until_the_next_launch(
+    provider: PlainProvider, on_path: Callable[[str, str], None]
+) -> None:
+    """Its folder keeps the reason, in a file as long as before: a full disk takes it.
+
+    A launch that finds only the cores taken leaves no reason.
+    """
+    core = max(os.sched_getaffinity(0))
+    provider = _pinned(provider, (core,))
+    other = PlainProvider(provider.machine, provider.transport, computer="desk")
+    can_start = Path(provider.machine.workspace.as_posix()).parent / "can-start"
+    on_path("setsid", f'[ -e "{can_start}" ] || exit 1\nexec {shutil.which("setsid")} "$@"\n')
+    folder = provider.machine.workspace / "run-2"
+    attempt = attrs.evolve(_attempt(provider), run_id="run-2", folder=folder)
+    ref = RunRef(provider.machine.name, folder)
+    provider.send(attempt)
+    file = _folder(ref) / "cannot_start"
+    before = file.stat()
+    assert provider.states([ref])[ref].reason is None
+
+    with pytest.raises(ProviderError) as refused:
+        provider.launch(attempt)
+
+    reason = other.states([ref])[ref].reason
+    assert reason == "run.sh ended without its pid: are setsid and nohup installed?"
+    assert str(refused.value).endswith(reason)
+    after = file.stat()
+    assert (after.st_ino, after.st_size) == (before.st_ino, before.st_size)
+
+    can_start.touch()
+    holder = _start_held(provider)
+    with pytest.raises(WaitingForCoresError):
+        provider.launch(attempt)
+    state = other.states([ref])[ref]
+    assert (state.execution, state.reason) == (ExecutionState.waiting_for_cores, None)
+    provider.cancel(holder)
+
+
+def test_a_long_reason_is_cut_to_the_size_of_its_file(
+    provider: PlainProvider, on_path: Callable[[str, str], None]
+) -> None:
+    """Also with line ends of another system, or characters of several bytes."""
+    on_path(
+        "python3",
+        "printf 'first\\r\\nsecond!%s' \"$(printf '\\303\\251%.0s' $(seq 999))\" >&2; exit 1\n",
+    )
+    attempt = _attempt(provider)
+    ref = RunRef(provider.machine.name, attempt.folder)
+    provider.send(attempt)
+
+    with pytest.raises(BookingError):
+        provider.launch(attempt)
+
+    text = "first second!"  # an odd length: the cut comes in the middle of a character
+    count = (1024 - len(text)) // len("é".encode())
+    assert provider.states([ref])[ref].reason == text + "é" * count
+    assert (_folder(ref) / "cannot_start").stat().st_size == 1024
+
+
 def test_a_launch_waits_for_a_reader_of_its_lock(
     provider: PlainProvider, on_path: Callable[[str, str], None], tmp_path: Path
 ) -> None:
@@ -1361,6 +1421,23 @@ def test_a_start_is_on_the_disk_also_with_an_old_sync(
     names = [Path(line).name for line in synced.read_text().splitlines() if line.startswith("/")]
     assert names[0].startswith("launched.")
     assert names[1:] == ["pid", _folder(ref).name]
+
+
+def test_a_launch_that_can_t_lock_the_bookings_says_why_in_the_run_folder(
+    provider: PlainProvider,
+) -> None:
+    """Such as in a home folder that refuses the file."""
+    attempt = _attempt(provider)
+    ref = RunRef(provider.machine.name, attempt.folder)
+    provider.send(attempt)
+    # a folder in its place can't be opened to write
+    in_the_way = f'mkdir -p "$HOME/{BOOKINGS_FOLDER}/bookings.lock"'
+    provider.transport.run(["sh", "-c", in_the_way], timeout=DEADLINE_S)
+
+    with pytest.raises(BookingError, match=r"bookings\.lock"):
+        provider.launch(attempt)
+
+    assert "bookings.lock" in (provider.states([ref])[ref].reason or "")
 
 
 @pytest.mark.parametrize("links", [True, False], ids=["hard links", "no hard links"])

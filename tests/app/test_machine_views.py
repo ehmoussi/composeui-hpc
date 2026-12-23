@@ -960,7 +960,9 @@ def test_the_runs_show_by_folder_with_those_that_can_t_be_read(
 def test_a_stored_run_says_why_it_can_t_start_yet_while_its_folder_says_that_it_waits(
     machines_app: MachinesApp, other_records: RunRecordTable, server: Machine
 ) -> None:
-    """The records know why, not the folder. A run started since, by its folder, shows its state.
+    """The records say why for their runs, also that nothing does, and the folder for the others.
+
+    A run started since, by its folder, shows its state.
 
     The row follows the records at the next ``show``, without another read of the machine.
     """
@@ -969,24 +971,29 @@ def test_a_stored_run_says_why_it_can_t_start_yet_while_its_folder_says_that_it_
     provider = PlainProvider(server, SSHTransport("server"), computer="laptop")
     now = datetime.now(timezone.utc)
     attempts: dict[str, Attempt] = {}
-    for run_id in ("r1", "r2", "r3"):
+    for run_id in ("r1", "r2", "r3", "r4"):
         asked = request("--steps", "1")
         attempt = Attempt(run_id=run_id, number=1, request=asked, folder=server.workspace / run_id)
         attempts[run_id] = attempt
         provider.send(attempt)
-        records.add(Run(id=run_id, request=asked, computer="laptop"), attempt, now)
-        records.observe(attempt, RunState(ExecutionState.waiting_for_cores, now))
+        if run_id != "r4":
+            records.add(Run(id=run_id, request=asked, computer="laptop"), attempt, now)
+            records.observe(attempt, RunState(ExecutionState.waiting_for_cores, now))
     for run_id in ("r1", "r3"):
         note_launch(records, attempts[run_id], "The disk is full.")
     provider.launch(attempts["r3"])
     ref = RunRef("server", attempts["r3"].folder)
     provider.wait(ref, poll=0.05, timeout=DEADLINE_S)
+    text = "setsid is missing.".ljust(1024)
+    for run_id in ("r2", "r4"):
+        (Path(attempts[run_id].folder.as_posix()) / "cannot_start").write_text(text)
     machines_app.show()
 
     assert _stored(machines_app) == [
         ["r1", "r1", "Can't start yet", "The disk is full."],
         ["r2", "r2", "Waiting for cores", ""],
         ["r3", "r3", "Completed", ""],
+        ["r4", "r4", "Can't start yet", "setsid is missing."],
     ]
 
     note_launch(records, attempts["r1"], None)

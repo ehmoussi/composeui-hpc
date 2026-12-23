@@ -51,9 +51,9 @@ planned.
 2. **`PlainProvider.start` checks the request** against the machine: its environment, its
    resources, its cores.
 3. **It makes the workspace if it is missing** (`mkdir -p`, `umask 077`), **checks the free
-   space**, then makes the run folder with one command: `mkdir`, then a tar of `request.json`,
-   `run.sh` and the app's files, if any, on the command's standard input. The app's files go
-   to `run/`, where the command starts.
+   space**, then makes the run folder with one command: `mkdir`, then a tar of `lock`, `holder`,
+   `cannot_start`, `request.json`, `run.sh` and the app's files, if any, on the command's standard
+   input. The app's files go to `run/`, where the command starts.
 4. **It sends the inputs** in one tar stream, and writes `sent` to `state`.
 5. **`launch` books the cores** with the booking script, under `flock`. The script writes the
    folder's `cores` file.
@@ -67,14 +67,16 @@ planned.
    run waits, and its next booking removes both files.
 7. **`run.sh` runs the command** under its caps, then writes `exit_code` and `ended`.
 8. **`states` reads every run folder of a machine in one command**: `state`, `exit_code`,
-   `cancel_requested`, `canceled`, `launched`, and whether `run.sh`'s session goes on.
+   `cancel_requested`, `canceled`, `launched`, `cannot_start`, and whether `run.sh`'s session goes
+   on.
 9. **`list_results` and `PlainProvider.retrieve`** bring the results back through
    `.<run folder>.partial/`. The remote `tar` runs under the run folder's `flock`, once `holder`
    names this computer. Then `retrieved` records the files.
 
 Each step that writes a file of the run folder writes it beside, then moves it. Another process that
-reads the folder never sees a half-written file. `launched` is an exception on a file system without
-hard links: it is created empty, then filled.
+reads the folder never sees a half-written file. `cannot_start` is an exception. It is written in
+place, which a full disk accepts, so a reader can find a part of the reason until its next read.
+`launched` is another on a file system without hard links: it is created empty, then filled.
 
 ## Why these choices
 

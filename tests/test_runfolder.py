@@ -362,13 +362,8 @@ def test_the_run_folder_holds_its_files_for_the_account_only(
 
     create_run_folder(transport, request_file, "#!/bin/sh\n", timeout=30)
 
-    assert sorted(p.name for p in folder.iterdir()) == [
-        "holder",
-        "lock",
-        "request.json",
-        "run",
-        "run.sh",
-    ]
+    names = ["cannot_start", "holder", "lock", "request.json", "run", "run.sh"]
+    assert sorted(p.name for p in folder.iterdir()) == names
     assert from_versioned_json((folder / "request.json").read_text(), RequestFile) == request_file
     assert (folder / "holder").read_text() == f"{request_file.computer}\n"
     assert (folder / "run.sh").read_text() == "#!/bin/sh\n"

@@ -17,7 +17,7 @@ import attrs
 
 from composeui_hpc.runner.cores import format_cores
 from composeui_hpc.runner.model import ALL_CORES, AllCores
-from composeui_hpc.runner.runfolder import START_DIED
+from composeui_hpc.runner.runfolder import CANNOT_START, CANNOT_START_SIZE, START_DIED
 from composeui_hpc.runner.serialization import UnreadableError, from_json
 from composeui_hpc.runner.transport.errors import decode_output
 
@@ -32,28 +32,52 @@ BOOKINGS_FOLDER = ".local/state/composeui-hpc"
 """The folder of the bookings, in the account's home folder on the machine."""
 
 _SCRIPT = (resources.files("composeui_hpc.runner") / "bookings_remote.py").read_bytes()
+# a script cut by a lost connection lacks it: the launch then ends, and says nothing of the run
+_END = "# the end of the script"
 
 # Under the lock, run the bookings script, print its answer, then start the run if it got cores.
 # - The script comes on the standard input, and is read before the lock is taken: a computer that
-#   sleeps while it sends it holds nobody back. Cut by a lost connection, it prints no answer.
+#   sleeps while it sends it holds nobody back. Cut by a lost connection, it isn't run.
 # - The lock is on the file descriptor 9, which the commands inherit: when this shell is killed,
 #   the script still holds the lock until its end, and no other booking comes between its read
 #   and its write. The command that starts the run must close it in what outlives it.
 # - The answer is printed in a subshell: on a connection that has ended, printf's SIGPIPE ends
 #   the subshell alone, and the run still starts.
+# - Why the last launch failed goes: this one says it again if it fails too, in the run folder, for
+#   every computer (chpc_fail). It does so under the lock: a slow computer never writes its reason
+#   over a newer launch. run.sh may still start while launched exists: it says nothing then. A
+#   full disk takes the text, written in place.
+# - The script's errors come apart from its answer, which must hold nothing else.
 # - A run whose earlier start died is as one never launched: its cores are booked anew. The lock
 #   on the bookings keeps two launches from both seeing it.
 # $1: the bookings folder, from the home folder; $2: the command that starts the run, as sh reads
 # it; then the script's arguments.
 _BOOK = (
     START_DIED
-    + """umask 077
-state="$HOME/$1"; start=$2; shift 2
-script=$(cat) && mkdir -p -- "$state" && exec 9>> "$state/bookings.lock" && flock 9 || exit
-if chpc_start_died "$1"; then rm -f "$1/launched" "$1/cores"; fi
-answer=$(python3 -c "$script" "$state" "$@") || exit
+    + f"""umask 077
+state="$HOME/$1"; start=$2; shift 2; folder=$1
+chpc_fail() {{
+  if [ -d "$folder" ] && [ ! -e "$folder/launched" ]; then
+    why=$(printf '%s' "$2" | tr -s '\\t\\n\\v\\f\\r' ' ')
+    LC_ALL=C printf '%-{CANNOT_START_SIZE}.{CANNOT_START_SIZE}s' "$why" 1<> "$folder/{CANNOT_START}"
+  fi 2>/dev/null
+  printf '%s\\n' "$2" >&2; exit "$1"
+}}
+script=$(cat)
+case $script in *'{_END}') ;; *) exit 1;; esac
+said=$({{ mkdir -p -- "$state" && : >> "$state/bookings.lock"; }} 2>&1) &&
+  command exec 9>> "$state/bookings.lock" && said=$(flock 9 2>&1) || chpc_fail "$?" "$said"
+if chpc_start_died "$folder"; then rm -f "$folder/launched" "$folder/cores"; fi
+[ ! -s "$folder/{CANNOT_START}" ] ||
+  printf '%{CANNOT_START_SIZE}s' '' 1<> "$folder/{CANNOT_START}"
+answer=$({{
+  said=$(python3 -c "$script" "$state" "$@" 2>&1 >&3 3>&-); code=$?
+  if [ "$code" -eq 0 ]; then printf '%s' "$said" >&2; else printf '%s' "$said"; fi; exit "$code"
+}} 3>&1) || chpc_fail "$?" "$answer"
 (printf '%s\\n' "$answer") 2>/dev/null
-case $answer in '{"cores": ['[0-9]*) exec sh -c "$start";; esac
+case $answer in '{{"cores": ['[0-9]*)
+  said=$(sh -c "$start" 2>&1) || chpc_fail "$?" "$said";;
+esac
 """
 )
 
@@ -172,7 +196,7 @@ def book_cores(  # noqa: PLR0913 (each setting is a keyword argument)
             computer,
         ],
         timeout=timeout,
-        stdin=_SCRIPT,
+        stdin=_SCRIPT + _END.encode(),
     )
     if completed.returncode == EXIT_NOT_STARTED:
         raise NotStartedError(decode_output(completed.stderr).strip())
@@ -214,7 +238,7 @@ def count_cores(
             ALL_CORES.value if cores is ALL_CORES else format_cores(cores),
         ],
         timeout=timeout,
-        stdin=_SCRIPT,
+        stdin=_SCRIPT + _END.encode(),
     )
     if completed.returncode != 0:
         msg = f"The free cores couldn't be counted: {decode_output(completed.stderr)}"
