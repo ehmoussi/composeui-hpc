@@ -8,7 +8,7 @@ open your study again, the app finds the run, whether it is still running or has
 
 ![The reference app: the table of the runs, and the log of the run that goes on](https://raw.githubusercontent.com/ehmoussi/composeui-hpc/main/docs/images/runs-web.png)
 
-*The [reference app](docs/examples-guide.md), on the web. The same app also runs on the desktop (Qt)
+*The [reference app][examples], on the web. The same app also runs on the desktop (Qt)
 and in a terminal (Textual).*
 
 ## Why ComposeUI HPC
@@ -22,19 +22,19 @@ and in a terminal (Textual).*
   retrieval leaves no half-written folder. For big results, you choose the files.
 - **Ready-made views, or none at all.** [ComposeUI](https://github.com/ehmoussi/composeui) is a
   Python framework for apps on the web, the desktop and the terminal. In a ComposeUI app,
-  `pip install ".[ui]"` gives you the table of the runs, their log, the machines and Test
-  connection. In a script or any other Python app, a few calls are enough.
+  `pip install "composeui-hpc[ui]"` gives you the table of the runs, their log, the machines and
+  Test connection. In a script or any other Python app, a few calls are enough.
 
 ## Try it in five minutes
 
-On Linux, install ComposeUI HPC from a clone of the repository. Then copy its fake solver, a
-small script that prints its steps and writes a result, into a case folder:
+On Linux, install ComposeUI HPC. Then copy the fake solver of its repository, a small script that
+prints its steps and writes a result, into a case folder:
 
 ```bash
 git clone https://github.com/ehmoussi/composeui-hpc
 cd composeui-hpc
 python3 -m venv .venv && . .venv/bin/activate
-pip install .
+pip install composeui-hpc
 mkdir -p tutorial/case && cp examples/solver.py tutorial/case/ && cd tutorial
 ```
 
@@ -87,36 +87,48 @@ provider.retrieve(ref, files, here / "case")
 ```
 
 To send the same run to a server, only the machine and its transport change:
-[Getting started](docs/getting-started.md#run-it-on-a-server-over-ssh) shows the lines. It also
-explains each step, and opens the reference app.
+[Getting started][server] shows the lines. It also explains each step, and opens the reference app.
 
 ## What you need
 
 - **On your computer:** Python 3.9 or newer. To get results back,
-  [3.9.17, 3.10.12, 3.11.4 or newer](docs/getting-started.md#install), which unpack files
+  [3.9.17, 3.10.12, 3.11.4 or newer][install], which unpack files
   safely. To run on your computer, Linux; on Windows, run on a Linux server over SSH.
 - **On the server:** Linux, with `python3` and its usual tools, and an SSH login with a key that
   needs no prompt. Test connection checks the rest, and says what to do when something is
   missing.
 
-> **Status:** early, not on PyPI yet. Runs on a Linux server over SSH and on your computer work,
+> **Status:** pre-alpha. Runs on a Linux server over SSH and on your computer work,
 > with or without ComposeUI. WSL, SLURM and the `composeui-hpc` command are planned. The API can
-> change in any release: see [the changelog](CHANGELOG.md).
+> change in any release: see [the changelog][changelog].
 
 ## Documentation
 
 The documentation site is at <https://ehmoussi.github.io/composeui-hpc/>. Its pages are also in
 the repository:
 
-- [Getting started](docs/getting-started.md): install, and a first run.
-- [The user guide](docs/user-guide.md): machines, runs, transfers, the app layer, Test
+- [Getting started][start]: install, and a first run.
+- [The user guide][guide]: machines, runs, transfers, the app layer, Test
   connection.
-- [The examples guide](docs/examples-guide.md): the reference app, the fake solver, and how to
+- [The examples guide][examples]: the reference app, the fake solver, and how to
   make it fail.
-- [The API reference](docs/api/index.md): each public class and function.
-- [The technical guide](docs/technical-guide.md): the architecture, the tests and the checks.
-- [The roadmap](ROADMAP.md): the design and the plan.
+- [The API reference][api]: each public class and function.
+- [The technical guide][technical]: the architecture, the tests and the checks.
+- [The roadmap][roadmap]: the design and the plan.
 
 ## License
 
-ComposeUI HPC is under the MIT license, as ComposeUI is. See [LICENSE](LICENSE).
+ComposeUI HPC is under the MIT license, as ComposeUI is. See [LICENSE][license].
+
+<!-- whole addresses: PyPI shows this page too, where a path of the repository leads nowhere -->
+
+[examples]: https://ehmoussi.github.io/composeui-hpc/examples-guide.html
+[server]: https://ehmoussi.github.io/composeui-hpc/getting-started.html#run-it-on-a-server-over-ssh
+[install]: https://ehmoussi.github.io/composeui-hpc/getting-started.html#install
+[start]: https://ehmoussi.github.io/composeui-hpc/getting-started.html
+[guide]: https://ehmoussi.github.io/composeui-hpc/user-guide.html
+[api]: https://ehmoussi.github.io/composeui-hpc/api/index.html
+[technical]: https://ehmoussi.github.io/composeui-hpc/technical-guide.html
+[roadmap]: https://github.com/ehmoussi/composeui-hpc/blob/main/ROADMAP.md
+[changelog]: https://github.com/ehmoussi/composeui-hpc/blob/main/CHANGELOG.md
+[license]: https://github.com/ehmoussi/composeui-hpc/blob/main/LICENSE

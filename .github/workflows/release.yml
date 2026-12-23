@@ -1,0 +1,196 @@
+name: Release
+
+# A version tag (`v0.1.0`) publishes that version to TestPyPI, installs it from there, then
+# publishes it to PyPI. A manual run stops after TestPyPI, as a dry run: it publishes the commit
+# it runs on as a development version, such as 0.1.dev12.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# one release at a time, and a running one is never cut short
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  # the tests again, on the tagged commit. The runner has Docker: the end-to-end tests run on the
+  # sshd image
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # the tags: setuptools-scm makes the version from them
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      # "Rebase and merge" makes new commits: a tag on a branch's commit isn't in main's history
+      - name: Check that the tagged commit is on main
+        if: github.ref_type == 'tag'
+        run: |
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::$GITHUB_REF_NAME is not on main"; exit 1; }
+      - run: uv sync --locked --group dev --all-extras
+      - run: make test
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          python-version: "3.13"
+      - name: Build the sdist and the wheel
+        env:
+          # TestPyPI refuses a local version (0.1.dev12+g1a2b3c4): a dry run drops its part
+          SETUPTOOLS_SCM_OVERRIDES_FOR_COMPOSEUI_HPC: >-
+            ${{ github.ref_type != 'tag' && '{local_scheme = "no-local-version"}' || '' }}
+        run: uv build
+      - run: uvx twine check --strict dist/*
+      - name: Check the version and its changelog entry
+        if: github.ref_type == 'tag'
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if [ ! -f "dist/composeui_hpc-$version.tar.gz" ]; then
+            echo "::error::The build isn't version $version:" dist/*
+            exit 1
+          fi
+          if ! grep -qE "^## \[${version//./\\.}\] - [0-9]{4}-[0-9]{2}-[0-9]{2}$" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no dated entry for $version (## [$version] - YYYY-MM-DD)"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  pypi:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [build, testpypi-install]
+    runs-on: ubuntu-latest
+    # Trusted Publishing: PyPI trusts this workflow and environment, no token is stored
+    environment:
+      name: pypi
+      url: https://pypi.org/project/composeui-hpc/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  testpypi:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/project/composeui-hpc/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          # a rerun of a tag, or a dry run of the tagged commit, finds its version there already
+          skip-existing: true
+
+  # the package as a user gets it: from the index, with its dependencies from PyPI
+  testpypi-install:
+    needs: testpypi
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.9", "3.13"]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: astral-sh/setup-uv@v10.2.0
+      - name: Download the version from TestPyPI
+        # only ComposeUI HPC: a dependency from TestPyPI could be anyone's upload
+        run: |
+          wheel=$(basename dist/*.whl)
+          version=$(echo "$wheel" | cut -d- -f2)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          # TestPyPI's index can take more than 5 minutes to list a new upload: wait up to 20
+          for _ in {1..40}; do
+            if uvx pip download --no-deps --only-binary :all: --dest testpypi \
+                --index-url https://test.pypi.org/simple/ "composeui-hpc==$version"; then
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "::error::TestPyPI doesn't serve composeui-hpc $version"
+          exit 1
+      # the runner layer works without ComposeUI, which only the `ui` extra installs
+      - name: Install it with and without the ui extra, with the dependencies from PyPI
+        run: |
+          wheel=$(ls testpypi/composeui_hpc-*.whl)
+          for name in base ui; do
+            uv venv --python ${{ matrix.python-version }} "$name"
+          done
+          uv pip install --python base "$wheel"
+          uv pip install --python ui "${wheel}[ui]"
+      - name: Import each public name
+        run: |
+          cat > names.py <<'PY'
+          import importlib
+          import importlib.metadata
+          import importlib.util
+          import sys
+
+          version, *modules = sys.argv[1:]
+          installed = importlib.metadata.version("composeui-hpc")
+          if installed != version:
+              raise SystemExit(f"installed {installed}, built {version}")
+          with_ui = "composeui_hpc.app" in modules
+          if (importlib.util.find_spec("composeui") is not None) != with_ui:
+              raise SystemExit("ComposeUI must come with the ui extra, and only with it")
+          for name in modules:
+              module = importlib.import_module(name)
+              for public in module.__all__:  # imported on first use
+                  getattr(module, public)
+          PY
+          base/bin/python names.py "$VERSION" composeui_hpc composeui_hpc.testing
+          ui/bin/python names.py "$VERSION" composeui_hpc composeui_hpc.testing \
+            composeui_hpc.app composeui_hpc.app.views
+
+  # the tag's GitHub release: its changelog entry, and the files PyPI has
+  github-release:
+    needs: pypi
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v heading="## [$version]" \
+            'index($0, heading) == 1 { found = 1; next } /^## |^\[.*\]: / { found = 0 } found' \
+            CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes-file notes.md

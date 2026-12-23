@@ -3,7 +3,12 @@
 The changes of each version of ComposeUI HPC that its users see. The API can change in any
 release until version 1.0.
 
-## Unreleased
+## [Unreleased]
+
+## [0.1.0] - 2026-12-23
+
+The first version on PyPI. The first lines are the changes for the apps that installed ComposeUI
+HPC from GitHub. "The first features", at the end, lists what it does.
 
 - **A run starts on a machine whose `taskset` speaks another language.** `start` reads the
   cores that the account may use from the text of `taskset -cp`. In some languages, such as
@@ -193,3 +198,6 @@ Runs on a Linux server over SSH and on your computer, detached, found again afte
 - The memory cap needs a cgroup that the machine's administrator gives the account
   (`memory_cgroup`), or `systemd-run --user`.
 - WSL, SLURM and the `composeui-hpc` command are planned, not built.
+
+[Unreleased]: https://github.com/ehmoussi/composeui-hpc/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/ehmoussi/composeui-hpc/releases/tag/v0.1.0

@@ -22,6 +22,7 @@ read the [user guide](user-guide.md) instead.
   - [Commands](technical-guide/development.md#commands)
   - [The tests](technical-guide/development.md#the-tests)
   - [The documentation](technical-guide/development.md#the-documentation)
+  - [Release a version](technical-guide/development.md#release-a-version)
 - [Implementation guide](implementation-guide.md)
 
 ```{toctree}

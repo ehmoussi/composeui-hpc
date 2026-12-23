@@ -6,25 +6,25 @@ to a Linux server over SSH. Last, you try the reference app: the same solver in 
 
 ## Install
 
-ComposeUI HPC needs Python 3.9 or newer. It is not on PyPI yet: install it from a clone of the
-repository, which this page uses for the fake solver of `examples/`. Install it in a virtual
-environment: a recent Debian or Ubuntu refuses `pip install` into the system's Python.
+ComposeUI HPC needs Python 3.9 or newer. Install it from PyPI, in a virtual environment: a recent
+Debian or Ubuntu refuses `pip install` into the system's Python. The clone of the repository is
+for this page only, which uses the fake solver of `examples/`: the package doesn't hold it.
 
 ```bash
 git clone https://github.com/ehmoussi/composeui-hpc
 cd composeui-hpc
 python3 -m venv .venv
 . .venv/bin/activate
-pip install .            # the runner layer: attrs, cattrs and typing-extensions only
+pip install composeui-hpc  # the runner layer: attrs, cattrs and typing-extensions only
 ```
 
 In a new terminal, activate the environment again with `. .venv/bin/activate`. In your own app,
-depend on the GitHub repository instead:
-`composeui-hpc @ git+https://github.com/ehmoussi/composeui-hpc.git`.
+depend on `composeui-hpc`. The API can change in any release: give the versions that you tested,
+such as `composeui-hpc>=0.1.0,<0.2`.
 
 You don't need [ComposeUI](https://github.com/ehmoussi/composeui): this page, like the whole
-runner layer, works in any Python program. `pip install ".[ui]"` adds ComposeUI, for the app
-layer: see [In a ComposeUI app](user-guide/app.md).
+runner layer, works in any Python program. `pip install "composeui-hpc[ui]"` adds ComposeUI, for
+the app layer: see [In a ComposeUI app](user-guide/app.md).
 
 To retrieve results, the Python on your computer must be recent enough to unpack files safely
 (`tarfile.data_filter`):
