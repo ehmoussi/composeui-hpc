@@ -10,7 +10,7 @@ The repository uses [uv](https://docs.astral.sh/uv/). `.python-version` pins Pyt
 you develop on the oldest version that ComposeUI HPC supports.
 
 ```bash
-uv sync --group dev --all-extras   # the `ui` extra installs ComposeUI from PyPI
+uv sync --group dev --extra ui   # ComposeUI from PyPI, without a renderer
 ```
 
 Always run the tools through `uv run`, or the `make` targets below, never a global Python.
@@ -47,7 +47,7 @@ without a conflict merges as it is.
 make format    # ruff format
 make lint      # ruff check
 make lint_fix  # ruff check --fix
-make mypy      # mypy strict on composeui_hpc, tests and examples, all extras installed
+make mypy      # mypy strict on composeui_hpc, tests and examples, with the ui extra
 make pyright   # pyright strict on the tests and the package's __init__.py
 make pyrefly   # pyrefly, strict preset, on the tests only
 make ty        # ty, every rule an error, on the tests only
@@ -96,8 +96,8 @@ and branches.
 
 The site is built with [Sphinx](https://www.sphinx-doc.org/), [MyST](https://myst-parser.readthedocs.io/)
 for the Markdown pages, and the [Furo](https://pradyunsg.me/furo/) theme. `make docs` installs
-the `docs` group and the extras itself. Don't run `uv sync --group docs`: it leaves out the
-extras, so it removes ComposeUI, and the tests of the app layer then skip.
+the `docs` group and the `ui` extra itself. Don't run `uv sync --group docs`: it leaves out the
+extra, so it removes ComposeUI, and the tests of the app layer then skip.
 
 ```bash
 make docs      # any warning fails the build
@@ -117,14 +117,15 @@ The images of the views in the user guide are made by `docs/screenshots.py`. Tak
 each change to a view:
 
 ```bash
-uv sync --group screenshots
+uv sync --all-extras --group screenshots
 uv run --group screenshots playwright install chromium  # once
 make screenshots                    # every scene, on Qt, Textual and the web
 make screenshots SCENES="runs copies"  # some of them
 ```
 
 - **mypy checks the script before any scene,** and a type error stops `make screenshots`.
-  `make mypy` and CI don't check it: they would need the screenshots group in each job.
+  `make mypy` and CI don't check it: they would need the screenshots group and every
+  extra in each job.
 - **The script makes a study first, for real.** It runs the fake solver of `examples/` on your
   computer through `RunJobs`: a run retrieved, a run that failed, one waiting for the choice of
   its files, one partly retrieved, and one that goes on. Its folders are in a temporary folder,
@@ -179,8 +180,8 @@ What the workflow does with a tag, in this order:
   image included.
 - **It checks the build.** The version must be the tag's, and `CHANGELOG.md` must have a dated
   entry for it.
-- **It publishes to TestPyPI, and installs the version from there,** on Python 3.9 and 3.13, with
-  and without the `ui` extra. The dependencies come from PyPI. It imports each public name. TestPyPI
+- **It publishes to TestPyPI, and installs the version from there,** on Python 3.9 and 3.13, without
+  an extra and with each one. The dependencies come from PyPI. It imports each public name. TestPyPI
   can list a new version late: the install waits up to 20 minutes. If it still fails, rerun the
   failed jobs.
 - **It publishes to PyPI,** then creates the tag's GitHub release, with the changelog entry as its

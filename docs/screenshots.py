@@ -7,10 +7,10 @@ one is partly retrieved, and one goes on. Then each scene opens the study in the
 page, a tab or a dialog, and its images go to ``docs/images/``, as ``<scene>-<renderer>.png``.
 
 Qt renders offscreen and grabs its window, or its dialog. Textual exports its screen as an SVG,
-and headless Chromium turns it into a PNG. Chromium also shows the web page. It needs the
-``screenshots`` dependency group and a Chromium: ``uv run --group screenshots playwright
-install chromium`` once. Run ``make screenshots``, or ``make screenshots SCENES="runs"`` for
-some of them.
+and headless Chromium turns it into a PNG. Chromium also shows the web page. It needs every
+extra, for the three renderers, the ``screenshots`` dependency group, and a Chromium: ``uv run
+--group screenshots playwright install chromium`` once. Run ``make screenshots``, or ``make
+screenshots SCENES="runs"`` for some of them.
 """
 
 from __future__ import annotations

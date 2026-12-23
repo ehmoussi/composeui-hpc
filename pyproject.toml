@@ -49,6 +49,10 @@ Changelog = "https://github.com/ehmoussi/composeui-hpc/blob/main/CHANGELOG.md"
 [project.optional-dependencies]
 # below 0.7: before its 1.0, a minor version of ComposeUI can rename what the app layer uses
 ui = ["composeui>=0.6.0,<0.7"]
+# the app layer with a renderer of ComposeUI, under the name of ComposeUI's own extra
+web = ["composeui[web]>=0.6.0,<0.7"]
+pyside6 = ["composeui[pyside6]>=0.6.0,<0.7"]
+tui = ["composeui[tui]>=0.6.0,<0.7"]
 
 [dependency-groups]
 dev = [
@@ -62,13 +66,10 @@ dev = [
     "ruff>=0.17.6",
     "ty>=1.2.0",
 ]
-# the screenshots of the views (`make screenshots`): ComposeUI's three renderers, and Chromium
-# through Playwright for the web and for Textual's SVG (`uv run --group screenshots playwright
-# install chromium` once)
-screenshots = [
-    "composeui[pyside6,tui,web]>=0.6.0,<0.7",
-    "playwright>=1.60.0",
-]
+# the screenshots of the views (`make screenshots`): Chromium through Playwright, for the web and
+# for Textual's SVG (`uv run --group screenshots playwright install chromium` once). ComposeUI's
+# three renderers come from the extras
+screenshots = ["playwright>=1.60.0"]
 # the documentation site (`make docs`): Sphinx, MyST and the Furo theme
 docs = [
     "furo>=2024.8.6",

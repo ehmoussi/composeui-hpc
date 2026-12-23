@@ -32,7 +32,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
           cache-dependency-glob: uv.lock
-      - run: uv sync --locked --group dev --all-extras
+      - run: uv sync --locked --group dev --extra ui
       # `make format` and `make lint_fix` rewrite files; CI only verifies them
       - run: uv run --locked ruff format --check
       - run: uv run --locked ruff check
@@ -53,7 +53,7 @@ jobs:
           python-version: "3.14"
           enable-cache: true
           cache-dependency-glob: uv.lock
-      - run: uv sync --locked --group dev --all-extras
+      - run: uv sync --locked --group dev --extra ui
       - run: uv run --locked pytest tests/sshd -m sshd -n auto
         env:
           COMPOSEUI_HPC_SSHD_BASE: "ubuntu:26.04"
@@ -76,7 +76,7 @@ jobs:
           python-version: "3.9"
           enable-cache: true
           cache-dependency-glob: uv.lock
-      - run: uv sync --locked --group dev --all-extras
+      - run: uv sync --locked --group dev --extra ui
       - run: make ${{ matrix.target }}
 
   # a Python without tarfile.data_filter (before 3.9.17): the retrieval must refuse to unpack
@@ -93,7 +93,7 @@ jobs:
           python-version: "3.9.16"
           enable-cache: true
           cache-dependency-glob: uv.lock
-      - run: uv sync --locked --group dev --all-extras
+      - run: uv sync --locked --group dev --extra ui
       # else the test skips, and the job passes without testing anything
       - run: uv run --locked python -c "import sys, tarfile; assert not hasattr(tarfile, 'data_filter'), sys.version"
       - run: uv run --locked pytest tests/test_transfers.py -k without_tarfile_s_data_filter
@@ -132,7 +132,7 @@ jobs:
           python-version: "3.13"
           enable-cache: true
           cache-dependency-glob: uv.lock
-      - run: uv sync --locked --group docs --all-extras
+      - run: uv sync --locked --group docs --extra ui
       - run: make docs
       # a pull request builds the site but does not publish it
       - if: github.event_name == 'push'

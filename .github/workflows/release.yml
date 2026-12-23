@@ -38,7 +38,7 @@ jobs:
           git fetch --no-tags origin main
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
             || { echo "::error::$GITHUB_REF_NAME is not on main"; exit 1; }
-      - run: uv sync --locked --group dev --all-extras
+      - run: uv sync --locked --group dev --extra ui
       - run: make test
 
   build:
@@ -140,15 +140,16 @@ jobs:
           done
           echo "::error::TestPyPI doesn't serve composeui-hpc $version"
           exit 1
-      # the runner layer works without ComposeUI, which only the `ui` extra installs
-      - name: Install it with and without the ui extra, with the dependencies from PyPI
+      # the runner layer works without ComposeUI, which each extra installs
+      - name: Install it without an extra, then with each one, with the dependencies from PyPI
         run: |
           wheel=$(ls testpypi/composeui_hpc-*.whl)
-          for name in base ui; do
-            uv venv --python ${{ matrix.python-version }} "$name"
-          done
+          uv venv --python ${{ matrix.python-version }} base
           uv pip install --python base "$wheel"
-          uv pip install --python ui "${wheel}[ui]"
+          for extra in ui web pyside6 tui; do
+            uv venv --python ${{ matrix.python-version }} "$extra"
+            uv pip install --python "$extra" "${wheel}[$extra]"
+          done
       - name: Import each public name
         run: |
           cat > names.py <<'PY'
@@ -163,15 +164,21 @@ jobs:
               raise SystemExit(f"installed {installed}, built {version}")
           with_ui = "composeui_hpc.app" in modules
           if (importlib.util.find_spec("composeui") is not None) != with_ui:
-              raise SystemExit("ComposeUI must come with the ui extra, and only with it")
+              raise SystemExit("ComposeUI must come with an extra, and only with one")
           for name in modules:
               module = importlib.import_module(name)
               for public in module.__all__:  # imported on first use
                   getattr(module, public)
           PY
           base/bin/python names.py "$VERSION" composeui_hpc composeui_hpc.testing
-          ui/bin/python names.py "$VERSION" composeui_hpc composeui_hpc.testing \
-            composeui_hpc.app composeui_hpc.app.views
+          for extra in ui web pyside6 tui; do
+            "$extra/bin/python" names.py "$VERSION" composeui_hpc composeui_hpc.testing \
+              composeui_hpc.app composeui_hpc.app.views
+          done
+          # each renderer comes with its extra
+          web/bin/python -c "import starlette"
+          pyside6/bin/python -c "import PySide6"
+          tui/bin/python -c "import textual"
 
   # the tag's GitHub release: its changelog entry, and the files PyPI has
   github-release:

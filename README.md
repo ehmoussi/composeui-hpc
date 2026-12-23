@@ -33,14 +33,20 @@ ComposeUI HPC is on [PyPI][pypi]:
 pip install composeui-hpc         # or: uv add composeui-hpc
 ```
 
-In a ComposeUI app, add the `ui` extra, which installs ComposeUI and gives the views:
+In a ComposeUI app, add the extra of each place where your app runs. It installs ComposeUI and
+gives the views:
 
 ```bash
-pip install "composeui-hpc[ui]"   # or: uv add "composeui-hpc[ui]"
+pip install "composeui-hpc[web]"   # or: uv add "composeui-hpc[web]"
 ```
 
-The `ui` extra leaves out ComposeUI's renderers. Install the one of your app too, such as
-`pip install "composeui[web]"` for the web: see [In a ComposeUI app][app].
+| Extra | Your app runs |
+| --- | --- |
+| `web` | On a web page |
+| `pyside6` | In a desktop window, with Qt |
+| `tui` | In a terminal, with Textual |
+
+These are the names of ComposeUI's own extras. [In a ComposeUI app][app] shows a first app.
 
 ## Try it in five minutes
 
