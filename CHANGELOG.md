@@ -42,12 +42,14 @@ release until version 1.0.
   `<records' file>-transfers`, which the system releases if that app crashes. A transfer cut by
   a crash ends at the next Open for a send. A cut retrieval goes on in another session that is
   open, or at the next Open.
-- **ComposeUI comes from one commit:** the `ui` extra installs ComposeUI from GitHub, at a
-  commit after its 0.5.0. ComposeUI HPC uses its `Form...View` rows, which ComposeUI 0.5.0
-  hasn't, and its stop of a service that waits for the service's jobs. Before, the extra
-  installed ComposeUI from its `main` branch, and a later install could get another ComposeUI.
-  The fields of the views, such as those of `ResourcesDialog`, are now ComposeUI's
-  `Form...View`, such as `FormIntInputView`, in place of its `LabelRow...View`.
+- **ComposeUI comes from PyPI:** the `ui` extra installs ComposeUI 0.6.0 or later, below 0.7.
+  Before, it installed ComposeUI from its `main` branch on GitHub, and a later install could get
+  another ComposeUI. ComposeUI 0.6 has breaking changes: before you upgrade an app, read
+  [its changelog](https://github.com/ehmoussi/composeui/blob/main/CHANGELOG.md). With it, a
+  button that a task disables while it runs, such as Refresh of `RemoteFiles`, no longer counts
+  as an unsaved change of the study. The fields of the views, such as those of
+  `ResourcesDialog`, are now ComposeUI's `Form...View`, such as `FormIntInputView`, in place of
+  its `LabelRow...View`.
 - **Take a run over into a folder of yours:** `RunJobs.take_over(run, folder)` now needs the run's
   input folder on this computer. Before, the results went to the folder of the computer that
   started the run, or nowhere when it didn't exist here. Pass a function of yours to
