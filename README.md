@@ -21,14 +21,32 @@ and in a terminal (Textual).*
 - **Results come back safely.** Each file is checked before it is written, and a failed
   retrieval leaves no half-written folder. For big results, you choose the files.
 - **Ready-made views, or none at all.** [ComposeUI](https://github.com/ehmoussi/composeui) is a
-  Python framework for apps on the web, the desktop and the terminal. In a ComposeUI app,
-  `pip install "composeui-hpc[ui]"` gives you the table of the runs, their log, the machines and
-  Test connection. In a script or any other Python app, a few calls are enough.
+  Python framework for apps on the web, the desktop and the terminal. In a ComposeUI app, you get
+  the table of the runs, their log, the machines and Test connection. In a script or any other
+  Python app, a few calls are enough.
+
+## Installation
+
+ComposeUI HPC is on [PyPI][pypi]:
+
+```bash
+pip install composeui-hpc         # or: uv add composeui-hpc
+```
+
+In a ComposeUI app, add the `ui` extra, which installs ComposeUI and gives the views:
+
+```bash
+pip install "composeui-hpc[ui]"   # or: uv add "composeui-hpc[ui]"
+```
+
+The `ui` extra leaves out ComposeUI's renderers. Install the one of your app too, such as
+`pip install "composeui[web]"` for the web: see [In a ComposeUI app][app].
 
 ## Try it in five minutes
 
-On Linux, install ComposeUI HPC. Then copy the fake solver of its repository, a small script that
-prints its steps and writes a result, into a case folder:
+On Linux, these commands install ComposeUI HPC in a virtual environment. They also copy the fake
+solver of the repository, a small script that prints its steps and writes a result, into a case
+folder:
 
 ```bash
 git clone https://github.com/ehmoussi/composeui-hpc
@@ -122,11 +140,13 @@ ComposeUI HPC is under the MIT license, as ComposeUI is. See [LICENSE][license].
 
 <!-- whole addresses: PyPI shows this page too, where a path of the repository leads nowhere -->
 
+[pypi]: https://pypi.org/project/composeui-hpc/
 [examples]: https://ehmoussi.github.io/composeui-hpc/examples-guide.html
 [server]: https://ehmoussi.github.io/composeui-hpc/getting-started.html#run-it-on-a-server-over-ssh
 [install]: https://ehmoussi.github.io/composeui-hpc/getting-started.html#install
 [start]: https://ehmoussi.github.io/composeui-hpc/getting-started.html
 [guide]: https://ehmoussi.github.io/composeui-hpc/user-guide.html
+[app]: https://ehmoussi.github.io/composeui-hpc/user-guide/app.html
 [api]: https://ehmoussi.github.io/composeui-hpc/api/index.html
 [technical]: https://ehmoussi.github.io/composeui-hpc/technical-guide.html
 [roadmap]: https://github.com/ehmoussi/composeui-hpc/blob/main/ROADMAP.md
