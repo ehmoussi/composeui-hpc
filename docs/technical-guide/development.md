@@ -28,10 +28,10 @@ check a commit's branch and message against a part of the rules of `AGENTS.md` (
 
 Two workflows run on each pull request:
 
-- **`ci.yml`** runs the checks, the tests and the documentation's build. Its job "Required checks"
-  passes only when the other jobs that run on a pull request pass. A job of a matrix has a name
-  that changes with the matrix, such as `check (3.9)`, so the ruleset requires this one job in
-  their place.
+- **`ci.yml`** runs the checks, the tests, the specs and the documentation's build. Its job
+  "Required checks" passes only when the other jobs that run on a pull request pass. A job of a
+  matrix has a name that changes with the matrix, such as `check (3.9)`, so the ruleset requires
+  this one job in their place.
 - **`pull-request.yml`** runs the hooks of `.githooks/` on the branch's name and on each commit's
   message. Its job `commits` also refuses a `fixup!` commit: fold it into its commit first.
 
@@ -47,12 +47,13 @@ without a conflict merges as it is.
 make format    # ruff format
 make lint      # ruff check
 make lint_fix  # ruff check --fix
-make mypy      # mypy strict on composeui_hpc, tests and examples, with the ui extra
+make mypy      # mypy strict on composeui_hpc, tests, examples and specs, with the ui extra
 make pyright   # pyright strict on the tests and the package's __init__.py
 make pyrefly   # pyrefly, strict preset, on the tests only
 make ty        # ty, every rule an error, on the tests only
 make check     # format + lint_fix + mypy + pyright + pyrefly + ty
 make test      # pytest in parallel (pytest-xdist), with coverage of src/
+make specs     # the TLA+ specs of specs/, and runs of the code against them (Linux, no Java)
 make docs      # the documentation site, in docs/_build/html
 make screenshots  # the views' images of the user guide, in docs/images/
 make hooks     # git's hooks of .githooks/ in this clone
@@ -91,6 +92,24 @@ and branches.
 - **The client-side tests** (paths, names, tar, help texts) also pass on Windows.
 - **Wait for the work, not for a time.** A test that reads what another process does waits for
   that state explicitly, never for a fixed sleep.
+
+### The TLA+ specs
+
+A model checker finds an order of events that no test tries. `specs/` holds TLA+ specs: models of
+a protocol that several machines share through files. `specs/Bookings.tla` models the core bookings
+and the start of a run. Its first comment says what it leaves out and what it assumes.
+
+- **`make specs` checks each spec in every state that it can reach,** with everystate, a TLA+ model
+  checker without Java. The spec's `.cfg` file names the properties to check.
+- **The `.cfg` also records what the check finds,** in a comment:
+  `\* checked: N distinct states, depth D`. `make specs` fails on other numbers. Change the line
+  with the spec: a checker that misses states would pass a broken spec.
+- **Then `make specs` compares the code with the spec.** `specs/bookings_traces.py` records launches
+  of the real `PlainProvider`, in a `HOME` of their own, and everystate checks that the spec allows
+  each. A launch that it refuses means that the spec no longer describes the code.
+- **everystate is downloaded once** into `specs/vendor/`, which is not committed. Its version and
+  the SHA-256 of its archives are in the `Makefile`: change them together.
+- **CI also checks the specs with TLC,** TLA+'s first model checker. It must find the same numbers.
 
 ## The documentation
 

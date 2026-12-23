@@ -18,6 +18,7 @@ mypy:
 		--package tests \
 		--package examples \
 		--show-traceback
+	uv run --locked --extra ui mypy --config-file pyproject.toml specs --show-traceback
 
 # pyright, pyrefly and ty check the tests (`[tool.pyright]`, `[tool.pyrefly]` and `[tool.ty]` in
 # pyproject.toml); pyright also checks the package's __init__.py
@@ -35,6 +36,35 @@ ty:
 
 .PHONY: check
 check: format lint_fix mypy pyright pyrefly ty
+
+# everystate, a TLA+ model checker without Java: it checks each design of specs/ (Name.tla, with
+# its properties in Name.cfg) in every state it can reach, then runs of the real code
+# (specs/check_specs.py). Downloaded once into specs/vendor/, not committed. On Linux only, as
+# run.sh: the runs start it
+EVERYSTATE_VERSION := 0.4.2
+EVERYSTATE_PLATFORM := $(if $(filter aarch64 arm64,$(shell uname -m)),linux-arm64,linux-x64)
+EVERYSTATE_DIR := specs/vendor/everystate-$(EVERYSTATE_VERSION)-$(EVERYSTATE_PLATFORM)
+EVERYSTATE := $(EVERYSTATE_DIR)/everystate
+# the SHA-256 of each release archive (github.com/mattzcarey/everystate): change them with the
+# version
+EVERYSTATE_SHA256_linux-x64 := 3235228424c786aff28896a7c96f3ffb3656394f67a0a0b563d59b0a5a0570a5
+EVERYSTATE_SHA256_linux-arm64 := f8b6caf3cf54a403d28b736fadc0c37669d2d464cdce6c264700e53ce0c823ca
+EVERYSTATE_SHA256 := $(EVERYSTATE_SHA256_$(EVERYSTATE_PLATFORM))
+
+$(EVERYSTATE):
+	mkdir -p $(EVERYSTATE_DIR)
+	curl -sSfL -o $(EVERYSTATE_DIR).tar.gz https://github.com/mattzcarey/everystate/releases/download/v$(EVERYSTATE_VERSION)/everystate-$(EVERYSTATE_PLATFORM).tar.gz
+	echo "$(EVERYSTATE_SHA256)  $(EVERYSTATE_DIR).tar.gz" | sha256sum -c
+	tar -xzf $(EVERYSTATE_DIR).tar.gz -C $(EVERYSTATE_DIR)
+	# the archive's binary has no execute bit
+	chmod +x $@
+
+# the archive kept beside it is checked again on each run, such as one from CI's cache
+.PHONY: specs
+specs: $(EVERYSTATE)
+	@echo "$(EVERYSTATE_SHA256)  $(EVERYSTATE_DIR).tar.gz" | sha256sum -c \
+		|| { echo "Delete specs/vendor/ to download it again"; exit 1; }
+	uv run --locked python specs/check_specs.py everystate $(EVERYSTATE)
 
 # git's hooks of .githooks/ in this clone: a commit's branch and message follow AGENTS.md
 .PHONY: hooks

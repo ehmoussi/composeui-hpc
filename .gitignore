@@ -21,3 +21,6 @@ docs/_build/
 
 # ruff
 .ruff_cache/
+
+# downloaded by `make specs`, with TLC's states
+specs/vendor/

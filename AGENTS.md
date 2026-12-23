@@ -42,12 +42,13 @@ SLURM.
 make format    # ruff format
 make lint      # ruff check
 make lint_fix  # ruff check --fix
-make mypy      # mypy strict on composeui_hpc, tests and examples, with the ui extra
+make mypy      # mypy strict on composeui_hpc, tests, examples and specs, with the ui extra
 make pyright   # pyright strict on the tests and the package's __init__.py
 make pyrefly   # pyrefly, strict preset, on the tests only
 make ty        # ty, every rule an error, on the tests only
 make check     # format + lint_fix + mypy + pyright + pyrefly + ty
 make test      # pytest in parallel (pytest-xdist), with coverage of src/
+make specs     # the TLA+ specs of specs/, and runs of the code against them (Linux, no Java)
 make hooks     # git's hooks of .githooks/ in this clone (core.hooksPath)
 ```
 
@@ -96,6 +97,7 @@ examples/          # the reference app (built: app.py) and its fake solver (buil
 tests/             # unit, transport, provider contract (built: contract/), records and jobs
                    # (built: app/), composeui, end to end (built: sshd/)
   fake/            # later wsl.exe
+specs/             # TLA+ specs, checked by everystate (`make specs`; it lands in specs/vendor/)
 docs/              # the guides, the API reference and the screenshots (built)
 ```
 
@@ -293,6 +295,14 @@ cases already known to matter are in `ROADMAP.md` §16.
   fake `wsl.exe` of `tests/fake/` (§16), play the machine in a temporary folder, and a test makes
   them fail in a given way. Tests that need the `sshd` image or ComposeUI are marked, and skip
   without it.
+- **TLA+ specs:** when you change code that a spec of `specs/` models, change the spec in the same
+  commit and run `make specs`. `Bookings.tla` models the core bookings and the start of a run:
+  `runner/bookings.py`, `runner/bookings_remote.py`, and `launch` in `runner/providers/plain.py`.
+  - The spec's `.cfg` records what checking it finds (`\* checked: N distinct states, depth D`).
+    Change the line with the spec: a checker that misses states passes a broken spec.
+  - `specs/bookings_traces.py` records launches of the real code, and everystate checks that the
+    spec allows each. When it refuses one, the spec no longer describes the code: fix the spec or
+    the code, not the trace.
 - **Provider contract tests** run the same tests on each provider: start, states, cancel, take
   over.
 - **Wait for the work, not for a time.** A test that reads what another process or thread does
