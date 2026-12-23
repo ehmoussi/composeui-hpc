@@ -92,11 +92,16 @@ chpc_finish() {{
   [ -z "$chpc_cancel" ] || chpc_put canceled 1
   chpc_put exit_code "$1"; chpc_put state ended
 }}
+chpc_sync() {{
+  sync -d "$@" 2>/dev/null || python3 -c 'import os, sys
+[os.fsync(os.open(path, os.O_RDONLY)) for path in sys.argv[1:]]' "$@" 2>/dev/null
+}}
 chpc_cancel=
 chpc_child=
 chpc_ended=
 chpc_limit_at=
 chpc_on_signal() {{
+  [ -n "$chpc_child" ] || [ -e "$chpc_dir/pid" ] || exit 1
   touch "$chpc_dir/cancel_requested"
   [ -z "$chpc_ended" ] || return 0
   if [ -z "$chpc_child" ]; then chpc_cancel=1
@@ -114,7 +119,8 @@ chpc_wait() {{
 command exec 9>> "$chpc_dir/lock" && flock 9 && [ -e "$chpc_dir/request.json" ] || exit 90
 chpc_put boot_id "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" && chpc_put pid $$ || {{
   rm -f "$chpc_dir/launched"; exit 1; }}
-exec 9>&-
+chpc_sync "$chpc_dir/pid" "$chpc_dir"
+exec 8>&- 9>&-
 cd "$chpc_dir/run" || {{ chpc_finish 90; exit 90; }}
 exec >> "$chpc_dir/run/log" 2>&1
 chpc_put state running

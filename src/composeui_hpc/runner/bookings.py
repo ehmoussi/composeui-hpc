@@ -17,6 +17,7 @@ import attrs
 
 from composeui_hpc.runner.cores import format_cores
 from composeui_hpc.runner.model import ALL_CORES, AllCores
+from composeui_hpc.runner.runfolder import START_DIED
 from composeui_hpc.runner.serialization import UnreadableError, from_json
 from composeui_hpc.runner.transport.errors import decode_output
 
@@ -40,15 +41,21 @@ _SCRIPT = (resources.files("composeui_hpc.runner") / "bookings_remote.py").read_
 #   and its write. The command that starts the run must close it in what outlives it.
 # - The answer is printed in a subshell: on a connection that has ended, printf's SIGPIPE ends
 #   the subshell alone, and the run still starts.
+# - A run whose earlier start died is as one never launched: its cores are booked anew. The lock
+#   on the bookings keeps two launches from both seeing it.
 # $1: the bookings folder, from the home folder; $2: the command that starts the run, as sh reads
 # it; then the script's arguments.
-_BOOK = """umask 077
+_BOOK = (
+    START_DIED
+    + """umask 077
 state="$HOME/$1"; start=$2; shift 2
 script=$(cat) && mkdir -p -- "$state" && exec 9>> "$state/bookings.lock" && flock 9 || exit
+if chpc_start_died "$1"; then rm -f "$1/launched" "$1/cores"; fi
 answer=$(python3 -c "$script" "$state" "$@") || exit
 (printf '%s\\n' "$answer") 2>/dev/null
 case $answer in '{"cores": ['[0-9]*) exec sh -c "$start";; esac
 """
+)
 
 EXIT_NOT_STARTED = 80
 """The exit code of a command given to ``book_cores`` that booked, and couldn't start the run."""

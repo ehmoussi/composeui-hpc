@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Optional
 
-from bookings_traces import DEADLINE_S, UNTIL_END, own_home, wait_until
+from bookings_traces import DEADLINE_S, UNTIL_END, kill_starting, own_home, wait_until
 from typing_extensions import override
 
 from composeui_hpc.runner.model import (
@@ -251,6 +251,38 @@ def _launched_again_after_its_run_sh_ended(trace: _Trace) -> None:
     trace.remove(trace.laptop)
 
 
+def _die_before_its_pid(trace: _Trace) -> None:
+    """Launch the run, and kill its run.sh before its `pid`, once the launch stopped waiting."""
+    timeout, trace.laptop.timeout = trace.laptop.timeout, 2
+    with (trace.folder / "lock").open("a") as lock:  # run.sh writes pid under it
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            trace.laptop.launch(trace.attempt)
+        except ProviderError as error:
+            if "hasn't started yet" not in str(error):
+                raise
+        trace.log()
+        kill_starting(trace.folder)
+    trace.laptop.timeout = timeout
+    trace.log()
+
+
+def _launched_again_after_its_start_died(trace: _Trace) -> None:
+    """Kill run.sh before its pid once no launch waits: the run can be launched again."""
+    trace.send()
+    _die_before_its_pid(trace)
+    trace.launch(trace.laptop)
+    trace.end()
+    trace.remove(trace.laptop)
+
+
+def _removed_after_its_start_died(trace: _Trace) -> None:
+    """Kill run.sh before its pid once no launch waits: the run can be removed, without a cancel."""
+    trace.send()
+    _die_before_its_pid(trace)
+    trace.remove(trace.laptop)
+
+
 def _canceled_before_its_start(trace: _Trace) -> None:
     """Cancel a run whose run.sh has no `pid` yet: its command never starts."""
     trace.send()
@@ -287,6 +319,8 @@ def record(folder: Path) -> list[Path]:
         _launched_as_its_send_fails,
         _taken_back_as_its_send_fails,
         _launched_again_after_its_run_sh_ended,
+        _launched_again_after_its_start_died,
+        _removed_after_its_start_died,
         _canceled_before_its_start,
         _canceled_as_it_computes,
     ):

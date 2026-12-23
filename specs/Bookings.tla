@@ -36,7 +36,7 @@
 (* of version 0.1.0 is left out: its `launched` stays.                     *)
 (*                                                                         *)
 (* The core lists, the cancels, the removals, a run killed without         *)
-(* `exit_code` and a machine that restarts are left out.                   *)
+(* `exit_code` and a machine that restarts during a command are left out.  *)
 (***************************************************************************)
 EXTENDS Naturals
 
@@ -60,8 +60,8 @@ VARIABLES
 vars == <<phase, booking, command, lock, starts>>
 
 \* "sent": no `launched` file. "launched": run.sh is starting. "lost": launched, and run.sh
-\* will never write its `pid`. "running": `pid` is written. "hidden": the command goes on without
-\* `pid`. "ended": `exit_code` is written
+\* died before its `pid`: the kernel freed its lock on `launched`. "running": `pid` is written.
+\* "hidden": the command goes on without `pid`. "ended": `exit_code` is written
 Phases == {"sent", "launched", "lost", "running", "hidden", "ended"}
 
 \* the phases of a run whose command goes on, with a `pid` or not
@@ -95,17 +95,20 @@ Release(c) ==
     /\ lock' = IF lock = c THEN Free ELSE lock
 
 \* the booking script: a run that has a booking keeps it, fresh, as an old one is
-\* stale here; one that finds no free core waits
+\* stale here; one that finds no free core waits. A lost run is first made as one never launched:
+\* its `launched` and its cores go
 Book(c, r) ==
-    /\ lock = Free /\ command[c] = NoRun /\ phase[r] = "sent"
-    /\ IF Kept[r] # "none" \/ \A other \in Runs : Kept[other] = "none"
-       THEN /\ booking' = IF Kept[r] # "none" THEN Kept ELSE [Kept EXCEPT ![r] = "fresh"]
-            /\ command' = [command EXCEPT ![c] = r]
-            /\ lock' = IF OneCommand THEN c ELSE Free
-       ELSE booking' = Kept /\ UNCHANGED <<command, lock>>
-    /\ UNCHANGED <<phase, starts>>
+    LET before == IF phase[r] = "lost" THEN [Kept EXCEPT ![r] = "none"] ELSE Kept
+    IN  /\ lock = Free /\ command[c] = NoRun /\ phase[r] \in {"sent", "lost"}
+        /\ phase' = [phase EXCEPT ![r] = "sent"]
+        /\ IF before[r] # "none" \/ \A other \in Runs : before[other] = "none"
+           THEN /\ booking' = IF before[r] # "none" THEN before ELSE [before EXCEPT ![r] = "fresh"]
+                /\ command' = [command EXCEPT ![c] = r]
+                /\ lock' = IF OneCommand THEN c ELSE Free
+           ELSE booking' = before /\ UNCHANGED <<command, lock>>
+        /\ UNCHANGED starts
 
-\* `launched` is created with noclobber, then run.sh is started: once, unless `pid` is refused
+\* `launched` is created if it doesn't exist, then run.sh is started: once, unless `pid` is refused
 Start(c) ==
     /\ command[c] # NoRun
     /\ phase[command[c]] = "sent"
@@ -144,7 +147,7 @@ PidRefused(r) ==
 
 \* run.sh ends before its `pid`, such as without setsid. The command that waits for it sees that
 \* its process has ended, removes `launched` and ends: in one step, as above. When no command
-\* waits any more, nothing removes `launched`: the run is lost
+\* waits any more, such as when the machine restarts, the run is lost: the next booking sees it
 NeverStarts(r) ==
     /\ phase[r] = "launched"
     /\ IF \E c \in Computers : command[c] = r

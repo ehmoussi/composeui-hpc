@@ -21,15 +21,19 @@
 (* run that another computer took over.                                    *)
 (*                                                                         *)
 (* A takeover, a removal, and run.sh's `pid` are one step each: they run   *)
-(* under the folder's lock. A cancel takes no lock, and is several steps.  *)
+(* under the folder's lock. A launch takes another lock: the run.sh of one *)
+(* that comes in the middle of a removal finds the folder gone, and ends.  *)
+(* A cancel takes no lock, and is several steps.                           *)
 (* Two launches at once start run.sh once, which Bookings.tla checks with  *)
 (* the cores.                                                              *)
 (*                                                                         *)
 (* A run.sh that can't write its `pid`, such as on a full disk, removes    *)
 (* `launched` and ends: the run can be launched again. The launch that     *)
 (* waits for the `pid` removes `launched` for a run.sh that ended without  *)
-(* one, such as without setsid (`Freed`). A run.sh of version 0.1.0 is     *)
-(* left out: its `launched` stays.                                         *)
+(* one, such as without setsid (`Freed`). Once no launch waits, the lock   *)
+(* of run.sh on `launched` tells whether it goes on: a run whose run.sh    *)
+(* died can be removed, and the next launch removes `launched` first. A    *)
+(* run.sh of version 0.1.0 is left out: its `launched` stays.              *)
 (*                                                                         *)
 (* The folder's creation is one step too: its files come together, `lock`  *)
 (* before `request.json`, which a takeover reads first.                    *)
@@ -127,7 +131,7 @@ CanRemove(c) ==
     /\ There /\ holder = c
     /\ \/ exited
        \/ pid /\ script = "ended"
-       \/ ~pid /\ (launched => asked)
+       \/ ~pid /\ (launched => asked \/ script = "ended")
 
 Removed(c) == folder' = "gone" /\ remover' = c
 
@@ -173,8 +177,8 @@ PidRefused ==
     /\ launched' = FALSE /\ script' = "ended"
     /\ UNCHANGED <<folder, holder, sent, asked, pid, exited, sending, cancel, remover, canceled>>
 
-\* run.sh ended before its `pid` (`Crash`): the launch that waits for it removes `launched`. It
-\* takes no lock of the folder. Here, it can come late, also once no launch waits any more
+\* run.sh ended before its `pid` (`Crash`): the launch that waits for it removes `launched`,
+\* or the next launch does. It takes no lock of the folder
 Freed ==
     /\ script = "ended" /\ There /\ launched /\ ~pid
     /\ launched' = FALSE

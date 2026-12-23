@@ -17,6 +17,7 @@ import fcntl
 import json
 import os
 import shlex
+import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
@@ -99,7 +100,20 @@ class _Trace:
             return "ended"
         if (folder / "pid").exists():
             return "running"
-        return "launched" if (folder / "launched").exists() else "sent"
+        if not (folder / "launched").exists():
+            return "sent"
+        if not (folder / "launched").stat().st_size:
+            return "launched"  # without hard links, the launch is about to fill it
+        with (folder / "launched").open() as launched:
+            try:
+                fcntl.flock(launched, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return "launched"
+        return "lost"  # its run.sh, which would hold the lock, died
+
+    def wait_for_the_lock(self, run: str) -> None:
+        """Wait until the launch holds the lock of `launched`: before, the start looks dead."""
+        wait_until(lambda: self._phase(run) == "launched")
 
     def _bookings(self) -> list[dict[str, Any]]:
         if not self.bookings.exists():
@@ -192,7 +206,7 @@ def _slow_start(trace: _Trace) -> None:
         with (trace.folder("A") / "lock").open("a") as lock:  # run.sh writes pid under it
             fcntl.flock(lock, fcntl.LOCK_EX)
             starting = pool.submit(trace.provider.launch, trace.attempts["A"])
-            wait_until((trace.folder("A") / "launched").exists)
+            trace.wait_for_the_lock("A")
             trace.log()
             trace.five_minutes()
             waiting = pool.submit(trace.launch_in_vain, "B")
@@ -214,7 +228,7 @@ def _refused_pid(trace: _Trace) -> None:
         with (trace.folder("A") / "lock").open("a") as lock:  # run.sh writes pid under it
             fcntl.flock(lock, fcntl.LOCK_EX)
             starting = pool.submit(trace.provider.launch, trace.attempts["A"])
-            wait_until((trace.folder("A") / "launched").exists)
+            trace.wait_for_the_lock("A")
             trace.log()  # launched: only a refused pid leads from here back to sent
         try:
             starting.result(DEADLINE_S)
@@ -245,7 +259,7 @@ def _ended_before_its_start(trace: _Trace) -> None:
     with ThreadPoolExecutor(max_workers=1) as pool:
         starting = pool.submit(trace.provider.launch, trace.attempts["A"])
         try:
-            wait_until((trace.folder("A") / "launched").exists)
+            trace.wait_for_the_lock("A")
             trace.log()
         finally:
             ready.touch()
@@ -263,6 +277,36 @@ def _ended_before_its_start(trace: _Trace) -> None:
     trace.end("B")
     trace.launch("A")
     trace.end("A")
+
+
+def _died_before_its_start(trace: _Trace) -> None:
+    """Kill the run.sh of A once no launch waits for it: A waits, and starts at its next launch."""
+    timeout, trace.provider.timeout = trace.provider.timeout, 2
+    with (trace.folder("A") / "lock").open("a") as lock:  # run.sh writes pid under it
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            trace.provider.launch(trace.attempts["A"])
+        except ProviderError as error:
+            if "hasn't started yet" not in str(error):
+                raise
+        trace.log()
+        kill_starting(trace.folder("A"))
+    trace.provider.timeout = timeout
+    trace.log()
+    trace.launch_in_vain("B")
+    trace.launch("A")
+    trace.end("A")
+    trace.launch("B")
+    trace.end("B")
+
+
+def kill_starting(folder: Path) -> None:
+    """Kill the session of the run.sh of `folder`, which has no `pid` yet, and wait for its end."""
+    pgrep = ["pgrep", "-f", f"{folder}/run.sh"]
+    found = subprocess.run(pgrep, capture_output=True, text=True, check=True)  # noqa: S603
+    pkill = ["pkill", "-KILL", "-s", found.stdout.split()[0]]
+    # its flock, a child, goes too: it holds the launch's lock as well
+    wait_until(lambda: subprocess.run(pkill, check=False).returncode != 0)  # noqa: S603
 
 
 def _waits_for(lock: Path) -> bool:
@@ -302,6 +346,7 @@ def record(folder: Path) -> list[Path]:
         _slow_start,
         _refused_pid,
         _ended_before_its_start,
+        _died_before_its_start,
     ):
         name = steps.__name__.strip("_")
         with own_home(folder / name) as home:

@@ -6,8 +6,10 @@ import contextlib
 import importlib.util
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
@@ -106,3 +108,19 @@ def on_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str, s
         (tools / name).chmod(0o755)
 
     return put
+
+
+def kill_starting(folder: Path, signal: str = "KILL") -> None:
+    """Kill the session of the ``run.sh`` of ``folder``, which has no ``pid`` yet, and wait."""
+    found = subprocess.run(  # noqa: S603
+        ["pgrep", "-f", f"{folder}/run.sh"],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    session = found.stdout.split()[0]
+    deadline = time.monotonic() + 30
+    # its flock, a child, goes too: it holds the launch's lock as well
+    while subprocess.run(["pkill", f"-{signal}", "-s", session], check=False).returncode == 0:  # noqa: S603, S607
+        assert time.monotonic() < deadline, f"the session {session} goes on"
+        time.sleep(0.02)

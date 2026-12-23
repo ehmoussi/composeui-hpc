@@ -83,6 +83,29 @@ ALIVE = r"""chpc_alive() {
 }
 """
 
+# chpc_start_died <folder>: whether the run's start died before the command, so that the run can be
+# launched again. The launch holds a lock on launched, which run.sh inherits and closes with its
+# pid written: the kernel frees it when they die, killed or by a reboot. launched holds the
+# machine's name: an empty one was made by an older version, which locks nothing, or is being made
+# on a file system without hard links. With another name, the lock can be held unseen, on another
+# node of a cluster that shares the folder. A run.sh without FREES_LAUNCHED can have run the
+# command without a pid. pid is read last: run.sh frees the lock after it wrote it. Any doubt, such
+# as a flock that fails, says that the start goes on.
+START_DIED = rf"""chpc_start_died() {{
+  [ -s "$1/launched" ] && [ "$(cat "$1/launched")" = "$(uname -n)" ] &&
+    grep -qF {shlex.quote(FREES_LAUNCHED)} "$1/run.sh" 2>/dev/null &&
+    (flock -n -s 8) 2>/dev/null 8< "$1/launched" && [ ! -e "$1/pid" ]
+}}
+"""
+
+# chpc_sync <path>...: put files and folders on the disk, so that a power cut keeps them. The sync
+# of coreutils before 8.24 refuses -d: python3, which the bookings need too, then does it.
+SYNC = r"""chpc_sync() {
+  sync -d "$@" 2>/dev/null || python3 -c 'import os, sys
+[os.fsync(os.open(path, os.O_RDONLY)) for path in sys.argv[1:]]' "$@" 2>/dev/null
+}
+"""
+
 EARLIER_GONE = 92
 """``chpc_earlier``'s code when the earlier run folder is gone: no code of ``sh`` itself."""
 
@@ -296,6 +319,7 @@ def run_script(
         '  [ -z "$chpc_cancel" ] || chpc_put canceled 1',
         f'  chpc_put exit_code "$1"; chpc_put state {FolderState.ended.value}',
         "}",
+        *SYNC.splitlines(),
         # sh runs no EXIT trap when a signal kills it: the signal is trapped, and the handler
         # marks the cancel, so that the command never starts after it. Once the command is
         # reaped, the signal came after its end: the handler leaves the verdict alone, and never
@@ -309,7 +333,10 @@ def run_script(
         "chpc_child=",
         "chpc_ended=",
         "chpc_limit_at=",
+        # Before pid, a signal is no cancel, which only marks the run: it comes from the machine,
+        # such as at its shutdown. run.sh ends without a mark, and the run waits again.
         "chpc_on_signal() {",
+        '  [ -n "$chpc_child" ] || [ -e "$chpc_dir/pid" ] || exit 1',
         '  touch "$chpc_dir/cancel_requested"',
         '  [ -z "$chpc_ended" ] || return 0',
         '  if [ -z "$chpc_child" ]; then chpc_cancel=1',
@@ -348,8 +375,12 @@ def run_script(
             "chpc_put pid $$ || {"
         ),
         f"  {FREES_LAUNCHED}; exit 1; }}",
-        # the lock is closed before the command: a run holds no lock while it runs
-        "exec 9>&-",
+        # On the disk before the command starts: without its pid, after a power cut, the run would
+        # start again.
+        'chpc_sync "$chpc_dir/pid" "$chpc_dir"',
+        # the locks are closed before the command: a run holds none while it runs. 8 is the
+        # launch's, on launched (START_DIED)
+        "exec 8>&- 9>&-",
         (
             f'cd "$chpc_dir/run" || {{ chpc_finish {EXIT_NO_RUN_FOLDER}; '
             f"exit {EXIT_NO_RUN_FOLDER}; }}"
