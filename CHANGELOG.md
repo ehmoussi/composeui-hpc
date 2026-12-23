@@ -5,6 +5,8 @@ release until version 1.0.
 
 ## [Unreleased]
 
+### Fixed
+
 - **Two runs no longer share cores when a computer sleeps during a launch.** A computer that
   slept for more than 5 minutes between the booking of a run and its start could start it on
   cores that another run had booked since. The booking and the start are now one command on the
