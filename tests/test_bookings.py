@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, Optional, Union
 import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
+from typing_extensions import override
 
 from composeui_hpc.runner import bookings_remote
 from composeui_hpc.runner.bookings import (
@@ -38,15 +39,17 @@ from composeui_hpc.runner.bookings import (
 )
 from composeui_hpc.runner.cores import format_cores, parse_cores
 from composeui_hpc.runner.model import ALL_CORES, AllCores
-from tests.conftest import remote_path
+from composeui_hpc.runner.transport import CommandTimeoutError, LocalTransport
+from tests.conftest import has_waiter, remote_path
 
 if sys.platform == "linux":
     import fcntl
+    import termios
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Generator, Iterator, Sequence
 
-    from composeui_hpc.runner.transport import Transport
+    from composeui_hpc.runner.transport import Completed, Transport
 
 # A skip of the whole module, before the module reads /proc and uses fcntl.
 if sys.platform != "linux":
@@ -77,13 +80,16 @@ def _run_folder(tmp_path: Path, name: str) -> Path:
     return folder
 
 
-def _book(
+def _book(  # noqa: PLR0913 (as book_cores)
     transport: Transport,
     folder: Path,
     wanted: int,
     cores: Union[tuple[int, ...], AllCores] = SIXTEEN,
+    *,
     allowed: Optional[tuple[int, ...]] = None,
+    then: Sequence[str] = ("true",),
 ) -> Booking:
+    # then: the run's start. Most of these tests write the files of run.sh themselves
     return book_cores(
         transport,
         remote_path(folder),
@@ -91,6 +97,7 @@ def _book(
         cores,
         computer="laptop",
         timeout=DEADLINE_S,
+        then=then,
         allowed=allowed,
     )
 
@@ -100,8 +107,11 @@ def _book(
 
 
 def test_the_script_runs_on_python_3_6() -> None:
-    """RHEL 8's python3 is 3.6: no syntax newer than it, no annotations from __future__."""
-    source = Path(bookings_remote.__file__).read_text()
+    """RHEL 8's python3 is 3.6: no syntax newer than it, no annotations from __future__.
+
+    It is ASCII: ``python3 -c`` reads it in the machine's encoding.
+    """
+    source = Path(bookings_remote.__file__).read_text(encoding="ascii")
 
     tree = ast.parse(source, feature_version=(3, 6))
 
@@ -252,14 +262,137 @@ def test_a_booking_waits_for_the_lock(transport: Transport, home: Path, tmp_path
     assert answers == [Booked((0,), SIXTEEN)]
 
 
+class _Recording(LocalTransport):
+    """Keeps the command that it is given, with its standard input, and runs nothing."""
+
+    command: Sequence[str] = ()
+    stdin: bytes = b""
+
+    @override
+    def run(
+        self, command: Sequence[str], *, timeout: float, stdin: Optional[bytes] = None
+    ) -> Completed:
+        self.command, self.stdin = command, stdin or b""
+        raise CommandTimeoutError(command, timeout)
+
+
+@contextlib.contextmanager
+def _launching(folder: Path) -> Generator[tuple[subprocess.Popen[bytes], bytes]]:
+    """Start the command that books a core for ``folder``, then creates its file ``started``.
+
+    Give it with the script that it waits for on its standard input. It is killed at the end.
+    """
+    transport = _Recording()
+    with pytest.raises(CommandTimeoutError):
+        _book(transport, folder, 1, then=("touch", str(folder / "started")))
+    process = subprocess.Popen(transport.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)  # noqa: S603 (the runner's own command)
+    try:
+        yield process, transport.stdin
+    finally:
+        process.kill()
+        process.wait()
+        for pipe in (process.stdin, process.stdout):
+            if pipe is not None:
+                pipe.close()
+
+
+@pytest.mark.parametrize("cut", ["in a function", "before its last lines"])
+def test_a_booking_cut_while_it_is_sent_holds_nobody_back(
+    home: Path, tmp_path: Path, cut: str
+) -> None:
+    """A computer sleeps as it sends the script: another one books, and the cut one never does.
+
+    The part of the script that came is read, so the machine waits for the rest: a command that
+    took the lock before would hold it now. Cut before its last lines, the script is valid, and
+    ends without an error: the run doesn't start either.
+    """
+    folder = _run_folder(tmp_path, "cut")
+    with _launching(folder) as (asleep, script):
+        assert asleep.stdin is not None
+        end = len(script) // 2 if cut == "in a function" else script.index(b"if __name__")
+        asleep.stdin.write(script[:end])
+        asleep.stdin.flush()
+        _wait_for_empty_pipe(asleep.stdin.fileno())
+
+        other = _book(LocalTransport(), _run_folder(tmp_path, "other"), 1)
+
+        asleep.communicate(timeout=DEADLINE_S)  # the connection ends: so does the script
+    assert other == Booked((0,), SIXTEEN)
+    assert not (folder / "started").exists()
+    assert not (folder / "cores").exists()
+    assert len(_bookings(home)["bookings"]) == 1
+
+
+def test_a_run_starts_after_its_connection_has_ended(home: Path, tmp_path: Path) -> None:
+    """The machine has the whole script, and nobody reads its answer: the run still starts."""
+    state = home / BOOKINGS_FOLDER
+    state.mkdir(parents=True)
+    folder = _run_folder(tmp_path, "run-1")
+    with _launching(folder) as (process, script):
+        assert process.stdin is not None
+        assert process.stdout is not None
+        with (state / "bookings.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            process.stdin.write(script)
+            process.stdin.close()
+            _wait_for_waiting_flock(state / "bookings.lock")
+            process.stdout.close()
+        process.wait(DEADLINE_S)
+
+    assert (folder / "cores").read_text() == "0\n"
+    assert (folder / "started").exists()
+
+
+def test_a_booking_whose_command_is_killed_keeps_the_lock_until_its_script_ends(
+    home: Path, tmp_path: Path, on_path: Callable[[str, str], None]
+) -> None:
+    """A command past its timeout is killed on this computer, and its script goes on.
+
+    Another booking between the script's read and its write would be lost.
+    """
+    reached, gate = tmp_path / "reached", tmp_path / "gate"
+    on_path(
+        "python3",
+        f"touch {reached}\nwhile [ ! -e {gate} ]; do sleep 0.02; done\n"
+        f'exec {sys.executable} "$@"\n',
+    )
+    folder = _run_folder(tmp_path, "run-1")
+    try:
+        with _launching(folder) as (process, script):
+            assert process.stdin is not None
+            process.stdin.write(script)
+            process.stdin.close()
+            _wait_until(reached.exists, "the script never started")
+            process.kill()
+            process.wait(DEADLINE_S)
+            with (home / BOOKINGS_FOLDER / "bookings.lock").open("a") as lock:
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                gate.touch()
+                fcntl.flock(lock, fcntl.LOCK_EX)  # the script's end frees it
+                assert (folder / "cores").exists()
+    finally:
+        gate.touch()
+
+
+def _wait_for_empty_pipe(pipe: int) -> None:
+    """Wait until the process at the other end of ``pipe`` has read all that was written."""
+    _wait_until(
+        lambda: not int.from_bytes(fcntl.ioctl(pipe, termios.FIONREAD, bytes(4)), sys.byteorder),
+        "the command never read its standard input",
+    )
+
+
 def _wait_for_waiting_flock(lock: Path) -> None:
-    """Wait until a ``flock`` process waits on ``lock``."""
+    """Wait until a process waits for ``lock``."""
+    _wait_until(lambda: has_waiter(lock), f"no flock waits on {lock}")
+
+
+def _wait_until(happened: Callable[[], bool], message: str) -> None:
     deadline = time.monotonic() + DEADLINE_S
-    pattern = f"flock -- {lock}"
-    while subprocess.run(["pgrep", "-f", pattern], capture_output=True, check=False).returncode:  # noqa: S603, S607
+    while not happened():
         if time.monotonic() > deadline:
-            msg = f"no flock waits on {lock}"
-            raise AssertionError(msg)
+            raise AssertionError(message)
         time.sleep(0.02)
 
 

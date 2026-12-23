@@ -36,8 +36,7 @@ pytestmark = pytest.mark.skipif(
 # what each entry of the log did, told by a word of its script
 _STEPS = {
     "check": r": true$",
-    "book": r"bookings\.lock",
-    "launch": r"setsid nohup",
+    "launch": r"setsid nohup",  # books, then starts run.sh if it could
     "cancel": r"pkill -TERM",
     "states": r"launched=0",
     "list": r"cd \"\$d/run\" \|\| exit 1",
@@ -104,7 +103,7 @@ def test_the_log_of_a_run_goes_from_the_machine_s_check_to_its_retrieval(
 
     assert [path.name for path in logs.iterdir()] == [f"{run_id}.log"]
     steps = _steps(logs / f"{run_id}.log")
-    assert steps == ["check", "send", "book", "launch", "list", "receive", "list", "remove"]
+    assert steps == ["check", "send", "launch", "list", "receive", "list", "remove"]
 
 
 def test_a_cancel_and_a_copy_are_in_the_log(app: App, logs: Path) -> None:
@@ -180,8 +179,10 @@ def test_a_run_that_waits_for_its_cores_logs_its_first_try_and_its_launch(
     app.wait_for(second, ExecutionState.completed)
     app.wait_for_transfer(second, TransferState.retrieved)
 
-    assert waiting == ["check", "book"]
-    assert _steps(logs / f"{second}.log")[:4] == ["check", "book", "book", "launch"]
+    assert waiting == ["check", "launch"]
+    steps = _steps(logs / f"{second}.log")
+    assert steps[:3] == ["check", "launch", "launch"]
+    assert steps.count("launch") == 2
     assert app.records.get(second).cores == format_cores([core])
 
 

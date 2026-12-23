@@ -115,9 +115,9 @@ These are common answers, grouped by kind. Your table can need another one.
 
 ### Bookings and queues
 
-- **One decision under one lock.** Read the bookings, free the stale ones and write the new one in
-  one command under `flock` (ROADMAP §9). A read, then a later write, lets two apps book the same
-  cores.
+- **One decision under one lock.** Read the bookings, free the stale ones, write the new one and
+  start the run in one command under `flock` (ROADMAP §9). A read, then a later write, lets two
+  apps book the same cores. A start in a later command can come after its booking is stale.
 - **Stale means proven gone:** the process is gone, or `exit_code` is written. A booking that the
   app cannot check, such as during a lost connection, stays.
 - **A queue keeps its order across a restart.** Waiting runs come back after Open in their order,

@@ -35,8 +35,9 @@ planned.
 - **The runner layer never imports ComposeUI or the app layer** (§4).
   `tests/test_boundaries.py` checks it.
 - **`runner.bookings_remote` runs on the machine**, on its `python3`, which can be as old as 3.6.
-  It uses the standard library only, and no syntax newer than 3.6. ComposeUI HPC sends it on
-  the standard input of `flock <lock> python3 -`.
+  It uses the standard library only, no syntax newer than 3.6, and ASCII only. ComposeUI HPC
+  sends it on the standard input of a command. The command reads it whole, takes the bookings'
+  lock with `flock`, then runs it with `python3 -c`.
 - **Nothing solver-specific in the library.** A solver enters only through the three hooks: the
   command, the version probe, the extra checks (§3).
 - **The providers and the checks use the `Transport` protocol**, never a transport class. So the
@@ -56,8 +57,9 @@ planned.
 4. **It sends the inputs** in one tar stream, and writes `sent` to `state`.
 5. **`launch` books the cores** with the booking script, under `flock`. The script writes the
    folder's `cores` file.
-6. **`launch` starts `run.sh`** with `setsid nohup`, after it creates `launched` with
-   `noclobber`, and waits until `run.sh` writes `pid`.
+6. **The same command starts `run.sh`,** under the same lock. It creates `launched` with
+   `noclobber`, starts `run.sh` with `setsid nohup`, and waits until `run.sh` writes `pid`. So no
+   other run can take the cores between the booking and the start.
 7. **`run.sh` runs the command** under its caps, then writes `exit_code` and `ended`.
 8. **`states` reads every run folder of a machine in one command**: `state`, `exit_code`,
    `cancel_requested`, `canceled`, `launched`, and whether `run.sh`'s session goes on.

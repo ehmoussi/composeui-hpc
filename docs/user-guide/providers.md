@@ -85,8 +85,9 @@ also a cgroup that the administrator gives the account (`memory_cgroup`), or
 
 - **`computer`** names your computer in `request.json` and in the bookings. By default,
   `platform.node()`.
-- **`timeout`** bounds each command, and the wait for `run.sh` to start (30 s by default). Only
-  `stored_sizes` has its own.
+- **`timeout`** bounds each command, and the wait for `run.sh` to start (30 s by default). A
+  launch can take three times as long, and `free_cores` twice: they can wait for the start of
+  another run. Only `stored_sizes` has a timeout of its own.
 - **`cancel_grace`** is the time between `TERM` and `KILL` in a cancel (30 s by default).
 - **`clock`** gives the time of each observation and of each new run ID. By default, the UTC
   time now. A test gives a fixed time.

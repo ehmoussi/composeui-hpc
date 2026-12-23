@@ -70,8 +70,9 @@ The files of the run folder come in this order, each written by one part of Comp
    in `run/`. It sends the inputs into `inputs/` and `external/`, then writes `sent` to `state`.
 2. **The booking chooses the cores.** Under `flock`, the booking script writes the run's
    `cores`. When too few cores are free, the run waits, `sent` without `launched`.
-3. **The launch starts `run.sh`.** It creates `launched` with `noclobber`, then starts `run.sh`
-   with `setsid nohup`, and waits for its `pid`.
+3. **The launch starts `run.sh`,** in the same command as the booking, under the same lock. It
+   creates `launched` with `noclobber`, then starts `run.sh` with `setsid nohup`, and waits for
+   its `pid`.
 4. **`run.sh` runs the command.** It writes `boot_id`, `pid`, `running` to `state`, and, with a
    memory limit, `memory_cap`. Once the command ends, it writes `out_of_memory` or `canceled` if
    they apply, then `exit_code`, then `ended` to `state`.
@@ -163,10 +164,13 @@ does to a run.
 - **An app's tests share the file too.** A test that runs on your computer books cores in your
   own bookings, and a real run can hold them back. Give such tests their own `HOME`, such as
   `monkeypatch.setenv("HOME", str(tmp_path))` with pytest.
-- **One command books, under `flock`.** It reads the bookings, frees the stale ones, takes the
-  lowest free cores among those that the run may use, and writes the run's `cores` file and its
-  booking. Two apps can't book the same cores. The booking script runs on the machine's
-  `python3`, which can be as old as 3.6.
+- **One command books the cores and starts the run, under `flock`.** It reads the bookings, frees
+  the stale ones, takes the lowest free cores among those that the run may use, and writes the
+  run's `cores` file and its booking. Then it starts `run.sh` and waits for its `pid`. Two apps
+  can't book the same cores, even when your computer sleeps during a launch. A run that can't
+  start holds back the other bookings, and `free_cores`, for the provider's `timeout`, 30 s by
+  default.
+  The booking script runs on the machine's `python3`, which can be as old as 3.6.
 - **A booking ends with its run.** It is stale, and its cores are free again, when:
   - its run folder is gone;
   - its `exit_code` is written;

@@ -27,7 +27,14 @@ import pytest
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
-from composeui_hpc.runner.bookings import Booked, BookingError, CoreCount, book_cores
+from composeui_hpc.runner.bookings import (
+    Booked,
+    Booking,
+    BookingError,
+    CoreCount,
+    book_cores,
+)
+from composeui_hpc.runner.bookings_remote import LAUNCH_GRACE_S
 from composeui_hpc.runner.model import (
     ALL_CORES,
     SSH,
@@ -92,10 +99,14 @@ from composeui_hpc.runner.transport import (
     SSHTransport,
     TransferError,
 )
-from tests.conftest import remote_path
+from tests.conftest import has_waiter, remote_path
+
+if sys.platform == "linux":
+    import fcntl
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterator
+    from concurrent.futures import Future
 
     from composeui_hpc.runner.transport import Transport
 
@@ -716,26 +727,81 @@ def test_a_run_runs_on_its_booked_cores_and_the_next_waits_for_them(
         assert (_folder(run) / "run" / "log").read_text().splitlines()[0].endswith(f"cores {core}")
 
 
+def test_a_slow_start_keeps_its_core_from_another_computer(
+    provider: PlainProvider, tmp_path: Path
+) -> None:
+    """A booking old enough to be stale, whose ``run.sh`` is still starting, isn't given again.
+
+    The start of the first run is held before its ``pid``, and its booking aged: another launch
+    waits for it to end, then finds the core taken.
+    """
+    core = max(os.sched_getaffinity(0))
+    pinned = _pinned(provider, (core,))
+    first = _attempt(pinned, "--wait-for", f"../{GATE}", run_id="first")
+    pinned.send(first)
+    second = _attempt(pinned, run_id="second")
+    pinned.send(second)
+    folder = _folder(RunRef("server", first.folder))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        with (folder / "lock").open("a") as lock:  # run.sh writes its pid under this lock
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            starting = pool.submit(pinned.launch, first)
+            _wait_for_file(folder / "launched")
+            bookings = next(tmp_path.rglob("bookings.json"))
+            data = json.loads(bookings.read_text())
+            data["bookings"][0]["booked_at"] -= LAUNCH_GRACE_S + 60
+            bookings.write_text(json.dumps(data))
+            launching = pool.submit(pinned.launch, second)
+            _wait_for_a_waiter(bookings.with_name("bookings.lock"), launching)
+            assert not (folder / "pid").exists()  # the first is held until here
+        ref = starting.result(DEADLINE_S)
+        with pytest.raises(WaitingForCoresError):
+            launching.result(DEADLINE_S)
+
+    assert pinned.states([ref])[ref].execution is ExecutionState.running
+
+
+def _wait_for_a_waiter(lock: Path, launching: Future[RunRef]) -> None:
+    """Wait until ``launching`` waits for ``lock``, or has ended."""
+    deadline = time.monotonic() + DEADLINE_S
+    while not launching.done() and not has_waiter(lock):
+        if time.monotonic() > deadline:
+            msg = f"the second launch never waited for {lock}"
+            raise AssertionError(msg)
+        time.sleep(0.02)
+
+
+def _book_alone(provider: PlainProvider, folder: PurePosixPath, core: int) -> Booking:
+    """Book ``core`` for the run in ``folder``, without starting it."""
+    return book_cores(
+        provider.transport,
+        folder,
+        1,
+        (core,),
+        computer="laptop",
+        timeout=DEADLINE_S,
+        then=("true",),
+    )
+
+
 def test_a_run_booked_and_never_launched_waits_and_starts_on_its_cores(
     provider: PlainProvider, tmp_path: Path
 ) -> None:
     """A launch that booked, then never started ``run.sh``, leaves the run waiting, not starting.
 
-    That is the folder that a connection dropped between the booking and the launch leaves, or
-    an app closed at that moment: ``sent``, with a ``cores`` file and no ``launched``.
+    That is the folder that a launch cut on the machine between the two leaves, or an older
+    version's dropped connection: ``sent``, with a ``cores`` file and no ``launched``.
     """
     core = max(os.sched_getaffinity(0))
     pinned = _pinned(provider, (core,))
     other = tmp_path / "other-run"  # another app's run, booked and starting
     other.mkdir()
-    book_cores(pinned.transport, remote_path(other), 1, (core,), computer="pc", timeout=DEADLINE_S)
+    _book_alone(pinned, remote_path(other), core)
     attempt = _attempt(pinned, run_id="dropped")
     with pytest.raises(WaitingForCoresError):
         pinned.start(attempt)
     shutil.rmtree(other)  # its folder is gone: its booking is stale
-    booking = book_cores(
-        pinned.transport, attempt.folder, 1, (core,), computer="laptop", timeout=DEADLINE_S
-    )
+    booking = _book_alone(pinned, attempt.folder, core)
     assert isinstance(booking, Booked)
     assert booking.cores == (core,)
     ref = RunRef("server", attempt.folder)

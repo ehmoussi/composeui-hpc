@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import os
 import shutil
@@ -75,6 +76,19 @@ def transport(request: pytest.FixtureRequest) -> Transport:
 def remote_path(path: Path) -> PurePosixPath:
     """Return ``path`` as the machine names it: the fake machine shares this file system."""
     return PurePosixPath(path.as_posix())
+
+
+def has_waiter(lock: Path) -> bool:
+    """Return whether a ``flock`` command waits for ``lock``, which is held, as descriptor 9.
+
+    ``/proc/locks`` leaves out a lock whose first process has ended, as the shell's ``flock 9``.
+    """
+    for process in Path("/proc").glob("[0-9]*"):
+        with contextlib.suppress(OSError):  # it has ended meanwhile, or isn't the user's
+            is_flock = (process / "comm").read_text() == "flock\n"
+            if is_flock and (process / "fd" / "9").resolve() == lock.resolve():
+                return True
+    return False
 
 
 @pytest.fixture

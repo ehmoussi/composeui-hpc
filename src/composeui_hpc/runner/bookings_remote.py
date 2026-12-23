@@ -1,12 +1,13 @@
 """Book a run's cores on the machine: read the bookings, free the stale ones, write the new one.
 
-The companion sends this script on the standard input of ``flock <lock> python3 -``: it runs
-under the lock, on the machine's Python, which can be as old as 3.6 (RHEL 8). It uses the
-standard library only, and no syntax newer than 3.6.
+The companion sends this script on the standard input of a command, which reads it whole, then
+runs it under ``flock``, on the machine's Python, which can be as old as 3.6 (RHEL 8). It uses
+the standard library only, no syntax newer than 3.6, and ASCII only: ``python3 -c`` reads it in
+the machine's encoding.
 
-    python3 - <bookings folder> <run folder> <cores wanted> <the machine's cores> \
+    python3 -c <this script> <bookings folder> <run folder> <cores wanted> <the machine's cores> \
         <the run's allowed cores> <computer>
-    python3 - <bookings folder> --count <the machine's cores>
+    python3 -c <this script> <bookings folder> --count <the machine's cores>
 
 The machine's cores are a core list, or ``all``: the cores that the account's processes may
 use, read here at each booking. The run's allowed cores are a core list, or ``all`` for all the
@@ -31,7 +32,11 @@ from typing import AbstractSet, Any, Dict, List, Optional, Sequence
 
 FORMAT_VERSION = 1
 LAUNCH_GRACE_S = 300
-"""How long a booking waits for its ``run.sh`` to write ``pid`` before it is stale."""
+"""How long a booking waits for its ``run.sh`` to write ``pid`` before it is stale.
+
+The lock is held from the booking until ``pid`` is written: only a start that failed, or a command
+stopped on the machine, leaves a booking without ``pid``.
+"""
 
 EXIT_NEWER = 3  # the bookings were written by a newer companion
 EXIT_STARTED = 4  # the run has been launched already
