@@ -13,11 +13,38 @@ authors = [
     { name = "El Hadi Moussi", email = "50993404+ehmoussi@users.noreply.github.com" },
 ]
 requires-python = ">=3.9"
+keywords = ["ssh", "hpc", "remote", "solver", "simulation", "composeui", "attrs", "cattrs"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    # the runs need Linux; on Windows, the app reaches a Linux machine over SSH
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Topic :: Scientific/Engineering",
+    "Topic :: System :: Distributed Computing",
+    "Typing :: Typed",
+]
 dependencies = [
     "attrs>=26.1.0",
     "cattrs>=25.3.0",
     "typing-extensions>=4.16.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/ehmoussi/composeui-hpc"
+Documentation = "https://ehmoussi.github.io/composeui-hpc/"
+Source = "https://github.com/ehmoussi/composeui-hpc"
+Issues = "https://github.com/ehmoussi/composeui-hpc/issues"
+Changelog = "https://github.com/ehmoussi/composeui-hpc/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 # below 0.7: before its 1.0, a minor version of ComposeUI can rename what the app layer uses

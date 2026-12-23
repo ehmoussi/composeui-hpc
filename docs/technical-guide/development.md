@@ -1,7 +1,7 @@
 # Development
 
-This page shows how to set up the repository, run the checks and the tests, and build the
-documentation. The rules for contributors, human or agent, are in
+This page shows how to set up the repository, run the checks and the tests, build the documentation,
+and release a version. The rules for contributors, human or agent, are in
 [`AGENTS.md`](../../AGENTS.md).
 
 ## Setup
@@ -139,3 +139,50 @@ make screenshots SCENES="runs copies"  # some of them
   On the web, the script hides the page under the dialog, so the round corners are transparent.
   On Textual, the image stops inside the frame's border, whose color lets the screen under the
   dialog show through.
+
+## Release a version
+
+`.github/workflows/release.yml` publishes the package to PyPI with
+[Trusted Publishing](https://docs.pypi.org/trusted-publishers/): PyPI trusts the workflow, so the
+repository stores no token.
+
+Once, on [PyPI](https://pypi.org/manage/account/publishing/) and on
+[TestPyPI](https://test.pypi.org/manage/account/publishing/), add a publisher for the project
+`composeui-hpc`: the owner `ehmoussi`, the repository `composeui-hpc`, the workflow `release.yml`,
+and the environment `pypi` (`testpypi` on TestPyPI). In the repository's settings, add the two
+environments, each with a reviewer.
+
+To release a version, for example 0.2.0:
+
+1. In a pull request, give the version its entry in `CHANGELOG.md`: put
+   `## [0.2.0] - 2027-01-20`, with the day's date, below `## [Unreleased]`. At the end of the
+   file, add the version's link, and make the `[Unreleased]` link start at `v0.2.0`.
+2. Once the pull request is merged, run the Release workflow by hand on `main`, in the
+   repository's Actions, and approve the deployment to `testpypi`. This dry run stops after the
+   install from TestPyPI. It publishes a development version, such as `0.1.1.dev12` after
+   `v0.1.0`: only a tag gives the release's version. Approve or cancel it before you push the
+   tag: one release runs at a time.
+3. Tag `main`'s commit, and push the tag. "Rebase and merge" makes new commits: the commits of the
+   pull request's branch are not in `main`'s history.
+
+   ```bash
+   git fetch origin
+   git tag -a v0.2.0 -m v0.2.0 origin/main
+   git push origin v0.2.0
+   ```
+4. In the run of the Release workflow, approve the deployment to `testpypi`, then the one to
+   `pypi` (Review deployments).
+
+What the workflow does with a tag, in this order:
+
+- **It checks the commit.** The tag must be on `main`. The tests run again, those of the `sshd`
+  image included.
+- **It checks the build.** The version must be the tag's, and `CHANGELOG.md` must have a dated
+  entry for it.
+- **It publishes to TestPyPI, and installs the version from there,** on Python 3.9 and 3.13, with
+  and without the `ui` extra. The dependencies come from PyPI. It imports each public name. TestPyPI
+  can list a new version late: the install waits up to 20 minutes. If it still fails, rerun the
+  failed jobs.
+- **It publishes to PyPI,** then creates the tag's GitHub release, with the changelog entry as its
+  notes and the built files. PyPI never accepts a version's number twice: a mistake in a release
+  needs a new version.

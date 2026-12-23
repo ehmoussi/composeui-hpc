@@ -17,7 +17,7 @@ ComposeUI HPC runs a computation in these places:
   run your app inside WSL, or run on a Linux machine over SSH.
 - **WSL**, and later **a cluster's scheduler** such as SLURM: these are planned, not built.
 
-> **Status:** early, not on PyPI yet. Runs on a Linux server over SSH and on your computer work,
+> **Status:** pre-alpha. Runs on a Linux server over SSH and on your computer work,
 > with or without ComposeUI. WSL, SLURM and the `composeui-hpc` command are planned. The API can
 > change in any release: see [the changelog](../CHANGELOG.md).
 

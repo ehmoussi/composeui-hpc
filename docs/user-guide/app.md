@@ -7,8 +7,7 @@ ComposeUI app, which the user saves to a file and opens again. Install the app l
 `ui` extra:
 
 ```bash
-pip install ".[ui]"      # from a clone
-pip install "composeui-hpc[ui] @ git+https://github.com/ehmoussi/composeui-hpc.git"  # from GitHub
+pip install "composeui-hpc[ui]"
 ```
 
 This page starts with a minimal app, then gives the tasks one by one. Two more pages complete it:
