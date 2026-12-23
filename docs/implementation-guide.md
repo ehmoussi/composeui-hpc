@@ -528,9 +528,9 @@ Done: `runner/providers/`, and the fake solver `examples/solver.py`.
   - `start(attempt)`: makes the run folder (step 4), sends the inputs (step 8), writes
     `state=sent`, then calls `launch(attempt)`. `launch` books the cores (step 9), starts
     `run.sh` detached, and waits until `run.sh` has written `pid`, at most `timeout`. It raises
-    `ProviderError` when `run.sh` didn't start, such as without `setsid`, and keeps the
-    folder: `run.sh` may still start. It raises it at once when `launched` is gone: `run.sh`
-    couldn't write its `pid`, and the run can be launched again.
+    `ProviderError` when `run.sh` hasn't written it by then, and keeps the folder: `run.sh`
+    may still start. It raises it at once when `run.sh` never will: it has ended without a `pid`,
+    such as without `setsid`, or couldn't write it. The run can then be launched again.
   - `states(refs)`: one command for all runs. It prints one line per run folder:
     `<index>\tfolder\t<state>\t<exit_code>\t<cancel_requested>\t<canceled>\t<out_of_memory>\t<pid written>\t<alive>\t<launched>\t<cores>\t<memory_cap>\t<holder>`
     (`_LINE` in `providers/plain.py`),
@@ -624,21 +624,20 @@ Pitfalls:
   the code alone doesn't tell which, so the run is `failed`. In a cgroup of `memory_cgroup`,
   `out_of_memory` tells them apart.
 
-Tests: `tests/contract/test_provider.py` takes a `provider` fixture, local and over the fake
-`ssh`, and runs the fake solver for real. A solver held by `--wait-for` keeps a run `running`
-while the test acts. The tests cover: the log followed live until the run ends, and resumed
-from a byte offset; exit codes 0 and 3; `request.json`; a refused request that makes no
-folder; a `run.sh` that doesn't start; a `run.sh` that can't write its `pid`, whose run waits, then
-runs once when it is launched again, or is canceled; a run that survives the session of the app
-that started it; a second provider that follows and cancels a run from its folder alone; a line that
-doesn't parse, a folder gone, and a states command that fails; the table above from
-hand-written files; `machine_stopped` after `KILL` and after a reboot, and a log not followed
-after a reboot; a cancel by `TERM`, by `KILL` after the grace, and during a setup line that
-blocks; a cancel after a `completed`, `failed` or `machine_stopped` end, before `run.sh`
-writes `pid` (the run is `canceled` at once, even if `run.sh` never starts), and of a folder
-gone; a damaged `pid`; a `pid` that another process took, a session leader, which is neither
-followed nor signaled; a run whose `run.sh` alone was killed, `running` until a cancel ends
-its session.
+Tests: `tests/contract/test_provider.py` takes a `provider` fixture, local and over the fake `ssh`,
+and runs the fake solver for real. A solver held by `--wait-for` keeps a run `running` while the
+test acts. The tests cover: the log followed live until the run ends, and resumed from a byte
+offset; exit codes 0 and 3; `request.json`; a refused request that makes no folder; a `run.sh` that
+ends before it starts, or can't write its `pid`, whose run waits, then runs once when it is launched
+again, or is canceled; a `run.sh` slow to start, never launched twice; a run that survives the
+session of the app that started it; a second provider that follows and cancels a run from its folder
+alone; a line that doesn't parse, a folder gone, and a states command that fails; the table above
+from hand-written files; `machine_stopped` after `KILL` and after a reboot, and a log not followed
+after a reboot; a cancel by `TERM`, by `KILL` after the grace, and during a setup line that blocks;
+a cancel after a `completed`, `failed` or `machine_stopped` end, before `run.sh` writes `pid` (the
+run is `canceled` at once, even if `run.sh` never starts), and of a folder gone; a damaged `pid`; a
+`pid` that another process took, a session leader, which is neither followed nor signaled; a run
+whose `run.sh` alone was killed, `running` until a cancel ends its session.
 
 The orders that a reader relies on are tested with a process held at the exact step, by a
 fake tool first on `PATH` or by a function of the setup lines. A fake `mv` holds `run.sh`
@@ -985,13 +984,17 @@ Pitfalls:
 - **A cut script ends with the exit code 0.** Python runs the part that came, which can define
   functions and call none. So the run starts only after an answer that holds cores.
 - **A booked run can still wait.** A command stopped on the machine between the booking and the
-  start, an older version's connection that dropped there, or a `run.sh` that couldn't write its
+  start, an older version's connection that dropped there, or a `run.sh` that ended without its
   `pid`, leaves a run `sent`, with a `cores` file and no `launched`. The `cores` file stays
   when the booking turns stale, so it doesn't say that the run started: `launched` does.
 - **Two launches of one run would run the command twice.** `run.sh` writes its `pid` only once
   it runs, so the `pid` can't guard. The launch creates `launched` with `noclobber` (`set -C`),
-  which only one launch can do. A launch that failed keeps it, as `run.sh` may still start. Only a
-  `run.sh` that can't write its `pid` removes it, as it never starts the command.
+  which only one launch can do. A launch that stops waiting keeps it, as `run.sh` may still start.
+  It is removed only once nothing can start the command: by a `run.sh` that can't write its `pid`,
+  or by a launch whose `run.sh` has ended without one.
+- **A `run.sh` that has ended is seen by its process.** `setsid` doesn't fork here (step 5), so the
+  background process of the launch is `run.sh`'s. The launch reads whether it goes on before it
+  reads the `pid`: a quick run has ended too, with its `pid` written.
 - **A `pid` is not proof of life.** A booking is freed only when its run is proven gone, with
   the same rules as `states()`: `boot_id`, the `cmdline` of `run.sh`, or a process left in its
   session.

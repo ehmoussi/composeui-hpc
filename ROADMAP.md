@@ -672,6 +672,9 @@ overlapping, across all their apps and computers:
   `run.sh` removes `launched` under the run folder's lock, then ends: the run waits, and the app
   launches it again at its next checks, until the disk has space. A full disk refuses an
   `exit_code` too, so the folder can't say that the run failed.
+- A `run.sh` that ends before it writes its `pid`, such as without `setsid` on the machine, never
+  starts the command either. The launch, which waits for the `pid`, sees that its process has
+  ended, and removes `launched`: the run waits in the same way.
 - Every run is booked, on every machine, the local one included.
 - The app can count the machine's cores, and the free ones, without a booking: the booking
   script reads the bookings under the lock and prints `{"total": n, "free": m}`. A view uses it
@@ -703,7 +706,7 @@ overlapping, across all their apps and computers:
   - A run bigger than all the machine's cores is refused at Run.
   - The run folder says it waits: it is `sent`, without a `launched` file. So the queue comes
     back after Open, and another computer sees it. A launch that booked, then didn't start
-    `run.sh`, or whose `run.sh` couldn't write its `pid`, leaves a `cores` file: the run still
+    `run.sh`, or whose `run.sh` ended without its `pid`, leaves a `cores` file: the run still
     waits, and books again.
 - The app's record keeps the cores that a run got, in `taskset` syntax, so that a view can show
   "cores 8-15". They are read from the run's `cores` file, in the command that reads the states:
@@ -777,7 +780,7 @@ app follow an older app's runs.
   memory_cap      cgroup | systemd | uncapped: how run.sh capped the memory, with a memory limit
   cgroup          the path of the run's cgroup, when run.sh made one
   launched        made by the launch, with noclobber, before run.sh starts: the command is
-                  never started twice. Removed by a run.sh that can't write its pid
+                  never started twice. Removed once run.sh has ended without its pid
   boot_id         the machine's boot when run.sh started, written before pid
   pid             run.sh's process, the leader of the run's session
   cancel_requested  written by a cancel, or by run.sh when it gets TERM, INT or HUP
@@ -1136,7 +1139,8 @@ command that started in another folder than on a server.
 | Cancel during the launch | The same job cancels the run on its machine once the launch has answered. If the machine doesn't answer, the run is followed, and the user cancels again |
 | The app stopped between the send and the launch | On Open, execution `unknown`; the checking job reads the folder, and launches the run when its cores are free |
 | The computer sleeps, or the connection drops, during the launch | The booking and the start are one command, which goes on without the computer once the machine has the whole script: the run starts, or waits for its cores. Before that, nothing is booked, and the run stays `sent`. The checking job reads which |
-| The launch fails after the send, such as with bookings written by a newer version | The run stays `sent`, not `failed`; the checking job reads it and launches it again, and the run's reason says why it can't start. When `run.sh` may still start, the run is `submitting`, without a reason, and isn't launched again |
+| The launch fails after the send, such as with bookings written by a newer version | The run stays `sent`, not `failed`; the checking job reads it and launches it again, and the run's reason says why it can't start. When `run.sh` still goes on without its `pid`, the run is `submitting`, without a reason, until it writes it |
+| `run.sh` ends before it starts, such as without `setsid` on the machine | The run stays `sent`, without `launched`: it waits as on a full disk, and starts at a check once the tool is there |
 | The machine's disk is full as the run starts | The command never starts. The run stays `sent`, without `launched`: `waiting_for_cores`. The checking job launches it again at each check, unless a run ahead waits and leaves too few cores. The run's reason says why its last launch failed, until such a wait. A cancel ends it |
 | The connection drops while following | The log says "Connection lost, reconnecting…"; the stream restarts from byte N, every 30 s at most, until the run ends; the execution state stays. The run's connection state is the checking job's |
 | The machine of a running run leaves the list of machines, or can't be reached from this computer | Connection `lost`, the execution state stays; the checking job reads the run again once the machine is back |

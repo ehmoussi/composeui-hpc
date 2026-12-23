@@ -72,7 +72,7 @@ The files of the run folder come in this order, each written by one part of Comp
    `cores`. When too few cores are free, the run waits, `sent` without `launched`.
 3. **The launch starts `run.sh`,** in the same command as the booking, under the same lock. It
    creates `launched` with `noclobber`, then starts `run.sh` with `setsid nohup`, and waits for
-   its `pid`.
+   its `pid`. When `run.sh` ends without one, such as without `setsid`, it removes `launched`.
 4. **`run.sh` runs the command.** It writes `boot_id`, `pid`, `running` to `state`, and, with a
    memory limit, `memory_cap`. Once the command ends, it writes `out_of_memory` or `canceled` if
    they apply, then `exit_code`, then `ended` to `state`.
@@ -115,7 +115,7 @@ The files of the run folder come in this order, each written by one part of Comp
 
 `run.sh` starts in a session of its own, with `setsid nohup`. So it outlives the connection
 and the app. A run starts once: the launch creates the `launched` file with `noclobber`, and a
-second launch, from your computer or another, is refused. A run whose `run.sh` couldn't write its
+second launch, from your computer or another, is refused. A run whose `run.sh` ended without its
 `pid` can be launched again, as its command never started.
 
 ## Caps

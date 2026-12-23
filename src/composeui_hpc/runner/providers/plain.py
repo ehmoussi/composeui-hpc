@@ -149,9 +149,12 @@ echo {FolderState.sent.value} > "$1/state.tmp" && mv -f "$1/state.tmp" "$1/state
 # Start run.sh in a session of its own, so that it outlives the connection and the app, then
 # wait until it has written its pid: from then on, it has trapped TERM and a cancel reaches it.
 # launched is made with noclobber, which creates it only if it doesn't exist: of two launches,
-# one at most starts run.sh, which would otherwise run the command twice. A launch that failed
-# keeps it, as run.sh may still start. run.sh alone removes it, when it can't write its pid: it
-# then never starts the command, and the run waits to be launched again. This runs under the
+# one at most starts run.sh, which would otherwise run the command twice. A launch that stops
+# waiting keeps it, as run.sh may still start. It is removed once run.sh can't start the command
+# any more, and the run waits to be launched again: by run.sh when it can't write its pid, and
+# here when run.sh has ended without one, such as without setsid. setsid doesn't fork here, so
+# its process is run.sh's. Whether it goes on is read before the pid: a run.sh that ended since
+# wrote its pid before, or never will. This runs under the
 # bookings' lock, just after the booking: another booking finds the pid, or waits. 9>&- closes
 # this lock in run.sh, which outlives the launch. $1: the run folder; $2: the wait for the pid,
 # in tenths of a second.
@@ -160,12 +163,21 @@ d=$1
 (set -C; : > "$d/launched") 2>/dev/null ||
   {{ echo "The run has started already." >&2; exit {EXIT_NOT_STARTED}; }}
 setsid nohup sh "$d/run.sh" </dev/null >/dev/null 2>&1 9>&- &
-i=0
+child=$!; i=0
 while [ ! -e "$d/pid" ]; do
-  [ -e "$d/launched" ] ||
-    {{ echo "run.sh couldn't write its pid: is the disk full?" >&2; exit {EXIT_NOT_STARTED}; }}
+  goes_on=1; kill -0 "$child" 2>/dev/null || goes_on=
+  if [ -z "$goes_on" ] || [ ! -e "$d/launched" ]; then
+    [ -e "$d/pid" ] && break
+    if [ -e "$d/launched" ]; then
+      why="run.sh ended before it started: are setsid and nohup installed?"
+    else
+      why="run.sh couldn't write its pid: is the disk full?"
+    fi
+    rm -f "$d/launched"
+    echo "$why" >&2; exit {EXIT_NOT_STARTED}
+  fi
   [ "$i" -lt "$2" ] ||
-    {{ echo "run.sh didn't start: is setsid installed?" >&2; exit {EXIT_NOT_STARTED}; }}
+    {{ echo "run.sh hasn't started yet: it still may." >&2; exit {EXIT_NOT_STARTED}; }}
   sleep 0.1; i=$((i + 1))
 done
 """
@@ -704,8 +716,8 @@ class PlainProvider:
         for a run that waits for its cores. Raise ``WaitingForCoresError`` when the cores aren't
         free, ``BookingError`` when they can't be booked, and ``ProviderError`` when ``run.sh``
         didn't start in time; the folder is then kept, as ``run.sh`` may still start. It raises
-        ``ProviderError`` too when ``run.sh`` couldn't write its ``pid``, such as on a full disk:
-        the command never starts, and the run waits to be launched again.
+        ``ProviderError`` too when ``run.sh`` ended without its ``pid``, such as on a full disk or
+        without ``setsid``: the command never starts, and the run waits to be launched again.
         """
         folder = attempt.folder
         ref = RunRef(machine=self.machine.name, folder=folder)
@@ -1296,8 +1308,7 @@ def _before_start(folder: _FolderLine) -> ExecutionState:
 
     A run that is sent and not launched waits for its cores. It may hold a ``cores`` file: its
     launch booked them, then didn't start ``run.sh``, such as a command stopped on the machine, or
-    ``run.sh`` couldn't write its ``pid``.
-    ``launch`` books them again.
+    ``run.sh`` ended without its ``pid``, such as on a full disk. ``launch`` books them again.
     """
     if folder.cancel_requested:
         # run.sh, if it ever starts, reads the mark and never starts the command
