@@ -242,6 +242,7 @@ _HELD_ELSEWHERE = 76  # another computer holds the run
 _GONE = LOG_GONE  # the run folder no longer exists
 _NOT_THIS_FORMAT = 78  # request.json is missing, or not in this version's format
 _GOES_ON = 79  # the run goes on, or run.sh may still start
+_LAUNCHED = 80  # the run was launched, and its folder may hold results
 
 # A run that has ended, or whose session is gone, is left as it is. Otherwise mark the cancel,
 # then TERM run.sh, which forwards it to the command, and writes canceled if the cancel came
@@ -377,16 +378,6 @@ cd "$d/{RESULTS}" || exit 1
 find . -type f -printf '%s %P\0'
 """
 
-# Remove the folder of a send that was cut. The remote tar of a lost connection can write for a
-# moment more, and rm then finds the folder not empty: try again, at most 10 times.
-# $1: the run folder.
-_REMOVE_CUT = """n=0
-until rm -rf -- "$1" 2>/dev/null && [ ! -e "$1" ]; do
-  n=$((n + 1)); [ "$n" -lt 10 ] || exit 1
-  sleep 0.2
-done
-"""
-
 # Run the command that follows, a tar of a run that goes on: its exit code 1 says that a file
 # changed while tar read it, which a copy accepts.
 _CHANGING = """"$@"
@@ -423,10 +414,13 @@ printf '%s\\n' "$2" > "$d/holder.tmp" && mv -f "$d/holder.tmp" "$d/holder"
 # writes pid under this lock: once the folder is removed, it finds it gone and starts nothing.
 # The folder is moved to a hidden name first, then removed. A file written by its path meanwhile,
 # such as run.sh's last state, or the lock that another command opens, can't land in it then:
-# rm would find the folder not empty. A hidden folder left by a removal that failed goes first.
+# rm would find the folder not empty. The remote tar of a send that was cut works in the folder,
+# not by its path, and can write for a moment more: rm is tried 10 times at most. A hidden folder
+# left by a removal that failed goes first.
 # The run's cgroup goes too, if run.sh was killed before it removed it: rmdir removes only an
 # empty one, and a process left in it keeps it.
-# $1: the run folder; $2: this computer.
+# $1: the run folder; $2: this computer; $3: never-launched for the folder of a failed send,
+# which is kept once a computer has launched the run.
 _REMOVE = (
     ALIVE
     + f"""d=$1; me=$2
@@ -435,6 +429,7 @@ grep -qxE '  "format_version": ({FORMAT_CHOICE}),' "$d/request.json" \
   2>/dev/null || exit {_NOT_THIS_FORMAT}
 holder=$(cat "$d/holder" 2>/dev/null)
 [ "$holder" = "$me" ] || {{ printf '%s\\n' "$holder" >&2; exit {_HELD_ELSEWHERE}; }}
+if [ "$3" = never-launched ] && [ -e "$d/launched" ]; then exit {_LAUNCHED}; fi
 if [ ! -e "$d/exit_code" ]; then
   if pid=$(cat "$d/pid" 2>/dev/null); then
     case $pid in ''|0|*[!0-9]*) ;; *)
@@ -449,7 +444,10 @@ if [ ! -e "$d/exit_code" ]; then
 fi
 [ ! -f "$d/cgroup" ] || rmdir -- "$(cat "$d/cgroup")" 2>/dev/null || :
 t=$(dirname -- "$d")/.removing-$(basename -- "$d")
-{{ [ ! -e "$t" ] || rm -rf -- "$t"; }} && mv -- "$d" "$t" && rm -rf -- "$t"
+{{ [ ! -e "$t" ] || rm -rf -- "$t"; }} && mv -- "$d" "$t" || exit 1
+n=1
+while [ "$n" -lt 10 ] && ! rm -rf -- "$t" 2>/dev/null; do n=$((n + 1)); sleep 0.2; done
+rm -rf -- "$t"
 """
 )
 
@@ -627,9 +625,9 @@ class PlainProvider:
     ) -> RunRef:
         """Send the attempt's run with ``send``, then ``launch`` it.
 
-        An error of ``send`` removes the run folder, if the machine answers. The errors of
-        ``launch`` come after the inputs are sent: the run is then ``sent``. Call the two apart
-        to tell them apart.
+        An error of ``send`` removes the run folder, if the machine answers and no other computer
+        took the run over. The errors of ``launch`` come after the inputs are sent: the run is
+        then ``sent``. Call the two apart to tell them apart.
         """
         self.send(attempt, inputs, progress, files)
         return self.launch(attempt)
@@ -655,8 +653,8 @@ class PlainProvider:
         ``InputChangedError`` for an input that changed since ``FileList.dated``. Raise
         ``RequestRefusedError`` when the run takes more cores than the machine has, or allows
         cores that the machine hasn't. A send that fails removes the folder, so that a retry
-        starts again from the start. Once it returns, the run is ``sent``, and waits for
-        ``launch``.
+        starts again from the start. It keeps the folder when another computer took the run over
+        meanwhile. Once it returns, the run is ``sent``, and waits for ``launch``.
         """
         checked = app_files(files or {})
         script = self.script(attempt)
@@ -881,7 +879,7 @@ class PlainProvider:
         this version's format: the run is then left as it is.
         """
         folder = ref.folder
-        taken = self._run_locked(ref, ["sh", "-c", _TAKE_OVER, "sh", str(folder), self.computer])
+        taken = _run_locked(self, ref, ["sh", "-c", _TAKE_OVER, "sh", str(folder), self.computer])
         text = decode_output(taken.stdout)
         if taken.returncode == _NOT_THIS_FORMAT:
             # left as it is: say why, a newer version's run first
@@ -979,7 +977,7 @@ class PlainProvider:
         """
         folder = ref.folder
         wrapper = (
-            *self._locked(ref),
+            *_locked(self, ref),
             *("sh", "-c", _IF_HOLDER, "sh", str(folder), self.computer),
             *changing,
         )
@@ -997,7 +995,7 @@ class PlainProvider:
             if error.returncode == _HELD_ELSEWHERE:
                 holder = error.stderr.strip().splitlines()
                 raise RunTakenOverError(ref, holder[-1] if holder else "") from error
-            lock_error = self._lock_error(ref, error.returncode)
+            lock_error = _lock_error(ref, error.returncode)
             if lock_error is None:
                 raise
             raise lock_error from error
@@ -1012,45 +1010,7 @@ class PlainProvider:
         as nothing then proves that ComposeUI HPC made the folder, and ``RunBusyError`` when
         the lock isn't free within ``timeout``. The folder is then kept.
         """
-        folder = ref.folder
-        try:
-            removed = self._run_locked(ref, ["sh", "-c", _REMOVE, "sh", str(folder), self.computer])
-        except RemoteCopyGoneError:
-            return
-        if removed.returncode == _HELD_ELSEWHERE:
-            raise RunTakenOverError(ref, decode_output(removed.stderr).strip())
-        if removed.returncode == _NOT_THIS_FORMAT:
-            msg = (
-                f"The folder {folder} is left as it is: its request.json is missing, or not in "
-                f"format {_FORMATS}, so nothing proves that ComposeUI HPC made it."
-            )
-            raise UnreadableError(msg)
-        if removed.returncode == _GOES_ON:
-            msg = f"The run in {folder} goes on: cancel it first, then remove it."
-            raise ProviderError(msg)
-        if removed.returncode != 0:
-            msg = f"The run in {folder} couldn't be removed: {decode_output(removed.stderr)}"
-            raise ProviderError(msg)
-
-    def _locked(self, ref: RunRef) -> tuple[str, ...]:
-        """Return the argv prefix that runs a command under the run folder's lock."""
-        return ("sh", "-c", _LOCKED, "sh", str(ref.folder), f"{self.timeout:g}")
-
-    def _run_locked(self, ref: RunRef, command: Sequence[str]) -> Completed:
-        """Run ``command`` under the run folder's lock; raise the lock's errors."""
-        completed = self.transport.run([*self._locked(ref), *command], timeout=2 * self.timeout)
-        error = self._lock_error(ref, completed.returncode)
-        if error is not None:
-            raise error
-        return completed
-
-    @staticmethod
-    def _lock_error(ref: RunRef, returncode: int) -> Optional[ProviderError]:
-        if returncode == _BUSY:
-            return RunBusyError(ref)
-        if returncode == _GONE:
-            return RemoteCopyGoneError(ref)
-        return None
+        _remove(self, ref)
 
     def _record(self, ref: RunRef, names: Iterable[PurePosixPath]) -> None:
         """Add a retrieval of ``names`` by this computer to ``retrieved``, or log why not.
@@ -1064,7 +1024,7 @@ class PlainProvider:
         )
         completed = self.transport.run(
             [
-                *self._locked(ref),
+                *_locked(self, ref),
                 *("python3", "-c", _RECORD, str(ref.folder), str(FORMAT_VERSION)),
             ],
             timeout=2 * self.timeout,
@@ -1133,9 +1093,15 @@ class PlainProvider:
         return StoredSizes(total=total, folders=tuple(folders), complete=complete)
 
     def _remove_quietly(self, folder: PurePosixPath) -> None:
-        """Remove a run folder that ``run.sh`` never started in, if the machine answers."""
-        with contextlib.suppress(TransportError):
-            self.transport.run(["sh", "-c", _REMOVE_CUT, "sh", str(folder)], timeout=self.timeout)
+        """Remove the folder of a send that failed, if the machine answers.
+
+        It is kept when another computer took the run over, or once the run was launched: the
+        send can fail here once the machine has marked the run ``sent``, such as when this
+        computer slept before the answer.
+        """
+        ref = RunRef(machine=self.machine.name, folder=folder)
+        with contextlib.suppress(TransportError, ProviderError, UnreadableError):
+            remove_failed_send(self, ref)
 
     def _environment(self, name: str) -> Environment:
         for environment in self.machine.environments:
@@ -1146,6 +1112,69 @@ class PlainProvider:
             "Add it to the machine, or choose another environment."
         )
         raise RequestRefusedError(msg)
+
+
+def _locked(provider: PlainProvider, ref: RunRef) -> tuple[str, ...]:
+    """Return the argv prefix that runs a command under the run folder's lock."""
+    return ("sh", "-c", _LOCKED, "sh", str(ref.folder), f"{provider.timeout:g}")
+
+
+def _run_locked(provider: PlainProvider, ref: RunRef, command: Sequence[str]) -> Completed:
+    """Run ``command`` under the run folder's lock; raise the lock's errors."""
+    completed = provider.transport.run(
+        [*_locked(provider, ref), *command], timeout=2 * provider.timeout
+    )
+    error = _lock_error(ref, completed.returncode)
+    if error is not None:
+        raise error
+    return completed
+
+
+def _lock_error(ref: RunRef, returncode: int) -> Optional[ProviderError]:
+    if returncode == _BUSY:
+        return RunBusyError(ref)
+    if returncode == _GONE:
+        return RemoteCopyGoneError(ref)
+    return None
+
+
+def _remove(provider: PlainProvider, ref: RunRef, *, launched: bool = True) -> None:
+    """Remove the run folder, as ``PlainProvider.remove`` says; a run launched, if ``launched``."""
+    folder = ref.folder
+    which = "any" if launched else "never-launched"
+    try:
+        removed = _run_locked(
+            provider, ref, ["sh", "-c", _REMOVE, "sh", str(folder), provider.computer, which]
+        )
+    except RemoteCopyGoneError:
+        return
+    if removed.returncode == _HELD_ELSEWHERE:
+        raise RunTakenOverError(ref, decode_output(removed.stderr).strip())
+    if removed.returncode == _NOT_THIS_FORMAT:
+        msg = (
+            f"The folder {folder} is left as it is: its request.json is missing, or not in "
+            f"format {_FORMATS}, so nothing proves that ComposeUI HPC made it."
+        )
+        raise UnreadableError(msg)
+    if removed.returncode == _LAUNCHED:
+        msg = f"The run in {folder} was launched: take it over to follow it here."
+        raise ProviderError(msg)
+    if removed.returncode == _GOES_ON:
+        msg = f"The run in {folder} goes on: cancel it first, then remove it."
+        raise ProviderError(msg)
+    if removed.returncode != 0:
+        msg = f"The run in {folder} couldn't be removed: {decode_output(removed.stderr)}"
+        raise ProviderError(msg)
+
+
+def remove_failed_send(provider: PlainProvider, ref: RunRef) -> None:
+    """Remove the folder that a send that didn't end well left, if nobody launched its run.
+
+    Another computer can have taken the run over and computed it since, and this one taken it
+    back: ``remove`` would then remove its results. Raise ``ProviderError`` for a run that was
+    launched, and the errors of ``remove``: the folder is then kept.
+    """
+    _remove(provider, ref, launched=False)
 
 
 def _tenths(seconds: float) -> int:

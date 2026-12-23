@@ -311,10 +311,10 @@ Done: `runner/runfolder.py`.
   with `time_limit_s`, and with `memory_mb` a cgroup under `memory_cgroup`, else
   `systemd-run --user`. `taskset` is always there: every run is booked. A provider that
   can't apply a cap refuses the request first, with `Resources.check`.
-- `create_run_folder(transport, request_file, script, *, timeout)`: one command makes the
-  folder, its `run/`, `request.json` and `run.sh`, readable by the account only. The files
-  come as a tar stream on standard input. It raises `RunFolderExistsError` when the folder
-  exists, and `RunFolderError` when it can't be made, such as without a workspace.
+- `create_run_folder(transport, request_file, script, *, timeout)`: one command makes the folder,
+  its `run/`, an empty `lock`, `request.json` and `run.sh`, readable by the account only. The files
+  come as a tar stream on standard input. It raises `RunFolderExistsError` when the folder exists,
+  and `RunFolderError` when it can't be made, such as without a workspace.
 - Writing `state=sent` and starting `run.sh` are step 5's (`PlainProvider.start`): with step 8,
   the inputs are sent between the creation and `sent`.
 
@@ -823,10 +823,11 @@ Done: `runner/transfers.py`, and the inputs in `PlainProvider.start`.
   and a missing input are refused, all at once, in an `InputsError`.
 - `check_free_space(transport, folder, needed, *, timeout)` reads `df -Pk`, and raises
   `NotEnoughSpaceError` with both sizes.
-- `PlainProvider.start(attempt, inputs=None, progress=None)` makes the workspace if it is
-  missing (`umask 077; mkdir -p`), checks its free space, makes the run folder, sends the inputs
-  in one tar stream, then starts `run.sh`. A send that
-  fails removes the folder, so that a retry starts again from the start (§11).
+- `PlainProvider.start(attempt, inputs=None, progress=None)` makes the workspace if it is missing
+  (`umask 077; mkdir -p`), checks its free space, makes the run folder, sends the inputs in one tar
+  stream, then starts `run.sh`. A send that fails removes the folder, so that a retry starts again
+  from the start (§11). The removal (`remove_failed_send`, step 11) keeps a run that another
+  computer took over meanwhile.
 - `list_results(transport, folder, *, timeout)` lists the files under the run folder's `run/`,
   with their sizes, as `RemoteFile`s. `find -printf '%s %P\0'` separates them with NUL, the only
   byte a name can't hold.
@@ -920,7 +921,8 @@ Done: `runner/bookings.py`, `runner/bookings_remote.py`, and the bookings in `Pl
   `CONVERTER` can't read. A shell startup file that prints a line, such as `~/.bashrc`, puts it
   before the answer.
 - `PlainProvider.send(attempt, inputs, progress)` makes the folder, sends the inputs and writes
-  `state` `sent`. A failure up to `sent` removes the folder. `start` calls `send`, then
+  `state` `sent`. A failure up to `sent` removes the folder, unless another computer took the run
+  over (step 11). `start` calls `send`, then
   `launch(attempt)`. An app calls the two apart (step 12): an error of `send` removes the folder
   when the machine answers, an error of `launch` leaves the run `sent`.
 - `PlainProvider.launch(attempt)` books the cores, on every machine, and starts `run.sh` as in
@@ -1192,11 +1194,20 @@ Pitfalls:
   `flock` doesn't replace the shell (no `exec`): once `flock` fails, the shell tests the folder
   again, and a folder gone exits with the code of a folder gone. A folder removed while the
   action waits for the lock is found by the test that each command makes under the lock.
-- **A file can be written in the folder while `rm -rf` empties it.** `run.sh` writes `state`
-  after `exit_code`, and `flock` creates `lock` again, both by the folder's path. `rm` then
-  can't remove the folder: "Directory not empty". So `remove` moves the folder to a hidden
-  name, `.removing-<run-id>`, in the same workspace, and removes it there. A hidden folder left
-  by a removal that failed is removed first. The listing of the stored runs leaves it out.
+- **A send that fails may no longer hold its run.** The machine can have marked the run `sent`, and
+  the computer slept before the answer. Another computer that took the run over since would lose it,
+  with its results. So the removal of a failed send, `remove_failed_send`, checks the holder under
+  the lock as `remove` does. It also keeps a run that was launched: this computer can have taken it
+  back, with its results. The folder has its `lock` from the start: without room for a new file,
+  `flock` couldn't create it, and the folder of a send that filled the disk would stay. `lock` comes
+  before `request.json` in the archive: after it, `tar` could replace the one that a takeover holds.
+- **A file can be written in the folder while `rm -rf` empties it.** `run.sh` writes `state` after
+  `exit_code`, and `flock` creates `lock` again, both by the folder's path. `rm` then can't remove
+  the folder: "Directory not empty". So `remove` moves the folder to a hidden name,
+  `.removing-<run-id>`, in the same workspace, and removes it there. The `tar` of a cut send can
+  still write in the moved folder for a moment, because it works in the folder and not by its path.
+  So `rm` is tried again, 10 times at most. A hidden folder left by a removal that failed is removed
+  first. The listing of the stored runs leaves it out.
 - **A `tar` that fails before its first byte is a `TransferError`; one that fails later is
   not always.** When a requested file is missing, `tar` still ends the archive: the check of
   the members fails first, with `UnsafeArchiveError`. Either way, nothing is written.
@@ -1223,7 +1234,9 @@ write `holder`, and a `tar` that fails on the machine, are errors that change no
 `tests/test_namespace.py` that `__all__` names each export.
 The holder removes an ended run, twice without error. A run that goes on, a run that may still
 start, another computer's run and a folder not proven ours are kept; a run canceled before its
-start, or never launched, is removed. `tests/test_runfolder.py` holds the lock as a removal,
+start, or never launched, is removed. A send that loses its answer while another computer takes
+the run over keeps the folder, launched or not: the run completes for that computer.
+`tests/test_runfolder.py` holds the lock as a removal,
 starts `run.sh`, checks that it waits without `pid`, then removes the folder: `run.sh` ends
 with `90`, and the command never runs. `tests/sshd/` runs the case of §16 through the real
 OpenSSH, and checks that a retrieval cut on this computer frees the lock on the machine.
@@ -1279,16 +1292,23 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
 - Pitfall: a job that raises a programming error, such as a `TypeError`, ends its task's repeat
   without `finished`. The look starts a machine's task again when it no longer repeats.
 - `RunJobs.follow(run_ids)`, from `MainView.loaded`: it starts the look for the ended runs again,
-  which Open cancels. The checks of the service go on through Open. A run cut in
-  `waiting_to_send` or `sending` is `failed` and its folder removed; a run cut between the send
-  and the launch gets `unknown`, which the check reads.
+  which Open cancels. The checks of the service go on through Open. A run cut in `waiting_to_send`
+  or `sending` is `failed` and its folder removed, or `taken_over` and its folder kept when another
+  computer holds it; a run cut between the send and the launch gets `unknown`, which the check
+  reads.
 - `RunJobs.cancel(run_id)` (done): a job that calls `provider.cancel`, then reads the run's state
   and records it. One cancel per run at a time: a second returns `None`. `can_cancel(record)`
   refuses an ended run, an abandoned one, and one taken over.
 - A run that another computer holds (done): the check, or the refused cancel, writes `taken_over`.
-  The cancel calls `transfer_ended`; the check can't (see the service above). `let_go(transfer)`
-  in `app/records.py` names the two states, `taken_over` and `abandoned`, that end the checks,
-  the launches and the cancels of a run whose last execution state still says that it goes on.
+  So does a send whose removal is refused: one that failed, that the user canceled, or that the
+  app's stop cut. `provider.send` raises its own error, not the holder's: `RunJobs` calls
+  `remove_failed_send` again after each failure to learn it, except `RunFolderExistsError`, whose
+  folder isn't this send's. It writes only over the state that the attempt had before: the user can
+  take the run back meanwhile. When the holder has the folder's lock, such as for a retrieval, the
+  removal is refused as busy: `RunJobs` then reads the holder without the lock. The cancel, the send
+  and the retry call `transfer_ended`; the check can't (see the service above). `let_go(transfer)`
+  in `app/records.py` names the two states, `taken_over` and `abandoned`, that end the checks, the
+  launches and the cancels of a run whose last execution state still says that it goes on.
 - Pitfall: a check can read the old holder, then write after this app took the run back. Nothing
   would read the run again. The app's `RunChecks` (`app/checks.py`) counts the takeovers that
   the jobs of its sessions start and end: a holder read across one of them, or during the
@@ -1315,17 +1335,18 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   unlike `lock` of `machines.json.lock`, whose file is never removed for this reason.
 - A cancel during a send (done): the job that sends the run owns it until the launch is over.
   `cancel` only marks its `_Send` (`asked`) and wakes the job, which stops, removes the folder and
-  writes `send_canceled`. After the launch, the job reads the mark once more under the lock, and
-  calls `provider.cancel` itself: no cancel falls between the two.
+  writes `send_canceled`, or `taken_over` when another computer holds the run. After the launch, the
+  job reads the mark once more under the lock, and calls `provider.cancel` itself: no cancel falls
+  between the two.
 - Pitfall: a send can start long after Run. The job dates the inputs first (`FileList.dated`), and
   `send_tar` compares the date before and after it reads each file. The date isn't taken from the
   walk of `build_file_list`: on Windows, a folder's listing can give an old one, such as for a hard
   link, and the run would be refused each time.
 - Pitfall: Open cancels every job too. A send must not read `Job.is_canceled` as the user's
   cancel: only `asked` is.
-- Pitfall: killing `ssh` in a send leaves the remote `tar` writing for a moment, and `rm -rf`
-  then fails, with `request.json` gone: no later removal would accept the folder. `send_tar`
-  closes the stream and waits for the process first, and the removal is tried again.
+- Pitfall: killing `ssh` in a send leaves the remote `tar` writing for a moment, and `rm`
+  then finds the folder not empty. `send_tar` closes the stream and waits for the process first,
+  and `remove` tries `rm` again (step 11).
 - Pitfall: `progress` is called again as `tarfile` closes its stream: a callback that stops a
   send must raise each time, not once.
 - `RunJobs.abandon(run_id)` and `RunJobs.follow_again(run_id)` (done): the transfer state
@@ -1528,11 +1549,19 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
 - Pitfall: an attempt whose send failed was never read on the machine: its execution state is
   `None`. `can_retry` accepts it, or a retry that the machine refused would leave its run
   without Retry.
+- Pitfall: `failed` doesn't prove that the folder of such an attempt is gone, nor that nobody
+  launched it: the machine didn't answer. The retry removes the folder under its lock before it
+  records the next attempt. When another computer holds the run, it starts nothing, and the earlier
+  attempt becomes `taken_over`. Reading the holder alone would let that computer take the folder
+  over, and launch it, just after the read. When this computer took a computed run back without its
+  records, such as from another app, the folder holds results: it is kept, and the retry is refused.
 - The sends wait in a line of their own (§11), apart from the retrievals and the copies: the send
   of a retry doesn't wait for the earlier attempt's retrieval.
 - Pitfall: another computer can make the same attempt's folder first. `send` raises
   `RunFolderExistsError` before it writes anything: the attempt is forgotten here
   (`RunRecordTable.forget`), never failed, so that a takeover records the other computer's.
+  After a try that failed, the folder can be the one that it left, when the drop also cut its
+  removal: the attempt is then `failed`, and the next retry finds who holds the folder.
 - Pitfall: "Remove all retrieved" names attempts (`Attempt.name`), not runs: a run ID would
   remove a later attempt whose results wait.
 - Tests: `tests/app/test_jobs.py` owns Retry, on this computer and over the fake `ssh`;

@@ -106,10 +106,10 @@ if sys.platform == "linux":
     import fcntl
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Iterator
+    from collections.abc import Generator, Iterator, Sequence
     from concurrent.futures import Future
 
-    from composeui_hpc.runner.transport import Transport
+    from composeui_hpc.runner.transport import Completed, Transport
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "linux", reason="run.sh needs setsid, GNU tail and timeout, and /proc"
@@ -629,6 +629,79 @@ def test_the_folder_of_a_failed_send_is_removed_also_when_a_file_comes_meanwhile
     assert list(Path(provider.machine.workspace.as_posix()).iterdir()) == []
 
 
+@pytest.mark.parametrize("launched", [True, False], ids=["launched", "waiting"])
+def test_a_send_that_fails_keeps_a_run_that_another_computer_took_over(
+    provider: PlainProvider, monkeypatch: pytest.MonkeyPatch, *, launched: bool
+) -> None:
+    """The laptop sleeps before it hears that its run is sent, and the desktop takes the run over.
+
+    Back, the laptop takes its send for a failed one. The run is the desktop's, with its results.
+    """
+    attempt = _attempt(provider, "--wait-for", f"../{GATE}")
+    ref = RunRef(provider.machine.name, attempt.folder)
+    desktop = _other(provider, "desktop")
+    run = provider.transport.run
+    sessions: list[str] = []  # the fixture doesn't find a run whose folder is gone
+
+    def lose_the_answer(
+        command: Sequence[str], *, timeout: float, stdin: Optional[bytes] = None
+    ) -> Completed:
+        completed = run(command, timeout=timeout, stdin=stdin)
+        if (_folder(ref) / "state").exists():  # the machine has just marked the run sent
+            monkeypatch.setattr(provider.transport, "run", run)  # it is back
+            taken = desktop.take_over(ref)
+            if launched:
+                desktop.launch(taken)
+                sessions.append((_folder(ref) / "pid").read_text().strip())
+            raise CommandTimeoutError(command, timeout)
+        return completed
+
+    monkeypatch.setattr(provider.transport, "run", lose_the_answer)
+    try:
+        with pytest.raises(CommandTimeoutError):
+            provider.send(attempt)
+
+        assert _folder(ref).exists()
+        if not launched:
+            desktop.launch(attempt)
+        (_folder(ref) / GATE).touch()
+        _wait_for_state(desktop, ref, ExecutionState.completed)
+        assert desktop.results(ref).holder == "desktop"
+    finally:
+        for session in sessions:
+            subprocess.run(["pkill", "-KILL", "-s", session], check=False)  # noqa: S603, S607
+
+
+def test_a_send_that_fails_keeps_a_run_that_was_computed_and_came_back(
+    provider: PlainProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The desktop took the run over and computed it; another app here took it back."""
+    attempt = _attempt(provider, "--steps", "1")
+    ref = RunRef(provider.machine.name, attempt.folder)
+    desktop = _other(provider, "desktop")
+    run = provider.transport.run
+
+    def lose_the_answer(
+        command: Sequence[str], *, timeout: float, stdin: Optional[bytes] = None
+    ) -> Completed:
+        completed = run(command, timeout=timeout, stdin=stdin)
+        if (_folder(ref) / "state").exists():  # the machine has just marked the run sent
+            monkeypatch.setattr(provider.transport, "run", run)  # it is back
+            desktop.launch(desktop.take_over(ref))
+            _wait_for_state(desktop, ref, ExecutionState.completed)
+            _other(provider, provider.computer).take_over(ref)
+            raise CommandTimeoutError(command, timeout)
+        return completed
+
+    monkeypatch.setattr(provider.transport, "run", lose_the_answer)
+    with pytest.raises(CommandTimeoutError):
+        provider.send(attempt)
+
+    assert "step 1/1" in (_folder(ref) / "run" / "log").read_text()
+    provider.remove(ref)  # what the user asks still removes it
+    assert not _folder(ref).exists()
+
+
 def _in_workspace(provider: PlainProvider, workspace: PurePosixPath) -> PlainProvider:
     """Return the provider of the same machine with another workspace."""
     machine = attrs.evolve(provider.machine, workspace=workspace)
@@ -672,12 +745,25 @@ _FULL_MV = """for file do :; done
 exec /bin/mv "$@"
 """
 
+# flock: refuses to make its lock file, as a full disk would
+_FULL_FLOCK = """for file do [ "$(basename "$file")" != lock ] || [ -e "$file" ] || {{
+  echo "flock: No space left on device" >&2; exit 66; }}
+done
+exec {flock} "$@"
+"""
+
 
 def test_a_run_folder_that_can_t_be_marked_sent_is_removed(
     provider: PlainProvider, on_path: Callable[[str, str], None]
 ) -> None:
-    """The inputs are sent but ``state`` can't say so: no half-made folder is left behind."""
+    """The inputs are sent but ``state`` can't say so: no half-made folder is left behind.
+
+    Its removal needs no new file: the folder has its lock from the start.
+    """
+    flock = shutil.which("flock")
+    assert flock is not None
     on_path("mv", _FULL_MV)
+    on_path("flock", _FULL_FLOCK.format(flock=flock))
 
     with pytest.raises(ProviderError, match="couldn't be marked sent: mv: No space left"):
         provider.send(_attempt(provider))

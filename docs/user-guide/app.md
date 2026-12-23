@@ -333,14 +333,17 @@ it. In its thread, the job does these steps:
 4. A dropped connection sends again from the start, up to 3 times, with a growing wait. Before
    each try, the job removes the folder that a drop left. Any other error, such as too little
    free space, fails the run at once. A failed send removes the run folder, if the machine still
-   answers.
+   answers. When another computer took the run over during the send, the job fails with
+   `RunTakenOverError`. The folder stays, and the run is `taken_over` here, without Retry: see
+   [Take a run over](app-sessions.md#take-a-run-over).
 5. It launches the run. A run whose cores aren't free is `waiting_for_cores`. A launch that
    fails leaves the run sent, not failed. Once a check has read the launched run,
    `record.cores` gives the cores that it got, such as `8-15`.
 
 `job.finished` gives the run's ID, and `job.progress` the bytes sent so far. A run that the user
-canceled during its send finishes too: its record says how it stands. `jobs.transfer_progress`
-gives the bytes of each send with its run's ID and the total, for the run table.
+canceled during its send finishes too, unless another computer took the run over: its record says
+how it stands. `jobs.transfer_progress` gives the bytes of each send with its run's ID and the
+total, for the run table.
 
 **The run gets the inputs of the click on Run.** A send can wait, and the user can change the case
 for the next run meanwhile. Hold the small files that the user edits, such as the case file:
@@ -480,8 +483,8 @@ if can_retry(record):
 ```
 
 - **`can_retry(record)` accepts a run whose last attempt ended without success:** `failed`,
-  `canceled`, `timeout`, `out_of_memory` or `machine_stopped`. It accepts a run whose send
-  failed, such as for too little free space, or was canceled: nothing of it started.
+  `canceled`, `timeout`, `out_of_memory` or `machine_stopped`. It accepts a run whose send failed,
+  such as for too little free space, or was canceled: your computer started nothing of it.
 - **It refuses the others:** a run that goes on, a run that completed, a run that another
   computer holds (`taken_over`), a run abandoned (`abandoned`), and a run whose choice of files
   waits (`waiting_for_choice`): choose them first. `jobs.retry` refuses them with
@@ -498,8 +501,12 @@ if can_retry(record):
 - **`jobs.retry` starts a job and returns it,** as `jobs.run` does. It checks the request, runs
   `true` on the machine, records the attempt, then sends and launches it. The send waits for the
   machine's other sends only, also while the first attempt's results are retrieved.
-- **Once a send's transfer state shows `failed` or `send_canceled`,** `jobs.retry` accepts the
-  run again, also while `transfer_ended` runs.
+- **Once a send's transfer state shows `failed` or `send_canceled`,** `jobs.retry` accepts the run
+  again, also while `transfer_ended` runs. It first removes the folder that the send may have left
+  on the machine. The job fails when that folder can't be removed, or when its run was launched
+  since: take the run over to follow it. When another computer holds the run, it fails with
+  `RunTakenOverError`, and the run is `taken_over`: see
+  [Take a run over](app-sessions.md#take-a-run-over).
 - **Another computer or session can try the same run again first:** see
   [Several sessions and computers](app-sessions.md#two-sessions-on-one-run).
 
@@ -517,18 +524,19 @@ main_view.loaded.connect(lambda: jobs.follow(model.study.runs.ids()))
 - **The runs that go on are checked as before:** the checking task of the app's service doesn't
   stop at Open. Waiting runs keep their order, and start when their cores are free. Nothing starts
   while the app is closed.
-- **A run whose send the app's stop cut** gets the transfer state `failed`, with the reason
-  "The app stopped while it sent the run.", and its folder is removed from the machine. When the
-  machine doesn't answer, the run stays as it is, for the next Open.
+- **A run whose send the app's stop cut** gets the transfer state `failed`, with the reason "The app
+  stopped while it sent the run.", and its folder is removed from the machine. When the machine
+  doesn't answer, the run stays as it is, for the next Open. When another computer took the run over
+  meanwhile, the run is `taken_over`, and its folder stays.
 - **A run sent, whose launch the app's stop cut,** gets the execution state `unknown`. The
   checking task reads its folder, and launches it when its cores are free.
 - **The retrievals that the app's stop cut go on,** and `transfer_ended` is called again for each
   attempt whose transfer has ended (see
   [Act once the results are back](#act-once-the-results-are-back)).
 - **Opening another study doesn't stop a send that goes on,** unless its connection drops: its
-  transfer state is then `failed`, without another try. A run that still waits for its turn to
-  be sent gets `failed` too, with the reason: `jobs.retry` sends it. A run whose checks went on
-  isn't recorded.
+  transfer state is then `failed`, or `taken_over` when another computer holds the run, without
+  another try. A run that still waits for its turn to be sent gets `failed` too, with the reason:
+  `jobs.retry` sends it. A run whose checks went on isn't recorded.
 - **A run that this session still sends is left alone:** Open drops the start's outcome, and the
   checking task reads the run once it is launched.
 - **Runs of other sessions:** see
@@ -550,10 +558,12 @@ with refusals_shown():
   the run ended in: `canceled`, or `completed` when the run ended on its own first.
 - **A run being sent is canceled by the job that sends it.** The send stops, the run folder is
   removed, and the transfer state is `send_canceled`: the run never started, and `jobs.retry` can
-  send it again. If the machine doesn't answer, the folder may stay there, and the reason says
-  so: remove it from the Machines screen. If the connection is lost, the send can take up to a
-  minute to stop, and it isn't tried again. A cancel that comes as the run is launched cancels
-  it on the machine.
+  send it again. If the machine doesn't answer, the folder may stay there, and the reason says so:
+  remove it from the Machines screen, or try the run again: `jobs.retry` removes it first. When
+  another computer took the run over, its folder stays, the run is `taken_over`, and the job that
+  sends it fails with `RunTakenOverError`. If the connection is lost, the send can take up to a
+  minute to stop, and it isn't tried again. A cancel that comes as the run is launched cancels it on
+  the machine.
 - **Only a run that hasn't ended can be canceled.** `can_cancel(record)` says so. `jobs.cancel`
   refuses the others with `RequestRefusedError`. It also refuses a run that another session of
   the app sends, and one whose send was cut: the next Open ends it.
@@ -697,8 +707,9 @@ jobs = RunJobs(main_view, model.runs.records, CHECKS, add_to_study, transfer_end
   `failed`, `send_canceled`, `destination_missing` or `taken_over`,** with its record. A send
   that failed has no `execution`, nor does a `send_canceled` run: it never started. A failed
   retrieval keeps its execution state.
-- **For `taken_over`, it is called at the next Open only:** the checking task writes the state,
-  and it has no session's function to call.
+- **For a `taken_over` that the checking task finds, it is called at the next Open only:** that task
+  has no session's function to call. A send, a retry, a cancel or a retrieval that finds it calls it
+  at once.
 - **It is called again each time the attempt comes back to one of these states,** such as a
   failed retrieval retrieved again: `failed`, then `retrieved`.
 - **`waiting_for_choice` gets no call:** the files come once the user chooses. Nor do `removed`
