@@ -354,7 +354,7 @@ def _launch_line(
     Once a run waits, a run behind it is tried only when it fits in the cores that were free
     then, among those that it may use, less those of the runs launched since, and it is booked
     among them only: cores freed later go to the run ahead, at the next round. A run that can't
-    start for another reason holds no other back.
+    start for another reason doesn't stop the others from being tried.
     """
     room: Optional[set[int]] = None  # the cores that the runs behind a waiting one may take
     errors: list[Exception] = []

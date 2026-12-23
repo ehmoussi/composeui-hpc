@@ -16,12 +16,13 @@
 (* A command can end at any step (`Cut`): stopped on the machine, or, with *)
 (* `OneCommand` FALSE, by a computer that lost its connection.             *)
 (*                                                                         *)
-(* A booking without `pid` is stale once it is 5 minutes old. The spec     *)
-(* takes no time but this one: `FiveMinutes` can come at any moment, such  *)
-(* as while a computer sleeps. One case is left out, an assumption that    *)
-(* nothing in the code guarantees: a run.sh that has started, and that no  *)
-(* command waits for any more, writes its `pid` before its booking is 5    *)
-(* minutes old, or never does.                                             *)
+(* A booking without `pid` is stale 5 minutes after its run was last       *)
+(* booked: a run booked again starts them again. The spec takes no time    *)
+(* but this one: `FiveMinutes` can come at any moment, such as while a     *)
+(* computer sleeps. One case is left out, an assumption that nothing in    *)
+(* the code guarantees: a run.sh that has started, and that no command     *)
+(* waits for any more, writes its `pid` before its booking is 5 minutes    *)
+(* old, or never does.                                                     *)
 (*                                                                         *)
 (* A run.sh can fail to write its `pid`, such as on a full disk. It then   *)
 (* removes `launched` and ends, without starting its command: the run can  *)
@@ -88,7 +89,8 @@ Release(c) ==
     /\ command' = [command EXCEPT ![c] = NoRun]
     /\ lock' = IF lock = c THEN Free ELSE lock
 
-\* the booking script: a run that has a booking keeps it; one that finds no free core waits
+\* the booking script: a run that has a booking keeps it, fresh, as an old one is
+\* stale here; one that finds no free core waits
 Book(c, r) ==
     /\ lock = Free /\ command[c] = NoRun /\ phase[r] = "sent"
     /\ IF Kept[r] # "none" \/ \A other \in Runs : Kept[other] = "none"

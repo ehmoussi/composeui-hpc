@@ -659,9 +659,12 @@ overlapping, across all their apps and computers:
   - its folder is gone, or `exit_code` is written;
   - its `pid` is unreadable, from another boot, or no longer its `run.sh` and its session holds
     no process;
-  - it has no `pid` 5 minutes after the booking: its launch failed.
+  - it has no `pid` 5 minutes after its last booking: its launch failed.
 - A run booked again, such as by a retry after a drop, keeps the cores of its booking: its
-  `run.sh` may already read them.
+  `run.sh` may already read them. The 5 minutes start again: another run can't take the cores while
+  the new launch starts. So a run whose `run.sh` can't write its `pid` keeps its cores while its
+  launches come less than 5 minutes apart. A cancel ends the launches, and the booking is stale
+  5 minutes after the last one.
 - A launch starts `run.sh` once: it creates the folder's `launched` file with `noclobber`, and
   a booking refuses a run that has it. Two computers that launch the same run start it once.
 - A `run.sh` that can't write its `boot_id` or its `pid`, such as on a full disk, never starts the
@@ -1281,7 +1284,7 @@ from the first version:
   a wrong order of events is rare and silent. A model checker tries every order. The first one,
   `Bookings.tla`, holds the core bookings and the start of a run (section 9): two runs never share
   a core, and a command never starts twice. It assumes that a `run.sh` that started writes its `pid`
-  within the 5 minutes of its booking, or never does, once no launch waits for it. The spec
+  within 5 minutes of its last booking, or never does, once no launch waits for it. The spec
   of a later provider, such as SLURM's, can come before its code. Runs of the real code are checked
   against the spec.
 - **A SLURM in a container** runs the SLURM provider's contract tests. It doesn't replace a test

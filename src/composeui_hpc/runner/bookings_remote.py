@@ -34,6 +34,8 @@ FORMAT_VERSION = 1
 LAUNCH_GRACE_S = 300
 """How long a booking waits for its ``run.sh`` to write ``pid`` before it is stale.
 
+It counts from the run's last launch: a run booked again keeps its booking, with a new time.
+
 The lock is held from the booking until ``pid`` is written: only a start that failed, or a command
 stopped on the machine, leaves a booking without ``pid``.
 """
@@ -193,7 +195,9 @@ def main(argv: List[str]) -> int:
     own = [booking for booking in kept if booking["folder"] == folder]
     if own:
         # booked by a launch that didn't get to start run.sh, or that goes on elsewhere: the
-        # same cores, so that the cores file and the booking still agree
+        # same cores, so that the cores file and the booking still agree. Its run.sh has the whole
+        # grace again: with the first launch's time, another run could take the cores as it starts
+        own[0]["booked_at"] = now
         cores = parse_cores(own[0]["cores"])
         free.extend(cores)
         chosen = cores  # type: Optional[List[int]]

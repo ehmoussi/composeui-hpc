@@ -503,6 +503,31 @@ def test_a_run_booked_again_keeps_its_cores(
     assert [booking["folder"] for booking in _bookings(home)["bookings"]] == [str(run)]
 
 
+def test_a_run_booked_again_has_the_whole_grace_to_start(
+    transport: Transport, home: Path, tmp_path: Path
+) -> None:
+    """Its booking counts from its last launch: another run can't take its cores as it starts.
+
+    The first launch is older than the grace by then, and the second one isn't.
+    """
+    run, other = _run_folder(tmp_path, "run"), _run_folder(tmp_path, "other")
+    _book(transport, run, 1, (0,))
+    _age_the_bookings(home, bookings_remote.LAUNCH_GRACE_S - 60)
+
+    assert _book(transport, run, 1, (0,)) == Booked((0,), (0,))
+    _age_the_bookings(home, 120)
+
+    assert _book(transport, other, 1, (0,)) == NoFreeCores(())
+
+
+def _age_the_bookings(home: Path, seconds: float) -> None:
+    """Make each booking ``seconds`` older, as if that time had passed."""
+    data = _bookings(home)
+    for booking in data["bookings"]:
+        booking["booked_at"] -= seconds
+    (home / BOOKINGS_FOLDER / "bookings.json").write_text(json.dumps(data))
+
+
 @pytest.mark.parametrize(
     ("setup", "message"),
     [

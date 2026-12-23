@@ -412,7 +412,9 @@ for every session of the app, that reads the states of the machine's runs every 
   doesn't stop the others from being tried: the read fails with its error after them, and the log
   says why. The run still shows `waiting_for_cores`, and each check tries again. While it fails, the
   checks of the machine come less often, up to ten times `every` apart. A run that got its cores,
-  then couldn't write its `pid`, keeps them booked for 5 minutes.
+  then couldn't write its `pid`, keeps them booked for 5 minutes after its last try. So it keeps
+  them while its tries come less than 5 minutes apart. Once you cancel it, no try follows, and its
+  cores are free within 5 minutes.
 - **It stops once none of the machine's runs goes on.**
 - **It reads which computer holds each run.** A run that another computer took over gets the
   transfer state `taken_over`: see [Take a run over](app-sessions.md#take-a-run-over).

@@ -181,8 +181,9 @@ does to a run.
   - its `pid` file holds no number;
   - the process `pid` is another program than its `run.sh`;
   - the process `pid` is gone, and no process is left in its session;
-  - it has no `pid` 5 minutes after the booking.
-- **A run booked again keeps its cores**, as its `run.sh` may already read them.
+  - the run has no `pid` 5 minutes after it was last booked.
+- **A run booked again keeps its cores**, as its `run.sh` may already read them. Its 5 minutes start
+  again.
 - **A run that waits for its cores** is `sent`, without a `launched` file.
 - **With `hpc.ALL_CORES`,** the booking script reads the cores that the account's processes may
   use, on the machine, at each booking. It refuses a run that takes more cores than that.
