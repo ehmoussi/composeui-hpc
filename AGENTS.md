@@ -206,14 +206,30 @@ it without them:
   that a later step depends on comes first.
 - **List the public names that the change adds or changes,** and the tests and the documents that
   it changes, with the `CHANGELOG.md` line.
-- **Say what can't be checked before the merge,** and the limits that remain.
+- **Say what can't be checked before the merge,** and the limits that remain, as "Fix a limit before
+  you document it" says.
 - **Check that each question is still needed.** Explaining it again often shows that one option is
   worse on every point, or that the decision can wait. Then drop the question.
 
 Ask the plan's open questions as "Questions to the user" says. Once the user approves the plan,
 do all of it, tests and documentation included, without asking again. Ask again only when the
-work must leave the plan: another design, a public name that the plan did not name, or a test or
-a document that the plan did not name.
+work must leave the plan: another design, a public name that the plan did not name, a test or
+a document that the plan did not name, or a limit that you would leave (see "Fix a limit before you
+document it").
+
+## Fix a limit before you document it
+
+A limit that you find while you plan, write or review is first a defect to fix. Find out what its
+fix needs before you push:
+
+- **Fix it in the same pull request,** in its plan when you know it then.
+- **When you can't, give the obstacle,** such as "a full disk refuses the file". "It is rare", "it
+  was there before" and "the tests must run again" are no obstacles.
+- **Ask the user before you leave a limit that can be fixed.** The report at the end of the work
+  is too late.
+
+The same holds for an old defect that a review finds in what the diff touches, such as a sentence
+or a screenshot that was wrong before the branch.
 
 ## Have the diff reviewed by subagents
 
@@ -235,8 +251,9 @@ the diff and its task, not your conclusions, so that it does not only confirm th
     `docs/screenshots.py` that show it, opens their images in `docs/images/`, and reports each
     image that no longer matches the code, with its scene. It also checks the steps of the
     tutorial of `docs/getting-started.md` against the example app. Take the reported scenes
-    again with `make screenshots SCENES="..."`, then look at the new images before you commit
-    them.
+    again with `make screenshots SCENES="..."`, also those that were wrong before the branch. Then
+    compare the new images with the old ones before you commit them: keep the old ones when they
+    show the same.
   - **The changelog.** It reads the whole "Unreleased" section of `CHANGELOG.md`, and reports two
     lines that contradict each other or say the same change twice.
 
@@ -327,7 +344,7 @@ skill. It holds the writing rules, which document owns what, and the checks.
 - **Write the docs with each code change,** a fix included, not only with a new feature. Check
   each document that describes the code you change: the user guide, `ROADMAP.md` (§13's
   recovery rules for a new case), the implementation guide (its pitfalls and tests), the
-  docstrings. Say what changes, and the limits that remain. Ask for permission first (see
+  docstrings. Say what changes, and the limits that can't be fixed. Ask for permission first (see
   "Permission for documentation and tests"), then write them.
 - **Change the docs in the commit that changes the behavior.** A change that users see gets a
   line under "Unreleased" in `CHANGELOG.md`, written as the `documentation-style` skill says.
