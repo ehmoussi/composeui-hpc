@@ -664,6 +664,11 @@ overlapping, across all their apps and computers:
   `run.sh` may already read them.
 - A launch starts `run.sh` once: it creates the folder's `launched` file with `noclobber`, and
   a booking refuses a run that has it. Two computers that launch the same run start it once.
+- A `run.sh` that can't write its `boot_id` or its `pid`, such as on a full disk, never starts the
+  command. Without a `pid`, the command would compute unseen, and another run could take its cores.
+  `run.sh` removes `launched` under the run folder's lock, then ends: the run waits, and the app
+  launches it again at its next checks, until the disk has space. A full disk refuses an
+  `exit_code` too, so the folder can't say that the run failed.
 - Every run is booked, on every machine, the local one included.
 - The app can count the machine's cores, and the free ones, without a booking: the booking
   script reads the bookings under the lock and prints `{"total": n, "free": m}`. A view uses it
@@ -695,7 +700,8 @@ overlapping, across all their apps and computers:
   - A run bigger than all the machine's cores is refused at Run.
   - The run folder says it waits: it is `sent`, without a `launched` file. So the queue comes
     back after Open, and another computer sees it. A launch that booked, then didn't start
-    `run.sh`, leaves a `cores` file: the run still waits, and books again.
+    `run.sh`, or whose `run.sh` couldn't write its `pid`, leaves a `cores` file: the run still
+    waits, and books again.
 - The app's record keeps the cores that a run got, in `taskset` syntax, so that a view can show
   "cores 8-15". They are read from the run's `cores` file, in the command that reads the states:
   also for a run taken over, or whose launch a drop cut. Before `launched`, the run can be booked
@@ -767,8 +773,8 @@ app follow an older app's runs.
   cores           the run's booked cores, in taskset syntax
   memory_cap      cgroup | systemd | uncapped: how run.sh capped the memory, with a memory limit
   cgroup          the path of the run's cgroup, when run.sh made one
-  launched        made once by the launch, with noclobber, before run.sh starts: a run is
-                  never launched twice
+  launched        made by the launch, with noclobber, before run.sh starts: the command is
+                  never started twice. Removed by a run.sh that can't write its pid
   boot_id         the machine's boot when run.sh started, written before pid
   pid             run.sh's process, the leader of the run's session
   cancel_requested  written by a cancel, or by run.sh when it gets TERM, INT or HUP
@@ -1128,6 +1134,7 @@ command that started in another folder than on a server.
 | The app stopped between the send and the launch | On Open, execution `unknown`; the checking job reads the folder, and launches the run when its cores are free |
 | The computer sleeps, or the connection drops, during the launch | The booking and the start are one command, which goes on without the computer once the machine has the whole script: the run starts, or waits for its cores. Before that, nothing is booked, and the run stays `sent`. The checking job reads which |
 | The launch fails after the send, such as a booking that can't be read | The run stays `sent`, not `failed`; the checking job reads it, and its error says why |
+| The machine's disk is full as the run starts | The command never starts. The run stays `sent`, without `launched`: `waiting_for_cores`. The checking job launches it again at each check, and its error says why. A cancel ends it |
 | The connection drops while following | The log says "Connection lost, reconnecting…"; the stream restarts from byte N, every 30 s at most, until the run ends; the execution state stays. The run's connection state is the checking job's |
 | The machine of a running run leaves the list of machines, or can't be reached from this computer | Connection `lost`, the execution state stays; the checking job reads the run again once the machine is back |
 | The machine never comes back | The user abandons the run: transfer `abandoned`, the last execution state stays, and the machine is free to remove. A check that reads the machine after the abandon doesn't check, launch or retrieve it, also after Open, and it can't be canceled. Refused while the session's `RunJobs` sends or retrieves it; another session's send or retrieval leaves it abandoned. "Follow again" reads every folder first: a folder gone or a machine that doesn't answer leaves the run abandoned, and a cut send ends as Open ends it |
@@ -1273,9 +1280,10 @@ from the first version:
 - **The TLA+ specs** of `specs/` model a protocol that several machines share through files, where
   a wrong order of events is rare and silent. A model checker tries every order. The first one,
   `Bookings.tla`, holds the core bookings and the start of a run (section 9): two runs never share
-  a core, and a run never starts twice. It assumes that a `run.sh` that started writes its `pid`
-  within the 5 minutes of its booking, once no launch waits for it. The spec of a later provider,
-  such as SLURM's, can come before its code. Runs of the real code are checked against the spec.
+  a core, and a command never starts twice. It assumes that a `run.sh` that started writes its `pid`
+  within the 5 minutes of its booking, or never does, once no launch waits for it. The spec
+  of a later provider, such as SLURM's, can come before its code. Runs of the real code are checked
+  against the spec.
 - **A SLURM in a container** runs the SLURM provider's contract tests. It doesn't replace a test
   on a real cluster: accounting, file systems and policies differ between sites.
 - **The cases found so far**, each a test:

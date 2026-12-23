@@ -824,6 +824,44 @@ def test_a_run_that_has_started_is_never_launched_again(provider: PlainProvider)
         provider.launch(attempt)
 
 
+def _refuse_its_pid(provider: PlainProvider, attempt: Attempt) -> Path:
+    """Launch ``attempt`` on a disk that refuses its ``pid``, as a full one; return what does."""
+    provider.send(attempt)
+    full = Path(attempt.folder.as_posix()) / "pid.tmp"
+    full.symlink_to("/dev/full")
+    with pytest.raises(ProviderError, match=r"run\.sh couldn't write its pid: is the disk full\?"):
+        provider.launch(attempt)
+    return full
+
+
+def test_a_run_that_can_t_write_its_pid_waits_and_runs_once_the_disk_has_space(
+    provider: PlainProvider,
+) -> None:
+    """Its command never started: the app can launch it again, as any run that waits."""
+    attempt = _attempt(provider)
+    ref = RunRef(provider.machine.name, attempt.folder)
+    full = _refuse_its_pid(provider, attempt)
+    assert provider.states([ref])[ref].execution is ExecutionState.waiting_for_cores
+
+    full.unlink()
+    provider.launch(attempt)
+
+    _wait_for_state(provider, ref, ExecutionState.completed)
+    log = (_folder(ref) / "run" / "log").read_text()
+    assert log.count(" cores ") == 1  # the solver's first line, once
+
+
+def test_a_run_that_can_t_write_its_pid_can_be_canceled(provider: PlainProvider) -> None:
+    """A run whose start was refused doesn't have to wait for the disk: it can be canceled."""
+    attempt = _attempt(provider)
+    ref = RunRef(provider.machine.name, attempt.folder)
+    _refuse_its_pid(provider, attempt)
+
+    provider.cancel(ref)
+
+    assert provider.states([ref])[ref].execution is ExecutionState.canceled
+
+
 def test_a_run_bigger_than_all_the_cores_is_refused_before_its_folder_is_made(
     provider: PlainProvider,
 ) -> None:

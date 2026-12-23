@@ -351,8 +351,8 @@ chpc_wait() {
   [ "$chpc_again" -eq 127 ] || chpc_code=$chpc_again
 }
 command exec 9>> "$chpc_dir/lock" && flock 9 && [ -e "$chpc_dir/request.json" ] || exit 90
-chpc_put boot_id "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
-chpc_put pid $$
+chpc_put boot_id "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" && chpc_put pid $$ || {
+  rm -f "$chpc_dir/launched"; exit 1; }
 exec 9>&-
 cd "$chpc_dir/run" || { chpc_finish 90; exit 90; }
 exec >> "$chpc_dir/run/log" 2>&1
@@ -416,6 +416,12 @@ Why it looks like this:
 - **Every file goes through `.tmp` and `mv`**, so a reader never sees an empty file. `boot_id`
   is written before `pid`, and both before `state=running`: a reader that finds `pid` finds
   the boot it belongs to, and a reader that sees `running` finds both.
+- **Without `boot_id` and `pid`, the command never starts.** On a full disk, the command would
+  compute without a `pid`: no state shows it, no cancel reaches it, and its booking turns stale. An
+  `exit_code` can't tell this end: the disk refuses it too. A removal still works, so `run.sh`
+  removes `launched`, and the run waits to be launched again. It does so under the folder's lock,
+  and only exits after it: the next launch can't meet a `run.sh` that goes on. A limit remains: a
+  network disk can report a full quota only as the file closes, which the shell may not see.
 - **`run.sh` writes the verdict of a cancel: `canceled`.** `cancel_requested` says that a
   cancel was asked; `canceled` says that it reached the run before the command ended. A cancel
   that comes after the end leaves the exit code alone. `canceled` is written before
@@ -494,7 +500,8 @@ Step 5 starts `run.sh` with `setsid nohup sh "$dir/run.sh" </dev/null >/dev/null
 
 Tests: `tests/test_runfolder.py` checks a snapshot of `run.sh` with each cap, and the quoting. It
 runs `run.sh` with `sh` on Linux: the command's exit code, `pid` and `boot_id`, a `TERM` that
-reaches the command under `timeout`, a cancel during the setup lines, `run/` missing, and a run with
+reaches the command under `timeout`, a cancel during the setup lines, `run/` missing, a `boot_id` or
+a `pid` that a link to `/dev/full` refuses, where the command never starts, and a run with
 a memory limit where `systemd-run` fails: it ends with `0`, and `memory_cap` says `uncapped`. A
 `systemd-run` that doesn't answer is given up at its bound, cut to 1 s, and a cancel during the try
 never starts the command. A plain folder with a `cgroup.procs` stands in for a memory cgroup:
@@ -522,7 +529,8 @@ Done: `runner/providers/`, and the fake solver `examples/solver.py`.
     `state=sent`, then calls `launch(attempt)`. `launch` books the cores (step 9), starts
     `run.sh` detached, and waits until `run.sh` has written `pid`, at most `timeout`. It raises
     `ProviderError` when `run.sh` didn't start, such as without `setsid`, and keeps the
-    folder: `run.sh` may still start.
+    folder: `run.sh` may still start. It raises it at once when `launched` is gone: `run.sh`
+    couldn't write its `pid`, and the run can be launched again.
   - `states(refs)`: one command for all runs. It prints one line per run folder:
     `<index>\tfolder\t<state>\t<exit_code>\t<cancel_requested>\t<canceled>\t<out_of_memory>\t<pid written>\t<alive>\t<launched>\t<cores>\t<memory_cap>\t<holder>`
     (`_LINE` in `providers/plain.py`),
@@ -620,8 +628,9 @@ Tests: `tests/contract/test_provider.py` takes a `provider` fixture, local and o
 `ssh`, and runs the fake solver for real. A solver held by `--wait-for` keeps a run `running`
 while the test acts. The tests cover: the log followed live until the run ends, and resumed
 from a byte offset; exit codes 0 and 3; `request.json`; a refused request that makes no
-folder; a `run.sh` that doesn't start; a run that survives the session of the app that started
-it; a second provider that follows and cancels a run from its folder alone; a line that
+folder; a `run.sh` that doesn't start; a `run.sh` that can't write its `pid`, whose run waits, then
+runs once when it is launched again, or is canceled; a run that survives the session of the app
+that started it; a second provider that follows and cancels a run from its folder alone; a line that
 doesn't parse, a folder gone, and a states command that fails; the table above from
 hand-written files; `machine_stopped` after `KILL` and after a reboot, and a log not followed
 after a reboot; a cancel by `TERM`, by `KILL` after the grace, and during a setup line that
@@ -972,12 +981,13 @@ Pitfalls:
 - **A cut script ends with the exit code 0.** Python runs the part that came, which can define
   functions and call none. So the run starts only after an answer that holds cores.
 - **A booked run can still wait.** A command stopped on the machine between the booking and the
-  start, or an older version's connection that dropped there, leaves a run `sent`, with a `cores`
-  file and no `launched`. The `cores` file stays when the booking turns stale, so it doesn't say
-  that the run started: `launched` does.
+  start, an older version's connection that dropped there, or a `run.sh` that couldn't write its
+  `pid`, leaves a run `sent`, with a `cores` file and no `launched`. The `cores` file stays
+  when the booking turns stale, so it doesn't say that the run started: `launched` does.
 - **Two launches of one run would run the command twice.** `run.sh` writes its `pid` only once
   it runs, so the `pid` can't guard. The launch creates `launched` with `noclobber` (`set -C`),
-  which only one launch can do. A launch that failed keeps it, as `run.sh` may still start.
+  which only one launch can do. A launch that failed keeps it, as `run.sh` may still start. Only a
+  `run.sh` that can't write its `pid` removes it, as it never starts the command.
 - **A `pid` is not proof of life.** A booking is freed only when its run is proven gone, with
   the same rules as `states()`: `boot_id`, the `cmdline` of `run.sh`, or a process left in its
   session.

@@ -36,8 +36,8 @@ and a newer app can follow an older app's runs.
   cores             the run's booked cores
   memory_cap        cgroup, systemd or uncapped: how the memory was capped, with a memory limit
   cgroup            the path of the run's cgroup, when run.sh made one
-  launched          created once by the launch, just before it starts run.sh: a run never
-                    starts twice
+  launched          created by the launch, just before it starts run.sh: a command never starts
+                    twice. Removed by a run.sh that can't write its pid
   boot_id           the machine's boot when run.sh started, written before pid
   pid               run.sh's process, the leader of the run's session
   cancel_requested  written by a cancel, or by run.sh when it gets TERM, INT or HUP
@@ -90,7 +90,9 @@ The files of the run folder come in this order, each written by one part of Comp
    Before the command starts, it keeps the command from starting. While the command runs, it
    sends `TERM` to the command. After the time limit, it leaves the run to `timeout`.
 2. Takes the run folder's `lock`, and writes `boot_id`, then `pid`. If a removal took the
-   folder away meanwhile, it ends there, with the exit code `90`, and starts nothing.
+   folder away meanwhile, it ends there, with the exit code `90`, and starts nothing. If it can't
+   write one of the two files, such as on a full disk, it removes `launched` and ends with the
+   exit code `1`: the command never starts, and the run waits to be launched again.
 3. Enters `run/`, and sends its output to `run/log`. If `run/` is missing, it writes the exit
    code `90` (`EXIT_NO_RUN_FOLDER`).
 4. Writes `running` to `state`.
@@ -113,7 +115,8 @@ The files of the run folder come in this order, each written by one part of Comp
 
 `run.sh` starts in a session of its own, with `setsid nohup`. So it outlives the connection
 and the app. A run starts once: the launch creates the `launched` file with `noclobber`, and a
-second launch, from your computer or another, is refused.
+second launch, from your computer or another, is refused. A run whose `run.sh` couldn't write its
+`pid` can be launched again, as its command never started.
 
 ## Caps
 

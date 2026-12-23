@@ -21,9 +21,13 @@
 (* as while a computer sleeps. One case is left out, an assumption that    *)
 (* nothing in the code guarantees: a run.sh that has started, and that no  *)
 (* command waits for any more, writes its `pid` before its booking is 5    *)
-(* minutes old, or never does. One that never does isn't counted as        *)
-(* computing: a run.sh that can't write its `pid`, such as on a full disk, *)
-(* is left out too.                                                        *)
+(* minutes old, or never does.                                             *)
+(*                                                                         *)
+(* A run.sh can fail to write its `pid`, such as on a full disk. It then   *)
+(* removes `launched` and ends, without starting its command: the run can  *)
+(* be launched again (`PidFirst`). Before, it started its command all the  *)
+(* same: with `PidFirst` FALSE, the run computes without a `pid`, its      *)
+(* booking turns stale, and two runs share the core.                       *)
 (*                                                                         *)
 (* The core lists, the cancels, the removals, a run killed without         *)
 (* `exit_code` and a machine that restarts are left out.                   *)
@@ -33,7 +37,8 @@ EXTENDS Naturals
 CONSTANTS
     Runs,
     Computers,
-    OneCommand  \* one command books and starts, under the lock
+    OneCommand,  \* one command books and starts, under the lock
+    PidFirst     \* run.sh starts its command only once its `pid` is written
 
 NoRun == "none"
 Free == "free"
@@ -44,13 +49,17 @@ VARIABLES
     command,  \* the run that each computer's command launches, or NoRun
     lock,     \* the computer whose command holds the bookings' lock, or Free
     \* ghost variable, for the properties only
-    starts    \* how many times each run's run.sh was started
+    starts    \* how many times each run's command was started
 
 vars == <<phase, booking, command, lock, starts>>
 
 \* "sent": no `launched` file. "launched": run.sh is starting. "lost": launched, and run.sh
-\* will never write its `pid`. "running": `pid` is written. "ended": `exit_code` is written
-Phases == {"sent", "launched", "lost", "running", "ended"}
+\* will never write its `pid`. "running": `pid` is written. "hidden": the command goes on without
+\* `pid`. "ended": `exit_code` is written
+Phases == {"sent", "launched", "lost", "running", "hidden", "ended"}
+
+\* the phases of a run whose command goes on, with a `pid` or not
+Computing == {"running", "hidden"}
 
 TypeOK ==
     /\ phase \in [Runs -> Phases]
@@ -89,13 +98,12 @@ Book(c, r) ==
        ELSE booking' = Kept /\ UNCHANGED <<command, lock>>
     /\ UNCHANGED <<phase, starts>>
 
-\* `launched` is created with noclobber, then run.sh is started: once at most
+\* `launched` is created with noclobber, then run.sh is started: once, unless `pid` is refused
 Start(c) ==
     /\ command[c] # NoRun
     /\ phase[command[c]] = "sent"
     /\ phase' = [phase EXCEPT ![command[c]] = "launched"]
-    /\ starts' = [starts EXCEPT ![command[c]] = @ + 1]
-    /\ UNCHANGED <<booking, command, lock>>
+    /\ UNCHANGED <<booking, command, lock, starts>>
 
 \* run.sh writes `pid`, whether a command waits for it or not
 WritePid(r) ==
@@ -103,9 +111,23 @@ WritePid(r) ==
     \* the assumption: see the top
     /\ booking[r] = "fresh" \/ \E c \in Computers : command[c] = r
     /\ phase' = [phase EXCEPT ![r] = "running"]
-    /\ UNCHANGED <<booking, command, lock, starts>>
+    /\ starts' = [starts EXCEPT ![r] = @ + 1]
+    /\ UNCHANGED <<booking, command, lock>>
 
-\* such as without setsid
+\* the disk refuses `pid`. The command that waits for it ends, as it finds `launched` gone: in one
+\* step here, since with `OneCommand` it holds the lock until then and does nothing else
+PidRefused(r) ==
+    /\ phase[r] = "launched"
+    /\ IF PidFirst
+       THEN /\ phase' = [phase EXCEPT ![r] = "sent"]
+            /\ command' = [c \in Computers |-> IF command[c] = r THEN NoRun ELSE command[c]]
+            /\ lock' = IF lock # Free /\ command[lock] = r THEN Free ELSE lock
+            /\ UNCHANGED <<booking, starts>>
+       ELSE /\ phase' = [phase EXCEPT ![r] = "hidden"]
+            /\ starts' = [starts EXCEPT ![r] = @ + 1]
+            /\ UNCHANGED <<booking, command, lock>>
+
+\* such as without setsid, or when neither `pid` nor the removal of `launched` works
 NeverStarts(r) ==
     /\ phase[r] = "launched"
     /\ phase' = [phase EXCEPT ![r] = "lost"]
@@ -124,14 +146,15 @@ FiveMinutes(r) ==
     /\ UNCHANGED <<phase, command, lock, starts>>
 
 End(r) ==
-    /\ phase[r] = "running"
+    /\ phase[r] \in Computing
     /\ phase' = [phase EXCEPT ![r] = "ended"]
     /\ UNCHANGED <<booking, command, lock, starts>>
 
 Next ==
     \/ \E c \in Computers, r \in Runs : Book(c, r)
     \/ \E c \in Computers : Start(c) \/ Cut(c)
-    \/ \E r \in Runs : WritePid(r) \/ NeverStarts(r) \/ FiveMinutes(r) \/ End(r)
+    \/ \E r \in Runs :
+        WritePid(r) \/ PidRefused(r) \/ NeverStarts(r) \/ FiveMinutes(r) \/ End(r)
 
 Spec == Init /\ [][Next]_vars
 
@@ -140,10 +163,10 @@ Spec == Init /\ [][Next]_vars
 \* two runs never compute on the core at once
 NoSharedCore ==
     \A one, other \in Runs :
-        phase[one] = "running" /\ phase[other] = "running" => one = other
+        phase[one] \in Computing /\ phase[other] \in Computing => one = other
 
 \* a run that goes on holds its core for the next bookings
-RunningIsBooked == \A r \in Runs : phase[r] = "running" => booking[r] # "none"
+RunningIsBooked == \A r \in Runs : phase[r] \in Computing => booking[r] # "none"
 
 \* the command of a run never runs twice
 StartedOnce == \A r \in Runs : starts[r] <= 1

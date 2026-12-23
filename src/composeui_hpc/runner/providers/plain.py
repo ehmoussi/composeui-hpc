@@ -150,9 +150,11 @@ echo {FolderState.sent.value} > "$1/state.tmp" && mv -f "$1/state.tmp" "$1/state
 # wait until it has written its pid: from then on, it has trapped TERM and a cancel reaches it.
 # launched is made with noclobber, which creates it only if it doesn't exist: of two launches,
 # one at most starts run.sh, which would otherwise run the command twice. A launch that failed
-# keeps it, as run.sh may still start. It runs under the bookings' lock, just after the booking:
-# another booking finds the pid, or waits. 9>&- closes this lock in run.sh, which outlives the
-# launch. $1: the run folder; $2: the wait for the pid, in tenths of a second.
+# keeps it, as run.sh may still start. run.sh alone removes it, when it can't write its pid: it
+# then never starts the command, and the run waits to be launched again. This runs under the
+# bookings' lock, just after the booking: another booking finds the pid, or waits. 9>&- closes
+# this lock in run.sh, which outlives the launch. $1: the run folder; $2: the wait for the pid,
+# in tenths of a second.
 _LAUNCH = f"""umask 077
 d=$1
 (set -C; : > "$d/launched") 2>/dev/null ||
@@ -160,6 +162,8 @@ d=$1
 setsid nohup sh "$d/run.sh" </dev/null >/dev/null 2>&1 9>&- &
 i=0
 while [ ! -e "$d/pid" ]; do
+  [ -e "$d/launched" ] ||
+    {{ echo "run.sh couldn't write its pid: is the disk full?" >&2; exit {EXIT_NOT_STARTED}; }}
   [ "$i" -lt "$2" ] ||
     {{ echo "run.sh didn't start: is setsid installed?" >&2; exit {EXIT_NOT_STARTED}; }}
   sleep 0.1; i=$((i + 1))
@@ -699,7 +703,9 @@ class PlainProvider:
         or loses its connection: another booking waits for the run's start. Call it again
         for a run that waits for its cores. Raise ``WaitingForCoresError`` when the cores aren't
         free, ``BookingError`` when they can't be booked, and ``ProviderError`` when ``run.sh``
-        didn't start in time; the folder is then kept, as ``run.sh`` may still start.
+        didn't start in time; the folder is then kept, as ``run.sh`` may still start. It raises
+        ``ProviderError`` too when ``run.sh`` couldn't write its ``pid``, such as on a full disk:
+        the command never starts, and the run waits to be launched again.
         """
         folder = attempt.folder
         ref = RunRef(machine=self.machine.name, folder=folder)
@@ -1289,7 +1295,8 @@ def _before_start(folder: _FolderLine) -> ExecutionState:
     """Return the state of a run whose ``run.sh`` hasn't written its ``pid``.
 
     A run that is sent and not launched waits for its cores. It may hold a ``cores`` file: its
-    launch booked them, then didn't start ``run.sh``, such as a command stopped on the machine.
+    launch booked them, then didn't start ``run.sh``, such as a command stopped on the machine, or
+    ``run.sh`` couldn't write its ``pid``.
     ``launch`` books them again.
     """
     if folder.cancel_requested:

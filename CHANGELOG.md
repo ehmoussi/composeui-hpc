@@ -10,6 +10,12 @@ release until version 1.0.
   cores that another run had booked since. The booking and the start are now one command on the
   machine. Update ComposeUI HPC on each of your computers: the problem remains for the runs
   that version 0.1.0 starts.
+- **A run no longer computes when the machine's disk is full as it starts.** `run.sh` started the
+  command even when it couldn't write its `pid`. The app said that the run didn't start, or that
+  the machine stopped, and another run could take its cores. The command now never starts, and the
+  run waits: the app launches it again once the disk has space. Until then, the run
+  shows `waiting_for_cores`, and the app's log says why. A run that version 0.1.0 has sent keeps
+  its old `run.sh`.
 
 ## [0.1.0] - 2026-12-23
 
