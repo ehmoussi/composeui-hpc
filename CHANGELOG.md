@@ -5,6 +5,11 @@ release until version 1.0.
 
 ## [Unreleased]
 
+### Added
+
+- **The Machines screen can say why a run can't start yet.** Give `MachinesScreen.show` the new
+  argument `cannot_start_yet`, from the new `RunRecordTable.cannot_start_yet`.
+
 ### Fixed
 
 - **Two runs no longer share cores when a computer sleeps during a launch.** A computer that
@@ -22,7 +27,8 @@ release until version 1.0.
   "Waiting for cores", and only the app's log said why.
 - **A run whose `run.sh` can't start no longer shows "Starting" for ever.** Without `setsid` on the
   machine, for example, the run was never launched again, and nothing said why. It now waits and
-  says why, as on a full disk, and starts once the tool is there.
+  says why, as on a full disk, and starts once the tool is there. A run still shows "Starting",
+  until you cancel it, when the machine restarts just as the run starts.
 - **A run launched again keeps its cores while it starts.** Its 5 minutes to start count from that
   launch, not from the first one: another run can't take its cores as it starts.
 

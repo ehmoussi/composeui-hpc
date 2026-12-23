@@ -556,7 +556,8 @@ def show_machines(self) -> None:
     records = self.model.runs.records
     holding = {m.name: records.holding(m.name) for m in machines}
     retrieved = {m.name: records.retrieved(m.name) for m in machines}
-    self.main_view.machines.show(machines, holding, retrieved)
+    cannot_start_yet = {m.name: records.cannot_start_yet(m.name) for m in machines}
+    self.main_view.machines.show(machines, holding, retrieved, cannot_start_yet=cannot_start_yet)
 ```
 
 - **`RunRecordTable.holding(name)` returns the IDs of the machine's runs that hold it:** those
@@ -564,6 +565,9 @@ def show_machines(self) -> None:
   another computer took over, doesn't hold it. `holds_machine(record)` tells it for one record.
 - **`RunRecordTable.retrieved(name)` returns the names of the machine's attempts whose results
   are retrieved:** their folders' names, `Attempt.name`, such as `<run ID>` or `<run ID>.2`.
+- **`RunRecordTable.cannot_start_yet(name)` returns why the machine's waiting attempts can't start
+  yet,** by their names: those whose last launch failed. `cannot_start_yet` is optional: without it,
+  such a run shows "Waiting for cores", as its folder doesn't know why it can't start.
 
 The Machines screen, with the runs stored on the machine selected:
 
@@ -732,7 +736,9 @@ machine's provider, as `read_stored` does: it reads the runs in a job. Another m
 cancels the read.
 
 - **One table shows the run folders, sorted by name:** by label, then by date. A folder that
-  can't be read, such as one from a newer version, has its reason in the "Problem" column.
+  can't be read, such as one from a newer version, has its reason in the "Problem" column. So does
+  a run that your computer can't start yet, such as on a full disk: it shows "Can't start yet". A
+  run launched from another computer shows "Waiting for cores": only that computer knows why.
 - **The screen reads the sizes of the folders too,** and shows the workspace's total under the
   table, such as "Your workspace on server holds 12.0 GB." Above the machine's "Warn when the
   workspace passes", it says so as a warning, and asks the user to remove the runs that they no

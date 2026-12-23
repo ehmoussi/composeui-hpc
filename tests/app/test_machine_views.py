@@ -24,6 +24,7 @@ from composeui.core.view import (
     UploadedFile,
 )
 
+from composeui_hpc.app.records import note_launch
 from composeui_hpc.app.views.connection import CheckView
 from composeui_hpc.runner.check import CheckStep
 from composeui_hpc.runner.cores import format_cores
@@ -33,18 +34,22 @@ from composeui_hpc.runner.model import (
     ALL_CORES,
     SSH,
     WSL,
+    Attempt,
     Command,
     Environment,
     ExecutionState,
     Local,
     Machine,
     Resources,
+    Run,
+    RunRef,
+    RunState,
     TransferState,
 )
 from composeui_hpc.runner.providers import PlainProvider
 from composeui_hpc.runner.transport import SSHTransport
 from tests.app.machines import MachinesApp
-from tests.app.runs import GATE, SOLVER, App
+from tests.app.runs import DEADLINE_S, GATE, SOLVER, App, request
 from tests.conftest import remote_path
 
 if TYPE_CHECKING:
@@ -950,6 +955,49 @@ def test_the_runs_show_by_folder_with_those_that_can_t_be_read(
     screen = machines_app.screen
     assert screen.stored_title.text == "Runs on server"
     assert not screen.stored_notice.is_visible
+
+
+def test_a_stored_run_says_why_it_can_t_start_yet_while_its_folder_says_that_it_waits(
+    machines_app: MachinesApp, other_records: RunRecordTable, server: Machine
+) -> None:
+    """The records know why, not the folder. A run started since, by its folder, shows its state.
+
+    The row follows the records at the next ``show``, without another read of the machine.
+    """
+    # records that no service checks: only the test launches their runs
+    machines_app.records = records = other_records
+    provider = PlainProvider(server, SSHTransport("server"), computer="laptop")
+    now = datetime.now(timezone.utc)
+    attempts: dict[str, Attempt] = {}
+    for run_id in ("r1", "r2", "r3"):
+        asked = request("--steps", "1")
+        attempt = Attempt(run_id=run_id, number=1, request=asked, folder=server.workspace / run_id)
+        attempts[run_id] = attempt
+        provider.send(attempt)
+        records.add(Run(id=run_id, request=asked, computer="laptop"), attempt, now)
+        records.observe(attempt, RunState(ExecutionState.waiting_for_cores, now))
+    for run_id in ("r1", "r3"):
+        note_launch(records, attempts[run_id], "The disk is full.")
+    provider.launch(attempts["r3"])
+    ref = RunRef("server", attempts["r3"].folder)
+    provider.wait(ref, poll=0.05, timeout=DEADLINE_S)
+    machines_app.show()
+
+    assert _stored(machines_app) == [
+        ["r1", "r1", "Can't start yet", "The disk is full."],
+        ["r2", "r2", "Waiting for cores", ""],
+        ["r3", "r3", "Completed", ""],
+    ]
+
+    note_launch(records, attempts["r1"], None)
+    note_launch(records, attempts["r2"], "The disk is full.")
+    machines_app.show()
+
+    rows = machines_app.screen.stored.rows(0, 2)
+    assert [[cells[5], cells[8]] for _, cells in rows] == [
+        ["Waiting for cores", ""],
+        ["Can't start yet", "The disk is full."],
+    ]
 
 
 def test_the_actions_on_the_runs_follow_who_holds_them(

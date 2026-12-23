@@ -411,12 +411,11 @@ for every session of the app, that reads the states of the machine's runs every 
   that can't start for another reason, such as cores taken out of the machine or a full disk,
   doesn't stop the others from being tried: the read fails with its error after them, and the log
   says why. The run stays `waiting_for_cores`, with the error of its last try in
-  `record.execution.reason`: the run table and the run's details show "Can't start yet". The reason
-  goes once a try starts the run, or finds only its cores taken. It also goes while a run ahead
-  waits and leaves too few cores: this one isn't tried then. In every other case, each check tries
-  it again. A connection that drops during a try leaves the reason as it was. While a try fails, the
-  checks of the machine come less often, up to ten times `every` apart. A run that can't start holds
-  no core meanwhile.
+  `record.execution.reason`: the views show "Can't start yet". The reason goes once a try starts the
+  run, or finds only its cores taken. It also goes while a run ahead waits and leaves too few cores:
+  this one isn't tried then. In every other case, each check tries it again. A connection that drops
+  during a try leaves the reason as it was. While a try fails, the checks of the machine come less
+  often, up to ten times `every` apart. A run that can't start holds no core meanwhile.
 - **It stops once none of the machine's runs goes on.**
 - **It reads which computer holds each run.** A run that another computer took over gets the
   transfer state `taken_over`: see [Take a run over](app-sessions.md#take-a-run-over).

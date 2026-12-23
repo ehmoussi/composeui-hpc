@@ -400,6 +400,19 @@ class RunRecordTable(SqliteTable):
         )
         return tuple(record for record in map(_record, rows) if waits_for_cores(record))
 
+    def cannot_start_yet(self, machine: str) -> dict[str, str]:
+        """Return why each waiting attempt on ``machine`` can't start yet, by the attempt's name.
+
+        Its last launch failed, such as on a full disk, and its app tries again. An attempt that
+        only waits for its cores isn't there. An attempt's name is that of its folder,
+        ``Attempt.name``. ``MachinesScreen.show`` takes these texts, by machine.
+        """
+        return {
+            record.attempt.name: record.execution.reason
+            for record in self.waiting(machine)
+            if record.execution is not None and record.execution.reason is not None
+        }
+
     def move_ahead(self, attempt: Attempt) -> bool:
         """Move the attempt to the front of its machine's line; return whether it waits there.
 

@@ -1349,6 +1349,9 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
     `StartedAlreadyError`, a `BookingError`, which isn't a reason: the next check reads the run.
   - Pitfall: a run behind a waiting one isn't tried, and its last reason can be out of date. The
     round clears it.
+- `RunRecordTable.cannot_start_yet(machine)` (done): these reasons, by the attempt's name, for
+  `MachinesScreen.show`, which reads the run folders. A row shows its reason only while its folder
+  says that the run waits: the records can be older than the folder.
 - `RunRecord.removed_after_retrieval` and `removed_from_machine(record)` (done): the run folder is
   removed once every file came here (§11). `schema_version` 7 adds the column. It isn't a transfer
   state: each app that tests `retrieved` would miss most of its runs, as machines remove them by

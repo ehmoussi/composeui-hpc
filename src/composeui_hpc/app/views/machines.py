@@ -65,6 +65,7 @@ from composeui_hpc.runner.model import (
     SSH,
     WSL,
     Environment,
+    ExecutionState,
     Local,
     Machine,
     MachineKind,
@@ -195,18 +196,33 @@ class StoredRow:
     problem: str
 
     @classmethod
-    def of_run(cls, run: StoredRun, size: Optional[int] = None) -> StoredRow:
-        """Return the row of a run read from its folder."""
+    def of_run(
+        cls, run: StoredRun, size: Optional[int] = None, *, cannot_start_yet: Optional[str] = None
+    ) -> StoredRow:
+        """Return the row of a run read from its folder.
+
+        ``cannot_start_yet`` is why its last launch failed, which its folder doesn't know. It is
+        left out unless the folder says that the run still waits: it may have started since.
+        """
+        problems = [] if run.problem is None else [str(run.problem)]
+        state = run.state
+        if (
+            cannot_start_yet is not None
+            and state is not None
+            and state.execution is ExecutionState.waiting_for_cores
+        ):
+            state = attrs.evolve(state, reason=cannot_start_yet)
+            problems.append(cannot_start_yet)
         return cls(
             folder=run.ref.folder.name,
             run=run.attempt.run_id,
             environment=run.attempt.request.environment,
             started_by=run.computer,
             holder=run.holder or "",
-            execution=execution_label(run.state),
+            execution=execution_label(state),
             retrieved_by=", ".join(sorted({retrieval.computer for retrieval in run.retrieved})),
             size_mb=_in_mb(size),
-            problem="" if run.problem is None else str(run.problem),
+            problem=" ".join(problems),
         )
 
     @classmethod
@@ -953,6 +969,10 @@ class MachinesScreen(VerticalView):
     _retrieved: dict[str, frozenset[str]] = attrs.field(
         factory=dict, init=False, repr=False, eq=False, metadata={OMIT: True}
     )
+    #: why each attempt that waits can't start yet, by its name, by machine
+    _cannot_start_yet: dict[str, dict[str, str]] = attrs.field(
+        factory=dict, init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
     #: the runs read on the machine shown, by folder name: the folders that can't be read
     #: aren't there, so nothing acts on them
     _runs: dict[str, StoredRun] = attrs.field(
@@ -1038,18 +1058,27 @@ class MachinesScreen(VerticalView):
         machines: Iterable[Machine],
         holding: Optional[Mapping[str, Sequence[str]]] = None,
         retrieved: Optional[Mapping[str, Sequence[str]]] = None,
+        *,
+        cannot_start_yet: Optional[Mapping[str, Mapping[str, str]]] = None,
     ) -> None:
         """Show ``machines``, with the runs that hold each one, and the attempts retrieved.
 
         A machine with runs that go on or aren't retrieved (``holding``, their IDs) can't be
         removed, and its name, address and workspace can't change. "Remove all retrieved"
-        removes the attempts that ``retrieved`` names (``RunRecordTable.retrieved``).
+        removes the attempts that ``retrieved`` names (``RunRecordTable.retrieved``). A run
+        stored there that ``cannot_start_yet`` names shows why
+        (``RunRecordTable.cannot_start_yet``): only this computer's records know it.
         """
+        reasons = {name: dict(runs) for name, runs in (cannot_start_yet or {}).items()}
+        changed = reasons != self._cannot_start_yet
+        self._cannot_start_yet = reasons
         self._machines = {machine.name: machine for machine in machines}
         self._holding = {name: tuple(runs) for name, runs in (holding or {}).items() if runs}
         self._retrieved = {name: frozenset(runs) for name, runs in (retrieved or {}).items()}
         self._show_machines()
         self._machine_selected()
+        if changed:
+            self._show_runs(self._stored_runs)
         self._update_stored_buttons()
         self._show_total()  # the machine's workspace_warn_gb may have changed
 
@@ -1251,7 +1280,13 @@ class MachinesScreen(VerticalView):
         self._runs = {run.ref.folder.name: run for run in stored.runs}
         known = self._sizes.folders if isinstance(self._sizes, StoredSizes) else ()
         sizes = {folder.ref: folder.size for folder in known}
-        rows = [StoredRow.of_run(run, sizes.get(run.ref)) for run in stored.runs]
+        reasons = self._cannot_start_yet.get(self._stored_machine or "", {})
+        rows = [
+            StoredRow.of_run(
+                run, sizes.get(run.ref), cannot_start_yet=reasons.get(run.attempt.name)
+            )
+            for run in stored.runs
+        ]
         rows += [
             StoredRow.of_unreadable(folder, sizes.get(folder.ref)) for folder in stored.unreadable
         ]

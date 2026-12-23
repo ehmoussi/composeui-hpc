@@ -85,6 +85,7 @@ class MachinesApp:
             machines,
             {m.name: self.records.holding(m.name) for m in machines},
             {m.name: self.records.retrieved(m.name) for m in machines},
+            cannot_start_yet={m.name: self.records.cannot_start_yet(m.name) for m in machines},
         )
 
     def wait(self, until: Callable[[], bool]) -> None:

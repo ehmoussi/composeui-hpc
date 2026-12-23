@@ -199,6 +199,22 @@ def test_the_reason_of_a_failed_launch_is_written_only_for_a_run_that_waits(
     assert records.get(run.id).execution == running
 
 
+def test_the_attempts_that_cannot_start_yet_are_those_that_wait_after_a_failed_launch(
+    records: RunRecordTable,
+) -> None:
+    """By name, with why: not one that only waits for its cores, or that its app let go."""
+    for run_id, machine in (("a", "server"), ("b", "server"), ("c", "server"), ("d", "cluster")):
+        run, attempt = _run(run_id, machine=machine)
+        records.add(run, attempt, T0)
+        records.observe(attempt, RunState(ExecutionState.waiting_for_cores, T0))
+        if run_id != "b":
+            note_launch(records, attempt, f"the disk is full for {run_id}")
+        if run_id == "c":
+            records.set_transfer(attempt, TransferState.abandoned, T0)
+
+    assert records.cannot_start_yet("server") == {"a": "the disk is full for a"}
+
+
 def test_a_waiting_run_read_again_keeps_the_reason_of_its_failed_launch(
     records: RunRecordTable,
 ) -> None:

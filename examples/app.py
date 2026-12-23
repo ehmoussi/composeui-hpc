@@ -741,6 +741,7 @@ class ExampleApp:
             machines,
             {m.name: records.holding(m.name) for m in machines},
             {m.name: records.retrieved(m.name) for m in machines},
+            cannot_start_yet={m.name: records.cannot_start_yet(m.name) for m in machines},
         )
 
     def _update(self, change: Callable[[tuple[hpc.Machine, ...]], Sequence[hpc.Machine]]) -> None:
