@@ -72,7 +72,12 @@ ignore = [
 
 [tool.ruff.lint.flake8-type-checking]
 # field annotations are resolved at runtime
-runtime-evaluated-decorators = ["attrs.define", "attrs.frozen", "composeui.core.view.define_view"]
+runtime-evaluated-decorators = [
+    "attrs.define",
+    "attrs.frozen",
+    "composeui.core.view.define_view",
+    "composeui.define_view",
+]
 
 [tool.ruff.lint.isort]
 # Every module postpones annotation evaluation (enforced by I002, added by `make lint`).

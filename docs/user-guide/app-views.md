@@ -23,8 +23,6 @@ The samples add these imports to the minimal app's, and this method to `App`:
 ```python
 from typing import Any, Callable
 
-from composeui.core.jobs import Job
-
 from composeui_hpc.app import RunRecord
 ```
 
@@ -100,8 +98,8 @@ from composeui_hpc.app.views import (
 )
 
 
-@define_view
-class AppView(MainView):
+@cui.define_view
+class AppView(cui.MainView):
     ...  # the fields of the minimal app, then:
     selector: MachineSelector = Factory(MachineSelector)
     resources: ResourcesDialog = Factory(ResourcesDialog)
@@ -348,8 +346,8 @@ Put them in your main view:
 from composeui_hpc.app.views import RemoteFiles, RetrieveDialog, SendDialog, confirms_send
 
 
-@define_view
-class AppView(MainView):
+@cui.define_view
+class AppView(cui.MainView):
     ...  # the fields above, then:
     send: SendDialog = Factory(SendDialog)
     choice: RetrieveDialog = Factory(RetrieveDialog)
@@ -455,7 +453,7 @@ class App:
         with self.refusals_shown():
             self.then_read(run.attempt.run_id, self.jobs.remove([run]))
 
-    def then_read(self, run_id: str, job: Optional[Job[Any, Any]]) -> None:
+    def then_read(self, run_id: str, job: Optional[cui.Job[Any, Any]]) -> None:
         """Read the run's files again once the job ends, if they still show."""
         if job is None:
             return  # a transfer of this run goes on
@@ -533,8 +531,8 @@ The files of a run that goes on, with "Fetch a copy":
 from composeui_hpc.app.views import MachinesScreen, TestConnection
 
 
-@define_view
-class AppView(MainView):
+@cui.define_view
+class AppView(cui.MainView):
     ...  # the fields above, then:
     machines: MachinesScreen = Factory(MachinesScreen)
     connection: TestConnection = Factory(TestConnection)
@@ -577,9 +575,6 @@ in [Take a run over](app-sessions.md#take-a-run-over).
 
 <!-- not run -->
 ```python
-from composeui.core.model import RefusedError
-
-
 class App:
     def __init__(self, main_view: AppView, model: Model) -> None:
         ...  # as above, then:
@@ -612,7 +607,7 @@ class App:
         try:
             self.update(change)
         except hpc.MachinesError as error:
-            raise RefusedError(str(error)) from error  # the dialog shows it, and stays open
+            raise cui.RefusedError(str(error)) from error  # the dialog shows it, and stays open
         if old is None:
             self.test(machine)
 
@@ -650,7 +645,7 @@ class App:
     def remove_runs(self, runs: tuple[hpc.StoredRun, ...]) -> None:
         self.then_refresh(self.jobs.remove(runs))
 
-    def then_refresh(self, job: Job[Any, Any]) -> None:
+    def then_refresh(self, job: cui.Job[Any, Any]) -> None:
         """Read the runs of the machine again once the job ends."""
         job.finished.connect(lambda _result: self.main_view.machines.refresh())
         job.failed.connect(self.refresh_failed)
