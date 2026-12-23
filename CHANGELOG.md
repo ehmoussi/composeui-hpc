@@ -33,8 +33,9 @@ release until version 1.0.
   "Waiting for cores", and only the app's log said why.
 - **A run whose `run.sh` can't start no longer shows "Starting" for ever.** Without `setsid` on the
   machine, for example, the run was never launched again, and nothing said why. It now waits and
-  says why, as on a full disk, and starts once the tool is there. A run still shows "Starting",
-  until you cancel it, when the machine restarts just as the run starts.
+  says why, as on a full disk, and starts once the tool is there. A run whose machine restarts just
+  as it starts, or whose launch is killed just then, waits too, then starts again. The runs that
+  version 0.1.0 has sent keep their old `run.sh`, and still show "Starting".
 - **A run launched again keeps its cores while it starts.** Its 5 minutes to start count from that
   launch, not from the first one: another run can't take its cores as it starts.
 - **A damaged `bookings.json` on a machine says what to do.** The error of a launch, or of a count

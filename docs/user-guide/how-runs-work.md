@@ -13,8 +13,6 @@ A few words of Linux come back on this page:
   the hang-up signal of a closed terminal.
 - **`flock`** holds a lock on a file: of two programs that take it, the second waits for the
   first to let it go.
-- **`noclobber`** (`set -C`) is the shell option that refuses to overwrite a file that exists:
-  of two programs that create the same file, one only succeeds.
 - **A cgroup** is a Linux group of processes that the kernel holds to a memory limit.
 
 ## The run folder
@@ -37,10 +35,12 @@ and a newer app can follow an older app's runs.
   memory_cap        cgroup, systemd or uncapped: how the memory was capped, with a memory limit
   cgroup            the path of the run's cgroup, when run.sh made one
   launched          created by the launch, just before it starts run.sh: a command never starts
-                    twice. Removed once run.sh has ended without its pid
+                    twice. Locked by run.sh until its pid is written. Removed once
+                    run.sh has ended without its pid
   boot_id           the machine's boot when run.sh started, written before pid
   pid               run.sh's process, the leader of the run's session
   cancel_requested  written by a cancel, or by run.sh when it gets TERM, INT or HUP
+                    once its pid is written
   canceled          the cancel reached the run before its command ended
   out_of_memory     the kernel killed the run for its memory limit, in its cgroup
   exit_code         written by run.sh when it ends, or by a cancel that had to kill run.sh
@@ -53,8 +53,9 @@ and a newer app can follow an older app's runs.
 - **Each attempt of a run has its folder.** A run tried again runs in `<workspace>/<run-id>.2/`,
   then `.3`. The folder of the first attempt keeps its name, `<run-id>`.
 - **The folder is private.** It is made with `umask 077`: only the account can read it.
-- **Each file is written beside, then moved,** or created at once, as `launched` is. A reader
-  never finds an empty `pid` or `exit_code`.
+- **Each file is written beside, then moved,** except two. `cancel_requested` is created empty, and
+  stays so. `launched` gets its name with a hard link, once it is filled. On a file system without
+  hard links, it is created empty, then filled. A reader never finds an empty `pid` or `exit_code`.
 - **Format versions.** `request.json` and `retrieved` carry a format version. `request.json` is
   written in the oldest format that holds the fields that the request uses. A newer version of
   ComposeUI HPC reads the folders of an older one. An older version refuses a folder in a newer
@@ -72,9 +73,9 @@ The files of the run folder come in this order, each written by one part of Comp
 2. **The booking chooses the cores.** Under `flock`, the booking script writes the run's
    `cores`. When too few cores are free, the run waits, `sent` without `launched`.
 3. **The launch starts `run.sh`,** in the same command as the booking, under the same lock. It
-   creates `launched` with `noclobber`, then starts `run.sh` with `setsid nohup`, and waits for
-   its `pid`. When `run.sh` ends without one, such as without `setsid`, it removes `launched`
-   and `cores`: the run waits, and holds no core.
+   creates `launched` if it doesn't exist, locks it, then starts `run.sh` with `setsid nohup`, and
+   waits for its `pid`. When `run.sh` ends without one, such as without `setsid`, it removes
+   `launched` and `cores`: the run waits, and holds no core.
 4. **`run.sh` runs the command.** It writes `boot_id`, `pid`, `running` to `state`, and, with a
    memory limit, `memory_cap`. Once the command ends, it writes `out_of_memory` or `canceled` if
    they apply, then `exit_code`, then `ended` to `state`.
@@ -88,13 +89,15 @@ The files of the run folder come in this order, each written by one part of Comp
 
 `run.sh` is the wrapper of the run, written for each attempt. The provider writes it. In order, it:
 
-1. Sets `umask 077`, and traps `TERM`, `INT` and `HUP`. The trap writes `cancel_requested`.
-   Before the command starts, it keeps the command from starting. While the command runs, it
-   sends `TERM` to the command. After the time limit, it leaves the run to `timeout`.
-2. Takes the run folder's `lock`, and writes `boot_id`, then `pid`. If a removal took the
-   folder away meanwhile, it ends there, with the exit code `90`, and starts nothing. If it can't
-   write one of the two files, such as on a full disk, it removes `launched` and ends with the
-   exit code `1`: the command never starts, and the run waits to be launched again.
+1. Sets `umask 077`, and traps `TERM`, `INT` and `HUP`. Before `pid` is written, the trap ends
+   `run.sh` without a mark: the run waits again. After that, it writes `cancel_requested`. Until the
+   command starts, it keeps the command from starting. While the command runs, it sends `TERM` to
+   the command. After the time limit, it leaves the run to `timeout`.
+2. Takes the run folder's `lock`, and writes `boot_id`, then `pid`. If a removal took the folder
+   away meanwhile, it ends there, with the exit code `90`, and starts nothing. If it can't write one
+   of the two files, such as on a full disk, it removes `launched` and ends with the exit code `1`:
+   the command never starts, and the run waits to be launched again. Once both files are written, it
+   puts `pid` on the disk, for a power cut, and frees its locks.
 3. Enters `run/`, and sends its output to `run/log`. If `run/` is missing, it writes the exit
    code `90` (`EXIT_NO_RUN_FOLDER`).
 4. Writes `running` to `state`.
@@ -115,10 +118,11 @@ The files of the run folder come in this order, each written by one part of Comp
     then removes the cgroup. Writes `canceled` if the cancel reached the run before the command
     ended, then `exit_code`, then `ended` to `state`.
 
-`run.sh` starts in a session of its own, with `setsid nohup`. So it outlives the connection
-and the app. A run starts once: the launch creates the `launched` file with `noclobber`, and a
+`run.sh` starts in a session of its own, with `setsid nohup`. So it outlives the connection and the
+app. A run starts once: the launch creates the `launched` file only if it doesn't exist, and a
 second launch, from your computer or another, is refused. A run whose `run.sh` ended without its
-`pid` can be launched again, as its command never started.
+`pid`, such as when the machine restarts just then, can be launched again, as its command never
+started.
 
 ## Caps
 
@@ -190,7 +194,8 @@ does to a run.
   - the run has no `pid` 5 minutes after it was last booked.
 - **A run booked again keeps its cores**, as its `run.sh` may already read them. Its 5 minutes start
   again.
-- **A run that waits for its cores** is `sent`, without a `launched` file.
+- **A run that waits for its cores** is `sent`, without a `launched` file, or with that of a start
+  that died: its `run.sh` ended without a `pid`, such as when the machine restarted.
 - **With `hpc.ALL_CORES`,** the booking script reads the cores that the account's processes may
   use, on the machine, at each booking. It refuses a run that takes more cores than that.
 
@@ -213,7 +218,7 @@ matches gives the state:
 | another `exit_code` | `failed`, "The command ended with exit code N." |
 | `pid`, and `run.sh`'s session goes on | `running` |
 | no `pid`, with `cancel_requested` | `canceled` |
-| no `pid`, `sent` without `launched` | `waiting_for_cores` |
+| no `pid`, `sent` without `launched`, or with the `launched` of a start that died | `waiting_for_cores` |
 | no `pid`, otherwise | `submitting` |
 | `pid`, the session gone, with `cancel_requested` | `canceled` |
 | `pid`, the session gone, no `exit_code` | `machine_stopped`, "The machine stopped during the run: its process is gone, with no exit code." Usually a reboot: `boot_id` differs |

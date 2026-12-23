@@ -331,11 +331,16 @@ chpc_finish() {
   [ -z "$chpc_cancel" ] || chpc_put canceled 1
   chpc_put exit_code "$1"; chpc_put state ended
 }
+chpc_sync() {
+  sync -d "$@" 2>/dev/null || python3 -c 'import os, sys
+[os.fsync(os.open(path, os.O_RDONLY)) for path in sys.argv[1:]]' "$@" 2>/dev/null
+}
 chpc_cancel=
 chpc_child=
 chpc_ended=
 chpc_limit_at=
 chpc_on_signal() {
+  [ -n "$chpc_child" ] || [ -e "$chpc_dir/pid" ] || exit 1
   touch "$chpc_dir/cancel_requested"
   [ -z "$chpc_ended" ] || return 0
   if [ -z "$chpc_child" ]; then chpc_cancel=1
@@ -353,7 +358,8 @@ chpc_wait() {
 command exec 9>> "$chpc_dir/lock" && flock 9 && [ -e "$chpc_dir/request.json" ] || exit 90
 chpc_put boot_id "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" && chpc_put pid $$ || {
   rm -f "$chpc_dir/launched"; exit 1; }
-exec 9>&-
+chpc_sync "$chpc_dir/pid" "$chpc_dir"
+exec 8>&- 9>&-
 cd "$chpc_dir/run" || { chpc_finish 90; exit 90; }
 exec >> "$chpc_dir/run/log" 2>&1
 chpc_put state running
@@ -568,7 +574,8 @@ The states that the run folder's files give. The first row that matches gives th
 | `exit_code` 90, 91, 137 or other | `failed`, with a reason |
 | No `exit_code`, process alive | `running` |
 | No `pid`, `cancel_requested` | `canceled`: `run.sh`, if it starts, never starts the command |
-| No `pid` | `submitting`: `run.sh` is starting, or was never started |
+| No `pid`, `sent` without `launched`, or with the `launched` of a start that died | `waiting_for_cores` |
+| No `pid` | `submitting`: `run.sh` is starting |
 | No `exit_code`, process gone, `cancel_requested` | `canceled`: killed before the cancel wrote `exit_code` |
 | No `exit_code`, process gone | `machine_stopped` |
 | No folder | `unknown`, with "The run folder no longer exists" |
@@ -629,15 +636,17 @@ and runs the fake solver for real. A solver held by `--wait-for` keeps a run `ru
 test acts. The tests cover: the log followed live until the run ends, and resumed from a byte
 offset; exit codes 0 and 3; `request.json`; a refused request that makes no folder; a `run.sh` that
 ends before it starts, or can't write its `pid`, whose run waits, then runs once when it is launched
-again, or is canceled; a `run.sh` slow to start, never launched twice; a run that survives the
-session of the app that started it; a second provider that follows and cancels a run from its folder
-alone; a line that doesn't parse, a folder gone, and a states command that fails; the table above
-from hand-written files; `machine_stopped` after `KILL` and after a reboot, and a log not followed
-after a reboot; a cancel by `TERM`, by `KILL` after the grace, and during a setup line that blocks;
-a cancel after a `completed`, `failed` or `machine_stopped` end, before `run.sh` writes `pid` (the
-run is `canceled` at once, even if `run.sh` never starts), and of a folder gone; a damaged `pid`; a
-`pid` that another process took, a session leader, which is neither followed nor signaled; a run
-whose `run.sh` alone was killed, `running` until a cancel ends its session.
+again, or is canceled; a `run.sh` slow to start, never launched twice; a start that dies once no
+launch waits, by `KILL` or `TERM`, whose run starts again, or is removed without a cancel; a run
+that survives the session of the app that started it; a second provider that follows and cancels a
+run from its folder alone; a line that doesn't parse, a folder gone, and a states command that
+fails; the table above from hand-written files; `machine_stopped` after `KILL` and after a reboot,
+and a log not followed after a reboot; a cancel by `TERM`, by `KILL` after the grace, and during a
+setup line that blocks; a cancel after a `completed`, `failed` or `machine_stopped` end, before
+`run.sh` writes `pid` (the run is `canceled` at once, even if `run.sh` never starts), and of a
+folder gone; a damaged `pid`; a `pid` that another process took, a session leader, which is neither
+followed nor signaled; a run whose `run.sh` alone was killed, `running` until a cancel ends its
+session.
 
 The orders that a reader relies on are tested with a process held at the exact step, by a
 fake tool first on `PATH` or by a function of the setup lines. A fake `mv` holds `run.sh`
@@ -929,7 +938,7 @@ Done: `runner/bookings.py`, `runner/bookings_remote.py`, and the bookings in `Pl
   step 5, in one command. When the cores aren't free, it raises `WaitingForCoresError(ref, free)`:
   the run stays `sent`, and the app calls `launch` again later.
 - `PlainProvider.states` reports `waiting_for_cores` for a run that is `sent`, without a
-  `launched` file.
+  `launched` file, or with that of a start that died.
 - `PlainProvider.check` refuses a run that takes more cores than the machine's list holds, or
   that allows cores that the list doesn't hold: `cores_wanted(resources)` is
   `threads × max(ranks, 1)`. With `ALL_CORES`, `check` can't read them: `start` does, in the
@@ -993,14 +1002,43 @@ Pitfalls:
   start, or an older version's connection that dropped there, leaves a run `sent`, with a `cores`
   file and no `launched`. The `cores` file stays when the booking turns stale, so it doesn't say
   that the run started: `launched` does.
-- **Two launches of one run would run the command twice.** `run.sh` writes its `pid` only once
-  it runs, so the `pid` can't guard. The launch creates `launched` with `noclobber` (`set -C`),
-  which only one launch can do. A launch that stops waiting keeps it, as `run.sh` may still start.
-  It is removed only once nothing can start the command: by a `run.sh` that can't write its `pid`,
-  or by a launch whose `run.sh` has ended without one.
+- **Two launches of one run would run the command twice.** `run.sh` writes its `pid` only once it
+  runs, so the `pid` can't guard. The launch fills a temporary file, then names it `launched` with
+  `ln`, which only one launch can do. A launch that stops waiting keeps it, as `run.sh` may still
+  start. It is removed only once nothing can start the command: by a `run.sh` that can't write its
+  `pid`, by a launch whose `run.sh` has ended without one, or by the next booking once `run.sh`
+  died.
 - **A `run.sh` that has ended is seen by its process.** `setsid` doesn't fork here (step 5), so the
   background process of the launch is `run.sh`'s. The launch reads whether it goes on before it
   reads the `pid`: a quick run has ended too, with its `pid` written.
+- **A `run.sh` that dies once no launch waits is seen by its lock.** A process number in `launched`
+  could be another process's after a reboot, or never be written. A lock on `launched`, which
+  `run.sh` inherits on the descriptor 8, ends with the process, whatever ends it (`START_DIED`).
+  `launched` has its text before its lock: an empty one comes from an older version, or is
+  being made where `ln` fails (see below). Read the `pid` after the lock: `run.sh` frees the lock
+  once its `pid` is written.
+- **A launch killed as it makes `launched` must not block the run.** Created, then filled, the file
+  would stay empty for ever, and nothing would tell it from an older version's. `ln` names it once
+  it holds the machine's name: killed after that, the launch leaves a file that nobody locks. On a
+  file system without hard links, the launch creates it with `noclobber` (`set -C`), then fills it:
+  there, a launch killed between the two still leaves the run `submitting`.
+- **A hard link can hide a lock.** On WSL's `/mnt/c`, `flock` on one name isn't seen by the other:
+  the start would look dead, and the command would run twice. The launch locks `launched` by that
+  name.
+- **Each launch needs its own temporary file.** Two nodes that share the folder, and not their
+  locks, would replace each other's: `ln` would name the other's file. Its name holds the machine
+  and the process.
+- **A reader's lock can meet the launch's.** `states` tries the lock for a moment. The launch waits
+  for it (`flock -w`): with `flock -n`, it could fail, and say that the disk is full.
+- **A lock can be unseen from another node.** The login nodes of a cluster can share the run folder
+  and not its `flock`s: a start on one would look dead from the other, and the command would run
+  twice. `launched` holds the machine's name (`uname -n`), and only that machine believes a free
+  lock.
+- **A shutdown sends `TERM` before `KILL`.** Before the `pid`, `run.sh` must not take a signal for a
+  cancel: the run would be `canceled`, and never start again. The app's cancel sends no signal then.
+- **A power cut can lose what isn't on the disk yet.** Without its `pid`, a run that computed would
+  start again. `run.sh` puts it on the disk before the command, and the launch does so for
+  `launched`. `sync -d` needs coreutils 8.24: before, `python3` calls `os.fsync` (`SYNC`).
 - **A `pid` is not proof of life.** A booking is freed only when its run is proven gone, with
   the same rules as `states()`: `boot_id`, the `cmdline` of `run.sh`, or a process left in its
   session.
@@ -1034,10 +1072,14 @@ minutes of its booking, frees that of a run whose start failed, shows a run book
 launched as `waiting_for_cores` and starts it on its cores, refuses a second launch, refuses a run
 bigger than all the cores, or with allowed cores off the machine, before its folder is made, runs a
 run on its allowed cores, counts the cores and the free ones while a run holds one, and removes a
-folder that can't be marked `sent`.
-`tests/app/test_jobs.py` checks the line with allowed cores: a run behind starts on its own free
-core, and doesn't take a core freed during the round of the run ahead. A run that can't start behind
-a waiting one is tried at each round.
+folder that can't be marked `sent`. A run whose launch can't lock `launched` waits, without its
+cores. A launch waits for a reader of this lock. A launch killed as it makes `launched` leaves a run
+that waits. The start is on the disk also with an old `sync`. A start goes on where a hard link
+hides its lock. A start whose `launched` names another machine, or comes from an older version
+meanwhile, is left alone. A run removed as it starts says so. `tests/app/test_jobs.py` checks the
+line with allowed cores: a run behind starts on its own free core, and doesn't take a core freed
+during the round of the run ahead. A run that can't start behind a waiting one is tried at each
+round.
 
 ### Step 10: the `sshd` image (§16)
 
@@ -1182,7 +1224,8 @@ Pitfalls:
   with one in another format, is kept: it may be someone else's. The check is the version line
   that `to_versioned_json` writes, read by `grep` under the lock.
 - **A run launched without a `pid` may still start.** `run.sh` can be on its way: `remove`
-  refuses it, unless a cancel came first, which `run.sh` reads before the command.
+  refuses it, unless a cancel came first, which `run.sh` reads before the command, or `run.sh` died
+  (`START_DIED`).
 - **`run.sh` writes `pid` under the folder's lock.** Without it, a `run.sh` that starts as
   `remove` deletes the folder writes `pid` after `remove` looked, misses the cancel that
   `remove` deleted, and starts the command in a folder gone. `run.sh` opens `lock` with

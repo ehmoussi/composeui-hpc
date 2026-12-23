@@ -57,12 +57,14 @@ planned.
 4. **It sends the inputs** in one tar stream, and writes `sent` to `state`.
 5. **`launch` books the cores** with the booking script, under `flock`. The script writes the
    folder's `cores` file.
-6. **The same command starts `run.sh`,** under the same lock. It creates `launched` with
-   `noclobber`, starts `run.sh` with `setsid nohup`, and waits until `run.sh` writes `pid`. So no
-   other run can take the cores between the booking and the start. A `run.sh` that can't write
-   `pid`, such as on a full disk, removes `launched` and never starts the command: the run waits
-   to be launched again. When `run.sh` ends without its `pid`, such as without `setsid`, the
-   launch removes `launched`. In both cases, the launch also removes `cores`, which frees the cores.
+6. **The same command starts `run.sh`,** under the same lock. It creates `launched` if it doesn't
+   exist, locks it, starts `run.sh` with `setsid nohup`, and waits until `run.sh` writes `pid`. So
+   no other run can take the cores between the booking and the start. A `run.sh` that can't write
+   `pid`, such as on a full disk, removes `launched` and never starts the command: the run waits to
+   be launched again. When `run.sh` ends without its `pid`, such as without `setsid`, the launch
+   removes `launched`. In both cases, the launch also removes `cores`, which frees the cores. When
+   `run.sh` dies once no launch waits, its lock on `launched` is free: `states` then says that the
+   run waits, and its next booking removes both files.
 7. **`run.sh` runs the command** under its caps, then writes `exit_code` and `ended`.
 8. **`states` reads every run folder of a machine in one command**: `state`, `exit_code`,
    `cancel_requested`, `canceled`, `launched`, and whether `run.sh`'s session goes on.
@@ -70,8 +72,9 @@ planned.
    `.<run folder>.partial/`. The remote `tar` runs under the run folder's `flock`, once `holder`
    names this computer. Then `retrieved` records the files.
 
-Each step that writes a file of the run folder writes it beside, then moves it. Another process
-that reads the folder never sees a half-written file.
+Each step that writes a file of the run folder writes it beside, then moves it. Another process that
+reads the folder never sees a half-written file. `launched` is an exception on a file system without
+hard links: it is created empty, then filled.
 
 ## Why these choices
 

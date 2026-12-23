@@ -100,7 +100,7 @@ from composeui_hpc.runner.transport import (
     SSHTransport,
     TransferError,
 )
-from tests.conftest import has_waiter, remote_path
+from tests.conftest import has_waiter, kill_starting, remote_path
 
 if sys.platform == "linux":
     import fcntl
@@ -1229,6 +1229,201 @@ def test_a_run_slow_to_start_is_never_launched_twice(provider: PlainProvider) ->
             provider.launch(attempt)
 
     _wait_for_state(provider, ref, ExecutionState.completed)
+
+
+def test_a_launch_waits_for_a_reader_of_its_lock(
+    provider: PlainProvider, on_path: Callable[[str, str], None], tmp_path: Path
+) -> None:
+    """``states`` can hold the lock of ``launched`` for a moment: the run starts all the same."""
+    attempt = _attempt(provider)
+    real, held = shutil.which("flock"), tmp_path / "held"
+    reader = f'exec 7< /proc/self/fd/8; {real} -s 7; touch "{held}"; sleep 0.5'
+    on_path(
+        "flock",
+        f'case "$*" in *" 8") [ -e "{held}" ] || {{\n'
+        f"( {reader} ) 9>&- >/dev/null 2>&1 &\n"
+        f'while [ ! -e "{held}" ]; do sleep 0.02; done; }};; esac\nexec {real} "$@"\n',
+    )
+    provider.send(attempt)
+
+    ref = provider.launch(attempt)
+
+    assert held.exists()
+    assert provider.wait(ref, poll=0.05, timeout=DEADLINE_S).execution is ExecutionState.completed
+
+
+@pytest.mark.parametrize("step", ["before ln", "after ln", "before the lock"])
+def test_a_launch_killed_as_it_makes_launched_leaves_a_run_that_waits(
+    provider: PlainProvider, on_path: Callable[[str, str], None], tmp_path: Path, step: str
+) -> None:
+    """With ``launched`` or not: nothing says that the run is starting."""
+    ln, flock, killed = shutil.which("ln"), shutil.which("flock"), tmp_path / "killed"
+    kill = f'[ -e "{killed}" ] || {{ touch "{killed}"; kill -KILL "$PPID"; exit 1; }}'
+    if step == "before ln":
+        on_path("ln", f'{kill}\nexec {ln} "$@"\n')
+    elif step == "after ln":
+        on_path("ln", f'{ln} "$@"; {kill}\n')
+    else:
+        on_path("flock", f'case "$*" in "-w 5 8") {kill};; esac\nexec {flock} "$@"\n')
+    attempt = _attempt(provider)
+    ref = RunRef(provider.machine.name, attempt.folder)
+    provider.send(attempt)
+
+    with pytest.raises(BookingError):
+        provider.launch(attempt)
+
+    assert killed.exists()
+    assert (_folder(ref) / "launched").exists() is (step != "before ln")
+    assert provider.states([ref])[ref].execution is ExecutionState.waiting_for_cores
+    provider.launch(attempt)
+    assert provider.wait(ref, poll=0.05, timeout=DEADLINE_S).execution is ExecutionState.completed
+    assert [file.name for file in _folder(ref).glob("launched*")] == ["launched"]
+
+
+def test_a_launch_leaves_the_start_that_an_older_version_makes_meanwhile(
+    provider: PlainProvider, on_path: Callable[[str, str], None]
+) -> None:
+    """Version 0.1.0 starts a run outside the bookings' lock: its ``run.sh`` reads ``cores``."""
+    attempt = _attempt(provider)
+    folder = Path(attempt.folder.as_posix())
+    on_path("ln", f': > "{folder}/launched"\nexit 1\n')
+    provider.send(attempt)
+
+    with pytest.raises(ProviderError, match="started already"):
+        provider.launch(attempt)
+
+    assert (folder / "launched").exists()
+    assert (folder / "cores").exists()
+
+
+def test_a_start_goes_on_where_a_hard_link_hides_its_lock(
+    provider: PlainProvider, on_path: Callable[[str, str], None]
+) -> None:
+    """As on WSL's ``/mnt/c``: the links of a file don't share its locks."""
+    on_path("ln", 'exec cp "$1" "$2"\n')
+    attempt = _attempt(provider)
+    ref = RunRef(provider.machine.name, attempt.folder)
+    provider.send(attempt)
+    timeout, provider.timeout = provider.timeout, 2
+
+    with (_folder(ref) / "lock").open("a") as lock:  # run.sh writes its pid under it
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with pytest.raises(ProviderError, match="hasn't started yet"):
+            provider.launch(attempt)
+        assert provider.states([ref])[ref].execution is ExecutionState.submitting
+
+    provider.timeout = timeout
+    assert provider.wait(ref, poll=0.05, timeout=DEADLINE_S).execution is ExecutionState.completed
+
+
+def test_a_run_removed_as_it_starts_says_so(
+    provider: PlainProvider, on_path: Callable[[str, str], None]
+) -> None:
+    """Its command never starts, and the disk isn't to blame."""
+    attempt = _attempt(provider)
+    folder = Path(attempt.folder.as_posix())
+    on_path("setsid", f'mv "{folder}" "{folder}.gone"\nexec {shutil.which("setsid")} "$@"\n')
+    provider.send(attempt)
+
+    with pytest.raises(ProviderError, match="no longer exists"):
+        provider.launch(attempt)
+
+
+def test_a_start_locked_on_another_machine_goes_on(provider: PlainProvider) -> None:
+    """Nodes that share the folder may not see each other's locks: the run never starts twice."""
+    attempt = _attempt(provider)
+    ref = RunRef(provider.machine.name, attempt.folder)
+    provider.send(attempt)
+    (_folder(ref) / "launched").write_text("another-node\n")
+
+    assert provider.states([ref])[ref].execution is ExecutionState.submitting
+    with pytest.raises(BookingError):
+        provider.launch(attempt)
+
+
+def test_a_start_is_on_the_disk_also_with_an_old_sync(
+    provider: PlainProvider, on_path: Callable[[str, str], None], tmp_path: Path
+) -> None:
+    """``sync`` before coreutils 8.24 refuses ``-d``: ``python3`` puts the files on the disk."""
+    synced = tmp_path / "synced"
+    on_path("sync", "exit 1\n")
+    on_path(
+        "python3",
+        f'case "$*" in *O_RDONLY*) "{sys.executable}" "$@" && printf "%s\\n" "$@" >> "{synced}";;\n'
+        f'*) exec "{sys.executable}" "$@";; esac\n',
+    )
+    attempt = _attempt(provider)
+    provider.send(attempt)
+
+    ref = provider.launch(attempt)
+
+    assert provider.wait(ref, poll=0.05, timeout=DEADLINE_S).execution is ExecutionState.completed
+    names = [Path(line).name for line in synced.read_text().splitlines() if line.startswith("/")]
+    assert names[0].startswith("launched.")
+    assert names[1:] == ["pid", _folder(ref).name]
+
+
+@pytest.mark.parametrize("links", [True, False], ids=["hard links", "no hard links"])
+def test_a_run_whose_launch_can_t_lock_waits_without_its_cores(
+    provider: PlainProvider, on_path: Callable[[str, str], None], *, links: bool
+) -> None:
+    """Without the lock, nothing would tell a start that died: ``run.sh`` isn't started."""
+    attempt = _attempt(provider)
+    ref = RunRef(provider.machine.name, attempt.folder)
+    if not links:
+        on_path("ln", "exit 1\n")
+    on_path("flock", f'case "$*" in "-w 5 8") exit 1;; esac\nexec {shutil.which("flock")} "$@"\n')
+    provider.send(attempt)
+
+    with pytest.raises(ProviderError, match="couldn't lock"):
+        provider.launch(attempt)
+
+    assert provider.states([ref])[ref].execution is ExecutionState.waiting_for_cores
+    assert provider.free_cores().free == provider.free_cores().total
+
+
+def _die_as_it_starts(provider: PlainProvider, attempt: Attempt, signal: str = "KILL") -> None:
+    """Launch the run, let the launch stop waiting, then end its ``run.sh`` before its ``pid``."""
+    timeout, provider.timeout = provider.timeout, 2
+    folder = Path(attempt.folder.as_posix())
+    with (folder / "lock").open("a") as lock:  # run.sh writes its pid under it
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with pytest.raises(ProviderError, match=r"run\.sh hasn't started yet"):
+            provider.launch(attempt)
+        kill_starting(folder, signal)
+    provider.timeout = timeout
+
+
+@pytest.mark.parametrize("signal", ["KILL", "TERM"])
+def test_a_run_whose_start_died_once_no_launch_waited_starts_again(
+    provider: PlainProvider, signal: str
+) -> None:
+    """Such as when the machine restarts just then: the run waits, and its command runs once.
+
+    A shutdown sends ``TERM`` first: it is no cancel.
+    """
+    attempt = _attempt(provider)
+    ref = RunRef(provider.machine.name, attempt.folder)
+    provider.send(attempt)
+
+    _die_as_it_starts(provider, attempt, signal)
+
+    state = provider.states([ref])[ref]
+    assert (state.execution, state.reason) == (ExecutionState.waiting_for_cores, None)
+    provider.launch(attempt)
+    _wait_for_state(provider, ref, ExecutionState.completed)
+
+
+def test_a_run_whose_start_died_can_be_removed(provider: PlainProvider) -> None:
+    """Nothing can start it any more: no cancel is needed first."""
+    attempt = _attempt(provider)
+    ref = RunRef(provider.machine.name, attempt.folder)
+    provider.send(attempt)
+    _die_as_it_starts(provider, attempt)
+
+    provider.remove(ref)
+
+    assert not _folder(ref).exists()
 
 
 def test_a_run_survives_the_process_that_started_it(provider: PlainProvider) -> None:

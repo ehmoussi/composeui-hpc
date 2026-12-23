@@ -71,6 +71,8 @@ from composeui_hpc.runner.runfolder import (
     FORMAT_CHOICE,
     FREES_LAUNCHED,
     REQUEST_FORMAT,
+    START_DIED,
+    SYNC,
     FolderState,
     RequestFile,
     Retrieval,
@@ -148,31 +150,55 @@ _SENT = f"""umask 077
 echo {FolderState.sent.value} > "$1/state.tmp" && mv -f "$1/state.tmp" "$1/state"
 """
 
-# Start run.sh in a session of its own, so that it outlives the connection and the app, then
-# wait until it has written its pid: from then on, it has trapped TERM and a cancel reaches it.
-# launched is made with noclobber, which creates it only if it doesn't exist: of two launches,
-# one at most starts run.sh, which would otherwise run the command twice. A launch that stops
+# Start run.sh in a session of its own, so that it outlives the connection and the app, then wait
+# until it has written its pid: from then on, it has trapped TERM and a cancel reaches it. launched
+# is made only if it doesn't exist: of two launches, one at most starts run.sh, which would
+# otherwise run the command twice. It gets its name with a hard link, once it holds the machine's
+# name: a launch killed before run.sh starts leaves none, or one that nobody locks (START_DIED). A
+# file system without hard links gets it by noclobber, filled just after. The other name is this
+# launch's own: another machine that shares the folder makes its own. launched is locked by its own
+# name: some file systems don't show a lock from one hard link to the other. A launch that stops
 # waiting keeps it, as run.sh may still start. It is removed once run.sh can't start the command
-# any more, and the run waits to be launched again: by run.sh when it can't write its pid, and
-# here when run.sh has ended without one, such as without setsid. setsid doesn't fork here, so
-# its process is run.sh's. Whether it goes on is read before the pid: a run.sh that ended since
-# wrote its pid before, or never will. The cores file goes too: the booking then no longer
-# holds the cores (is_stale), also on a full disk, which refuses a write. A run.sh of version
-# 0.1.0, without FREES_LAUNCHED, can have run the command without a pid: launched stays, so
-# that the command never runs twice. This runs under the
-# bookings' lock, just after the booking: another booking finds the pid, or waits. 9>&- closes
-# this lock in run.sh, which outlives the launch. $1: the run folder; $2: the wait for the pid,
-# in tenths of a second.
-_LAUNCH = f"""umask 077
-d=$1
-(set -C; : > "$d/launched") 2>/dev/null || {{
-  if [ -e "$d/launched" ]; then
-    why="The run has started already."
-  else
-    why="The run folder takes no new file: is the disk full?"
-    rm -f "$d/cores"
-  fi
+# any more, and the run waits to be launched again: by run.sh when it can't write its pid, and here
+# when run.sh has ended without one, such as without setsid. The next booking removes it for a
+# run.sh that died since (START_DIED). setsid doesn't fork here, so its process is run.sh's.
+# Whether it goes on is read before the pid: a run.sh that ended since wrote its pid before, or
+# never will. The cores file goes too: the booking then no longer holds the cores (is_stale), also
+# on a full disk, which refuses a write. A run.sh of version 0.1.0, without FREES_LAUNCHED, can
+# have run the command without a pid: launched stays, so that the command never runs twice. run.sh
+# inherits the lock, on the file descriptor 8: START_DIED then sees a run.sh that died later. A
+# reader can hold the lock for a moment: flock waits. chpc_sync keeps the text through a power cut.
+# chpc_refuse reads launched again: version 0.1.0 can have made it meanwhile, and its run.sh reads
+# cores. This runs under the bookings' lock, just after the booking: another booking finds the pid,
+# or waits. 9>&- closes this lock in run.sh, which outlives the launch. $1: the run folder; $2: the
+# wait for the pid, in tenths of a second.
+_LAUNCH = (
+    SYNC
+    + f"""umask 077
+d=$1; host=$(uname -n); new="$d/launched.$host.$$"
+gone="The run folder no longer exists: the run was removed as it started."
+chpc_refuse() {{
+  chpc_started; rm -f "$new" "$d/cores"
+  if [ -d "$d" ]; then why="$1: is the disk full?"; else why=$gone; fi
   echo "$why" >&2; exit {EXIT_NOT_STARTED}
+}}
+chpc_started() {{
+  [ -e "$d/launched" ] || return 0
+  rm -f "$new"; echo "The run has started already." >&2; exit {EXIT_NOT_STARTED}
+}}
+chpc_fill() {{ (echo "$host" > "$1") 2>/dev/null && {{ chpc_sync "$1" || :; }}; }}
+no_file="The run folder takes no new file"
+chpc_started
+rm -f "$d/launched.$host."*
+chpc_fill "$new" || chpc_refuse "$no_file"
+if ! ln "$new" "$d/launched" 2>/dev/null; then
+  (set -C; : > "$d/launched") 2>/dev/null || chpc_refuse "$no_file"
+  chpc_fill "$d/launched" || {{ rm -f "$d/launched"; chpc_refuse "$no_file"; }}
+fi
+rm -f "$new"
+command exec 8>> "$d/launched" && flock -w 5 8 || {{
+  rm -f "$d/launched"
+  chpc_refuse "The launch couldn't lock the run folder's launched file"
 }}
 setsid nohup sh "$d/run.sh" </dev/null >/dev/null 2>&1 9>&- &
 child=$!; i=0
@@ -180,12 +206,14 @@ while [ ! -e "$d/pid" ]; do
   goes_on=1; kill -0 "$child" 2>/dev/null || goes_on=
   if [ -z "$goes_on" ] || [ ! -e "$d/launched" ]; then
     [ -e "$d/pid" ] && break
-    if [ -e "$d/launched" ]; then
+    if [ ! -d "$d" ]; then
+      why=$gone
+    elif [ -e "$d/launched" ]; then
       why="run.sh ended without its pid: are setsid and nohup installed?"
     else
       why="run.sh couldn't write its pid: is the disk full?"
     fi
-    grep -qF {shlex.quote(FREES_LAUNCHED)} "$d/run.sh" && rm -f "$d/launched" "$d/cores"
+    grep -qsF {shlex.quote(FREES_LAUNCHED)} "$d/run.sh" && rm -f "$d/launched" "$d/cores"
     echo "$why" >&2; exit {EXIT_NOT_STARTED}
   fi
   [ "$i" -lt "$2" ] ||
@@ -193,6 +221,7 @@ while [ ! -e "$d/pid" ]; do
   sleep 0.1; i=$((i + 1))
 done
 """
+)
 
 # One line per run folder, in the order of the arguments, with its index first:
 #   <index> folder <state or -> <exit_code or -> <cancel_requested 0/1> <canceled 0/1>
@@ -201,10 +230,12 @@ done
 #   <index> missing
 # "alive" is read before exit_code: run.sh writes exit_code before it ends, so a process
 # found gone has either written exit_code by then, or never will. cores is read after launched:
-# until the launch, the run can be booked again, on other cores. Tabs and newlines in a file
+# until the launch, the run can be booked again, on other cores. A run whose start died counts as
+# not launched: the next booking removes its launched. Tabs and newlines in a file
 # become spaces: a line never spills into the next.
 _STATES = (
     ALIVE
+    + START_DIED
     + r"""boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
 i=0
 for d do
@@ -221,7 +252,7 @@ for d do
     asked=0; [ -e "$d/cancel_requested" ] && asked=1
     canceled=0; [ -e "$d/canceled" ] && canceled=1
     oom=0; [ -e "$d/out_of_memory" ] && oom=1
-    launched=0; [ -e "$d/launched" ] && launched=1
+    launched=0; [ -e "$d/launched" ] && ! chpc_start_died "$d" && launched=1
     cores=$(tr '\t\n' '  ' 2>/dev/null < "$d/cores") || cores=-
     memory=$(tr '\t\n' '  ' 2>/dev/null < "$d/memory_cap") || memory=-
     holder=$(tr '\t\n' '  ' 2>/dev/null < "$d/holder")
@@ -410,7 +441,8 @@ printf '%s\\n' "$2" > "$d/holder.tmp" && mv -f "$d/holder.tmp" "$d/holder"
 # Under the lock: remove the run folder, if this computer holds the run, and the run can't go on.
 # A folder whose request.json isn't in this version's format is never removed: nothing proves
 # that the companion made it. Without exit_code, the run goes on while its session does, or
-# while run.sh may still start: launched without pid, and no cancel that it would read. run.sh
+# while run.sh may still start: launched without pid, a start that hasn't died, and no cancel that
+# it would read. run.sh
 # writes pid under this lock: once the folder is removed, it finds it gone and starts nothing.
 # The folder is moved to a hidden name first, then removed. A file written by its path meanwhile,
 # such as run.sh's last state, or the lock that another command opens, can't land in it then:
@@ -423,6 +455,7 @@ printf '%s\\n' "$2" > "$d/holder.tmp" && mv -f "$d/holder.tmp" "$d/holder"
 # which is kept once a computer has launched the run.
 _REMOVE = (
     ALIVE
+    + START_DIED
     + f"""d=$1; me=$2
 [ -d "$d" ] || exit 0
 grep -qxE '  "format_version": ({FORMAT_CHOICE}),' "$d/request.json" \
@@ -438,7 +471,7 @@ if [ ! -e "$d/exit_code" ]; then
         exit {_GOES_ON}
       fi
     esac
-  elif [ -e "$d/launched" ] && [ ! -e "$d/cancel_requested" ]; then
+  elif [ -e "$d/launched" ] && [ ! -e "$d/cancel_requested" ] && ! chpc_start_died "$d"; then
     exit {_GOES_ON}
   fi
 fi
@@ -1351,7 +1384,7 @@ def _before_start(folder: _FolderLine) -> ExecutionState:
 
     A run that is sent and not launched waits for its cores. It may hold a ``cores`` file: its
     launch booked them, then was stopped on the machine before it started ``run.sh``. ``launch``
-    books them again.
+    books them again. A run whose start died, such as with the machine, isn't launched either.
     """
     if folder.cancel_requested:
         # run.sh, if it ever starts, reads the mark and never starts the command
