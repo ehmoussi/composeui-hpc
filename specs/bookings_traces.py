@@ -42,11 +42,11 @@ from composeui_hpc.runner.transport import LocalTransport
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
-_DEADLINE_S = 30
+DEADLINE_S = 30
 _RUNS = ("A", "B")
 #: the command of each run: it goes on until the file `end` is in its run folder, or the folder is
 #: gone, as when a trace failed and left a run that no cancel reaches
-_UNTIL_END = "while [ -e ../request.json ] && [ ! -e ../end ]; do sleep 0.05; done"
+UNTIL_END = "while [ -e ../request.json ] && [ ! -e ../end ]; do sleep 0.05; done"
 
 
 class _Trace:
@@ -69,13 +69,13 @@ class _Trace:
             machine,
             LocalTransport(),
             computer="desk",
-            timeout=_DEADLINE_S / 2,
+            timeout=DEADLINE_S / 2,
             cancel_grace=1,
         )
         request = RunRequest(
             machine="machine",
             environment="any",
-            command=Command("sh", ("-c", _UNTIL_END)),
+            command=Command("sh", ("-c", UNTIL_END)),
             input_folder=LocalPath(str(home)),
         )
         self.attempts = {
@@ -138,7 +138,7 @@ class _Trace:
             1,
             (self.core,),
             computer="laptop",
-            timeout=_DEADLINE_S,
+            timeout=DEADLINE_S,
             then=("true",),
         )
         self.log()
@@ -154,10 +154,10 @@ class _Trace:
     def end(self, run: str) -> None:
         (self.folder(run) / "end").touch()
         ref = RunRef("machine", self.attempts[run].folder)
-        self.provider.wait(ref, poll=0.05, timeout=_DEADLINE_S)
+        self.provider.wait(ref, poll=0.05, timeout=DEADLINE_S)
         # run.sh's last write: the trace's folder can be removed after it
         state = self.folder(run) / "state"
-        _wait_until(lambda: state.read_text().strip() == "ended")
+        wait_until(lambda: state.read_text().strip() == "ended")
         self.log()
 
     def stop(self) -> None:
@@ -192,14 +192,14 @@ def _slow_start(trace: _Trace) -> None:
         with (trace.folder("A") / "lock").open("a") as lock:  # run.sh writes pid under it
             fcntl.flock(lock, fcntl.LOCK_EX)
             starting = pool.submit(trace.provider.launch, trace.attempts["A"])
-            _wait_until((trace.folder("A") / "launched").exists)
+            wait_until((trace.folder("A") / "launched").exists)
             trace.log()
             trace.five_minutes()
             waiting = pool.submit(trace.launch_in_vain, "B")
             # held until B waits for the bookings' lock, or has ended without it
-            _wait_until(lambda: waiting.done() or _waits_for(trace.bookings_lock))
-        starting.result(_DEADLINE_S)
-        waiting.result(_DEADLINE_S)
+            wait_until(lambda: waiting.done() or _waits_for(trace.bookings_lock))
+        starting.result(DEADLINE_S)
+        waiting.result(DEADLINE_S)
     trace.log()
     trace.end("A")
     trace.launch("B")
@@ -214,10 +214,10 @@ def _refused_pid(trace: _Trace) -> None:
         with (trace.folder("A") / "lock").open("a") as lock:  # run.sh writes pid under it
             fcntl.flock(lock, fcntl.LOCK_EX)
             starting = pool.submit(trace.provider.launch, trace.attempts["A"])
-            _wait_until((trace.folder("A") / "launched").exists)
+            wait_until((trace.folder("A") / "launched").exists)
             trace.log()  # launched: only a refused pid leads from here back to sent
         try:
-            starting.result(_DEADLINE_S)
+            starting.result(DEADLINE_S)
         except ProviderError as error:
             if "couldn't write its pid" not in str(error):
                 raise
@@ -245,12 +245,12 @@ def _ended_before_its_start(trace: _Trace) -> None:
     with ThreadPoolExecutor(max_workers=1) as pool:
         starting = pool.submit(trace.provider.launch, trace.attempts["A"])
         try:
-            _wait_until((trace.folder("A") / "launched").exists)
+            wait_until((trace.folder("A") / "launched").exists)
             trace.log()
         finally:
             ready.touch()
         try:
-            starting.result(_DEADLINE_S)
+            starting.result(DEADLINE_S)
         except ProviderError as error:
             if "ended without its pid" not in str(error):
                 raise
@@ -275,8 +275,9 @@ def _waits_for(lock: Path) -> bool:
     return False
 
 
-def _wait_until(happened: Callable[[], bool]) -> None:
-    deadline = time.monotonic() + _DEADLINE_S
+def wait_until(happened: Callable[[], bool]) -> None:
+    """Wait until `happened()` is true, for `DEADLINE_S` at most."""
+    deadline = time.monotonic() + DEADLINE_S
     while not happened():
         if time.monotonic() > deadline:
             msg = "a run never came to its next step"
@@ -285,7 +286,7 @@ def _wait_until(happened: Callable[[], bool]) -> None:
 
 
 @contextlib.contextmanager
-def _home(folder: Path) -> Iterator[Path]:
+def own_home(folder: Path) -> Iterator[Path]:
     """Give the machine's commands a `HOME` of their own: their bookings go there."""
     folder.mkdir()
     with mock.patch.dict(os.environ, {"HOME": str(folder)}):
@@ -303,7 +304,7 @@ def record(folder: Path) -> list[Path]:
         _ended_before_its_start,
     ):
         name = steps.__name__.strip("_")
-        with _home(folder / name) as home:
+        with own_home(folder / name) as home:
             trace = _Trace(home)
             try:
                 steps(trace)
