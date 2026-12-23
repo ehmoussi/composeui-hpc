@@ -219,7 +219,7 @@ if __name__ == "__main__":
 web's, then start the app and open the address that it prints:
 
 ```bash
-pip install "composeui[web] @ git+https://github.com/ehmoussi/composeui.git"
+pip install "composeui[web]"
 python minimal_app.py                    # the web; --backend qt or --backend textual for the others
 ```
 

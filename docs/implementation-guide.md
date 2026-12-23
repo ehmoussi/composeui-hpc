@@ -51,7 +51,7 @@ there rather than here. Its choices that cost a day to find:
 - **`requires-python = ">=3.9"`**, and `.python-version` at `3.9`, so that you develop on the
   oldest version. CI runs each Python from 3.9 to 3.15, and 3.9.16 for the tar refusal (§21).
 - **The base dependencies are `attrs`, `cattrs` and `typing-extensions` only.** ComposeUI comes in
-  the `ui` extra, from a commit on GitHub (§5, §17).
+  the `ui` extra, from PyPI, below its next minor version (§5, §17).
 - **Ruff selects `ALL`, with lines of 100 characters.** It ignores `UP007` and `UP045`: keep
   `Optional[...]` and `Union[...]` in the `attrs` classes, because `cattrs` evaluates their
   annotations at run time, and `X | Y` fails there on 3.9.

@@ -27,7 +27,7 @@ SLURM.
 - Install everything needed for development:
 
   ```bash
-  uv sync --group dev --all-extras   # extras: ui (ComposeUI, a commit on GitHub)
+  uv sync --group dev --all-extras   # extras: ui (ComposeUI, from PyPI)
   ```
 
 - Always run tools through `uv run` (or the `make` targets below), never a global Python.

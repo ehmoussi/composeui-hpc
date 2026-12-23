@@ -258,6 +258,27 @@ def test_a_study_opened_again_finds_its_run_and_retrieves_it(
     assert len(second.model.runs.records.attempts(run_id)) == 1
 
 
+def test_a_study_opens_on_a_computer_that_did_not_record_its_selected_run(
+    open_app: Callable[[], Example], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The study keeps the run's ID; the table leaves the run and its selection out."""
+    first = open_app()
+    run_id = first.run("local", steps=1)
+    first.wait_for_transfer(run_id, TransferState.retrieved)
+    first.select(run_id)
+    study = tmp_path / f"study{example.ExampleMainView.extension}"
+    save_study(first.main_view, first.model, study)
+    first.close()
+
+    monkeypatch.setenv(example.HOME_VARIABLE, str(tmp_path / "another computer"))
+    second = open_app()
+    open_study(second.main_view, second.model, study)
+
+    assert second.model.study.runs.ids() == [run_id]
+    assert second.app.study_records() == []
+    assert second.main_view.pages.runs.runs.table.selected_ids == []
+
+
 def test_a_run_taken_over_brings_its_results_into_the_case_s_folder(
     open_app: Callable[[], Example],
     home: Path,
