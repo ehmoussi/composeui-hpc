@@ -38,6 +38,7 @@ from composeui_hpc.app.jobs import (
     can_retry,
     stream_log,
 )
+from composeui_hpc.app.records import note_launch
 from composeui_hpc.runner.bookings import BOOKINGS_FOLDER, BookingError
 from composeui_hpc.runner.model import (
     SSH,
@@ -884,7 +885,7 @@ def test_a_run_behind_takes_no_core_freed_during_the_round_of_the_run_ahead(
 
 @pytest.mark.skipif(len(os.sched_getaffinity(0)) < 2, reason="needs two cores")
 def test_a_waiting_run_that_can_t_start_holds_no_other_back(app: App) -> None:
-    """The run behind it starts once the cores are free; the check tells the other's error."""
+    """The run behind it starts once the cores are free; the check and the run tell the error."""
     cores = sorted(os.sched_getaffinity(0))[-2:]
     app.machine = _with_cores(app.machine, tuple(cores))
     one_core = _with_cores(app.machine, tuple(cores[:1]))
@@ -917,6 +918,100 @@ def test_a_waiting_run_that_can_t_start_holds_no_other_back(app: App) -> None:
     stuck_state = app.records.get(stuck).execution
     assert stuck_state is not None
     assert stuck_state.execution is ExecutionState.waiting_for_cores
+    assert stuck_state.reason == str(refusal)
+
+
+@pytest.mark.skipif(len(os.sched_getaffinity(0)) < 2, reason="needs two cores")
+def test_a_waiting_run_says_why_it_can_t_start_until_only_its_cores_are_missing(app: App) -> None:
+    """The reason comes with a try that fails, and goes once the run only waits for its cores."""
+    cores = tuple(sorted(os.sched_getaffinity(0))[-2:])
+    app.machine = two_cores = _with_cores(app.machine, cores)
+
+    def reason(run_id: str) -> Optional[str]:
+        state = app.records.get(run_id).execution
+        assert state is not None
+        return state.reason
+
+    first = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(first, ExecutionState.running)
+    second = app.run(threads=2)
+    app.wait_for(second, ExecutionState.waiting_for_cores)
+    # the user takes a core out of the machine: the second run can't be booked
+    app.machine = _with_cores(app.machine, cores[:1])
+    app.wait(lambda: reason(second) is not None)
+    assert "takes 2 cores, and the machine has 1" in str(reason(second))
+
+    app.machine = two_cores
+
+    app.wait(lambda: reason(second) is None)
+    app.wait_for(second, ExecutionState.waiting_for_cores)
+    (app.folder(first) / GATE).touch()
+    app.wait_for(second, ExecutionState.completed)
+
+
+def _waiting_after_a_failed_launch(app: App, records: RunRecordTable, run_id: str) -> Attempt:
+    """Send a run and record it in ``records``, whose last launch failed on a full disk."""
+    attempt = _attempt(app, run_id)
+    _provider(app.machine).send(attempt)
+    now = datetime.now(timezone.utc)
+    records.add(Run(id=run_id, request=attempt.request, computer="laptop"), attempt, now)
+    records.set_transfer(attempt, TransferState.sent, now)
+    records.observe(attempt, RunState(ExecutionState.waiting_for_cores, now))
+    note_launch(records, attempt, "the disk is full")
+    return attempt
+
+
+def _reason(records: RunRecordTable, attempt: Attempt) -> Optional[str]:
+    state = records.get(attempt.run_id).execution
+    assert state is not None
+    assert state.execution is ExecutionState.waiting_for_cores
+    return state.reason
+
+
+def test_a_run_behind_a_waiting_one_no_longer_gives_the_reason_of_its_failed_launch(
+    app: App, other_records: RunRecordTable
+) -> None:
+    """The disk has space again, and another run holds the core: neither says that it is full.
+
+    The run behind isn't tried while the first waits. One round is called, without a service.
+    """
+    app.machine = _with_cores(app.machine, (max(os.sched_getaffinity(0)),))
+    checks = CountedChecks(other_records, lambda: [app.machine], computer="laptop", remote_log=None)
+    provider = _provider(app.machine)
+    holder = attrs.evolve(_attempt(app, "holder"), request=request("--wait-for", f"../{GATE}"))
+    provider.start(holder)
+    waiting = [_waiting_after_a_failed_launch(app, other_records, name) for name in ("r1", "r2")]
+
+    checks.read_states(other_records, app.machine.name, lambda _: None)
+
+    assert [_reason(other_records, attempt) for attempt in waiting] == [None, None]
+    (Path(holder.folder.as_posix()) / GATE).touch()
+    ref = RunRef(app.machine.name, holder.folder)
+    assert provider.wait(ref, poll=0.05, timeout=DEADLINE_S).execution is ExecutionState.completed
+
+
+def test_a_run_that_another_app_starts_during_the_round_doesn_t_say_that_it_can_t_start(
+    app: App, other_records: RunRecordTable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The round read it waiting: its launch is refused, as the run has started, not failed."""
+    checks = CountedChecks(other_records, lambda: [app.machine], computer="laptop", remote_log=None)
+    provider = _provider(app.machine)
+    attempt = _waiting_after_a_failed_launch(app, other_records, "r1")
+    observe = PlainProvider.observe
+
+    def then_started(self: PlainProvider, refs: Sequence[RunRef]) -> dict[RunRef, ObservedRun]:
+        runs = observe(self, refs)
+        provider.launch(attempt)
+        return runs
+
+    with monkeypatch.context() as patch:
+        patch.setattr(PlainProvider, "observe", then_started)
+        checked = checks.read_states(other_records, app.machine.name, lambda _: None)
+
+    assert isinstance(checked.refusal, BookingError)
+    assert _reason(other_records, attempt) is None
+    ref = RunRef(app.machine.name, attempt.folder)
+    assert provider.wait(ref, poll=0.05, timeout=DEADLINE_S).execution is ExecutionState.completed
 
 
 def test_a_launch_that_can_t_book_leaves_the_run_sent_for_the_checking_job(
@@ -935,6 +1030,7 @@ def test_a_launch_that_can_t_book_leaves_the_run_sent_for_the_checking_job(
     assert record.transfer is TransferState.sent
     assert record.execution is not None
     assert record.execution.execution is ExecutionState.waiting_for_cores
+    assert record.execution.reason == str(refusal)
 
 
 def _renamed(machine: Machine) -> Machine:

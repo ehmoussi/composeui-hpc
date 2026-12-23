@@ -485,7 +485,8 @@ class RunRecordTable(SqliteTable):
         An observation older than the stored one is dropped: a check that started before a
         cancel can answer after it. An ended state is final, and an unchanged one isn't
         written again. A state read without the run's cores or its memory cap, such as once its
-        folder is gone, keeps those read before.
+        folder is gone, keeps those read before. A run that still waits keeps the reason of its
+        last launch (``note_launch``): its folder doesn't know it.
         """
         with self.connection() as db:
             stored = _stored(db, attempt)
@@ -497,6 +498,9 @@ class RunRecordTable(SqliteTable):
                     cores=state.cores or stored.cores,
                     memory_cap=state.memory_cap or stored.memory_cap,
                 )
+                waiting = ExecutionState.waiting_for_cores
+                if state.execution is waiting and stored.execution is waiting:
+                    state = attrs.evolve(state, reason=state.reason or stored.reason)
                 if attrs.evolve(state, observed_at=stored.observed_at) == stored:
                     return
             db.execute(
@@ -614,6 +618,29 @@ def let_go(transfer: TransferState) -> bool:
     ):
         return False
     assert_never(transfer)
+
+
+def note_launch(records: RunRecordTable, attempt: Attempt, reason: Optional[str]) -> None:
+    """Write why the last launch of a waiting attempt failed, or ``None`` when it didn't.
+
+    Nothing is written once the records say that the attempt no longer waits, read in the same
+    statement: one that another session canceled, or read running, meanwhile stays as it is. So
+    does one that the user abandoned, or that another computer took over: it isn't tried again.
+    """
+    with records.connection() as db:
+        db.execute(
+            "UPDATE states SET reason = ? WHERE run_id = ? AND number = ? AND execution = ?"
+            " AND transfer NOT IN (?, ?) AND reason IS NOT ?",
+            (
+                reason,
+                attempt.run_id,
+                attempt.number,
+                ExecutionState.waiting_for_cores.value,
+                TransferState.abandoned.value,
+                TransferState.taken_over.value,
+                reason,
+            ),
+        )
 
 
 def waits_for_cores(record: RunRecord) -> bool:

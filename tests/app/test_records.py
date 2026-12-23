@@ -11,6 +11,7 @@ import attrs
 import pytest
 
 from composeui_hpc.app import AttemptTakenError, RunIdTakenError, can_start_next, holds_machine
+from composeui_hpc.app.records import note_launch
 from composeui_hpc.runner import serialization
 from composeui_hpc.runner.model import (
     Attempt,
@@ -170,6 +171,52 @@ def test_an_unchanged_state_is_not_written_again(records: RunRecordTable) -> Non
 
     assert changes == []
     assert records.get(run.id).execution == RunState(ExecutionState.running, T0, native="running")
+
+
+def test_the_reason_of_a_failed_launch_is_written_only_for_a_run_that_waits(
+    records: RunRecordTable,
+) -> None:
+    """A run read running, or abandoned, by another session during the try keeps its state."""
+    run, attempt = _run("r1")
+    records.add(run, attempt, T0)
+    waiting = RunState(ExecutionState.waiting_for_cores, T0)
+    records.observe(attempt, waiting)
+    note_launch(records, attempt, "the disk is full")
+    assert records.get(run.id).execution == attrs.evolve(waiting, reason="the disk is full")
+    changes = _count_changes(records)
+    note_launch(records, attempt, "the disk is full")
+    assert changes == []
+    for let_go in (TransferState.abandoned, TransferState.taken_over):
+        records.set_transfer(attempt, let_go, T0)
+        note_launch(records, attempt, "another reason")
+        assert records.get(run.id).execution == attrs.evolve(waiting, reason="the disk is full")
+    records.set_transfer(attempt, TransferState.sent, T0)
+    running = RunState(ExecutionState.running, T0 + timedelta(minutes=1))
+    records.observe(attempt, running)
+
+    note_launch(records, attempt, "another reason")
+
+    assert records.get(run.id).execution == running
+
+
+def test_a_waiting_run_read_again_keeps_the_reason_of_its_failed_launch(
+    records: RunRecordTable,
+) -> None:
+    """The run's folder doesn't know the reason: a read of it changes nothing until it starts."""
+    run, attempt = _run("r1")
+    records.add(run, attempt, T0)
+    waiting = RunState(ExecutionState.waiting_for_cores, T0)
+    records.observe(attempt, waiting)
+    note_launch(records, attempt, "the disk is full")
+    changes = _count_changes(records)
+
+    records.observe(attempt, attrs.evolve(waiting, observed_at=T0 + timedelta(minutes=1)))
+
+    assert changes == []
+    assert records.get(run.id).execution == attrs.evolve(waiting, reason="the disk is full")
+    running = RunState(ExecutionState.running, T0 + timedelta(minutes=2))
+    records.observe(attempt, running)
+    assert records.get(run.id).execution == running
 
 
 def test_a_lost_connection_leaves_the_execution_state(records: RunRecordTable) -> None:

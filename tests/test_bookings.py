@@ -559,6 +559,32 @@ def test_a_booking_that_can_t_be_made_is_an_error(
         _book(transport, folder, wanted, allowed=allowed)
 
 
+@pytest.mark.usefixtures("home")
+def test_a_booking_on_a_full_disk_is_an_error_that_says_so_in_one_line(
+    transport: Transport, tmp_path: Path
+) -> None:
+    """The run's details show the message: the system's reason, not the script's traceback.
+
+    It names the file when the system does, such as for a run folder that is gone.
+    """
+    folder = _run_folder(tmp_path, "run-1")
+    (folder / "cores.tmp").symlink_to("/dev/full")
+    gone = folder.with_name("gone")
+
+    with pytest.raises(BookingError) as full:
+        _book(transport, folder, 1)
+    with pytest.raises(BookingError) as missing:
+        _book(transport, gone, 1)
+
+    assert str(full.value) == (
+        f"The cores of {remote_path(folder)} couldn't be booked: No space left on device"
+    )
+    assert str(missing.value) == (
+        f"The cores of {remote_path(gone)} couldn't be booked: "
+        f"{remote_path(gone)}/cores.tmp: No such file or directory"
+    )
+
+
 @pytest.mark.parametrize(
     ("python3", "message"),
     [

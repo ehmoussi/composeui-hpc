@@ -107,7 +107,8 @@ def execution_label(state: Optional[RunState]) -> str:  # noqa: C901, PLR0911
         return ""
     execution = state.execution
     if execution is ExecutionState.waiting_for_cores:
-        return T("Waiting for cores")
+        # with a reason, its last launch failed: it doesn't wait for its cores only
+        return T("Waiting for cores") if state.reason is None else T("Can't start yet")
     if execution is ExecutionState.submitting:
         return T("Starting")
     if execution is ExecutionState.unknown:

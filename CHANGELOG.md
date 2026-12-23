@@ -15,11 +15,12 @@ release until version 1.0.
 - **A run no longer computes when the machine's disk is full as it starts.** `run.sh` started the
   command even when it couldn't write its `pid`. The app said that the run didn't start, or that
   the machine stopped, and another run could take its cores. The command now never starts, and the
-  run waits: the app launches it again once the disk has space. Until then, the run
-  shows `waiting_for_cores`, and the app's log says why. A run launched again has 5 minutes
-  from that launch to write its `pid`, not from its first launch: another run can't take its cores
-  as it starts. A run that version 0.1.0 has sent keeps its
-  old `run.sh`.
+  run waits: the app launches it again once the disk has space. A run launched again has 5
+  minutes from that launch to write its `pid`, not from its first launch: another run can't take
+  its cores as it starts. A run that version 0.1.0 has sent keeps its old `run.sh`.
+- **A waiting run says why it can't start.** When a launch fails, such as on a full disk, the run
+  table shows "Can't start yet", and the run's details give the reason. Before, the run showed
+  "Waiting for cores", and only the app's log said why.
 
 ## [0.1.0] - 2026-12-23
 

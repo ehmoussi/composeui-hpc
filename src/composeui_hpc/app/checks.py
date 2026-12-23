@@ -12,8 +12,8 @@ import attrs
 from composeui.core.services import Service, ServiceContext, service
 from composeui.core.sqlitemodel import DatabaseModel, shared
 
-from composeui_hpc.app.records import RunRecords, let_go
-from composeui_hpc.runner.bookings import BookingError, cores_wanted
+from composeui_hpc.app.records import RunRecords, let_go, note_launch
+from composeui_hpc.runner.bookings import BookingError, StartedAlreadyError, cores_wanted
 from composeui_hpc.runner.machines import MachinesError, transport_for
 from composeui_hpc.runner.model import Attempt, ConnectionState, ExecutionState, TransferState
 from composeui_hpc.runner.providers.base import (
@@ -246,27 +246,32 @@ class RunChecks:
         # keeps its place. The first error that isn't a wait fails the round, after the
         # launches. A run that the user abandoned since the read stays as it is
         refusal = _launch_line(
-            lambda attempt: self._launch_waiting(provider, attempt),
+            lambda attempt: self._launch_waiting(records, provider, attempt),
             [
                 record.attempt
                 for record in records.waiting(machine)
                 if record.attempt.name in waits and _follows(records, record)
             ],
+            lambda attempt: note_launch(records, attempt, None),
         )
         return Round(going_on=len(going_on), refusal=refusal)
 
     def _launch_waiting(
-        self, provider: PlainProvider, attempt: Attempt
+        self, records: RunRecordTable, provider: PlainProvider, attempt: Attempt
     ) -> Union[WaitingForCoresError, ProviderError, BookingError, None]:
         """Launch a waiting run, as ``_try_launch`` does, and log it unless it still waits.
 
-        Each check tries again: the log of a run that waits for hours would only say so.
+        Each check tries again: the log of a run that waits for hours would only say so. The
+        run's record says why it can't start, until a launch starts it or finds its cores taken.
         """
         held = self.held(provider)
         waits = False
         try:
             error = _try_launch(held, attempt)
             waits = isinstance(error, WaitingForCoresError)
+            # started by another app since the read: the next check reads it running
+            starts = error is None or isinstance(error, StartedAlreadyError)
+            note_launch(records, attempt, None if starts or waits else str(error))
             return error
         finally:
             if not waits:
@@ -348,8 +353,11 @@ def _try_launch(
 def _launch_line(
     launch: Callable[[Attempt], Union[WaitingForCoresError, ProviderError, BookingError, None]],
     line: Sequence[Attempt],
+    skip: Callable[[Attempt], None],
 ) -> Optional[Exception]:
     """Launch the waiting runs in the line's order; return the first error that isn't a wait.
+
+    ``skip`` is called with each run that isn't tried: why its last launch failed may be over.
 
     Once a run waits, a run behind it is tried only when it fits in the cores that were free
     then, among those that it may use, less those of the runs launched since, and it is booked
@@ -366,6 +374,7 @@ def _launch_line(
         if usable is None:
             error = launch(attempt)
         elif wanted > len(usable):
+            skip(attempt)
             continue
         else:
             # booked in the room only: the booking takes the lowest free cores, and a core freed

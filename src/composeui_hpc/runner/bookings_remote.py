@@ -236,4 +236,8 @@ def main(argv: List[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except OSError as error:  # such as a full disk: a user reads the reason, not a traceback
+        reason = error.strerror or str(error)
+        sys.exit(reason if error.filename is None else "{}: {}".format(error.filename, reason))

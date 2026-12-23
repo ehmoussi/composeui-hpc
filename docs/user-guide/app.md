@@ -407,10 +407,14 @@ for every session of the app, that reads the states of the machine's runs every 
   A run that another app on your computer launches is seen within `every` seconds.
 - **It writes only the states that changed.** Each session's views see them, as they see any
   change of the records.
-- **It launches the runs that wait for cores,** in their order, once cores are free. A waiting
-  run that can't start for another reason, such as cores taken out of the machine or a full disk,
+- **It launches the runs that wait for cores,** in their order, once cores are free. A waiting run
+  that can't start for another reason, such as cores taken out of the machine or a full disk,
   doesn't stop the others from being tried: the read fails with its error after them, and the log
-  says why. The run still shows `waiting_for_cores`, and each check tries again. While it fails, the
+  says why. The run stays `waiting_for_cores`, with the error of its last try in
+  `record.execution.reason`: the run table and the run's details show "Can't start yet". The reason
+  goes once a try starts the run, or finds only its cores taken. It also goes while a run ahead
+  waits and leaves too few cores: this one isn't tried then. In every other case, each check tries
+  it again. A connection that drops during a try leaves the reason as it was. While a try fails, the
   checks of the machine come less often, up to ten times `every` apart. A run that got its cores,
   then couldn't write its `pid`, keeps them booked for 5 minutes after its last try. So it keeps
   them while its tries come less than 5 minutes apart. Once you cancel it, no try follows, and its
