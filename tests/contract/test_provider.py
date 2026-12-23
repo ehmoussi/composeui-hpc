@@ -829,7 +829,9 @@ def _refuse_its_pid(provider: PlainProvider, attempt: Attempt) -> Path:
     provider.send(attempt)
     full = Path(attempt.folder.as_posix()) / "pid.tmp"
     full.symlink_to("/dev/full")
-    with pytest.raises(ProviderError, match=r"run\.sh couldn't write its pid: is the disk full\?"):
+    with pytest.raises(
+        ProviderError, match=r"run\.sh couldn't write its pid: is the disk full\?\Z"
+    ):
         provider.launch(attempt)
     return full
 

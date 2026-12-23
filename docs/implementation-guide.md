@@ -1329,6 +1329,17 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   The memory cap of `RunState` is kept the same way: `schema_version` 8 adds its column.
   The migration from version 1 makes the table of version 2, not today's: a later migration would
   add a column that is there already.
+- `note_launch(records, attempt, reason)` (done): the checking round writes why a waiting run
+  can't start in the `reason` of its `RunState`, or `None` once a launch starts it or finds only its
+  cores taken.
+  - Pitfall: the run folder doesn't know the reason. `observe` keeps it while the run still waits,
+    or each check would clear it.
+  - Pitfall: the records can change during the try, such as by a cancel. `note_launch` writes the
+    reason only while they say that the run waits, in one statement.
+  - Pitfall: another app can start the run between the read and the launch. The booking then raises
+    `StartedAlreadyError`, a `BookingError`, which isn't a reason: the next check reads the run.
+  - Pitfall: a run behind a waiting one isn't tried, and its last reason can be out of date. The
+    round clears it.
 - `RunRecord.removed_after_retrieval` and `removed_from_machine(record)` (done): the run folder is
   removed once every file came here (§11). `schema_version` 7 adds the column. It isn't a transfer
   state: each app that tests `retrieved` would miss most of its runs, as machines remove them by

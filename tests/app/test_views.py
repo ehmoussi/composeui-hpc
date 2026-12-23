@@ -134,7 +134,14 @@ def test_each_state_of_a_run_shows_in_a_column_of_its_own(records: RunRecordTabl
     "texts",
     [
         pytest.param(
-            [execution_label(RunState(state, T0)) for state in ExecutionState], id="execution"
+            [
+                *(execution_label(RunState(state, T0)) for state in ExecutionState),
+                # a waiting run whose last launch failed: it doesn't wait for its cores only
+                execution_label(
+                    RunState(ExecutionState.waiting_for_cores, T0, reason="The disk is full")
+                ),
+            ],
+            id="execution",
         ),
         pytest.param([transfer_label(state) for state in TransferState], id="transfer"),
         pytest.param([connection_label(state) for state in ConnectionState], id="connection"),

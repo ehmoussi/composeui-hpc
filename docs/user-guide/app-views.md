@@ -58,6 +58,9 @@ The run table, with the log of the run selected, which goes on:
   a run comes from a study made on another computer.
 - **Each state is in a column of its own:** execution, transfer and connection. "Last seen" is
   the time the execution state was read.
+- **A run that waits shows "Waiting for cores",** or "Can't start yet" when its last launch failed,
+  such as on a full disk. The run's details give the reason: see
+  [The details of a run](#the-details-of-a-run).
 - **The selection stays on its run** when the records change.
 - **"Cancel run" is enabled only for a run that `can_cancel` accepts.** `cancel_clicked` gives the
   run's ID.

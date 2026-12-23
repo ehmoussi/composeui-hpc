@@ -280,6 +280,8 @@ state. `state.execution.ended` is true for the states that no longer change: `co
 A `RunState` holds:
 
 - **`execution`**, the state above, and **`reason`** and **`exit_code`** once the run has ended.
+  In a ComposeUI app, the record of a waiting run also has a `reason` when its last launch failed:
+  see [Start and follow](app.md#start-and-follow).
 - **`cores`**, the cores that the run got, in `taskset` syntax, such as `8-15`. They are `None`
   until its launch.
 - **`memory_cap`**, how the run's memory is capped: see

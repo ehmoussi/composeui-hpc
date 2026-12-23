@@ -54,10 +54,15 @@ EXIT_NOT_STARTED = 80
 """The exit code of a command given to ``book_cores`` that booked, and couldn't start the run."""
 
 _COUNT = "--count"  # the script's mode that books nothing
+_EXIT_STARTED = 4  # the script's exit code for a run that has been launched already
 
 
 class BookingError(Exception):
     """The cores couldn't be booked: the bookings script failed on the machine."""
+
+
+class StartedAlreadyError(BookingError):
+    """The run has been launched already, such as by another app: it is never launched twice."""
 
 
 class NotStartedError(Exception):
@@ -138,8 +143,8 @@ def book_cores(  # noqa: PLR0913 (each setting is a keyword argument)
     machine's cores only: when too few of them are free, the run waits, even with other cores
     free. The run's ``cores`` file holds its cores. Raise ``BookingError`` when the bookings
     script fails, such as without ``python3`` or ``flock``, with bookings of a newer companion,
-    for a run that has started already, or for a run that takes more cores than the machine
-    has, or than it may use there.
+    or for a run that takes more cores than the machine has, or than it may use there. For a run
+    that has started already, it is a ``StartedAlreadyError``.
     """
     completed = transport.run(
         [
@@ -159,10 +164,11 @@ def book_cores(  # noqa: PLR0913 (each setting is a keyword argument)
         stdin=_SCRIPT,
     )
     if completed.returncode == EXIT_NOT_STARTED:
-        raise NotStartedError(decode_output(completed.stderr))
+        raise NotStartedError(decode_output(completed.stderr).strip())
     if completed.returncode != 0:
-        msg = f"The cores of {folder} couldn't be booked: {decode_output(completed.stderr)}"
-        raise BookingError(msg)
+        why = decode_output(completed.stderr).strip()
+        msg = f"The cores of {folder} couldn't be booked: {why}"
+        raise (StartedAlreadyError if completed.returncode == _EXIT_STARTED else BookingError)(msg)
     try:
         answer = from_json(decode_output(completed.stdout), _Answer)
     except UnreadableError as exc:
