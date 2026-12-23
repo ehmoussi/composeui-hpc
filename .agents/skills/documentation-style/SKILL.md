@@ -112,6 +112,10 @@ sketch differs from the code, change the guide to match the code.
 A change that users see gets a line under "Unreleased" in `CHANGELOG.md`. Read the whole
 "Unreleased" section before you write it:
 
+- **Put the line under the heading of its kind,** in this order: `### Added` for a new feature,
+  `### Changed` for a behavior or an API that changes, `### Fixed` for a bug. Add the heading when
+  "Unreleased" doesn't have it yet, and leave out an empty one. Leave the released
+  sections as they are.
 - **Change the line of a change that is not released yet.** When "Unreleased" already has a
   line for the same feature or fix, change that line. Do not add a line that corrects or
   contradicts it: users never saw the first one. For example, a line says that Retry works as
@@ -119,9 +123,10 @@ A change that users see gets a line under "Unreleased" in `CHANGELOG.md`. Read t
   run. Then write the refusal into that line, not into a new line.
 - **Say each change once.** When two lines of "Unreleased" describe the same case, read the code
   and keep one true line.
-- **Put the line next to a line on the same topic, not first.** Two pull requests that each add
-  a line at the top of "Unreleased" conflict, and the one that merges second needs a rebase and
-  a new CI run. A line about a transfer goes next to the other lines about transfers.
+- **Under its heading, put the line next to a line on the same topic, not first.** Two pull
+  requests that each add a line at the top of a heading conflict, and the one that merges second
+  needs a rebase and a new CI run. A line about a transfer goes next to the other lines
+  about transfers.
 
 ## Write clear technical English
 
