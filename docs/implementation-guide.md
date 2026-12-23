@@ -915,10 +915,10 @@ Done: `runner/bookings.py`, `runner/bookings_remote.py`, and the bookings in `Pl
   `NotStartedError`, which `launch` turns into a `ProviderError`. A `Booking` is
   `Booked(cores, free)` or `NoFreeCores(free)`, where `free` holds the free cores themselves: a
   booking without cores can't be written.
-  `BookingError` says why it failed: no `python3` or `flock`, bookings of a newer companion, a
-  run that was launched already, a run bigger than the machine, or an answer that `CONVERTER`
-  can't read. A shell startup file
-  that prints a line, such as `~/.bashrc`, puts it before the answer.
+  `BookingError` says why it failed: no `python3` or `flock`, bookings of a newer companion or
+  damaged ones, a run that was launched already, a run bigger than the machine, or an answer that
+  `CONVERTER` can't read. A shell startup file that prints a line, such as `~/.bashrc`, puts it
+  before the answer.
 - `PlainProvider.send(attempt, inputs, progress)` makes the folder, sends the inputs and writes
   `state` `sent`. A failure up to `sent` removes the folder. `start` calls `send`, then
   `launch(attempt)`. An app calls the two apart (step 12): an error of `send` removes the folder
@@ -1024,7 +1024,8 @@ checks that the script reads and writes core lists as `runner/cores.py` does. A 
 cores books them while lower cores are free, and waits while they are booked and others are free.
 `ALL_CORES` books among the affinity's cores, and a run bigger than the machine, or than its allowed
 cores there, is refused. A count leaves out the cores of a live booking, counts those of a stale
-one, and writes nothing; a count that can't be read is a `BookingError`.
+one, and writes nothing; a count that can't be read is a `BookingError`. So is a booking with a
+damaged `bookings.json`, or on a full disk.
 `tests/contract/test_provider.py` books every run, with `ALL_CORES`. It runs a run on its core while
 the next one waits as `waiting_for_cores`, keeps the core of a run whose start is slower than the 5
 minutes of its booking, frees that of a run whose start failed, shows a run booked and never

@@ -165,6 +165,9 @@ does to a run.
 - **The bookings are on the machine**, per account, in
   `~/.local/state/composeui-hpc/bookings.json`. Every app that uses ComposeUI HPC shares the
   file.
+- **A damaged file stops the starts.** When the file can't be read, no run starts on the machine,
+  and the error names the file. Remove it once none of your runs is running there: without it,
+  ComposeUI HPC no longer knows which cores your runs use.
 - **An app's tests share the file too.** A test that runs on your computer books cores in your
   own bookings, and a real run can hold them back. Give such tests their own `HOME`, such as
   `monkeypatch.setenv("HOME", str(tmp_path))` with pytest.

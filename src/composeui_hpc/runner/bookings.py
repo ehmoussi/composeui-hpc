@@ -62,7 +62,10 @@ class BookingError(Exception):
 
 
 class StartedAlreadyError(BookingError):
-    """The run has been launched already, such as by another app: it is never launched twice."""
+    """The run has been launched already, such as by another app: it is never launched twice.
+
+    Internal: the apps catch it as a ``BookingError``.
+    """
 
 
 class NotStartedError(Exception):
@@ -142,10 +145,10 @@ def book_cores(  # noqa: PLR0913 (each setting is a keyword argument)
     With ``ALL_CORES``, the machine's cores are those that the account's processes may use,
     read on the machine. With ``allowed``, the run's cores are chosen among those of the
     machine's cores only: when too few of them are free, the run waits, even with other cores
-    free. The run's ``cores`` file holds its cores. Raise ``BookingError`` when the bookings
-    script fails, such as without ``python3`` or ``flock``, with bookings of a newer companion,
-    or for a run that takes more cores than the machine has, or than it may use there. For a run
-    that has started already, it is a ``StartedAlreadyError``.
+    free. The run's ``cores`` file holds its cores. Raise ``BookingError`` when the bookings script
+    fails, such as without ``python3`` or ``flock``, with bookings of a newer companion or damaged
+    ones, or for a run that takes more cores than the machine has, or than it may use there. For a
+    run that has started already, it is a ``StartedAlreadyError``.
     """
     completed = transport.run(
         [
