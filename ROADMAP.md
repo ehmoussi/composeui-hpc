@@ -664,6 +664,8 @@ overlapping, across all their apps and computers:
 - A run booked again, such as by a retry after a drop, keeps the cores of its booking: its
   `run.sh` may already read them. The 5 minutes start again: another run can't take the cores while
   the new launch starts.
+- A damaged `bookings.json` is left alone, and no run starts: with an empty one, a run could take
+  the cores of another that goes on. The error names the file, and says when to remove it.
 - A run whose start failed holds no core. Its launch removes the `cores` file, which a full disk
   allows, unlike a write. Otherwise, its own booking would count its cores as taken: behind a
   waiting run, it would not be tried, and the other runs couldn't use them.

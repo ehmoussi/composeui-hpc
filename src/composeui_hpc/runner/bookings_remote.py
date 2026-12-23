@@ -36,8 +36,8 @@ LAUNCH_GRACE_S = 300
 
 It counts from the run's last launch: a run booked again keeps its booking, with a new time.
 
-The lock is held from the booking until ``pid`` is written: only a start that failed, or a command
-stopped on the machine, leaves a booking without ``pid``.
+The lock is held from the booking until ``pid`` is written: only a launch that stopped waiting, or
+a command stopped on the machine, leaves a booking that waits for its ``pid``.
 """
 
 EXIT_NEWER = 3  # the bookings were written by a newer companion
@@ -133,15 +133,33 @@ def _write(path: Path, text: str) -> None:
 
 
 def _load(path: Path) -> Optional[Dict[str, Any]]:
-    """Return the bookings, or ``None`` for those of a newer companion, which are left alone."""
-    text = _read(path)
-    data: Dict[str, Any] = (
-        json.loads(text) if text else {"format_version": FORMAT_VERSION, "bookings": []}
+    """Return the bookings, or ``None`` for those of a newer companion, which are left alone.
+
+    A damaged file is left alone too, and ends the script: without it, another run could take the
+    cores of one that goes on.
+    """
+    if not path.exists():
+        return {"format_version": FORMAT_VERSION, "bookings": []}
+    why = "it holds no bookings"
+    data: Any = None
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError) as error:
+        why = str(error)
+    if isinstance(data, dict) and isinstance(data.get("format_version"), int):
+        if data["format_version"] > FORMAT_VERSION:
+            sys.stderr.write("The bookings were written by a newer version of the companion.\n")
+            return None
+        bookings = data.get("bookings")
+        if isinstance(bookings, list) and all(
+            isinstance(booking, dict) and {"folder", "cores", "booked_at"} <= set(booking)
+            for booking in bookings
+        ):
+            return data
+    return sys.exit(
+        "The bookings in {} can't be read: {}. Once none of your runs is running on this "
+        "machine, remove the file.".format(path, why)
     )
-    if data.get("format_version", 0) > FORMAT_VERSION:
-        sys.stderr.write("The bookings were written by a newer version of the companion.\n")
-        return None
-    return data
 
 
 def _machine(machine_cores: str) -> List[int]:

@@ -536,6 +536,15 @@ def _age_the_bookings(home: Path, seconds: float) -> None:
     ("setup", "message"),
     [
         ("newer", "newer version of the companion"),
+        (
+            "damaged",
+            r"booked: The bookings in /\S+/bookings\.json can't be read: .* remove the file\.\Z",
+        ),
+        ("empty", r"bookings\.json can't be read: .* remove the file\.\Z"),
+        ("no-bookings", r"bookings\.json can't be read: it holds no bookings\. .* the file\.\Z"),
+        ("a-list", r"bookings\.json can't be read: it holds no bookings\. .* the file\.\Z"),
+        ("no-version", r"bookings\.json can't be read: it holds no bookings\. .* the file\.\Z"),
+        ("no-booking", r"bookings\.json can't be read: it holds no bookings\. .* the file\.\Z"),
         ("started", "has started already"),
         ("too many", "takes 17 cores, and the machine has 16"),
         ("too few allowed", "takes 2 cores, and may use only 1 of the machine's cores: 15"),
@@ -547,13 +556,26 @@ def test_a_booking_that_can_t_be_made_is_an_error(
 ) -> None:
     """A newer companion's bookings are left alone; a run that was launched isn't booked again.
 
+    Damaged bookings are left alone too: only the user knows which runs go on.
+
     A run bigger than the machine, or than the machine's cores that it may use, such as on a
     machine that lost cores since its request was checked, would wait forever: it is refused.
     """
+    damaged = {
+        "damaged": '{"format_version": 1, "book',
+        "empty": "",
+        "no-bookings": '{"format_version": 1}',
+        "a-list": "[]",
+        "no-version": '{"format_version": null, "bookings": []}',
+        "no-booking": '{"format_version": 1, "bookings": [1]}',
+    }
     folder = _run_folder(tmp_path, "run-1")
     if setup == "newer":
         (home / BOOKINGS_FOLDER).mkdir(parents=True)
         (home / BOOKINGS_FOLDER / "bookings.json").write_text('{"format_version": 2}')
+    elif setup in damaged:
+        (home / BOOKINGS_FOLDER).mkdir(parents=True)
+        (home / BOOKINGS_FOLDER / "bookings.json").write_text(damaged[setup])
     elif setup == "started":
         (folder / "launched").touch()
 

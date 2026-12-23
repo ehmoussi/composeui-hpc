@@ -31,6 +31,8 @@ release until version 1.0.
   until you cancel it, when the machine restarts just as the run starts.
 - **A run launched again keeps its cores while it starts.** Its 5 minutes to start count from that
   launch, not from the first one: another run can't take its cores as it starts.
+- **A damaged `bookings.json` on a machine says what to do.** The error of a launch, or of a count
+  of the free cores, was a Python traceback. It now names the file, and says when to remove it.
 
 ## [0.1.0] - 2026-12-23
 
