@@ -298,11 +298,14 @@ cases already known to matter are in `ROADMAP.md` §16.
 - **TLA+ specs:** when you change code that a spec of `specs/` models, change the spec in the same
   commit and run `make specs`. `Bookings.tla` models the core bookings and the start of a run:
   `runner/bookings.py`, `runner/bookings_remote.py`, and `launch` in `runner/providers/plain.py`.
+  `RunFolder.tla` models a run folder from its send to its removal: `run.sh` in
+  `runner/runfolder.py`, and `send`, `launch`, `cancel`, `take_over` and `remove` in
+  `runner/providers/plain.py`.
   - The spec's `.cfg` records what checking it finds (`\* checked: N distinct states, depth D`).
     Change the line with the spec: a checker that misses states passes a broken spec.
-  - `specs/bookings_traces.py` records launches of the real code, and everystate checks that the
-    spec allows each. When it refuses one, the spec no longer describes the code: fix the spec or
-    the code, not the trace.
+  - `specs/bookings_traces.py` and `specs/run_folder_traces.py` record runs of the real code, and
+    everystate checks that the spec allows each. When it refuses one, the spec no longer
+    describes the code: fix the spec or the code, not the trace.
 - **Provider contract tests** run the same tests on each provider: start, states, cancel, take
   over.
 - **Wait for the work, not for a time.** A test that reads what another process or thread does

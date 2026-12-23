@@ -28,10 +28,11 @@ SPECS = Path(__file__).resolve().parent
 
 #: the module of specs/ that records runs of the real code, for each spec that has one: its
 #: `record(folder)` writes each run as a trace that `everystate conform` reads
-RECORDERS = {"Bookings": "bookings_traces"}
+RECORDERS = {"Bookings": "bookings_traces", "RunFolder": "run_folder_traces"}
 
 #: the steps of the spec that the code can take between two lines of a trace: a launch books,
-#: starts run.sh, and waits for its pid, before a recorder can read anything
+#: starts run.sh, and waits for its pid, before a recorder can read anything. A send that loses
+#: its answer ends, and removes its folder or keeps it
 HIDDEN_STEPS = 4
 
 _CHECKED = re.compile(r"^\\\* checked: (\d+) distinct states, depth (\d+)$", re.MULTILINE)
