@@ -17,6 +17,12 @@ release until version 1.0.
   cores that another run had booked since. The booking and the start are now one command on the
   machine. Update ComposeUI HPC on each of your computers: the problem remains for the runs
   that version 0.1.0 starts.
+- **A send that fails no longer removes a run that another computer took over.** A computer that
+  slept just before it heard that its run was sent took its send for a failed one, and removed the
+  run folder. When another computer had taken the run over meanwhile, its results were lost. In a
+  ComposeUI app, the first computer now shows the run as taken over, without Retry. If the machine
+  didn't answer to say so, the run shows as failed, and Retry asks the machine first: it starts
+  nothing beside the other computer's run. Update ComposeUI HPC on each computer that starts runs.
 - **A run no longer computes when the machine's disk is full as it starts.** `run.sh` started the
   command even when it couldn't write its `pid`. The app said that the run didn't start, or that the
   machine stopped, and another run could take its cores. The command now never starts, and the run

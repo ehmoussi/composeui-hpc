@@ -63,7 +63,8 @@ reads the folders of the run's abandoned attempts first:
 - **An attempt that your computer still holds is `sent` again,** then checked to its end and
   retrieved.
 - **One that another computer took over meanwhile is `taken_over`.**
-- **One whose send was cut ends as Open ends it:** `failed`, and its folder removed.
+- **One whose send was cut, and that your computer holds, ends as Open ends it:** `failed`, and its
+  folder removed.
 - **The job fails, and the run stays `abandoned`,** when the machine isn't in the list, doesn't
   answer, or no longer has a folder for the run.
 
@@ -144,10 +145,11 @@ does it read the run's state, and retrieve the run once it has ended.
   state is `sent` again.
 - **No file moves,** and the files that your computer retrieved before don't come again.
 
-**On the computer that lost the run.** Its checking task reads which computer holds each run.
-At its next read, a run that another computer took over gets the transfer state `taken_over`,
-before it ends. The app's `transfer_ended` is called for it at the next Open: the checking task
-runs in the app's service, outside any session.
+**On the computer that lost the run.** Its checking task reads which computer holds each run. At its
+next read, a run that another computer took over gets the transfer state `taken_over`, before it
+ends. The app's `transfer_ended` is called for it at the next Open: the checking task runs in the
+app's service, outside any session. A send, a retry, a cancel or a retrieval can find it first:
+`transfer_ended` is then called at once.
 
 - **The checking task no longer checks or launches the run.** The run goes on for the other
   computer.
@@ -155,6 +157,11 @@ runs in the app's service, outside any session.
   with `RunTakenOverError`.
 - **It can't be tried again here, nor retrieved:** `can_retry` and `can_retrieve` refuse it.
 - **It no longer holds its machine,** so the machine can be removed.
+- **A send that fails can't always tell.** When the machine doesn't answer after it either, the run
+  is `failed` here. Retry asks the machine first. When another computer holds the run, no attempt
+  starts: the job of `jobs.retry` fails with `RunTakenOverError`, and the run is `taken_over`.
+- **A run that the other computer has already retrieved and removed leaves no trace.** The send's
+  next try, or Retry, then sends and computes it again.
 
 ## Two sessions on one run
 

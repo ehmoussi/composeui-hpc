@@ -247,7 +247,8 @@ class Provider(Protocol):
 
         ``files`` are the app's files, by their path in the run's working folder, written there
         with the folder. A send that fails removes the run folder it made, if the machine still
-        answers. Once it returns, the run is sent, and waits for ``launch``.
+        answers and no other computer took the run over. Once it returns, the run is sent, and
+        waits for ``launch``.
         """
         ...
 

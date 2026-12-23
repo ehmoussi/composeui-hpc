@@ -117,6 +117,12 @@ that you started. Taking over a run that your computer holds changes nothing.
   `cancel` and `retrieve` raise `RunTakenOverError`, with `holder == "desktop"`. The run goes
   on, and nothing is written. It isn't a failed transfer: in a ComposeUI app, the run's transfer
   state is `taken_over`. To cancel or retrieve the run on the laptop, take it over again.
+- **A run can be taken over during its send.** The laptop can sleep before it hears that its run is
+  sent. Its send then fails, but it doesn't remove a run that the desktop holds. In a ComposeUI app,
+  the run's transfer state on the laptop is `taken_over`. Take the run over to follow it there.
+- **Don't launch a run taken over before all its inputs are sent.** It stays `submitting` when the
+  laptop's send fails, and `launch` doesn't check its inputs. A ComposeUI app never launches it.
+  Cancel it, then remove it.
 - **The last takeover holds the run.** When two computers take a run over, the second one
   holds it. The other one finds it out at its next `observe`, cancel or retrieval.
 

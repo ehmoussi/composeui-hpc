@@ -66,8 +66,9 @@ and a newer app can follow an older app's runs.
 The files of the run folder come in this order, each written by one part of ComposeUI HPC:
 
 1. **The send makes the run folder.** The provider makes the workspace if it is missing. Then, in
-   one command, it makes the folder with `holder`, `request.json`, `run.sh`, and the app's files
-   in `run/`. It sends the inputs into `inputs/` and `external/`, then writes `sent` to `state`.
+   one command, it makes the folder with `lock`, `holder`, `request.json`, `run.sh`, and the app's
+   files in `run/`. It sends the inputs into `inputs/` and `external/`, then writes `sent` to
+   `state`.
 2. **The booking chooses the cores.** Under `flock`, the booking script writes the run's
    `cores`. When too few cores are free, the run waits, `sent` without `launched`.
 3. **The launch starts `run.sh`,** in the same command as the booking, under the same lock. It

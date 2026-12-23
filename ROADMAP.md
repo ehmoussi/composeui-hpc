@@ -825,9 +825,9 @@ nothing proves that the companion made it, so the companion never removes it.
   on another computer never stops the run that this one follows. Any computer of the user can
   still read the run's state and log.
 - **The computer that held the run before** learns it at its next check, which reads `holder` with
-  the state, or when its cancel or retrieval is refused, "held by <computer>". Its transfer state
-  is then `taken_over`, not `failed`. It no longer checks the run, nor launches it once its cores
-  are free. To act on the run, it takes it over again.
+  the state, or when its cancel, its retrieval or the removal of its failed send is refused, "held
+  by <computer>". Its transfer state is then `taken_over`, not `failed`. It no longer checks the
+  run, nor launches it once its cores are free. To act on the run, it takes it over again.
 - **A cancel checks `holder` without the run folder's lock,** in the command that stops the run.
   The copy of a run that goes on holds the lock until its stream ends, and a cancel can't wait for
   it. A takeover between the check and the `TERM` gets a canceled run.
@@ -882,6 +882,11 @@ nothing proves that the companion made it, so the companion never removes it.
 
 - A dropped connection while sending: up to 3 retries from the start, with a growing delay, then
   the run is `failed` with the reason, and the remote folder is removed.
+- A send can fail here once the machine has marked the run `sent`, such as when the computer slept
+  before the answer. Another computer can have taken the run over, and launched it, since. So the
+  removal checks `holder` under the run folder's lock, as any removal does (section 10), and keeps a
+  run that another computer holds. It also keeps a run that was launched, which this computer can
+  have taken back since: its folder holds results.
 - Cancelling while sending removes the remote folder: the transfer state is `send_canceled`, not
   `failed`. The local `ssh` ends the stream and waits a few seconds for the remote `tar` before
   the removal, or `tar` would still write into the folder. A run canceled while it waits
@@ -1133,12 +1138,13 @@ command that started in another folder than on a server.
 | --- | --- |
 | The machine doesn't answer at Run | Run refused, with the reason; no run made |
 | The connection drops while sending | 3 retries from the start, each after removing the folder that the drop left, then `failed`, and the remote folder removed when the machine answers |
+| Another computer takes the run over before the send fails here, such as while this computer sleeps | The run folder stays: the run is the other computer's. If the inputs were not all sent, the app never launches it: that computer cancels it, then removes it. Here its transfer is `taken_over`, also when the user canceled the send or the app stopped during it: no Retry starts a second attempt beside it. Take the run over to follow it. When the machine doesn't answer after the send either, nobody says who holds the run: it is `failed`. Retry then asks the machine first: a run that another computer holds becomes `taken_over`, and nothing starts. A folder that this computer still holds is removed before the next attempt. If its run was launched, it is kept, and Retry is refused: take the run over to follow it. One limit remains. When the other computer has already removed the ended run, nothing of it is left: the next try sends and computes it again |
 | The machine refuses the send, such as for its free space | `failed` at once, with the reason; the run folder is removed |
 | The app stopped while sending | On Open, `failed` ("the app stopped while it sent the run"), and the remote folder removed. A machine that doesn't answer: tried again at the next Open. A send that this app still runs is left alone, and its machine is checked |
 | Another session or app on this computer sends, launches or retrieves the run | Each transfer holds its attempt's claim, a file lock in the folder `<records' file>-transfers` beside the records' file, until its last state is written, and a retrieval until the folder that it removes is gone. Open and a check don't end, mark or retrieve a claimed attempt, and read the record again once they claim it. Open doesn't follow a run that another session sends: the session that sends it does, and this one at its next Open. The system releases the claim of an app that crashed, on Windows maybe a little later: its transfer is then a cut one. A cut send ends at the next Open; a cut retrieval goes on at the next Open or check |
 | Two sessions or apps on this computer try one run again at once | The first claims the new attempt and sends it. The other's retry is refused, and nothing of it is recorded |
 | An input changes before its send | `failed`, with the file's name, and the remote folder removed: never sent in silence. Not tried again. The small files that the app holds (`FileList.holding`) are sent as they were at Run |
-| Another study is opened while a run is started | A send that goes on isn't stopped, but a dropped connection then fails it without another try. A run that waits for its turn is `failed`, with the reason, and Retry sends it. A run whose checks go on isn't recorded |
+| Another study is opened while a run is started | A send that goes on isn't stopped, but a dropped connection then fails it without another try, or makes it `taken_over` when another computer holds the run. A run that waits for its turn is `failed`, with the reason, and Retry sends it. A run whose checks go on isn't recorded |
 | Cancel before the launch | The job that sends the run stops, removes the remote folder, and records `send_canceled`. A machine that doesn't answer: the reason says that the folder may remain. Refused for a run that another session sends |
 | Cancel during the launch | The same job cancels the run on its machine once the launch has answered. If the machine doesn't answer, the run is followed, and the user cancels again |
 | The app stopped between the send and the launch | On Open, execution `unknown`; the checking job reads the folder, and launches the run when its cores are free |

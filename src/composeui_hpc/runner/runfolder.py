@@ -555,10 +555,11 @@ def create_run_folder(
 ) -> None:
     """Make the attempt's run folder, with ``run/``, ``holder``, ``request.json`` and ``run.sh``.
 
-    ``files`` are the app's files, by their path in ``run/``, as ``app_files`` checks them. The
-    computer that starts the run holds it. The folder is readable by the account only. Raise
-    ``RunFolderExistsError`` when the folder exists, and ``RunFolderError`` when it can't be
-    made; a folder half made is removed.
+    The folder has its ``lock`` too, empty, which a takeover and a removal take. ``files`` are the
+    app's files, by their path in ``run/``, as ``app_files`` checks them. The computer that starts
+    the run holds it. The folder is readable by the account only. Raise ``RunFolderExistsError``
+    when the folder exists, and ``RunFolderError`` when it can't be made; a folder half made is
+    removed.
     """
     folder = request_file.attempt.folder
     if not folder.is_absolute():
@@ -567,6 +568,9 @@ def create_run_folder(
     members = {(WORKING_FOLDER / name).as_posix(): data for name, data in (files or {}).items()}
     members.update(
         {
+            # before request.json: a takeover that has read it must not lock a file that tar
+            # then replaces. With it, the removal of a send that filled the disk needs no new file
+            "lock": b"",
             # before request.json: a run folder with a request.json has its holder
             "holder": f"{request_file.computer}\n".encode(),
             "request.json": (

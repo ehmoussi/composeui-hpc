@@ -28,7 +28,7 @@ Each method blocks until the machine has answered, and each command it runs has 
 | `new_attempt(request)` | Gives the first attempt of a new run: a run ID and a folder |
 | `script(attempt)` | Gives the script that `send` writes to start the attempt: `run.sh` on a plain machine. Runs nothing on the machine |
 | `start(attempt, inputs, progress)` | Calls `send`, then `launch` |
-| `send(attempt, inputs, progress)` | Makes the run folder and sends the inputs, without starting the run. A failure removes the run folder, if the machine still answers |
+| `send(attempt, inputs, progress)` | Makes the run folder and sends the inputs, without starting the run. A failure removes the run folder, if the machine still answers and no other computer took the run over |
 | `launch(attempt)` | Starts a run whose inputs are sent. On a plain machine, it books the run's cores first: call it again for a run that waits for them |
 | `states(refs)` | Reads the states of many runs in one command |
 | `observe(refs)` | Reads the same states, each with the computer that holds the run |

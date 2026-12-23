@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
@@ -9,6 +10,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tarfile
 import time
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Optional
@@ -41,9 +43,9 @@ from composeui_hpc.runner.transport import LocalTransport
 from tests.conftest import posix_only, remote_path
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterator, Sequence
 
-    from composeui_hpc.runner.transport import Transport
+    from composeui_hpc.runner.transport import Completed, Transport
 
 RUN_ID = "20261128-142501-3f9a2c7e"
 FOLDER = PurePosixPath(f"/scratch/user/my-app/{RUN_ID}")
@@ -346,14 +348,21 @@ def test_the_run_folder_holds_its_files_for_the_account_only(
 ) -> None:
     """``run/``, ``holder``, ``request.json`` and ``run.sh``, for the account only (ROADMAP §15).
 
-    The computer that starts the run holds it.
+    The computer that starts the run holds it. ``lock`` is there from the start: a removal needs
+    no new file on a full disk.
     """
     folder = tmp_path / RUN_ID
     request_file = _request_file(remote_path(folder), SOLVER)
 
     create_run_folder(transport, request_file, "#!/bin/sh\n", timeout=30)
 
-    assert sorted(p.name for p in folder.iterdir()) == ["holder", "request.json", "run", "run.sh"]
+    assert sorted(p.name for p in folder.iterdir()) == [
+        "holder",
+        "lock",
+        "request.json",
+        "run",
+        "run.sh",
+    ]
     assert from_versioned_json((folder / "request.json").read_text(), RequestFile) == request_file
     assert (folder / "holder").read_text() == f"{request_file.computer}\n"
     assert (folder / "run.sh").read_text() == "#!/bin/sh\n"
@@ -362,6 +371,39 @@ def test_the_run_folder_holds_its_files_for_the_account_only(
     assert _mode(folder / "run") == 0o700
     assert _mode(folder / "request.json") == 0o600
     assert _mode(folder / "run.sh") == 0o600
+
+
+@posix_only
+def test_a_run_folder_with_a_request_has_its_lock_and_its_holder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``request.json`` comes after them in the stream: a takeover reads it first.
+
+    A ``lock`` that came later would replace the file that the takeover holds.
+    """
+    names: list[str] = []
+    run = LocalTransport.run
+
+    def reads_the_stream(
+        transport: LocalTransport,
+        command: Sequence[str],
+        *,
+        timeout: float,
+        stdin: Optional[bytes] = None,
+    ) -> Completed:
+        assert stdin is not None
+        with tarfile.open(fileobj=io.BytesIO(stdin)) as archive:
+            names.extend(archive.getnames())
+        return run(transport, command, timeout=timeout, stdin=stdin)
+
+    monkeypatch.setattr(LocalTransport, "run", reads_the_stream)
+    folder = tmp_path / RUN_ID
+
+    create_run_folder(
+        LocalTransport(), _request_file(remote_path(folder), SOLVER), "#!/bin/sh\n", timeout=30
+    )
+
+    assert {"lock", "holder"} <= set(names[: names.index("request.json")])
 
 
 @posix_only
