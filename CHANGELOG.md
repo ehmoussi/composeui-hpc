@@ -7,8 +7,9 @@ release until version 1.0.
 
 ### Added
 
-- **The Machines screen can say why a run can't start yet.** Give `MachinesScreen.show` the new
-  argument `cannot_start_yet`, from the new `RunRecordTable.cannot_start_yet`.
+- **`MachinesScreen.show` takes the reasons of your computer's records.** Give it the new argument
+  `cannot_start_yet`, from the new `RunRecordTable.cannot_start_yet`: they know first when a reason
+  is over, and have it when the run folder couldn't keep it.
 
 ### Fixed
 
@@ -30,7 +31,8 @@ release until version 1.0.
   version 0.1.0 has sent keeps its old `run.sh`.
 - **A waiting run says why it can't start.** When a launch fails, such as on a full disk, the run
   table shows "Can't start yet", and the run's details give the reason. Before, the run showed
-  "Waiting for cores", and only the app's log said why.
+  "Waiting for cores", and only the app's log said why. The run folder keeps the reason, so the
+  Machines screen of another computer shows it too.
 - **A run whose `run.sh` can't start no longer shows "Starting" for ever.** Without `setsid` on the
   machine, for example, the run was never launched again, and nothing said why. It now waits and
   says why, as on a full disk, and starts once the tool is there. A run whose machine restarts just

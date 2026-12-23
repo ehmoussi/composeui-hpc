@@ -566,8 +566,8 @@ def show_machines(self) -> None:
 - **`RunRecordTable.retrieved(name)` returns the names of the machine's attempts whose results
   are retrieved:** their folders' names, `Attempt.name`, such as `<run ID>` or `<run ID>.2`.
 - **`RunRecordTable.cannot_start_yet(name)` returns why the machine's waiting attempts can't start
-  yet,** by their names: those whose last launch failed. `cannot_start_yet` is optional: without it,
-  such a run shows "Waiting for cores", as its folder doesn't know why it can't start.
+  yet,** by their names: `None` for one that only waits for its cores. The screen shows it
+  for these runs, and the reason that the run folder keeps for those of another computer.
 
 The Machines screen, with the runs stored on the machine selected:
 
@@ -735,10 +735,10 @@ The screen asks for the runs when a machine is selected, with `stored_runs_wante
 machine's provider, as `read_stored` does: it reads the runs in a job. Another machine selected
 cancels the read.
 
-- **One table shows the run folders, sorted by name:** by label, then by date. A folder that
-  can't be read, such as one from a newer version, has its reason in the "Problem" column. So does
-  a run that your computer can't start yet, such as on a full disk: it shows "Can't start yet". A
-  run launched from another computer shows "Waiting for cores": only that computer knows why.
+- **One table shows the run folders, sorted by name:** by label, then by date. A folder that can't
+  be read, such as one from a newer version, has its reason in the "Problem" column. So does a run
+  that can't start yet, such as on a full disk: it shows "Can't start yet". The run folder keeps the
+  reason, so a run launched from another computer shows it too.
 - **The screen reads the sizes of the folders too,** and shows the workspace's total under the
   table, such as "Your workspace on server holds 12.0 GB." Above the machine's "Warn when the
   workspace passes", it says so as a warning, and asks the user to remove the runs that they no

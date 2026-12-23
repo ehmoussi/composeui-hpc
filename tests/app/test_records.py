@@ -202,7 +202,10 @@ def test_the_reason_of_a_failed_launch_is_written_only_for_a_run_that_waits(
 def test_the_attempts_that_cannot_start_yet_are_those_that_wait_after_a_failed_launch(
     records: RunRecordTable,
 ) -> None:
-    """By name, with why: not one that only waits for its cores, or that its app let go."""
+    """By name, with why, or ``None`` for one that only waits for its cores.
+
+    One that its app let go isn't there.
+    """
     for run_id, machine in (("a", "server"), ("b", "server"), ("c", "server"), ("d", "cluster")):
         run, attempt = _run(run_id, machine=machine)
         records.add(run, attempt, T0)
@@ -212,21 +215,29 @@ def test_the_attempts_that_cannot_start_yet_are_those_that_wait_after_a_failed_l
         if run_id == "c":
             records.set_transfer(attempt, TransferState.abandoned, T0)
 
-    assert records.cannot_start_yet("server") == {"a": "the disk is full for a"}
+    assert records.cannot_start_yet("server") == {
+        "a": "the disk is full for a",
+        "b": None,
+    }
 
 
 def test_a_waiting_run_read_again_keeps_the_reason_of_its_failed_launch(
     records: RunRecordTable,
 ) -> None:
-    """The run's folder doesn't know the reason: a read of it changes nothing until it starts."""
+    """A read of its folder, which can hold another computer's reason, changes nothing.
+
+    The first read takes the folder's reason: this computer hasn't launched the run yet.
+    """
     run, attempt = _run("r1")
     records.add(run, attempt, T0)
     waiting = RunState(ExecutionState.waiting_for_cores, T0)
-    records.observe(attempt, waiting)
+    elsewhere = attrs.evolve(waiting, reason="no setsid")
+    records.observe(attempt, elsewhere)
+    assert records.get(run.id).execution == elsewhere
     note_launch(records, attempt, "the disk is full")
     changes = _count_changes(records)
 
-    records.observe(attempt, attrs.evolve(waiting, observed_at=T0 + timedelta(minutes=1)))
+    records.observe(attempt, attrs.evolve(elsewhere, observed_at=T0 + timedelta(minutes=1)))
 
     assert changes == []
     assert records.get(run.id).execution == attrs.evolve(waiting, reason="the disk is full")

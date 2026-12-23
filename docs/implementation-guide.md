@@ -312,9 +312,10 @@ Done: `runner/runfolder.py`.
   `systemd-run --user`. `taskset` is always there: every run is booked. A provider that
   can't apply a cap refuses the request first, with `Resources.check`.
 - `create_run_folder(transport, request_file, script, *, timeout)`: one command makes the folder,
-  its `run/`, an empty `lock`, `request.json` and `run.sh`, readable by the account only. The files
-  come as a tar stream on standard input. It raises `RunFolderExistsError` when the folder exists,
-  and `RunFolderError` when it can't be made, such as without a workspace.
+  its `run/`, an empty `lock`, `holder`, `cannot_start`, `request.json` and `run.sh`, readable by
+  the account only. The files come as a tar stream on standard input. It raises
+  `RunFolderExistsError` when the folder exists, and `RunFolderError` when it can't be made, such as
+  without a workspace.
 - Writing `state=sent` and starting `run.sh` are step 5's (`PlainProvider.start`): with step 8,
   the inputs are sent between the creation and `sent`.
 
@@ -538,7 +539,7 @@ Done: `runner/providers/`, and the fake solver `examples/solver.py`.
     may still start. It raises it at once when `run.sh` never will: it has ended without a `pid`,
     such as without `setsid`, or couldn't write it. The run can then be launched again.
   - `states(refs)`: one command for all runs. It prints one line per run folder:
-    `<index>\tfolder\t<state>\t<exit_code>\t<cancel_requested>\t<canceled>\t<out_of_memory>\t<pid written>\t<alive>\t<launched>\t<cores>\t<memory_cap>\t<holder>`
+    `<index>\tfolder\t<state>\t<exit_code>\t<cancel_requested>\t<canceled>\t<out_of_memory>\t<pid written>\t<alive>\t<launched>\t<cores>\t<memory_cap>\t<holder>\t<why the last launch failed>`
     (`_LINE` in `providers/plain.py`),
     or
     `<index>\tmissing`. A line that doesn't parse leaves its run out, and is logged: its last
@@ -997,7 +998,9 @@ Pitfalls:
 - **`printf` can end the command before the start.** On a connection that has ended, it gets
   `SIGPIPE`. The answer is printed in a subshell, so that the run still starts.
 - **A cut script ends with the exit code 0.** Python runs the part that came, which can define
-  functions and call none. So the run starts only after an answer that holds cores.
+  functions and call none. A comment ends the script: without it, the script isn't run, and the run
+  folder keeps no reason, such as a `SyntaxError`. The run starts only after an answer that holds
+  cores.
 - **A booked run can still wait.** A command stopped on the machine between the booking and the
   start, or an older version's connection that dropped there, leaves a run `sent`, with a `cores`
   file and no `launched`. The `cores` file stays when the booking turns stale, so it doesn't say
@@ -1039,6 +1042,12 @@ Pitfalls:
 - **A power cut can lose what isn't on the disk yet.** Without its `pid`, a run that computed would
   start again. `run.sh` puts it on the disk before the command, and the launch does so for
   `launched`. `sync -d` needs coreutils 8.24: before, `python3` calls `os.fsync` (`SYNC`).
+- **A full disk refuses the text that says so.** `cannot_start` is made with the folder, 1024
+  blanks, and the launch writes over them in place (`1<>`): no block is added. A file system that
+  copies on write, such as Btrfs, can still refuse it: the records of the computer then have the
+  reason alone. Each booking blanks the file first, so that a run that only waits for its cores
+  shows no old reason. The reason is written under the bookings' lock, before the command ends: a
+  slow computer can't write it over a newer launch.
 - **A `pid` is not proof of life.** A booking is freed only when its run is proven gone, with
   the same rules as `states()`: `boot_id`, the `cmdline` of `run.sh`, or a process left in its
   session.
@@ -1076,10 +1085,11 @@ folder that can't be marked `sent`. A run whose launch can't lock `launched` wai
 cores. A launch waits for a reader of this lock. A launch killed as it makes `launched` leaves a run
 that waits. The start is on the disk also with an old `sync`. A start goes on where a hard link
 hides its lock. A start whose `launched` names another machine, or comes from an older version
-meanwhile, is left alone. A run removed as it starts says so. `tests/app/test_jobs.py` checks the
-line with allowed cores: a run behind starts on its own free core, and doesn't take a core freed
-during the round of the run ahead. A run that can't start behind a waiting one is tried at each
-round.
+meanwhile, is left alone. A run removed as it starts says so. A launch that can't lock the bookings
+says why in the run folder. Why a launch failed is read on every computer until the next launch, and
+is cut to its size. `tests/app/test_jobs.py` checks the line with allowed cores: a run behind starts
+on its own free core, and doesn't take a core freed during the round of the run ahead. A run that
+can't start behind a waiting one is tried at each round.
 
 ### Step 10: the `sshd` image (§16)
 
@@ -1406,17 +1416,19 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
 - `note_launch(records, attempt, reason)` (done): the checking round writes why a waiting run
   can't start in the `reason` of its `RunState`, or `None` once a launch starts it or finds only its
   cores taken.
-  - Pitfall: the run folder doesn't know the reason. `observe` keeps it while the run still waits,
-    or each check would clear it.
+  - Pitfall: the run folder has a reason too, `cannot_start`, which another computer can have
+    written. `observe` takes it when the run starts to wait, then keeps this computer's: with both,
+    the reason would change at each check.
   - Pitfall: the records can change during the try, such as by a cancel. `note_launch` writes the
     reason only while they say that the run waits, in one statement.
   - Pitfall: another app can start the run between the read and the launch. The booking then raises
     `StartedAlreadyError`, a `BookingError`, which isn't a reason: the next check reads the run.
   - Pitfall: a run behind a waiting one isn't tried, and its last reason can be out of date. The
     round clears it.
-- `RunRecordTable.cannot_start_yet(machine)` (done): these reasons, by the attempt's name, for
-  `MachinesScreen.show`, which reads the run folders. A row shows its reason only while its folder
-  says that the run waits: the records can be older than the folder.
+- `RunRecordTable.cannot_start_yet(machine)` (done): these reasons, by the attempt's name, and
+  `None` for a run that only waits, for `MachinesScreen.show`, which reads the run folders. Its
+  answer comes before the folder's reason, which stays while the run isn't tried. A row shows a
+  reason only while its folder says that the run waits: the records can be older than the folder.
 - `RunRecord.removed_after_retrieval` and `removed_from_machine(record)` (done): the run folder is
   removed once every file came here (§11). `schema_version` 7 adds the column. It isn't a transfer
   state: each app that tests `retrieved` would miss most of its runs, as machines remove them by

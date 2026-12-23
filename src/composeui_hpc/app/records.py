@@ -400,17 +400,16 @@ class RunRecordTable(SqliteTable):
         )
         return tuple(record for record in map(_record, rows) if waits_for_cores(record))
 
-    def cannot_start_yet(self, machine: str) -> dict[str, str]:
+    def cannot_start_yet(self, machine: str) -> dict[str, Optional[str]]:
         """Return why each waiting attempt on ``machine`` can't start yet, by the attempt's name.
 
         Its last launch failed, such as on a full disk, and its app tries again. An attempt that
-        only waits for its cores isn't there. An attempt's name is that of its folder,
+        only waits for its cores has ``None``. An attempt's name is that of its folder,
         ``Attempt.name``. ``MachinesScreen.show`` takes these texts, by machine.
         """
         return {
-            record.attempt.name: record.execution.reason
+            record.attempt.name: None if record.execution is None else record.execution.reason
             for record in self.waiting(machine)
-            if record.execution is not None and record.execution.reason is not None
         }
 
     def move_ahead(self, attempt: Attempt) -> bool:
@@ -499,7 +498,7 @@ class RunRecordTable(SqliteTable):
         cancel can answer after it. An ended state is final, and an unchanged one isn't
         written again. A state read without the run's cores or its memory cap, such as once its
         folder is gone, keeps those read before. A run that still waits keeps the reason of its
-        last launch (``note_launch``): its folder doesn't know it.
+        last launch here (``note_launch``), or none: its folder may have another computer's.
         """
         with self.connection() as db:
             stored = _stored(db, attempt)
@@ -513,7 +512,7 @@ class RunRecordTable(SqliteTable):
                 )
                 waiting = ExecutionState.waiting_for_cores
                 if state.execution is waiting and stored.execution is waiting:
-                    state = attrs.evolve(state, reason=state.reason or stored.reason)
+                    state = attrs.evolve(state, reason=stored.reason)
                 if attrs.evolve(state, observed_at=stored.observed_at) == stored:
                     return
             db.execute(

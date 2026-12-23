@@ -175,6 +175,7 @@ refused with `BookingError`. When the machine's disk is full as the run starts, 
 start. `launch` raises `BookingError` when the cores can't be booked, or `ProviderError` when
 `run.sh` can't write its `pid`. It is the same when `run.sh` can't start at all, such as without
 `setsid` on the machine. The run is `waiting_for_cores`, and you can launch it again.
+The `reason` of its state says why it didn't start, on every computer that reads it.
 
 ## Try a run again
 
@@ -280,9 +281,10 @@ state. `state.execution.ended` is true for the states that no longer change: `co
 
 A `RunState` holds:
 
-- **`execution`**, the state above, and **`reason`** and **`exit_code`** once the run has ended.
-  In a ComposeUI app, the record of a waiting run also has a `reason` when its last launch failed:
-  see [Start and follow](app.md#start-and-follow).
+- **`execution`**, the state above, and **`exit_code`** once the run has ended.
+- **`reason`**, more on the state, such as why the run failed, or why the last launch of a waiting
+  run failed. A ComposeUI app keeps it in the run's record: see
+  [Start and follow](app.md#start-and-follow).
 - **`cores`**, the cores that the run got, in `taskset` syntax, such as `8-15`. They are `None`
   until its launch.
 - **`memory_cap`**, how the run's memory is capped: see

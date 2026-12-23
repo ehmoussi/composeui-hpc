@@ -226,13 +226,14 @@ done
 # One line per run folder, in the order of the arguments, with its index first:
 #   <index> folder <state or -> <exit_code or -> <cancel_requested 0/1> <canceled 0/1>
 #     <out_of_memory 0/1> <pid 0/1> <alive 0/1> <launched 0/1> <cores or -> <memory_cap or ->
-#     <holder, empty when missing>
+#     <holder, empty when missing> <why the last launch failed, or blanks>
 #   <index> missing
 # "alive" is read before exit_code: run.sh writes exit_code before it ends, so a process
 # found gone has either written exit_code by then, or never will. cores is read after launched:
 # until the launch, the run can be booked again, on other cores. A run whose start died counts as
 # not launched: the next booking removes its launched. Tabs and newlines in a file
-# become spaces: a line never spills into the next.
+# become spaces: a line never spills into the next. The blanks after the reason become one: each
+# check would read 1 KB more per run.
 _STATES = (
     ALIVE
     + START_DIED
@@ -255,10 +256,11 @@ for d do
     launched=0; [ -e "$d/launched" ] && ! chpc_start_died "$d" && launched=1
     cores=$(tr '\t\n' '  ' 2>/dev/null < "$d/cores") || cores=-
     memory=$(tr '\t\n' '  ' 2>/dev/null < "$d/memory_cap") || memory=-
+    why=$(tr -s '\t\n ' '   ' 2>/dev/null < "$d/cannot_start")
     holder=$(tr '\t\n' '  ' 2>/dev/null < "$d/holder")
-    printf '%s\tfolder\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$i" "$state" \
+    printf '%s\tfolder\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$i" "$state" \
       "$code" "$asked" "$canceled" "$oom" "$started" "$alive" "$launched" "$cores" "$memory" \
-      "$holder"
+      "$holder" "$why"
   else
     printf '%s\tmissing\n' "$i"
   fi
@@ -442,8 +444,8 @@ printf '%s\\n' "$2" > "$d/holder.tmp" && mv -f "$d/holder.tmp" "$d/holder"
 # A folder whose request.json isn't in this version's format is never removed: nothing proves
 # that the companion made it. Without exit_code, the run goes on while its session does, or
 # while run.sh may still start: launched without pid, a start that hasn't died, and no cancel that
-# it would read. run.sh
-# writes pid under this lock: once the folder is removed, it finds it gone and starts nothing.
+# it would read. run.sh writes pid under this lock: once the folder is removed, it finds it gone
+# and starts nothing.
 # The folder is moved to a hidden name first, then removed. A file written by its path meanwhile,
 # such as run.sh's last state, or the lock that another command opens, can't land in it then:
 # rm would find the folder not empty. The remote tar of a send that was cut works in the folder,
@@ -763,6 +765,9 @@ class PlainProvider:
         without ``setsid``: the command never starts, and the run waits to be launched again,
         without its cores. A ``run.sh`` that version 0.1.0 sent can have run the command: this run
         can't be launched again.
+
+        The run folder keeps why the launch failed, unless ``run.sh`` may still start: ``states``
+        gives it as the ``reason`` of a run that waits, on every computer.
         """
         folder = attempt.folder
         ref = RunRef(machine=self.machine.name, folder=folder)
@@ -832,7 +837,8 @@ class PlainProvider:
             msg = f"The states of the runs couldn't be read: {decode_output(completed.stderr)}"
             raise ProviderError(msg)
         runs: dict[RunRef, ObservedRun] = {}
-        for line in completed.stdout.decode(errors="replace").splitlines():
+        # not splitlines, which cuts at the other line ends that a text of the machine can hold
+        for line in filter(None, completed.stdout.decode(errors="replace").split("\n")):
             parsed = _parse_line(line, refs, observed_at)
             if parsed is None:
                 _LOGGER.warning("Skipped a line of the run states: %r", line)
@@ -1281,7 +1287,8 @@ _LINE = re.compile(
     r"\t(?P<cancel_requested>[01])\t(?P<canceled>[01])\t(?P<out_of_memory>[01])"
     r"\t(?P<started>[01])\t(?P<alive>[01])"
     # any text: cores that can't be read don't hide the run's state
-    r"\t(?P<launched>[01])\t(?P<cores>[^\t]*)\t(?P<memory_cap>[^\t]*)\t(?P<holder>[^\t]*))"
+    r"\t(?P<launched>[01])\t(?P<cores>[^\t]*)\t(?P<memory_cap>[^\t]*)\t(?P<holder>[^\t]*)"
+    r"\t(?P<why>[^\t]*))"
 )
 
 
@@ -1335,6 +1342,8 @@ def _parse_line(
     state = attrs.evolve(
         _folder_state(folder, observed_at), cores=cores, memory_cap=_memory_cap(match["memory_cap"])
     )
+    if state.execution is ExecutionState.waiting_for_cores:
+        state = attrs.evolve(state, reason=match["why"].rstrip(" \ufffd") or None)
     return ref, ObservedRun(state, holder=match["holder"].strip() or None)
 
 

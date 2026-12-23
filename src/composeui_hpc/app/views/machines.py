@@ -197,22 +197,25 @@ class StoredRow:
 
     @classmethod
     def of_run(
-        cls, run: StoredRun, size: Optional[int] = None, *, cannot_start_yet: Optional[str] = None
+        cls,
+        run: StoredRun,
+        size: Optional[int] = None,
+        *,
+        cannot_start_yet: Optional[Mapping[str, Optional[str]]] = None,
     ) -> StoredRow:
         """Return the row of a run read from its folder.
 
-        ``cannot_start_yet`` is why its last launch failed, which its folder doesn't know. It is
-        left out unless the folder says that the run still waits: it may have started since.
+        A run that waits shows why its last launch failed. For a run that this computer launches,
+        ``cannot_start_yet`` says it, or ``None``: its records know when the reason is over. For
+        another computer's, the folder says it.
         """
         problems = [] if run.problem is None else [str(run.problem)]
         state = run.state
-        if (
-            cannot_start_yet is not None
-            and state is not None
-            and state.execution is ExecutionState.waiting_for_cores
-        ):
-            state = attrs.evolve(state, reason=cannot_start_yet)
-            problems.append(cannot_start_yet)
+        if state is not None and state.execution is ExecutionState.waiting_for_cores:
+            state = attrs.evolve(
+                state, reason=(cannot_start_yet or {}).get(run.attempt.name, state.reason)
+            )
+            problems.extend([] if state.reason is None else [state.reason])
         return cls(
             folder=run.ref.folder.name,
             run=run.attempt.run_id,
@@ -970,7 +973,7 @@ class MachinesScreen(VerticalView):
         factory=dict, init=False, repr=False, eq=False, metadata={OMIT: True}
     )
     #: why each attempt that waits can't start yet, by its name, by machine
-    _cannot_start_yet: dict[str, dict[str, str]] = attrs.field(
+    _cannot_start_yet: dict[str, dict[str, Optional[str]]] = attrs.field(
         factory=dict, init=False, repr=False, eq=False, metadata={OMIT: True}
     )
     #: the runs read on the machine shown, by folder name: the folders that can't be read
@@ -1059,15 +1062,15 @@ class MachinesScreen(VerticalView):
         holding: Optional[Mapping[str, Sequence[str]]] = None,
         retrieved: Optional[Mapping[str, Sequence[str]]] = None,
         *,
-        cannot_start_yet: Optional[Mapping[str, Mapping[str, str]]] = None,
+        cannot_start_yet: Optional[Mapping[str, Mapping[str, Optional[str]]]] = None,
     ) -> None:
         """Show ``machines``, with the runs that hold each one, and the attempts retrieved.
 
         A machine with runs that go on or aren't retrieved (``holding``, their IDs) can't be
         removed, and its name, address and workspace can't change. "Remove all retrieved"
         removes the attempts that ``retrieved`` names (``RunRecordTable.retrieved``). A run
-        stored there that ``cannot_start_yet`` names shows why
-        (``RunRecordTable.cannot_start_yet``): only this computer's records know it.
+        stored there that ``cannot_start_yet`` names shows its reason
+        (``RunRecordTable.cannot_start_yet``). The others show the reason of their folder.
         """
         reasons = {name: dict(runs) for name, runs in (cannot_start_yet or {}).items()}
         changed = reasons != self._cannot_start_yet
@@ -1282,9 +1285,7 @@ class MachinesScreen(VerticalView):
         sizes = {folder.ref: folder.size for folder in known}
         reasons = self._cannot_start_yet.get(self._stored_machine or "", {})
         rows = [
-            StoredRow.of_run(
-                run, sizes.get(run.ref), cannot_start_yet=reasons.get(run.attempt.name)
-            )
+            StoredRow.of_run(run, sizes.get(run.ref), cannot_start_yet=reasons)
             for run in stored.runs
         ]
         rows += [

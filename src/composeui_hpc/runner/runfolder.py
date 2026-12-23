@@ -3,7 +3,7 @@
 The run folder is the authority on a run (ROADMAP §10). ``run.sh`` writes the files that the
 provider reads: ``boot_id``, ``pid``, ``state``, ``exit_code``, ``cancel_requested`` and
 ``canceled``. ``holder`` names the computer that holds the run, and ``retrieved`` what was
-retrieved, and by which computer.
+retrieved, and by which computer. ``cannot_start`` says why the last launch failed.
 """
 
 from __future__ import annotations
@@ -43,6 +43,16 @@ FREES_LAUNCHED = 'rm -f "$chpc_dir/launched"'
 
 A ``run.sh`` of version 0.1.0 doesn't hold it: it runs the command even without a ``pid``.
 """
+
+CANNOT_START = "cannot_start"
+"""The file of the run folder that says why the last launch failed: blanks when it didn't.
+
+It is made with the folder, ``CANNOT_START_SIZE`` bytes long, then written in place: a disk that is
+full since has no room for a new file.
+"""
+
+CANNOT_START_SIZE = 1024
+"""The size of ``cannot_start``, in bytes: a longer text is cut."""
 
 EXIT_NO_RUN_FOLDER = 90
 """The exit code that ``run.sh`` writes when it can't enter the run's working folder."""
@@ -586,7 +596,8 @@ def create_run_folder(
 ) -> None:
     """Make the attempt's run folder, with ``run/``, ``holder``, ``request.json`` and ``run.sh``.
 
-    The folder has its ``lock`` too, empty, which a takeover and a removal take. ``files`` are the
+    The folder has its ``lock`` too, empty, which a takeover and a removal take, and a blank
+    ``cannot_start``, which a launch that fails fills. ``files`` are the
     app's files, by their path in ``run/``, as ``app_files`` checks them. The computer that starts
     the run holds it. The folder is readable by the account only. Raise ``RunFolderExistsError``
     when the folder exists, and ``RunFolderError`` when it can't be made; a folder half made is
@@ -604,6 +615,7 @@ def create_run_folder(
             "lock": b"",
             # before request.json: a run folder with a request.json has its holder
             "holder": f"{request_file.computer}\n".encode(),
+            CANNOT_START: b" " * CANNOT_START_SIZE,
             "request.json": (
                 to_versioned_json(request_file, request_format(request_file)) + "\n"
             ).encode(),

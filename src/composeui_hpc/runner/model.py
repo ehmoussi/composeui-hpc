@@ -535,6 +535,8 @@ class ConnectionState(enum.Enum):
 class RunState:
     """One observation of a run's execution: the normalized state and what the provider read.
 
+    ``reason`` says more of the state, such as why a run failed. For a run that waits for its
+    cores, it says why its last launch failed, and is ``None`` when only its cores are missing.
     ``cores`` are those that the run got, in ``taskset`` syntax, such as ``8-15``: ``None`` until
     its launch, or when the provider couldn't read them. ``memory_cap`` says how the run's memory
     was capped: ``None`` for a run that asked for no cap, before its start, or when the provider

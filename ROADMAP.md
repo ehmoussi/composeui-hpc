@@ -692,6 +692,9 @@ overlapping, across all their apps and computers:
   no lock, or from a launch killed on a file system without hard links. One that names another
   machine stays too: nodes that share the folder may not see each other's locks. A signal before the
   `pid`, as a shutdown sends, is no cancel: only the app's cancel writes `cancel_requested` then.
+- A launch that fails writes why in the run folder, in `cannot_start`, under the bookings' lock,
+  unless `run.sh` may still start. So the Machines screen of another computer says it too. The next
+  launch clears it.
 - Every run is booked, on every machine, the local one included.
 - The app can count the machine's cores, and the free ones, without a booking: the booking
   script reads the bookings under the lock and prints `{"total": n, "free": m}`. A view uses it
@@ -721,9 +724,10 @@ overlapping, across all their apps and computers:
     holds after Open, and is this computer's only.
   - Between two apps, the first to find free cores gets them.
   - A run bigger than all the machine's cores is refused at Run.
-  - The run folder says it waits: it is `sent`, without a `launched` file. So the queue comes
-    back after Open, and another computer sees it. A launch that booked, then was stopped before
-    it started `run.sh`, leaves a `cores` file: the run still waits, and books again.
+  - The run folder says it waits: it is `sent`, without a `launched` file, or with that of a start
+    that died. So the queue comes back after Open, and another computer sees it. A launch that
+    booked, then was stopped before it started `run.sh`, leaves a `cores` file: the run still waits,
+    and books again.
 - The app's record keeps the cores that a run got, in `taskset` syntax, so that a view can show
   "cores 8-15". They are read from the run's `cores` file, in the command that reads the states:
   also for a run taken over, or whose launch a drop cut. Before `launched`, the run can be booked
@@ -790,6 +794,8 @@ app follow an older app's runs.
   earlier/        copies of the inputs from earlier runs, if any (section 11)
   run/            the command's working folder and its log
   run.sh          the wrapper
+  cannot_start    why the last launch failed, or blanks. Made with the folder, then written in
+                  place, as a full disk refuses a new file
   holder          the computer that holds the run: the one that started it, or took it over
   request.json    the request, the computer that started it, a format version
   cores           the run's booked cores, in taskset syntax
