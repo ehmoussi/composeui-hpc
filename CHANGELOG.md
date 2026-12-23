@@ -16,8 +16,10 @@ release until version 1.0.
   command even when it couldn't write its `pid`. The app said that the run didn't start, or that
   the machine stopped, and another run could take its cores. The command now never starts, and the
   run waits: the app launches it again once the disk has space. Until then, the run
-  shows `waiting_for_cores`, and the app's log says why. A run that version 0.1.0 has sent keeps
-  its old `run.sh`.
+  shows `waiting_for_cores`, and the app's log says why. A run launched again has 5 minutes
+  from that launch to write its `pid`, not from its first launch: another run can't take its cores
+  as it starts. A run that version 0.1.0 has sent keeps its
+  old `run.sh`.
 
 ## [0.1.0] - 2026-12-23
 

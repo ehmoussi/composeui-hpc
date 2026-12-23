@@ -967,6 +967,10 @@ Pitfalls:
 - **A second booking of one run must keep its cores.** A retry after a drop books again, and
   the first launch's `run.sh` may already read the `cores` file. New cores would leave it on
   cores that no booking holds.
+- **A second booking of one run must start its 5 minutes again.** With the time of the first one, a
+  run launched again after 4 min 58 s has 2 s to write its `pid`. If its command is stopped on the
+  machine meanwhile, or stops waiting for `pid`, the lock is free, and another run takes the cores
+  that it starts on.
 - **The booking and the start are one command.** In two commands, a computer that slept between
   them for more than 5 minutes found its booking stale and its cores given to another run. It
   then started its run on them all the same.
@@ -1007,20 +1011,21 @@ Tests: `tests/test_bookings.py` runs the script through each transport, with `HO
 folder. Twenty bookings at once on sixteen cores never share one. A booking waits while the test
 holds the lock, and doesn't wait for another booking whose script is half sent. A command killed
 keeps the lock until its script ends, and a run starts after its connection has ended. Each kind of
-stale booking is freed, and each kind of live one is kept. A run booked again keeps its cores. A
-Hypothesis property checks the queue, and another checks that the script reads and writes core lists
-as `runner/cores.py` does. A run with allowed cores books them while lower cores are free, and waits
-while they are booked and others are free. `ALL_CORES` books among the affinity's cores, and a run
-bigger than the machine, or than its allowed cores there, is refused. A count leaves out the cores
-of a live booking, counts those of a stale one, and writes nothing; a count that can't be read is a
-`BookingError`. `tests/contract/test_provider.py` books every run, with `ALL_CORES`. It runs a run
-on its core while the next one waits as `waiting_for_cores`, keeps the core of a run whose start is
-slower than the 5 minutes of its booking, shows a run booked and never launched as
-`waiting_for_cores` and starts it on its cores, refuses a second launch, refuses a run bigger than
-all the cores, or with allowed cores off the machine, before its folder is made, runs a run on its
-allowed cores, counts the cores and the free ones while a run holds one, and removes a folder that
-can't be marked `sent`. `tests/app/test_jobs.py` checks the line with allowed cores: a run behind
-starts on its own free core, and doesn't take a core freed during the round of the run ahead.
+stale booking is freed, and each kind of live one is kept. A run booked again keeps its cores, and
+has 5 minutes from then to write its `pid`. A Hypothesis property checks the queue, and another
+checks that the script reads and writes core lists as `runner/cores.py` does. A run with allowed
+cores books them while lower cores are free, and waits while they are booked and others are free.
+`ALL_CORES` books among the affinity's cores, and a run bigger than the machine, or than its allowed
+cores there, is refused. A count leaves out the cores of a live booking, counts those of a stale
+one, and writes nothing; a count that can't be read is a `BookingError`.
+`tests/contract/test_provider.py` books every run, with `ALL_CORES`. It runs a run on its core while
+the next one waits as `waiting_for_cores`, keeps the core of a run whose start is slower than the 5
+minutes of its booking, shows a run booked and never launched as `waiting_for_cores` and starts it
+on its cores, refuses a second launch, refuses a run bigger than all the cores, or with allowed
+cores off the machine, before its folder is made, runs a run on its allowed cores, counts the cores
+and the free ones while a run holds one, and removes a folder that can't be marked `sent`.
+`tests/app/test_jobs.py` checks the line with allowed cores: a run behind starts on its own free
+core, and doesn't take a core freed during the round of the run ahead.
 
 ### Step 10: the `sshd` image (§16)
 
