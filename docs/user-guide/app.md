@@ -42,17 +42,8 @@ import contextlib
 from pathlib import Path, PurePosixPath
 from typing import Iterator, Optional
 
+import composeui as cui
 from attrs import Factory
-from composeui.core.application import run
-from composeui.core.sqlitemodel import (
-    DatabaseModel,
-    SqliteDatabase,
-    SqliteTable,
-    per_session,
-    shared,
-    table,
-)
-from composeui.core.view import ButtonView, LogType, MainView, SidebarView, T, child, define_view
 from typing_extensions import override
 
 import composeui_hpc as hpc
@@ -84,7 +75,7 @@ def machines() -> tuple[hpc.Machine, ...]:
 CHECKS = RunChecks(records_file, machines)  # the check of the runs: one for the whole app
 
 
-class StudyRuns(SqliteTable):
+class StudyRuns(cui.SqliteTable):
     """The IDs of the study's runs, in the order they started."""
 
     create = """
@@ -105,28 +96,28 @@ class StudyRuns(SqliteTable):
             db.execute("INSERT OR IGNORE INTO study_run (run_id) VALUES (?)", (run_id,))
 
 
-class Study(SqliteDatabase):
+class Study(cui.SqliteDatabase):
     """The study's data: the IDs of its runs."""
 
-    runs = table(StudyRuns)
+    runs = cui.table(StudyRuns)
 
 
-class Model(DatabaseModel):
+class Model(cui.DatabaseModel):
     """The run records of your computer, and the runs of the study."""
 
-    runs = shared(RunRecords, location=records_file)  # every study's runs, in one file
-    study = per_session(Study, data_name="runs.sqlite")  # saved with the study
+    runs = cui.shared(RunRecords, location=records_file)  # every study's runs, in one file
+    study = cui.per_session(Study, data_name="runs.sqlite")  # saved with the study
 
 
-@define_view
-class Sidebar(SidebarView):
+@cui.define_view
+class Sidebar(cui.SidebarView):
     """The button that starts a run."""
 
-    run: ButtonView = child(ButtonView, text=T("Run"))
+    run: cui.ButtonView = cui.child(cui.ButtonView, text=cui.T("Run"))
 
 
-@define_view
-class AppView(MainView):
+@cui.define_view
+class AppView(cui.MainView):
     """The window: Run, the table of the runs, and the log of the run selected."""
 
     sidebar: Sidebar = Factory(Sidebar)
@@ -155,7 +146,7 @@ class App:
 
     def error(self, error: BaseException) -> None:
         """Show an error to the user."""
-        self.main_view.notify(str(error), LogType.ERROR)
+        self.main_view.notify(str(error), cui.LogType.ERROR)
 
     @contextlib.contextmanager
     def refusals_shown(self) -> Iterator[None]:
@@ -212,7 +203,7 @@ def connect(main_view: AppView, model: Model) -> None:
 
 
 if __name__ == "__main__":
-    run(AppView, build_model=Model, setup_model=connect, services=[CHECKS.service])
+    cui.run(AppView, build_model=Model, setup_model=connect, services=[CHECKS.service])
 ```
 
 **Start it.** The `ui` extra installs ComposeUI without a renderer: install one too, such as the
@@ -228,10 +219,10 @@ clone of ComposeUI HPC, `uv sync --group screenshots --all-extras` installs the 
 
 **What comes from where.**
 
-- **ComposeUI's:** `run` and its `services`, `MainView`, `SidebarView`, `ButtonView`, the databases
-  (`DatabaseModel`, `SqliteDatabase`, `SqliteTable`, `shared`, `per_session`, `table`), the
-  views' helpers `define_view`, `child`, `T` (a text to translate) and `LogType`, the signals
-  such as `clicked` and `loaded`, and `notify`.
+- **ComposeUI's,** through `cui`: `run` and its `services`, `MainView`, `SidebarView`,
+  `ButtonView`, the databases (`DatabaseModel`, `SqliteDatabase`, `SqliteTable`, `shared`,
+  `per_session`, `table`), the views' helpers `define_view`, `child`, `T` (a text to translate)
+  and `LogType`, the signals such as `clicked` and `loaded`, and `notify`.
 - **Other libraries':** `Factory` of `attrs`, and `override` of `typing_extensions`.
 - **ComposeUI HPC's:** `RunRecords`, `RunChecks`, `RunJobs`, `RunTable`, `RunLog`, and the names
   of `hpc`:

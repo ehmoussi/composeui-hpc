@@ -27,31 +27,8 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 import attrs
+import composeui as cui
 from attrs import Factory
-from composeui.core.application import run
-from composeui.core.model import RefusedError
-from composeui.core.sqlitemodel import DatabaseModel, SqliteDatabase, SqliteTable, per_session
-from composeui.core.sqlitemodel import shared as shared_database
-from composeui.core.sqlitemodel import table as database_table
-from composeui.core.view import (
-    ButtonView,
-    FormFloatInputView,
-    FormFolderPathInputView,
-    FormIntInputView,
-    FormLabel,
-    FormView,
-    LogType,
-    MainView,
-    PageView,
-    PageWidth,
-    Router,
-    SidebarView,
-    T,
-    TabPage,
-    TabView,
-    child,
-    define_view,
-)
 from typing_extensions import override
 
 import composeui_hpc as hpc
@@ -73,8 +50,6 @@ from composeui_hpc.app.views import (
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
-
-    from composeui.core.jobs import Job
 
     from composeui_hpc.app import RunRecord
 
@@ -206,7 +181,7 @@ class Hooks:
 # The model: the run records of this computer, and the runs of the study
 
 
-class StudyRuns(SqliteTable):
+class StudyRuns(cui.SqliteTable):
     """The IDs of the study's runs, in the order they started."""
 
     create = """
@@ -229,57 +204,57 @@ class StudyRuns(SqliteTable):
 _IDS = "SELECT run_id FROM study_run ORDER BY position"
 
 
-class StudyDatabase(SqliteDatabase):
+class StudyDatabase(cui.SqliteDatabase):
     """The study's data: the IDs of its runs. Their records are this computer's."""
 
-    runs = database_table(StudyRuns)
+    runs = cui.table(StudyRuns)
 
 
-class Model(DatabaseModel):
+class Model(cui.DatabaseModel):
     """The run records, shared by every study, and the study's runs."""
 
-    runs = shared_database(RunRecords, location=records_file)
-    study = per_session(StudyDatabase, data_name="runs.sqlite")
+    runs = cui.shared(RunRecords, location=records_file)
+    study = cui.per_session(StudyDatabase, data_name="runs.sqlite")
 
 
 # ---------------------------------------------------------------------------------------------
 # The views
 
 
-@define_view
-class CaseForm(FormView):
+@cui.define_view
+class CaseForm(cui.FormView):
     """The case: its folder, and the fake solver's settings, written to ``case.json``."""
 
-    folder: FormFolderPathInputView = child(
-        FormFolderPathInputView,
-        label=FormLabel(
-            T("Case folder"),
-            T("The folder sent to the machine. The results come back into its results folder."),
+    folder: cui.FormFolderPathInputView = cui.child(
+        cui.FormFolderPathInputView,
+        label=cui.FormLabel(
+            cui.T("Case folder"),
+            cui.T("The folder sent to the machine. The results come back into its results folder."),
         ),
     )
-    steps: FormIntInputView = child(
-        FormIntInputView, label=T("Steps"), value=5, minimum=1, maximum=100_000
+    steps: cui.FormIntInputView = cui.child(
+        cui.FormIntInputView, label=cui.T("Steps"), value=5, minimum=1, maximum=100_000
     )
-    step_time: FormFloatInputView = child(
-        FormFloatInputView,
-        label=T("Time per step"),
+    step_time: cui.FormFloatInputView = cui.child(
+        cui.FormFloatInputView,
+        label=cui.T("Time per step"),
         unit="s",
         value=1.0,
         minimum=0.0,
         maximum=3600.0,
         decimals=1,
     )
-    exit_code: FormIntInputView = child(
-        FormIntInputView,
-        label=FormLabel(T("Exit code"), T("Anything but 0 makes the run fail.")),
+    exit_code: cui.FormIntInputView = cui.child(
+        cui.FormIntInputView,
+        label=cui.FormLabel(cui.T("Exit code"), cui.T("Anything but 0 makes the run fail.")),
         value=0,
         minimum=0,
         maximum=255,
     )
-    memory: FormIntInputView = child(
-        FormIntInputView,
-        label=FormLabel(
-            T("Memory used"), T("Past the run's memory limit, the machine stops the run.")
+    memory: cui.FormIntInputView = cui.child(
+        cui.FormIntInputView,
+        label=cui.FormLabel(
+            cui.T("Memory used"), cui.T("Past the run's memory limit, the machine stops the run.")
         ),
         unit="MB",
         value=0,
@@ -311,12 +286,12 @@ class CaseForm(FormView):
         }
 
 
-@define_view
-class CaseSidebar(SidebarView):
+@cui.define_view
+class CaseSidebar(cui.SidebarView):
     """The case, and Run, beside each page."""
 
     form: CaseForm = Factory(CaseForm)
-    run: ButtonView = child(ButtonView, text=T("Run…"))
+    run: cui.ButtonView = cui.child(cui.ButtonView, text=cui.T("Run…"))
 
     @override
     def __attrs_post_init__(self) -> None:
@@ -324,75 +299,75 @@ class CaseSidebar(SidebarView):
         self.title = self.tr("Case")
 
 
-@define_view
-class DetailsTab(TabPage):
+@cui.define_view
+class DetailsTab(cui.TabPage):
     """The details of the run selected."""
 
     details: RunDetails = Factory(RunDetails)
 
 
-@define_view
-class LogTab(TabPage):
+@cui.define_view
+class LogTab(cui.TabPage):
     """The log of the run selected, as it comes."""
 
     log: RunLog = Factory(RunLog)
 
 
-@define_view
-class FilesTab(TabPage):
+@cui.define_view
+class FilesTab(cui.TabPage):
     """The files of the run selected, on its machine."""
 
     files: RemoteFiles = Factory(RemoteFiles)
 
 
-@define_view
-class RunTabs(TabView):
+@cui.define_view
+class RunTabs(cui.TabView):
     """The run selected: its details, its log and its files."""
 
-    details: DetailsTab = child(DetailsTab, title=T("Details"))
-    log: LogTab = child(LogTab, title=T("Log"))
-    files: FilesTab = child(FilesTab, title=T("Files"))
+    details: DetailsTab = cui.child(DetailsTab, title=cui.T("Details"))
+    log: LogTab = cui.child(LogTab, title=cui.T("Log"))
+    files: FilesTab = cui.child(FilesTab, title=cui.T("Files"))
 
 
-@define_view
-class RunsPage(PageView):
+@cui.define_view
+class RunsPage(cui.PageView):
     """The runs of the study, and the run selected."""
 
     route = "runs"
-    page_title = T("Runs")
-    width = PageWidth.WIDE
+    page_title = cui.T("Runs")
+    width = cui.PageWidth.WIDE
 
     runs: RunTable = Factory(RunTable)
     tabs: RunTabs = Factory(RunTabs)
 
 
-@define_view
-class MachinesPage(PageView):
+@cui.define_view
+class MachinesPage(cui.PageView):
     """The machines, the runs stored on them, and Test connection."""
 
     route = "machines"
-    page_title = T("Machines")
-    width = PageWidth.WIDE
+    page_title = cui.T("Machines")
+    width = cui.PageWidth.WIDE
 
     machines: MachinesScreen = Factory(MachinesScreen)
     connection: TestConnection = Factory(TestConnection)
 
 
-@define_view
-class Pages(Router):
+@cui.define_view
+class Pages(cui.Router):
     """The pages of the app."""
 
     runs: RunsPage = Factory(RunsPage)
     machines: MachinesPage = Factory(MachinesPage)
 
 
-@define_view
-class ExampleMainView(MainView):
+@cui.define_view
+class ExampleMainView(cui.MainView):
     """The reference app's window: the case beside the pages, and the dialogs of a run."""
 
-    app_title = T("ComposeUI HPC example")
+    app_title = cui.T("ComposeUI HPC example")
     extension = ".hpcexample"
-    width = PageWidth.WIDE
+    width = cui.PageWidth.WIDE
 
     case: CaseSidebar = Factory(CaseSidebar)
     pages: Pages = Factory(Pages)
@@ -465,7 +440,7 @@ class ExampleApp:
 
     def error(self, error: BaseException) -> None:
         """Show an error to the user."""
-        self.main_view.notify(str(error), LogType.ERROR)
+        self.main_view.notify(str(error), cui.LogType.ERROR)
 
     @contextlib.contextmanager
     def refusals_shown(self) -> Iterator[None]:
@@ -479,7 +454,7 @@ class ExampleApp:
         except (hpc.RequestRefusedError, hpc.MachinesError, hpc.InputsError) as error:
             self.error(error)
 
-    def _on_failure(self, job: Optional[Job[Any, Any]]) -> None:
+    def _on_failure(self, job: Optional[cui.Job[Any, Any]]) -> None:
         if job is not None:
             job.failed.connect(self.error)
 
@@ -580,7 +555,7 @@ class ExampleApp:
         with self.refusals_shown():
             self._then_read_files(run.attempt.run_id, self.jobs.remove([run]))
 
-    def _then_read_files(self, run_id: str, job: Optional[Job[Any, Any]]) -> None:
+    def _then_read_files(self, run_id: str, job: Optional[cui.Job[Any, Any]]) -> None:
         """Read the run's files again once the job ended, if they still show."""
         self._on_failure(job)
         if job is not None:
@@ -786,7 +761,7 @@ class ExampleApp:
         try:
             self._update(change)
         except hpc.MachinesError as error:
-            raise RefusedError(str(error)) from error  # the dialog shows it, and stays open
+            raise cui.RefusedError(str(error)) from error  # the dialog shows it, and stays open
         if old is None:
             self.test(machine)
 
@@ -841,7 +816,7 @@ class ExampleApp:
         with self.refusals_shown():
             self._then_read(self.jobs.take_over(stored, folder))
 
-    def _then_read(self, job: Job[Any, Any]) -> None:
+    def _then_read(self, job: cui.Job[Any, Any]) -> None:
         job.finished.connect(lambda _result: self.machines_screen.refresh())
         job.failed.connect(self._failed)
 
@@ -857,7 +832,7 @@ def connect(main_view: ExampleMainView, model: Model) -> None:
 
 def main() -> None:
     """Run the app on the backend that the command line names."""
-    run(ExampleMainView, build_model=Model, setup_model=connect, services=[CHECKS.service])
+    cui.run(ExampleMainView, build_model=Model, setup_model=connect, services=[CHECKS.service])
 
 
 if __name__ == "__main__":
