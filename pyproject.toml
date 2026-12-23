@@ -115,6 +115,8 @@ required-imports = ["from __future__ import annotations"]
 "tests/**" = ["PLR2004", "S101"]
 # scripts run by their path, on a machine, not a package
 "examples/**" = ["INP001"]
+# `make specs` runs its scripts, not from a package
+"specs/**" = ["INP001"]
 # Sphinx loads the configuration as a script, not from a package
 "docs/**" = ["INP001"]
 # runs on the machine's Python, as old as 3.6: no "from __future__ import annotations", no

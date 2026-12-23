@@ -1,0 +1,150 @@
+------------------------------ MODULE Bookings ------------------------------
+(***************************************************************************)
+(* The core bookings of a plain machine, and the start of its runs, in     *)
+(* src/composeui_hpc/runner: bookings.py, bookings_remote.py, and `launch` *)
+(* in providers/plain.py. See ROADMAP.md, section 9.                       *)
+(*                                                                         *)
+(* The machine has one core, and each run takes it. Several computers      *)
+(* launch the runs, each with one command at a time. A command books the   *)
+(* core, creates the run's `launched` file, starts run.sh, and waits for   *)
+(* its `pid`, all under the bookings' lock (`OneCommand`). The booking     *)
+(* script is one atomic step: its process holds the lock until its end,    *)
+(* also when the command that runs it is killed. Before, a second command  *)
+(* started run.sh, without the lock: with `OneCommand` FALSE, two runs     *)
+(* share the core.                                                         *)
+(*                                                                         *)
+(* A command can end at any step (`Cut`): stopped on the machine, or, with *)
+(* `OneCommand` FALSE, by a computer that lost its connection.             *)
+(*                                                                         *)
+(* A booking without `pid` is stale once it is 5 minutes old. The spec     *)
+(* takes no time but this one: `FiveMinutes` can come at any moment, such  *)
+(* as while a computer sleeps. One case is left out, an assumption that    *)
+(* nothing in the code guarantees: a run.sh that has started, and that no  *)
+(* command waits for any more, writes its `pid` before its booking is 5    *)
+(* minutes old, or never does. One that never does isn't counted as        *)
+(* computing: a run.sh that can't write its `pid`, such as on a full disk, *)
+(* is left out too.                                                        *)
+(*                                                                         *)
+(* The core lists, the cancels, the removals, a run killed without         *)
+(* `exit_code` and a machine that restarts are left out.                   *)
+(***************************************************************************)
+EXTENDS Naturals
+
+CONSTANTS
+    Runs,
+    Computers,
+    OneCommand  \* one command books and starts, under the lock
+
+NoRun == "none"
+Free == "free"
+
+VARIABLES
+    phase,    \* each run, as its folder's files say it
+    booking,  \* each run's booking: "none", "fresh", or "old" after 5 minutes
+    command,  \* the run that each computer's command launches, or NoRun
+    lock,     \* the computer whose command holds the bookings' lock, or Free
+    \* ghost variable, for the properties only
+    starts    \* how many times each run's run.sh was started
+
+vars == <<phase, booking, command, lock, starts>>
+
+\* "sent": no `launched` file. "launched": run.sh is starting. "lost": launched, and run.sh
+\* will never write its `pid`. "running": `pid` is written. "ended": `exit_code` is written
+Phases == {"sent", "launched", "lost", "running", "ended"}
+
+TypeOK ==
+    /\ phase \in [Runs -> Phases]
+    /\ booking \in [Runs -> {"none", "fresh", "old"}]
+    /\ command \in [Computers -> Runs \cup {NoRun}]
+    /\ lock \in Computers \cup {Free}
+    /\ starts \in [Runs -> 0..2]
+
+Init ==
+    /\ phase = [r \in Runs |-> "sent"]
+    /\ booking = [r \in Runs |-> "none"]
+    /\ command = [c \in Computers |-> NoRun]
+    /\ lock = Free
+    /\ starts = [r \in Runs |-> 0]
+
+\* `is_stale` of bookings_remote.py
+Stale(r) ==
+    \/ phase[r] = "ended"
+    \/ booking[r] = "old" /\ phase[r] # "running"
+
+\* the bookings, once the script has freed the stale ones
+Kept == [r \in Runs |-> IF Stale(r) THEN "none" ELSE booking[r]]
+
+\* the command of `c` ends, and gives the lock back if it holds it
+Release(c) ==
+    /\ command' = [command EXCEPT ![c] = NoRun]
+    /\ lock' = IF lock = c THEN Free ELSE lock
+
+\* the booking script: a run that has a booking keeps it; one that finds no free core waits
+Book(c, r) ==
+    /\ lock = Free /\ command[c] = NoRun /\ phase[r] = "sent"
+    /\ IF Kept[r] # "none" \/ \A other \in Runs : Kept[other] = "none"
+       THEN /\ booking' = IF Kept[r] # "none" THEN Kept ELSE [Kept EXCEPT ![r] = "fresh"]
+            /\ command' = [command EXCEPT ![c] = r]
+            /\ lock' = IF OneCommand THEN c ELSE Free
+       ELSE booking' = Kept /\ UNCHANGED <<command, lock>>
+    /\ UNCHANGED <<phase, starts>>
+
+\* `launched` is created with noclobber, then run.sh is started: once at most
+Start(c) ==
+    /\ command[c] # NoRun
+    /\ phase[command[c]] = "sent"
+    /\ phase' = [phase EXCEPT ![command[c]] = "launched"]
+    /\ starts' = [starts EXCEPT ![command[c]] = @ + 1]
+    /\ UNCHANGED <<booking, command, lock>>
+
+\* run.sh writes `pid`, whether a command waits for it or not
+WritePid(r) ==
+    /\ phase[r] = "launched"
+    \* the assumption: see the top
+    /\ booking[r] = "fresh" \/ \E c \in Computers : command[c] = r
+    /\ phase' = [phase EXCEPT ![r] = "running"]
+    /\ UNCHANGED <<booking, command, lock, starts>>
+
+\* such as without setsid
+NeverStarts(r) ==
+    /\ phase[r] = "launched"
+    /\ phase' = [phase EXCEPT ![r] = "lost"]
+    /\ UNCHANGED <<booking, command, lock, starts>>
+
+\* the command has seen `pid`, or has waited too long for it, or found the run launched, or is
+\* stopped at any step before
+Cut(c) ==
+    /\ command[c] # NoRun
+    /\ Release(c)
+    /\ UNCHANGED <<phase, booking, starts>>
+
+FiveMinutes(r) ==
+    /\ booking[r] = "fresh"
+    /\ booking' = [booking EXCEPT ![r] = "old"]
+    /\ UNCHANGED <<phase, command, lock, starts>>
+
+End(r) ==
+    /\ phase[r] = "running"
+    /\ phase' = [phase EXCEPT ![r] = "ended"]
+    /\ UNCHANGED <<booking, command, lock, starts>>
+
+Next ==
+    \/ \E c \in Computers, r \in Runs : Book(c, r)
+    \/ \E c \in Computers : Start(c) \/ Cut(c)
+    \/ \E r \in Runs : WritePid(r) \/ NeverStarts(r) \/ FiveMinutes(r) \/ End(r)
+
+Spec == Init /\ [][Next]_vars
+
+-----------------------------------------------------------------------------
+
+\* two runs never compute on the core at once
+NoSharedCore ==
+    \A one, other \in Runs :
+        phase[one] = "running" /\ phase[other] = "running" => one = other
+
+\* a run that goes on holds its core for the next bookings
+RunningIsBooked == \A r \in Runs : phase[r] = "running" => booking[r] # "none"
+
+\* the command of a run never runs twice
+StartedOnce == \A r \in Runs : starts[r] <= 1
+=============================================================================

@@ -79,6 +79,40 @@ jobs:
       - run: uv sync --locked --group dev --extra ui
       - run: make ${{ matrix.target }}
 
+  # the designs of specs/ in everystate, a TLA+ model checker, and runs of the real code that it
+  # checks against them. Its archive is cached: a failed download doesn't block a merge, and
+  # `make specs` checks its SHA-256 all the same. Then TLC, TLA+'s first model checker, on the
+  # runner's Java, must find the same states: a checker that misses some passes a broken spec
+  specs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TLA_TOOLS_VERSION: 1.7.4
+      # the SHA-256 of tla2tools.jar, a release asset of github.com/tlaplus/tlaplus: change it
+      # with the version
+      TLA_TOOLS_SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # setuptools-scm makes the version from the history
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - uses: actions/cache@v4
+        with:
+          path: |
+            specs/vendor
+            tla2tools.jar
+          key: specs-${{ hashFiles('Makefile', '.github/workflows/ci.yml') }}
+      - run: make specs
+      - run: |
+          [ -e tla2tools.jar ] || curl -sSfL -o tla2tools.jar \
+            "https://github.com/tlaplus/tlaplus/releases/download/v$TLA_TOOLS_VERSION/tla2tools.jar"
+          echo "$TLA_TOOLS_SHA256  tla2tools.jar" | sha256sum -c
+          uv run --locked python specs/check_specs.py tlc tla2tools.jar
+
   # a Python without tarfile.data_filter (before 3.9.17): the retrieval must refuse to unpack
   # (implementation guide, §0). Its test alone: every other retrieval is refused here too
   old-tarfile:
@@ -147,7 +181,7 @@ jobs:
   required:
     name: Required checks
     if: always()
-    needs: [check, sshd-ubuntu, typecheck, old-tarfile, windows, docs]
+    needs: [check, sshd-ubuntu, typecheck, specs, old-tarfile, windows, docs]
     runs-on: ubuntu-latest
     steps:
       - name: Verify the required jobs passed

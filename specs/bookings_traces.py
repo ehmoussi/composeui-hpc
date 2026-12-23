@@ -1,0 +1,237 @@
+"""Record launches of the real `PlainProvider` as traces of `Bookings.tla`.
+
+Each trace starts two runs, A and B, on one core of this computer, with a `HOME` of its own: the
+bookings of the user's own runs are never read. After each step, it reads the run folders and
+the bookings from outside the code, and writes them with the spec's variable names: a line of
+JSON per step. `check_specs.py` then asks everystate whether the spec allows each trace.
+
+What a command does inside the machine isn't seen: the spec's other variables are left out of
+the lines, and `check_specs.py` allows hidden steps between two lines. It needs Linux, as
+run.sh does.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import json
+import os
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, Any
+from unittest import mock
+
+from composeui_hpc.runner.bookings import BOOKINGS_FOLDER, book_cores
+from composeui_hpc.runner.bookings_remote import LAUNCH_GRACE_S
+from composeui_hpc.runner.model import (
+    Attempt,
+    Command,
+    Environment,
+    Local,
+    LocalPath,
+    Machine,
+    RunRef,
+    RunRequest,
+)
+from composeui_hpc.runner.providers import PlainProvider, WaitingForCoresError
+from composeui_hpc.runner.transport import LocalTransport
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
+_DEADLINE_S = 30
+_RUNS = ("A", "B")
+#: the command of each run: it goes on until the file `end` is in its run folder
+_UNTIL_END = "while [ ! -e ../end ]; do sleep 0.05; done"
+
+
+class _Trace:
+    """Two runs sent to a machine of one core, launched from two computers, and their trace."""
+
+    def __init__(self, home: Path) -> None:
+        self.core = min(os.sched_getaffinity(0))
+        self.bookings = home / BOOKINGS_FOLDER / "bookings.json"
+        self.bookings_lock = self.bookings.with_name("bookings.lock")
+        workspace = home / "workspace"
+        machine = Machine(
+            name="machine",
+            kind=Local(cores=(self.core,)),
+            workspace=PurePosixPath(workspace),
+            tmpdir=PurePosixPath(home),
+            environments=(Environment(name="any", path=PurePosixPath("/usr")),),
+        )
+        self.provider = PlainProvider(machine, LocalTransport(), computer="desk", cancel_grace=1)
+        request = RunRequest(
+            machine="machine",
+            environment="any",
+            command=Command("sh", ("-c", _UNTIL_END)),
+            input_folder=LocalPath(str(home)),
+        )
+        self.attempts = {
+            run: Attempt(
+                run_id=run, number=1, request=request, folder=PurePosixPath(workspace / run)
+            )
+            for run in _RUNS
+        }
+        self.lines: list[dict[str, Any]] = []
+        for attempt in self.attempts.values():
+            self.provider.send(attempt)
+        self.log()
+
+    def folder(self, run: str) -> Path:
+        return Path(self.attempts[run].folder)
+
+    def _phase(self, run: str) -> str:
+        """Return the run's phase, from the last file written to the first."""
+        folder = self.folder(run)
+        if (folder / "exit_code").exists():
+            return "ended"
+        if (folder / "pid").exists():
+            return "running"
+        return "launched" if (folder / "launched").exists() else "sent"
+
+    def _bookings(self) -> list[dict[str, Any]]:
+        if not self.bookings.exists():
+            return []
+        bookings: list[dict[str, Any]] = json.loads(self.bookings.read_text())["bookings"]
+        return bookings
+
+    def log(self) -> None:
+        """Write the runs and their bookings as they are now, a line of the trace."""
+        booking = dict.fromkeys(_RUNS, "none")
+        for each in self._bookings():
+            old = time.time() - each["booked_at"] > LAUNCH_GRACE_S
+            booking[Path(each["folder"]).name] = "old" if old else "fresh"
+        phase = {run: self._phase(run) for run in _RUNS}
+        self.lines.append({"state": {"phase": phase, "booking": booking}})
+
+    def launch(self, run: str) -> None:
+        self.provider.launch(self.attempts[run])
+        self.log()
+
+    def launch_in_vain(self, run: str) -> None:
+        """Launch a run that must wait for the core."""
+        with contextlib.suppress(WaitingForCoresError):
+            self.provider.launch(self.attempts[run])
+            msg = f"{run} started, and the core was taken"
+            raise RuntimeError(msg)
+
+    def book_alone(self, run: str) -> None:
+        """Book as a launch that is stopped on the machine before it starts the run."""
+        book_cores(
+            self.provider.transport,
+            self.attempts[run].folder,
+            1,
+            (self.core,),
+            computer="laptop",
+            timeout=_DEADLINE_S,
+            then=("true",),
+        )
+        self.log()
+
+    def five_minutes(self) -> None:
+        """Age every booking past the time that a run has to write its pid."""
+        data = json.loads(self.bookings.read_text())
+        for each in data["bookings"]:
+            each["booked_at"] -= LAUNCH_GRACE_S + 60
+        self.bookings.write_text(json.dumps(data))
+        self.log()
+
+    def end(self, run: str) -> None:
+        (self.folder(run) / "end").touch()
+        ref = RunRef("machine", self.attempts[run].folder)
+        self.provider.wait(ref, poll=0.05, timeout=_DEADLINE_S)
+        # run.sh's last write: the trace's folder can be removed after it
+        state = self.folder(run) / "state"
+        _wait_until(lambda: state.read_text().strip() == "ended")
+        self.log()
+
+    def stop(self) -> None:
+        """End what a failed trace left."""
+        for attempt in self.attempts.values():
+            self.provider.cancel(RunRef("machine", attempt.folder))
+
+
+def _one_after_the_other(trace: _Trace) -> None:
+    """B waits for the core of A, and starts once A has ended."""
+    trace.launch("A")
+    trace.launch_in_vain("B")
+    trace.end("A")
+    trace.launch("B")
+    trace.end("B")
+
+
+def _stopped_before_its_start(trace: _Trace) -> None:
+    """Book A without its start, that never comes: B takes the core, then A starts after B."""
+    trace.book_alone("A")
+    trace.launch_in_vain("B")
+    trace.five_minutes()
+    trace.launch("B")
+    trace.end("B")
+    trace.launch("A")
+    trace.end("A")
+
+
+def _slow_start(trace: _Trace) -> None:
+    """Hold the start of A past the 5 minutes of its booking: B still doesn't take its core."""
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        with (trace.folder("A") / "lock").open("a") as lock:  # run.sh writes pid under it
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            starting = pool.submit(trace.provider.launch, trace.attempts["A"])
+            _wait_until((trace.folder("A") / "launched").exists)
+            trace.log()
+            trace.five_minutes()
+            waiting = pool.submit(trace.launch_in_vain, "B")
+            # held until B waits for the bookings' lock, or has ended without it
+            _wait_until(lambda: waiting.done() or _waits_for(trace.bookings_lock))
+        starting.result(_DEADLINE_S)
+        waiting.result(_DEADLINE_S)
+    trace.log()
+    trace.end("A")
+    trace.launch("B")
+    trace.end("B")
+
+
+def _waits_for(lock: Path) -> bool:
+    """Return whether a `flock` command waits for `lock`, which is held, as descriptor 9."""
+    for process in Path("/proc").glob("[0-9]*"):
+        with contextlib.suppress(OSError):  # it has ended meanwhile, or isn't the user's
+            is_flock = (process / "comm").read_text() == "flock\n"
+            if is_flock and (process / "fd" / "9").resolve() == lock.resolve():
+                return True
+    return False
+
+
+def _wait_until(happened: Callable[[], bool]) -> None:
+    deadline = time.monotonic() + _DEADLINE_S
+    while not happened():
+        if time.monotonic() > deadline:
+            msg = "a run never came to its next step"
+            raise TimeoutError(msg)
+        time.sleep(0.02)
+
+
+@contextlib.contextmanager
+def _home(folder: Path) -> Iterator[Path]:
+    """Give the machine's commands a `HOME` of their own: their bookings go there."""
+    folder.mkdir()
+    with mock.patch.dict(os.environ, {"HOME": str(folder)}):
+        yield folder
+
+
+def record(folder: Path) -> list[Path]:
+    """Write each trace in `folder`, and return their files."""
+    files = []
+    for steps in (_one_after_the_other, _stopped_before_its_start, _slow_start):
+        name = steps.__name__.strip("_")
+        with _home(folder / name) as home:
+            trace = _Trace(home)
+            try:
+                steps(trace)
+            finally:
+                trace.stop()
+        file = folder / f"{name}.jsonl"
+        file.write_text("".join(json.dumps(line) + "\n" for line in trace.lines), "utf-8")
+        files.append(file)
+    return files
