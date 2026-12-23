@@ -145,7 +145,7 @@ and a command line or a test must run without a UI. So the companion has two lay
 | Layer | Package | Depends on | Holds |
 | --- | --- | --- | --- |
 | Runner | `composeui_hpc.runner` | `attrs`, `cattrs`, `typing-extensions` | Domain model, machines, transports, providers, the run folder, transfers, bookings, the worker side |
-| App | `composeui_hpc.app` (`ui` extra) | ComposeUI | The run records in a `SqliteDatabase`, the jobs that drive the runner, the views |
+| App | `composeui_hpc.app` (`ui` extra, or a renderer's) | ComposeUI | The run records in a `SqliteDatabase`, the jobs that drive the runner, the views |
 
 - The runner layer imports nothing from the app layer, and nothing from ComposeUI. A test checks
   it.
@@ -1158,7 +1158,8 @@ command that started in another folder than on a server.
 
 ## 14. Views
 
-Compositions of ComposeUI's views, in `composeui_hpc.app.views`, behind the `ui` extra:
+Compositions of ComposeUI's views, in `composeui_hpc.app.views`, behind the `ui` extra or a
+renderer's:
 
 - **`MachinesScreen`**: the machines, add (step by step), edit with its rules, remove, test,
   export, import, and the runs stored on each machine, in one table sorted by folder, with
@@ -1316,7 +1317,8 @@ checked before it comes in: its last release, its upper bounds on other librarie
 | Extra | Contents |
 | --- | --- |
 | (base) | The runner layer: machines, transports, the plain-machine provider, transfers, bookings |
-| `ui` | The app layer: records, jobs and views on ComposeUI |
+| `ui` | The app layer: records, jobs and views on ComposeUI, without a renderer |
+| `web`, `pyside6`, `tui` | The app layer with one renderer of ComposeUI, under the name of ComposeUI's own extra |
 | `submitit` | Python functions as workloads |
 | `psij` | Schedulers other than SLURM |
 | `all` | Every extra that is supported |

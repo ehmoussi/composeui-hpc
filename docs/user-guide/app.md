@@ -4,11 +4,21 @@ In a [ComposeUI](https://github.com/ehmoussi/composeui) app, the app layer, `com
 does the work of [Run and follow](runs.md) for you. It records each run, then starts it, follows
 it and finds it again when the study opens, in ComposeUI jobs. A *study* is the document of a
 ComposeUI app, which the user saves to a file and opens again. Install the app layer with the
-`ui` extra:
+extra of each place where your app runs, in a virtual environment as in
+[Getting started](../getting-started.md#install):
 
 ```bash
-pip install "composeui-hpc[ui]"
+pip install "composeui-hpc[web]"
 ```
+
+| Extra | Renderer installed with ComposeUI |
+| --- | --- |
+| `web` | The web's |
+| `pyside6` | Qt's, for a desktop window |
+| `tui` | Textual's, for a terminal |
+| `ui` | None: for an app that takes one from ComposeUI itself, such as `composeui[web]` |
+
+Give several in one command, such as `composeui-hpc[web,pyside6]`.
 
 This page starts with a minimal app, then gives the tasks one by one. Two more pages complete it:
 
@@ -205,16 +215,15 @@ if __name__ == "__main__":
     cui.run(AppView, build_model=Model, setup_model=connect, services=[CHECKS.service])
 ```
 
-**Start it.** The `ui` extra installs ComposeUI without a renderer: install one too, such as the
-web's, then start the app and open the address that it prints:
+**Start it,** and open the address that it prints:
 
 ```bash
-pip install "composeui[web]"
 python minimal_app.py                    # the web; --backend qt or --backend textual for the others
 ```
 
-ComposeUI's `run` stops and names the extra to install when a backend's renderer is missing. In a
-clone of ComposeUI HPC, `uv sync --group screenshots --all-extras` installs the three renderers.
+The other backends need their extra: `pyside6` for `--backend qt`, and `tui` for
+`--backend textual`. Without it, ComposeUI's `run` stops and names the extra. In a clone
+of ComposeUI HPC, `uv sync --all-extras` installs the three renderers.
 
 **What comes from where.**
 

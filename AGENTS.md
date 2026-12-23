@@ -27,7 +27,7 @@ SLURM.
 - Install everything needed for development:
 
   ```bash
-  uv sync --group dev --all-extras   # extras: ui (ComposeUI, from PyPI)
+  uv sync --group dev --extra ui   # ui: ComposeUI from PyPI, without a renderer
   ```
 
 - Always run tools through `uv run` (or the `make` targets below), never a global Python.
@@ -42,7 +42,7 @@ SLURM.
 make format    # ruff format
 make lint      # ruff check
 make lint_fix  # ruff check --fix
-make mypy      # mypy strict on composeui_hpc, tests and examples, all extras installed
+make mypy      # mypy strict on composeui_hpc, tests and examples, with the ui extra
 make pyright   # pyright strict on the tests and the package's __init__.py
 make pyrefly   # pyrefly, strict preset, on the tests only
 make ty        # ty, every rule an error, on the tests only

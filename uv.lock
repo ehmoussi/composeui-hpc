@@ -518,8 +518,17 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+pyside6 = [
+    { name = "composeui", extra = ["pyside6"] },
+]
+tui = [
+    { name = "composeui", extra = ["tui"] },
+]
 ui = [
     { name = "composeui" },
+]
+web = [
+    { name = "composeui", extra = ["web"] },
 ]
 
 [package.dev-dependencies]
@@ -550,7 +559,6 @@ docs = [
     { name = "sphinx", version = "9.2.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13'" },
 ]
 screenshots = [
-    { name = "composeui", extra = ["pyside6", "tui", "web"] },
     { name = "playwright", version = "1.60.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
     { name = "playwright", version = "1.65.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
 ]
@@ -560,9 +568,12 @@ requires-dist = [
     { name = "attrs", specifier = ">=26.1.0" },
     { name = "cattrs", specifier = ">=25.3.0" },
     { name = "composeui", marker = "extra == 'ui'", specifier = ">=0.6.0,<0.7" },
+    { name = "composeui", extras = ["pyside6"], marker = "extra == 'pyside6'", specifier = ">=0.6.0,<0.7" },
+    { name = "composeui", extras = ["tui"], marker = "extra == 'tui'", specifier = ">=0.6.0,<0.7" },
+    { name = "composeui", extras = ["web"], marker = "extra == 'web'", specifier = ">=0.6.0,<0.7" },
     { name = "typing-extensions", specifier = ">=4.16.0" },
 ]
-provides-extras = ["ui"]
+provides-extras = ["ui", "web", "pyside6", "tui"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -581,10 +592,7 @@ docs = [
     { name = "myst-parser", specifier = ">=3.0.1" },
     { name = "sphinx", specifier = ">=7.4.7" },
 ]
-screenshots = [
-    { name = "composeui", extras = ["pyside6", "tui", "web"], specifier = ">=0.6.0,<0.7" },
-    { name = "playwright", specifier = ">=1.60.0" },
-]
+screenshots = [{ name = "playwright", specifier = ">=1.60.0" }]
 
 [[package]]
 name = "coverage"

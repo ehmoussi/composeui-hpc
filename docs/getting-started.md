@@ -23,7 +23,7 @@ depend on `composeui-hpc`. The API can change in any release: give the versions 
 such as `composeui-hpc>=0.1.0,<0.2`.
 
 You don't need [ComposeUI](https://github.com/ehmoussi/composeui): this page, like the whole
-runner layer, works in any Python program. `pip install "composeui-hpc[ui]"` adds ComposeUI, for
+runner layer, works in any Python program. `pip install "composeui-hpc[web]"` adds ComposeUI, for
 the app layer: see [In a ComposeUI app](user-guide/app.md).
 
 To retrieve results, the Python on your computer must be recent enough to unpack files safely
@@ -321,11 +321,10 @@ The images below show the app on the web. Qt and Textual show the same views.
 ### 1. Start the app
 
 The app needs [uv](https://docs.astral.sh/uv/). From the clone of the repository, install
-ComposeUI with its renderers, then start the app. The `screenshots` group holds ComposeUI with
-its three renderers, the web, Qt and Textual, that the `ui` extra leaves out:
+ComposeUI with its three renderers, the web, Qt and Textual, then start the app:
 
 ```bash
-uv sync --group screenshots --all-extras
+uv sync --all-extras
 uv run python examples/app.py
 ```
 

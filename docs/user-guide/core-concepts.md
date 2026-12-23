@@ -11,7 +11,7 @@ ComposeUI HPC has two layers:
 | Layer | Package | Depends on | Holds |
 | --- | --- | --- | --- |
 | Runner | `composeui_hpc.runner` | `attrs`, `cattrs`, `typing-extensions` | The domain model, machines, transports, providers, the run folder, transfers, core bookings, Test connection |
-| App | `composeui_hpc.app` (`ui` extra) | ComposeUI | The run records, the ComposeUI jobs that drive the runner, the views |
+| App | `composeui_hpc.app` (`ui` extra, or a renderer's) | ComposeUI | The run records, the ComposeUI jobs that drive the runner, the views |
 
 - **The runner layer never imports [ComposeUI](https://github.com/ehmoussi/composeui).** An
   app's own runner, a script, a command line or a test uses it without a UI.

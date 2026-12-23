@@ -12,7 +12,7 @@ lint_fix:
 
 .PHONY: mypy
 mypy:
-	uv run --locked --all-extras mypy \
+	uv run --locked --extra ui mypy \
 		--config-file pyproject.toml \
 		--package composeui_hpc \
 		--package tests \
@@ -23,15 +23,15 @@ mypy:
 # pyproject.toml); pyright also checks the package's __init__.py
 .PHONY: pyright
 pyright:
-	uv run --locked --all-extras pyright
+	uv run --locked --extra ui pyright
 
 .PHONY: pyrefly
 pyrefly:
-	uv run --locked --all-extras pyrefly check
+	uv run --locked --extra ui pyrefly check
 
 .PHONY: ty
 ty:
-	uv run --locked --all-extras ty check
+	uv run --locked --extra ui ty check
 
 .PHONY: check
 check: format lint_fix mypy pyright pyrefly ty
@@ -49,17 +49,18 @@ PYTEST_WORKERS ?= auto
 # any warning fails it. The app layer's pages need the `ui` extra
 .PHONY: docs
 docs:
-	uv run --group docs --all-extras sphinx-build -W --keep-going -b html docs docs/_build/html
+	uv run --group docs --extra ui sphinx-build -W --keep-going -b html docs docs/_build/html
 
 # the screenshots of the views, on Qt, Textual and the web, into docs/images/; needs the
 # screenshots group's Chromium (`uv run --group screenshots playwright install chromium`).
 # Pass names to take only some of them: make screenshots SCENES="runs machines". mypy checks
-# the script first: `make mypy` doesn't, as it would need this group in each CI job
+# the script first: `make mypy` doesn't, as it would need this group and every
+# extra in each CI job
 .PHONY: screenshots
 screenshots:
 	uv run --locked --all-extras --group screenshots mypy --config-file pyproject.toml \
 		docs/screenshots.py
-	QT_QPA_PLATFORM=offscreen uv run --group screenshots python docs/screenshots.py $(SCENES)
+	QT_QPA_PLATFORM=offscreen uv run --all-extras --group screenshots python docs/screenshots.py $(SCENES)
 
 .PHONY: test
 # in parallel, a worker per CPU by default, with coverage of src/

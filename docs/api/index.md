@@ -83,8 +83,8 @@ testing
 
 ## The app layer: `composeui_hpc.app`
 
-The app layer needs ComposeUI, in the `ui` extra. Import its names from `composeui_hpc.app`:
-`hpc` holds the runner's names only.
+The app layer needs ComposeUI, which the extras `web`, `pyside6`, `tui` and `ui` install. Import
+its names from `composeui_hpc.app`: `hpc` holds the runner's names only.
 
 ```{toctree}
 :caption: The app layer
