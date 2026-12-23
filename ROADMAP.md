@@ -648,9 +648,14 @@ overlapping, across all their apps and computers:
   app would let two apps book the same cores.
 - Each booking: the run's folder, its cores, the computer, the time. The run's `pid` and
   `boot_id` are read from its folder.
-- The app books in one command, under `flock` on the file: it reads the bookings, frees the stale
-  ones, and writes its new booking and the run's `cores` file. Two apps can't book the same
-  cores. A stale booking is one whose run is proven gone:
+- The app books and starts the run in one command, under `flock` on a lock file beside the
+  bookings: it reads the bookings, frees the stale ones, writes its new booking and the run's
+  `cores` file, then starts `run.sh` and waits for its `pid`. Two apps can't book the same cores,
+  and another booking waits for the start of a run just booked. The computer that launches the run
+  can sleep, or lose its connection, meanwhile: the command goes on without it, on the machine.
+  The machine reads the whole booking script before it takes the lock. A start that fails holds
+  the lock for the provider's timeout, 30 s by default. A stale booking is one whose run is proven
+  gone:
   - its folder is gone, or `exit_code` is written;
   - its `pid` is unreadable, from another boot, or no longer its `run.sh` and its session holds
     no process;
@@ -1121,6 +1126,7 @@ command that started in another folder than on a server.
 | Cancel before the launch | The job that sends the run stops, removes the remote folder, and records `send_canceled`. A machine that doesn't answer: the reason says that the folder may remain. Refused for a run that another session sends |
 | Cancel during the launch | The same job cancels the run on its machine once the launch has answered. If the machine doesn't answer, the run is followed, and the user cancels again |
 | The app stopped between the send and the launch | On Open, execution `unknown`; the checking job reads the folder, and launches the run when its cores are free |
+| The computer sleeps, or the connection drops, during the launch | The booking and the start are one command, which goes on without the computer once the machine has the whole script: the run starts, or waits for its cores. Before that, nothing is booked, and the run stays `sent`. The checking job reads which |
 | The launch fails after the send, such as a booking that can't be read | The run stays `sent`, not `failed`; the checking job reads it, and its error says why |
 | The connection drops while following | The log says "Connection lost, reconnecting…"; the stream restarts from byte N, every 30 s at most, until the run ends; the execution state stays. The run's connection state is the checking job's |
 | The machine of a running run leaves the list of machines, or can't be reached from this computer | Connection `lost`, the execution state stays; the checking job reads the run again once the machine is back |

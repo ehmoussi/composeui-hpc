@@ -1,14 +1,15 @@
 """Core bookings on a plain machine, under ``flock``, and the queue of the runs that wait.
 
 The bookings of an account are kept on the machine, in ``~/.local/state/composeui-hpc/``, and
-shared by every app that uses the companion (ROADMAP §9). One command books: under the lock, it
-frees the stale bookings, chooses the lowest free cores that the run may use and writes the new
-booking. Two apps can't book the same cores. A booking ends with its run: nothing frees it
-explicitly.
+shared by every app that uses the companion (ROADMAP §9). One command books, then starts the run:
+under the lock, it frees the stale bookings, chooses the lowest free cores that the run may use,
+writes the new booking, and runs the command that starts the run. Two apps can't book the same
+cores. A booking ends with its run: nothing frees it explicitly.
 """
 
 from __future__ import annotations
 
+import shlex
 from importlib import resources
 from typing import TYPE_CHECKING, Optional, Union
 
@@ -31,19 +32,36 @@ BOOKINGS_FOLDER = ".local/state/composeui-hpc"
 
 _SCRIPT = (resources.files("composeui_hpc.runner") / "bookings_remote.py").read_bytes()
 
-# The bookings script on its standard input, under the lock. $1: the bookings folder, from the
-# home folder; then the script's arguments.
+# Under the lock, run the bookings script, print its answer, then start the run if it got cores.
+# - The script comes on the standard input, and is read before the lock is taken: a computer that
+#   sleeps while it sends it holds nobody back. Cut by a lost connection, it prints no answer.
+# - The lock is on the file descriptor 9, which the commands inherit: when this shell is killed,
+#   the script still holds the lock until its end, and no other booking comes between its read
+#   and its write. The command that starts the run must close it in what outlives it.
+# - The answer is printed in a subshell: on a connection that has ended, printf's SIGPIPE ends
+#   the subshell alone, and the run still starts.
+# $1: the bookings folder, from the home folder; $2: the command that starts the run, as sh reads
+# it; then the script's arguments.
 _BOOK = """umask 077
-state="$HOME/$1"; shift
-mkdir -p -- "$state" && exec flock -- "$state/bookings.lock" python3 - "$state" "$@"
+state="$HOME/$1"; start=$2; shift 2
+script=$(cat) && mkdir -p -- "$state" && exec 9>> "$state/bookings.lock" && flock 9 || exit
+answer=$(python3 -c "$script" "$state" "$@") || exit
+(printf '%s\\n' "$answer") 2>/dev/null
+case $answer in '{"cores": ['[0-9]*) exec sh -c "$start";; esac
 """
 
+EXIT_NOT_STARTED = 80
+"""The exit code of a command given to ``book_cores`` that booked, and couldn't start the run."""
 
 _COUNT = "--count"  # the script's mode that books nothing
 
 
 class BookingError(Exception):
     """The cores couldn't be booked: the bookings script failed on the machine."""
+
+
+class NotStartedError(Exception):
+    """The cores are booked, and the command that starts the run failed: its error output."""
 
 
 @attrs.frozen
@@ -105,9 +123,15 @@ def book_cores(  # noqa: PLR0913 (each setting is a keyword argument)
     *,
     computer: str,
     timeout: float,
+    then: Sequence[str],
     allowed: Optional[Sequence[int]] = None,
 ) -> Booking:
-    """Book ``wanted`` of the machine's ``cores`` for the run in ``folder``, the lowest free ones.
+    """Book ``wanted`` of the machine's ``cores`` for the run in ``folder``, then start it.
+
+    The cores are the lowest free ones. ``then`` is the command that starts the run: it runs on
+    the machine once the cores are booked, under the same lock, held on the file descriptor 9: it
+    closes it in what outlives it. So another booking waits for the run's start. When ``then``
+    exits with ``EXIT_NOT_STARTED``, raise ``NotStartedError``: the booking stays.
 
     With ``ALL_CORES``, the machine's cores are those that the account's processes may use,
     read on the machine. With ``allowed``, the run's cores are chosen among those of the
@@ -124,6 +148,7 @@ def book_cores(  # noqa: PLR0913 (each setting is a keyword argument)
             _BOOK,
             "sh",
             BOOKINGS_FOLDER,
+            shlex.join(then),
             str(folder),
             str(wanted),
             ALL_CORES.value if cores is ALL_CORES else format_cores(cores),
@@ -133,6 +158,8 @@ def book_cores(  # noqa: PLR0913 (each setting is a keyword argument)
         timeout=timeout,
         stdin=_SCRIPT,
     )
+    if completed.returncode == EXIT_NOT_STARTED:
+        raise NotStartedError(decode_output(completed.stderr))
     if completed.returncode != 0:
         msg = f"The cores of {folder} couldn't be booked: {decode_output(completed.stderr)}"
         raise BookingError(msg)
@@ -165,6 +192,7 @@ def count_cores(
             _BOOK,
             "sh",
             BOOKINGS_FOLDER,
+            ":",  # nothing to start: a count books nothing
             _COUNT,
             ALL_CORES.value if cores is ALL_CORES else format_cores(cores),
         ],

@@ -22,8 +22,10 @@ from typing import TYPE_CHECKING, Callable, Optional, Union
 import attrs
 
 from composeui_hpc.runner.bookings import (
+    EXIT_NOT_STARTED,
     CoreCount,
     NoFreeCores,
+    NotStartedError,
     book_cores,
     cores_wanted,
     count_cores,
@@ -148,15 +150,18 @@ echo {FolderState.sent.value} > "$1/state.tmp" && mv -f "$1/state.tmp" "$1/state
 # wait until it has written its pid: from then on, it has trapped TERM and a cancel reaches it.
 # launched is made with noclobber, which creates it only if it doesn't exist: of two launches,
 # one at most starts run.sh, which would otherwise run the command twice. A launch that failed
-# keeps it, as run.sh may still start. $1: the run folder; $2: the wait for the pid, in tenths
-# of a second.
-_LAUNCH = """umask 077
+# keeps it, as run.sh may still start. It runs under the bookings' lock, just after the booking:
+# another booking finds the pid, or waits. 9>&- closes this lock in run.sh, which outlives the
+# launch. $1: the run folder; $2: the wait for the pid, in tenths of a second.
+_LAUNCH = f"""umask 077
 d=$1
-(set -C; : > "$d/launched") 2>/dev/null || { echo "The run has started already." >&2; exit 1; }
-setsid nohup sh "$d/run.sh" </dev/null >/dev/null 2>&1 &
+(set -C; : > "$d/launched") 2>/dev/null ||
+  {{ echo "The run has started already." >&2; exit {EXIT_NOT_STARTED}; }}
+setsid nohup sh "$d/run.sh" </dev/null >/dev/null 2>&1 9>&- &
 i=0
 while [ ! -e "$d/pid" ]; do
-  [ "$i" -lt "$2" ] || { echo "run.sh didn't start: is setsid installed?" >&2; exit 1; }
+  [ "$i" -lt "$2" ] ||
+    {{ echo "run.sh didn't start: is setsid installed?" >&2; exit {EXIT_NOT_STARTED}; }}
   sleep 0.1; i=$((i + 1))
 done
 """
@@ -553,7 +558,8 @@ class PlainProvider:
         One command reads the bookings on the machine, and books nothing. Raise
         ``BookingError`` when they can't be read.
         """
-        return count_cores(self.transport, self.machine.kind.cores, timeout=self.timeout)
+        # it can wait for the lock behind a run's start, which can take the timeout itself
+        return count_cores(self.transport, self.machine.kind.cores, timeout=2 * self.timeout)
 
     def new_attempt(self, request: RunRequest) -> Attempt:
         """Return the first attempt of a new run of ``request``, with its folder in the workspace.
@@ -689,31 +695,31 @@ class PlainProvider:
     def launch(self, attempt: Attempt) -> RunRef:
         """Book the run's cores, start ``run.sh`` detached, and wait until it writes ``pid``.
 
-        Call it again for a run that waits for its cores. Raise ``WaitingForCoresError`` when
-        the cores aren't free, ``BookingError`` when they can't be booked, and
-        ``ProviderError`` when ``run.sh`` didn't start in time; the folder is then kept, as
-        ``run.sh`` may still start.
+        One command does it all, under the bookings' lock, and goes on when this computer sleeps
+        or loses its connection: another booking waits for the run's start. Call it again
+        for a run that waits for its cores. Raise ``WaitingForCoresError`` when the cores aren't
+        free, ``BookingError`` when they can't be booked, and ``ProviderError`` when ``run.sh``
+        didn't start in time; the folder is then kept, as ``run.sh`` may still start.
         """
         folder = attempt.folder
         ref = RunRef(machine=self.machine.name, folder=folder)
-        booking = book_cores(
-            self.transport,
-            folder,
-            cores_wanted(attempt.request.resources),
-            self.machine.kind.cores,
-            computer=self.computer,
-            timeout=self.timeout,
-            allowed=attempt.request.resources.allowed_cores,
-        )
+        try:
+            booking = book_cores(
+                self.transport,
+                folder,
+                cores_wanted(attempt.request.resources),
+                self.machine.kind.cores,
+                computer=self.computer,
+                # the booking, which can wait for another run's start, then this run's start
+                timeout=3 * self.timeout,
+                then=["sh", "-c", _LAUNCH, "sh", str(folder), str(_tenths(self.timeout))],
+                allowed=attempt.request.resources.allowed_cores,
+            )
+        except NotStartedError as error:
+            msg = f"The run in {folder} didn't start: {error}"
+            raise ProviderError(msg) from error
         if isinstance(booking, NoFreeCores):
             raise WaitingForCoresError(ref, booking.free)
-        completed = self.transport.run(
-            ["sh", "-c", _LAUNCH, "sh", str(folder), str(_tenths(self.timeout))],
-            timeout=2 * self.timeout,
-        )
-        if completed.returncode != 0:
-            msg = f"The run in {folder} didn't start: {decode_output(completed.stderr)}"
-            raise ProviderError(msg)
         return ref
 
     def _make_workspace(self) -> tuple[int, ...]:
@@ -1283,7 +1289,7 @@ def _before_start(folder: _FolderLine) -> ExecutionState:
     """Return the state of a run whose ``run.sh`` hasn't written its ``pid``.
 
     A run that is sent and not launched waits for its cores. It may hold a ``cores`` file: its
-    launch booked them, then didn't start ``run.sh``, such as on a dropped connection.
+    launch booked them, then didn't start ``run.sh``, such as a command stopped on the machine.
     ``launch`` books them again.
     """
     if folder.cancel_requested:
