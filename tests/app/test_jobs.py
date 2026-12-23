@@ -949,9 +949,11 @@ def test_a_waiting_run_says_why_it_can_t_start_until_only_its_cores_are_missing(
     app.wait_for(second, ExecutionState.completed)
 
 
-def _waiting_after_a_failed_launch(app: App, records: RunRecordTable, run_id: str) -> Attempt:
+def _waiting_after_a_failed_launch(
+    app: App, records: RunRecordTable, run_id: str, asked: Optional[RunRequest] = None
+) -> Attempt:
     """Send a run and record it in ``records``, whose last launch failed on a full disk."""
-    attempt = _attempt(app, run_id)
+    attempt = attrs.evolve(_attempt(app, run_id), request=asked or request())
     _provider(app.machine).send(attempt)
     now = datetime.now(timezone.utc)
     records.add(Run(id=run_id, request=attempt.request, computer="laptop"), attempt, now)
@@ -988,6 +990,53 @@ def test_a_run_behind_a_waiting_one_no_longer_gives_the_reason_of_its_failed_lau
     (Path(holder.folder.as_posix()) / GATE).touch()
     ref = RunRef(app.machine.name, holder.folder)
     assert provider.wait(ref, poll=0.05, timeout=DEADLINE_S).execution is ExecutionState.completed
+
+
+@pytest.mark.skipif(len(os.sched_getaffinity(0)) < 2, reason="needs two cores")
+def test_a_run_that_can_t_start_behind_a_waiting_one_is_tried_again_and_says_why(
+    app: App, other_records: RunRecordTable
+) -> None:
+    """Its failed start holds no core: it still fits in the free one, at each round.
+
+    A run holds one of the two cores, and the run ahead waits for both.
+    """
+    cores = tuple(sorted(os.sched_getaffinity(0))[-2:])
+    app.machine = _with_cores(app.machine, cores)
+    checks = CountedChecks(other_records, lambda: [app.machine], computer="laptop", remote_log=None)
+    provider = _provider(app.machine)
+    holder = attrs.evolve(_attempt(app, "holder"), request=request("--wait-for", f"../{GATE}"))
+    provider.start(holder)
+    _waiting_after_a_failed_launch(app, other_records, "r1", request(threads=2))
+    behind = _waiting_after_a_failed_launch(app, other_records, "r2")
+    (Path(behind.folder.as_posix()) / "pid.tmp").symlink_to("/dev/full")
+
+    for _ in range(2):
+        checks.read_states(other_records, app.machine.name, lambda _: None)
+        assert "is the disk full?" in str(_reason(other_records, behind))
+
+    (Path(holder.folder.as_posix()) / GATE).touch()
+    ref = RunRef(app.machine.name, holder.folder)
+    assert provider.wait(ref, poll=0.05, timeout=DEADLINE_S).execution is ExecutionState.completed
+
+
+def test_a_connection_that_drops_during_a_try_keeps_why_the_run_can_t_start(
+    app: App, other_records: RunRecordTable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The dropped try says nothing of the run: its last failed launch still does."""
+    checks = CountedChecks(other_records, lambda: [app.machine], computer="laptop", remote_log=None)
+    attempt = _waiting_after_a_failed_launch(app, other_records, "r1")
+    before = _reason(other_records, attempt)
+    dropped = ConnectionFailedError(SSHErrorKind.connection_lost, "the connection dropped")
+
+    def drop(_self: PlainProvider, _attempt: Attempt) -> RunRef:
+        raise dropped
+
+    monkeypatch.setattr(PlainProvider, "launch", drop)
+    with pytest.raises(ConnectionFailedError, match="the connection dropped"):
+        checks.read_states(other_records, app.machine.name, lambda _: None)
+
+    assert before is not None
+    assert _reason(other_records, attempt) == before
 
 
 def test_a_run_that_another_app_starts_during_the_round_doesn_t_say_that_it_can_t_start(

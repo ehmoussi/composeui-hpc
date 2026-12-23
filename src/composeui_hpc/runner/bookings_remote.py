@@ -113,8 +113,8 @@ def is_stale(booking: Dict[str, Any], boot: Optional[str], now: float) -> bool:
     if not folder.is_dir() or (folder / "exit_code").exists():
         return True
     pid = _read(folder / "pid")
-    if pid is None:  # run.sh hasn't started: it may still, or its start failed
-        return now - float(booking["booked_at"]) > LAUNCH_GRACE_S
+    if pid is None:  # run.sh hasn't started: it may still, unless its launch removed the cores
+        return not (folder / "cores").exists() or now - float(booking["booked_at"]) > LAUNCH_GRACE_S
     if not pid.isdigit() or int(pid) == 0:
         return True
     if _read(folder / "boot_id") != boot:  # the machine restarted since

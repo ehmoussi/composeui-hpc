@@ -16,6 +16,7 @@ import contextlib
 import fcntl
 import json
 import os
+import shlex
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
@@ -35,6 +36,7 @@ from composeui_hpc.runner.model import (
     RunRequest,
 )
 from composeui_hpc.runner.providers import PlainProvider, ProviderError, WaitingForCoresError
+from composeui_hpc.runner.runfolder import FREES_LAUNCHED
 from composeui_hpc.runner.transport import LocalTransport
 
 if TYPE_CHECKING:
@@ -109,6 +111,9 @@ class _Trace:
         """Write the runs and their bookings as they are now, a line of the trace."""
         booking = dict.fromkeys(_RUNS, "none")
         for each in self._bookings():
+            folder = Path(each["folder"])
+            if not (folder / "cores").exists() and not (folder / "pid").exists():
+                continue  # a start that failed: the next booking frees it, as the spec says at once
             old = time.time() - each["booked_at"] > LAUNCH_GRACE_S
             booking[Path(each["folder"]).name] = "old" if old else "fresh"
         phase = {run: self._phase(run) for run in _RUNS}
@@ -202,7 +207,7 @@ def _slow_start(trace: _Trace) -> None:
 
 
 def _refused_pid(trace: _Trace) -> None:
-    """Refuse the pid of A, as a full disk does: A runs only once it is launched again."""
+    """Refuse the pid of A, as a full disk does: B takes the core, then A is launched again."""
     refused = trace.folder("A") / "pid.tmp"
     refused.symlink_to("/dev/full")
     with ThreadPoolExecutor(max_workers=1) as pool:
@@ -220,12 +225,44 @@ def _refused_pid(trace: _Trace) -> None:
             msg = "A started without its pid"
             raise RuntimeError(msg)
     trace.log()
-    trace.launch_in_vain("B")
+    trace.launch("B")
+    trace.end("B")
     refused.unlink()
     trace.launch("A")
     trace.end("A")
+
+
+def _ended_before_its_start(trace: _Trace) -> None:
+    """End the run.sh of A before its pid, as without setsid: B takes the core at once."""
+    script = trace.folder("A") / "run.sh"
+    lines = script.read_text()
+    ready = trace.folder("A") / "ready"
+    # held until the trace has seen `launched`
+    script.write_text(
+        f"while [ ! -e {shlex.quote(str(ready))} ]; do sleep 0.05; done; exit 1\n"
+        f"# {FREES_LAUNCHED}\n"
+    )
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        starting = pool.submit(trace.provider.launch, trace.attempts["A"])
+        try:
+            _wait_until((trace.folder("A") / "launched").exists)
+            trace.log()
+        finally:
+            ready.touch()
+        try:
+            starting.result(_DEADLINE_S)
+        except ProviderError as error:
+            if "ended without its pid" not in str(error):
+                raise
+        else:
+            msg = "A started without its pid"
+            raise RuntimeError(msg)
+    script.write_text(lines)
+    trace.log()
     trace.launch("B")
     trace.end("B")
+    trace.launch("A")
+    trace.end("A")
 
 
 def _waits_for(lock: Path) -> bool:
@@ -258,7 +295,13 @@ def _home(folder: Path) -> Iterator[Path]:
 def record(folder: Path) -> list[Path]:
     """Write each trace in `folder`, and return their files."""
     files = []
-    for steps in (_one_after_the_other, _stopped_before_its_start, _slow_start, _refused_pid):
+    for steps in (
+        _one_after_the_other,
+        _stopped_before_its_start,
+        _slow_start,
+        _refused_pid,
+        _ended_before_its_start,
+    ):
         name = steps.__name__.strip("_")
         with _home(folder / name) as home:
             trace = _Trace(home)

@@ -136,7 +136,8 @@ def book_cores(  # noqa: PLR0913 (each setting is a keyword argument)
     The cores are the lowest free ones. ``then`` is the command that starts the run: it runs on
     the machine once the cores are booked, under the same lock, held on the file descriptor 9: it
     closes it in what outlives it. So another booking waits for the run's start. When ``then``
-    exits with ``EXIT_NOT_STARTED``, raise ``NotStartedError``: the booking stays.
+    exits with ``EXIT_NOT_STARTED``, raise ``NotStartedError``: the booking stays, unless
+    ``then`` removed the run's ``cores`` file, as the run can't start any more.
 
     With ``ALL_CORES``, the machine's cores are those that the account's processes may use,
     read on the machine. With ``allowed``, the run's cores are chosen among those of the

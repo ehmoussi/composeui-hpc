@@ -415,10 +415,8 @@ for every session of the app, that reads the states of the machine's runs every 
   goes once a try starts the run, or finds only its cores taken. It also goes while a run ahead
   waits and leaves too few cores: this one isn't tried then. In every other case, each check tries
   it again. A connection that drops during a try leaves the reason as it was. While a try fails, the
-  checks of the machine come less often, up to ten times `every` apart. A run that got its cores,
-  then couldn't write its `pid`, keeps them booked for 5 minutes after its last try. So it keeps
-  them while its tries come less than 5 minutes apart. Once you cancel it, no try follows, and its
-  cores are free within 5 minutes.
+  checks of the machine come less often, up to ten times `every` apart. A run that can't start holds
+  no core meanwhile.
 - **It stops once none of the machine's runs goes on.**
 - **It reads which computer holds each run.** A run that another computer took over gets the
   transfer state `taken_over`: see [Take a run over](app-sessions.md#take-a-run-over).
