@@ -23,8 +23,14 @@ ComposeUI HPC runs a computation in these places:
 
 ## Start here
 
-[Getting started](getting-started.md) installs the library and runs a fake solver on your
-computer, then on a server over SSH. It takes about ten minutes.
+ComposeUI HPC is on [PyPI](https://pypi.org/project/composeui-hpc/):
+
+```bash
+pip install composeui-hpc
+```
+
+[Getting started](getting-started.md) installs it and runs a fake solver on your computer, then
+on a server over SSH. It takes about ten minutes.
 
 Then it takes you through [the reference app](getting-started.md#try-the-reference-app): the
 same solver in a ComposeUI app.
