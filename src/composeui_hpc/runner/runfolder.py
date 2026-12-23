@@ -38,6 +38,12 @@ A retrieval brings it with the other files of ``run/``, to the same name.
 KILL_AFTER_S = 30
 """The grace between ``TERM`` and ``KILL`` when the time limit is reached."""
 
+FREES_LAUNCHED = 'rm -f "$chpc_dir/launched"'
+"""What ``run.sh`` does when it can't write its ``pid``, instead of running the command.
+
+A ``run.sh`` of version 0.1.0 doesn't hold it: it runs the command even without a ``pid``.
+"""
+
 EXIT_NO_RUN_FOLDER = 90
 """The exit code that ``run.sh`` writes when it can't enter the run's working folder."""
 
@@ -341,7 +347,7 @@ def run_script(
             'chpc_put boot_id "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" && '
             "chpc_put pid $$ || {"
         ),
-        '  rm -f "$chpc_dir/launched"; exit 1; }',
+        f"  {FREES_LAUNCHED}; exit 1; }}",
         # the lock is closed before the command: a run holds no lock while it runs
         "exec 9>&-",
         (

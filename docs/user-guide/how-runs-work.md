@@ -37,7 +37,7 @@ and a newer app can follow an older app's runs.
   memory_cap        cgroup, systemd or uncapped: how the memory was capped, with a memory limit
   cgroup            the path of the run's cgroup, when run.sh made one
   launched          created by the launch, just before it starts run.sh: a command never starts
-                    twice. Removed by a run.sh that can't write its pid
+                    twice. Removed once run.sh has ended without its pid
   boot_id           the machine's boot when run.sh started, written before pid
   pid               run.sh's process, the leader of the run's session
   cancel_requested  written by a cancel, or by run.sh when it gets TERM, INT or HUP
@@ -72,7 +72,8 @@ The files of the run folder come in this order, each written by one part of Comp
    `cores`. When too few cores are free, the run waits, `sent` without `launched`.
 3. **The launch starts `run.sh`,** in the same command as the booking, under the same lock. It
    creates `launched` with `noclobber`, then starts `run.sh` with `setsid nohup`, and waits for
-   its `pid`. When `run.sh` ends without one, such as without `setsid`, it removes `launched`.
+   its `pid`. When `run.sh` ends without one, such as without `setsid`, it removes `launched`
+   and `cores`: the run waits, and holds no core.
 4. **`run.sh` runs the command.** It writes `boot_id`, `pid`, `running` to `state`, and, with a
    memory limit, `memory_cap`. Once the command ends, it writes `out_of_memory` or `canceled` if
    they apply, then `exit_code`, then `ended` to `state`.
@@ -168,12 +169,12 @@ does to a run.
   own bookings, and a real run can hold them back. Give such tests their own `HOME`, such as
   `monkeypatch.setenv("HOME", str(tmp_path))` with pytest.
 - **One command books the cores and starts the run, under `flock`.** It reads the bookings, frees
-  the stale ones, takes the lowest free cores among those that the run may use, and writes the
-  run's `cores` file and its booking. Then it starts `run.sh` and waits for its `pid`. Two apps
-  can't book the same cores, even when your computer sleeps during a launch. A run that can't
-  start holds back the other bookings, and `free_cores`, for the provider's `timeout`, 30 s by
-  default.
-  The booking script runs on the machine's `python3`, which can be as old as 3.6.
+  the stale ones, takes the lowest free cores among those that the run may use, and writes the run's
+  `cores` file and its booking. Then it starts `run.sh` and waits for its `pid`. Two apps can't book
+  the same cores, even when your computer sleeps during a launch. A `run.sh` slow to start holds
+  back the other bookings, and `free_cores`, for the provider's `timeout` at most, 30 s by default.
+  One that ends without its `pid` frees them at once. The booking script runs on the machine's
+  `python3`, which can be as old as 3.6.
 - **A booking ends with its run.** It is stale, and its cores are free again, when:
   - its run folder is gone;
   - its `exit_code` is written;
@@ -181,6 +182,7 @@ does to a run.
   - its `pid` file holds no number;
   - the process `pid` is another program than its `run.sh`;
   - the process `pid` is gone, and no process is left in its session;
+  - the run has no `pid` and no `cores` file: its start failed, and the launch removed the file;
   - the run has no `pid` 5 minutes after it was last booked.
 - **A run booked again keeps its cores**, as its `run.sh` may already read them. Its 5 minutes start
   again.

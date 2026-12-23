@@ -970,6 +970,10 @@ Pitfalls:
   run launched again after 4 min 58 s has 2 s to write its `pid`. If its command is stopped on the
   machine meanwhile, or stops waiting for `pid`, the lock is free, and another run takes the cores
   that it starts on.
+- **A start that failed must free its cores.** Its booking would last 5 minutes more: the run,
+  behind a waiting one, would find its own cores taken and not be tried. The launch removes the
+  run's `cores` file, and a booking without `pid` nor `cores` is stale. A full disk refuses a new
+  `bookings.json`, but not a removal.
 - **The booking and the start are one command.** In two commands, a computer that slept between
   them for more than 5 minutes found its booking stale and its cores given to another run. It
   then started its run on them all the same.
@@ -984,9 +988,9 @@ Pitfalls:
 - **A cut script ends with the exit code 0.** Python runs the part that came, which can define
   functions and call none. So the run starts only after an answer that holds cores.
 - **A booked run can still wait.** A command stopped on the machine between the booking and the
-  start, an older version's connection that dropped there, or a `run.sh` that ended without its
-  `pid`, leaves a run `sent`, with a `cores` file and no `launched`. The `cores` file stays
-  when the booking turns stale, so it doesn't say that the run started: `launched` does.
+  start, or an older version's connection that dropped there, leaves a run `sent`, with a `cores`
+  file and no `launched`. The `cores` file stays when the booking turns stale, so it doesn't say
+  that the run started: `launched` does.
 - **Two launches of one run would run the command twice.** `run.sh` writes its `pid` only once
   it runs, so the `pid` can't guard. The launch creates `launched` with `noclobber` (`set -C`),
   which only one launch can do. A launch that stops waiting keeps it, as `run.sh` may still start.
@@ -1023,12 +1027,14 @@ cores there, is refused. A count leaves out the cores of a live booking, counts 
 one, and writes nothing; a count that can't be read is a `BookingError`.
 `tests/contract/test_provider.py` books every run, with `ALL_CORES`. It runs a run on its core while
 the next one waits as `waiting_for_cores`, keeps the core of a run whose start is slower than the 5
-minutes of its booking, shows a run booked and never launched as `waiting_for_cores` and starts it
-on its cores, refuses a second launch, refuses a run bigger than all the cores, or with allowed
-cores off the machine, before its folder is made, runs a run on its allowed cores, counts the cores
-and the free ones while a run holds one, and removes a folder that can't be marked `sent`.
+minutes of its booking, frees that of a run whose start failed, shows a run booked and never
+launched as `waiting_for_cores` and starts it on its cores, refuses a second launch, refuses a run
+bigger than all the cores, or with allowed cores off the machine, before its folder is made, runs a
+run on its allowed cores, counts the cores and the free ones while a run holds one, and removes a
+folder that can't be marked `sent`.
 `tests/app/test_jobs.py` checks the line with allowed cores: a run behind starts on its own free
-core, and doesn't take a core freed during the round of the run ahead.
+core, and doesn't take a core freed during the round of the run ahead. A run that can't start behind
+a waiting one is tried at each round.
 
 ### Step 10: the `sshd` image (§16)
 

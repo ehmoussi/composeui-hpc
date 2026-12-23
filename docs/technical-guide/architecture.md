@@ -61,8 +61,8 @@ planned.
    `noclobber`, starts `run.sh` with `setsid nohup`, and waits until `run.sh` writes `pid`. So no
    other run can take the cores between the booking and the start. A `run.sh` that can't write
    `pid`, such as on a full disk, removes `launched` and never starts the command: the run waits
-   to be launched again. The launch removes it when `run.sh` ends before that, such as without
-   `setsid`.
+   to be launched again. When `run.sh` ends without its `pid`, such as without `setsid`, the
+   launch removes `launched`. In both cases, the launch also removes `cores`, which frees the cores.
 7. **`run.sh` runs the command** under its caps, then writes `exit_code` and `ended`.
 8. **`states` reads every run folder of a machine in one command**: `state`, `exit_code`,
    `cancel_requested`, `canceled`, `launched`, and whether `run.sh`'s session goes on.

@@ -30,6 +30,11 @@
 (* same: with `PidFirst` FALSE, the run computes without a `pid`, its      *)
 (* booking turns stale, and two runs share the core.                       *)
 (*                                                                         *)
+(* A run.sh can also end before its `pid`, such as without setsid. The     *)
+(* command that waits for the `pid` then removes `launched`. In both       *)
+(* cases, this command frees the cores at once (`FailedStart`). A run.sh   *)
+(* of version 0.1.0 is left out: its `launched` stays.                     *)
+(*                                                                         *)
 (* The core lists, the cancels, the removals, a run killed without         *)
 (* `exit_code` and a machine that restarts are left out.                   *)
 (***************************************************************************)
@@ -116,15 +121,23 @@ WritePid(r) ==
     /\ starts' = [starts EXCEPT ![r] = @ + 1]
     /\ UNCHANGED <<booking, command, lock>>
 
+\* the command that waits for the `pid` of `r`, if one does, sees that it never comes: it frees
+\* the cores and ends. The code removes the run's `cores` file: its booking no longer counts
+FailedStart(r) ==
+    /\ command' = [c \in Computers |-> IF command[c] = r THEN NoRun ELSE command[c]]
+    /\ lock' = IF lock # Free /\ command[lock] = r THEN Free ELSE lock
+    /\ booking' = IF \E c \in Computers : command[c] = r
+                  THEN [booking EXCEPT ![r] = "none"]
+                  ELSE booking
+
 \* the disk refuses `pid`. The command that waits for it ends, as it finds `launched` gone: in one
 \* step here, since with `OneCommand` it holds the lock until then and does nothing else
 PidRefused(r) ==
     /\ phase[r] = "launched"
     /\ IF PidFirst
        THEN /\ phase' = [phase EXCEPT ![r] = "sent"]
-            /\ command' = [c \in Computers |-> IF command[c] = r THEN NoRun ELSE command[c]]
-            /\ lock' = IF lock # Free /\ command[lock] = r THEN Free ELSE lock
-            /\ UNCHANGED <<booking, starts>>
+            /\ FailedStart(r)
+            /\ UNCHANGED starts
        ELSE /\ phase' = [phase EXCEPT ![r] = "hidden"]
             /\ starts' = [starts EXCEPT ![r] = @ + 1]
             /\ UNCHANGED <<booking, command, lock>>
@@ -135,12 +148,10 @@ PidRefused(r) ==
 NeverStarts(r) ==
     /\ phase[r] = "launched"
     /\ IF \E c \in Computers : command[c] = r
-       THEN /\ phase' = [phase EXCEPT ![r] = "sent"]
-            /\ command' = [c \in Computers |-> IF command[c] = r THEN NoRun ELSE command[c]]
-            /\ lock' = IF lock # Free /\ command[lock] = r THEN Free ELSE lock
-       ELSE /\ phase' = [phase EXCEPT ![r] = "lost"]
-            /\ UNCHANGED <<command, lock>>
-    /\ UNCHANGED <<booking, starts>>
+       THEN phase' = [phase EXCEPT ![r] = "sent"]
+       ELSE phase' = [phase EXCEPT ![r] = "lost"]
+    /\ FailedStart(r)
+    /\ UNCHANGED starts
 
 \* the command has seen `pid`, or has waited too long for it, or found the run launched, or is
 \* stopped at any step before

@@ -13,17 +13,18 @@ release until version 1.0.
   machine. Update ComposeUI HPC on each of your computers: the problem remains for the runs
   that version 0.1.0 starts.
 - **A run no longer computes when the machine's disk is full as it starts.** `run.sh` started the
-  command even when it couldn't write its `pid`. The app said that the run didn't start, or that
-  the machine stopped, and another run could take its cores. The command now never starts, and the
-  run waits: the app launches it again once the disk has space. A run launched again has 5
-  minutes from that launch to write its `pid`, not from its first launch: another run can't take
-  its cores as it starts. A run that version 0.1.0 has sent keeps its old `run.sh`.
+  command even when it couldn't write its `pid`. The app said that the run didn't start, or that the
+  machine stopped, and another run could take its cores. The command now never starts, and the run
+  waits: the app launches it again once the disk has space. Until then, it holds no core. A run that
+  version 0.1.0 has sent keeps its old `run.sh`.
 - **A waiting run says why it can't start.** When a launch fails, such as on a full disk, the run
   table shows "Can't start yet", and the run's details give the reason. Before, the run showed
   "Waiting for cores", and only the app's log said why.
 - **A run whose `run.sh` can't start no longer shows "Starting" for ever.** Without `setsid` on the
   machine, for example, the run was never launched again, and nothing said why. It now waits and
   says why, as on a full disk, and starts once the tool is there.
+- **A run launched again keeps its cores while it starts.** Its 5 minutes to start count from that
+  launch, not from the first one: another run can't take its cores as it starts.
 
 ## [0.1.0] - 2026-12-23
 

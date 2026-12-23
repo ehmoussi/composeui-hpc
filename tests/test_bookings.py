@@ -425,8 +425,9 @@ def test_the_bookings_of_runs_that_ended_are_freed(
     """A booking is freed when its run is proven gone, and kept while it may go on.
 
     Freed: an exit code, a folder gone, a process gone, a pid unreadable, another boot, a pid
-    given again to another process, no start in time. Kept: a run that goes on, a run whose
-    run.sh alone was killed, and a run that hasn't written its pid yet.
+    given again to another process, no start in time, a start that failed (no cores file). Kept:
+    a run that goes on, a run whose run.sh alone was killed, and a run that hasn't written its
+    pid yet.
     """
     folders = {
         name: _run_folder(tmp_path, name)
@@ -437,11 +438,14 @@ def test_the_bookings_of_runs_that_ended_are_freed(
             "rebooted",
             "reused",
             "never-started",
+            "start-failed",
             "alive",
             "orphan",
             "starting",
         )
     }
+    for name in ("never-started", "starting"):
+        (folders[name] / "cores").write_text("0\n")
     (folders["ended"] / "exit_code").write_text("0\n")
     (folders["gone-process"] / "pid").write_text("99999999\n")  # past the largest Linux pid
     (folders["gone-process"] / "boot_id").write_text(f"{BOOT_ID}\n")
@@ -477,10 +481,10 @@ def test_the_bookings_of_runs_that_ended_are_freed(
         )
     )
 
-    answer = _book(transport, _run_folder(tmp_path, "new"), 7, tuple(range(10)))
+    answer = _book(transport, _run_folder(tmp_path, "new"), 8, tuple(range(11)))
 
-    # the kept bookings hold cores 6, 7 and 8
-    assert answer == Booked((0, 1, 2, 3, 4, 5, 9), (0, 1, 2, 3, 4, 5, 9))
+    # the kept bookings hold cores 7, 8 and 9
+    assert answer == Booked((0, 1, 2, 3, 4, 5, 6, 10), (0, 1, 2, 3, 4, 5, 6, 10))
     kept = [booking["folder"] for booking in _bookings(home)["bookings"]]
     assert kept[:-1] == [str(folders[name]) for name in ("alive", "orphan", "starting")]
 

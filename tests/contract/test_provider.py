@@ -65,6 +65,7 @@ from composeui_hpc.runner.providers import (
     StoredSizes,
     UnreadableFolder,
     WaitingForCoresError,
+    plain,
 )
 from composeui_hpc.runner.runfolder import (
     EXIT_CANCELED_BEFORE_START,
@@ -844,6 +845,7 @@ def test_a_run_that_can_t_write_its_pid_waits_and_runs_once_the_disk_has_space(
     ref = RunRef(provider.machine.name, attempt.folder)
     full = _refuse_its_pid(provider, attempt)
     assert provider.states([ref])[ref].execution is ExecutionState.waiting_for_cores
+    assert provider.free_cores().free == provider.free_cores().total  # it holds no core
 
     full.unlink()
     provider.launch(attempt)
@@ -1051,13 +1053,78 @@ def test_a_run_that_doesn_t_start_is_reported(
     ref = RunRef(provider.machine.name, attempt.folder)
     provider.send(attempt)
 
-    with pytest.raises(ProviderError, match=r"run\.sh ended before it started: are setsid"):
+    with pytest.raises(ProviderError, match=r"run\.sh ended without its pid: are setsid"):
         provider.launch(attempt)
 
     assert provider.states([ref])[ref].execution is ExecutionState.waiting_for_cores
+    assert provider.free_cores().free == provider.free_cores().total  # it holds no core
     can_start.touch()
     provider.launch(attempt)
     _wait_for_state(provider, ref, ExecutionState.completed)
+
+
+def test_a_run_that_ends_as_the_launch_looks_at_it_has_started(
+    provider: PlainProvider, on_path: Callable[[str, str], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``run.sh`` writes its ``pid`` and ends just after the launch looked for the ``pid``.
+
+    The test's ``kill`` holds the launch there: it lets ``run.sh`` start, and waits for its end.
+    """
+    go = Path(provider.machine.workspace.as_posix()).parent / "go"
+    on_path(
+        "setsid",
+        f'while [ ! -e "{go}" ]; do sleep 0.05; done\nexec {shutil.which("setsid")} "$@"\n',
+    )
+    held = (
+        f'kill() {{ : > "{go}"; while command kill "$@"; do sleep 0.05; done; '
+        'echo looked > "$d/looked"; return 1; }\n'
+    )
+    monkeypatch.setattr(plain, "_LAUNCH", held + vars(plain)["_LAUNCH"])
+    attempt = _attempt(provider)
+    ref = RunRef(provider.machine.name, attempt.folder)
+    provider.send(attempt)
+
+    provider.launch(attempt)
+
+    assert (_folder(ref) / "looked").exists()
+    assert provider.states([ref])[ref].execution is ExecutionState.completed
+
+
+def test_a_run_folder_that_takes_no_new_file_keeps_the_run_waiting(
+    provider: PlainProvider,
+) -> None:
+    """``launched`` can't be made: the run hasn't started, says why, and holds no core."""
+    attempt = _attempt(provider)
+    ref = RunRef(provider.machine.name, attempt.folder)
+    provider.send(attempt)
+    refused = _folder(ref) / "launched"
+    refused.symlink_to("/nonexistent/launched")  # noclobber refuses it, and it doesn't exist
+
+    with pytest.raises(ProviderError, match="takes no new file: is the disk full"):
+        provider.launch(attempt)
+
+    assert provider.states([ref])[ref].execution is ExecutionState.waiting_for_cores
+    assert provider.free_cores().free == provider.free_cores().total
+    refused.unlink()
+    provider.launch(attempt)
+    _wait_for_state(provider, ref, ExecutionState.completed)
+
+
+def test_a_run_sent_by_version_0_1_0_that_ends_without_its_pid_is_never_launched_twice(
+    provider: PlainProvider,
+) -> None:
+    """Its ``run.sh`` runs the command even without a ``pid``: another launch would run it again."""
+    attempt = _attempt(provider)
+    ref = RunRef(provider.machine.name, attempt.folder)
+    provider.send(attempt)
+    (_folder(ref) / "run.sh").write_text('echo ran >> "${0%/*}/ran"  # as /opt/launched/solver\n')
+
+    with pytest.raises(ProviderError, match="ended without its pid"):
+        provider.launch(attempt)
+    with pytest.raises(BookingError, match="started already"):
+        provider.launch(attempt)
+
+    assert (_folder(ref) / "ran").read_text() == "ran\n"
 
 
 def test_a_run_slow_to_start_is_never_launched_twice(provider: PlainProvider) -> None:
@@ -1065,7 +1132,7 @@ def test_a_run_slow_to_start_is_never_launched_twice(provider: PlainProvider) ->
     attempt = _attempt(provider)
     ref = RunRef(provider.machine.name, attempt.folder)
     provider.send(attempt)
-    timeout, provider.timeout = provider.timeout, 1
+    timeout, provider.timeout = provider.timeout, 2
     with (_folder(ref) / "lock").open("a") as lock:  # run.sh writes its pid under it
         fcntl.flock(lock, fcntl.LOCK_EX)
         with pytest.raises(ProviderError, match=r"run\.sh hasn't started yet"):
