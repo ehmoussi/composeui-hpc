@@ -171,7 +171,9 @@ whether it started. The run folder is kept: `run.sh` may still start. An app cal
 apart.
 
 **A run starts once.** A second launch of the same attempt, from your computer or another, is
-refused with `BookingError`.
+refused with `BookingError`. When the machine's disk is full as the run starts, the command
+doesn't start. `launch` raises `BookingError` when the cores can't be booked, or `ProviderError`
+when `run.sh` can't write its `pid`. The run is `waiting_for_cores`, and you can launch it again.
 
 ## Try a run again
 
@@ -260,7 +262,7 @@ The execution states of a run on a plain machine:
 
 | State | Meaning |
 | --- | --- |
-| `waiting_for_cores` | The run is sent, and waits for its cores |
+| `waiting_for_cores` | The run is sent, and waits for its cores, or to be launched again after a start on a full disk |
 | `submitting` | `run.sh` hasn't written its `pid` yet |
 | `running` | The run goes on |
 | `completed` | The command ended with the exit code `0` |

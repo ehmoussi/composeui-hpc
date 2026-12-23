@@ -59,7 +59,9 @@ planned.
    folder's `cores` file.
 6. **The same command starts `run.sh`,** under the same lock. It creates `launched` with
    `noclobber`, starts `run.sh` with `setsid nohup`, and waits until `run.sh` writes `pid`. So no
-   other run can take the cores between the booking and the start.
+   other run can take the cores between the booking and the start. A `run.sh` that can't write
+   `pid`, such as on a full disk, removes `launched` and never starts the command: the run waits
+   to be launched again.
 7. **`run.sh` runs the command** under its caps, then writes `exit_code` and `ended`.
 8. **`states` reads every run folder of a machine in one command**: `state`, `exit_code`,
    `cancel_requested`, `canceled`, `launched`, and whether `run.sh`'s session goes on.

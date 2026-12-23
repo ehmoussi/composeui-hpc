@@ -333,9 +333,15 @@ def run_script(
             f"|| exit {EXIT_NO_RUN_FOLDER}"
         ),
         # boot_id first: a reader that finds pid finds the boot it belongs to. run.sh is the
-        # session's leader, started by setsid: its pid is the session's.
-        'chpc_put boot_id "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"',
-        "chpc_put pid $$",
+        # session's leader, started by setsid: its pid is the session's. Without both, such as on
+        # a full disk, the command would compute unseen, and another run could take its cores: it
+        # never starts. A full disk refuses an exit_code too, but not a removal: without launched,
+        # the run waits, and can be launched again. Nothing but exit follows, under the lock.
+        (
+            'chpc_put boot_id "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" && '
+            "chpc_put pid $$ || {"
+        ),
+        '  rm -f "$chpc_dir/launched"; exit 1; }',
         # the lock is closed before the command: a run holds no lock while it runs
         "exec 9>&-",
         (

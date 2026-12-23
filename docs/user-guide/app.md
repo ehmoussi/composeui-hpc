@@ -408,8 +408,11 @@ for every session of the app, that reads the states of the machine's runs every 
 - **It writes only the states that changed.** Each session's views see them, as they see any
   change of the records.
 - **It launches the runs that wait for cores,** in their order, once cores are free. A waiting
-  run that can't start for another reason, such as cores taken out of the machine, holds no other
-  back: the read fails with its error after the others, and the log says why.
+  run that can't start for another reason, such as cores taken out of the machine or a full disk,
+  doesn't stop the others from being tried: the read fails with its error after them, and the log
+  says why. The run still shows `waiting_for_cores`, and each check tries again. While it fails, the
+  checks of the machine come less often, up to ten times `every` apart. A run that got its cores,
+  then couldn't write its `pid`, keeps them booked for 5 minutes.
 - **It stops once none of the machine's runs goes on.**
 - **It reads which computer holds each run.** A run that another computer took over gets the
   transfer state `taken_over`: see [Take a run over](app-sessions.md#take-a-run-over).

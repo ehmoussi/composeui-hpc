@@ -110,8 +110,8 @@ chpc_wait() {{
   [ "$chpc_again" -eq 127 ] || chpc_code=$chpc_again
 }}
 command exec 9>> "$chpc_dir/lock" && flock 9 && [ -e "$chpc_dir/request.json" ] || exit 90
-chpc_put boot_id "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
-chpc_put pid $$
+chpc_put boot_id "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" && chpc_put pid $$ || {{
+  rm -f "$chpc_dir/launched"; exit 1; }}
 exec 9>&-
 cd "$chpc_dir/run" || {{ chpc_finish 90; exit 90; }}
 exec >> "$chpc_dir/run/log" 2>&1
@@ -854,6 +854,29 @@ def test_run_sh_waits_for_a_removal_then_starts_nothing(runs: _Runs, tmp_path: P
     assert run.process.wait(timeout=_DEADLINE_S) == EXIT_NO_RUN_FOLDER
     assert not ran.exists()
     assert not folder.exists()
+
+
+@linux_only
+@pytest.mark.parametrize("name", ["boot_id", "pid"])
+def test_run_sh_that_can_t_write_its_pid_never_starts_the_command(
+    runs: _Runs, tmp_path: Path, name: str
+) -> None:
+    """A command without a ``pid`` would compute unseen, on cores that another run can take.
+
+    Without ``launched``, the run can be launched again.
+    """
+    ran = tmp_path / "ran"
+    folder = runs.make(Command("touch", (str(ran),)))
+    (folder / "launched").touch()
+    (folder / f"{name}.tmp").symlink_to("/dev/full")  # as a full disk: each write fails
+
+    run = runs.start(folder)
+    code = run.process.wait(timeout=_DEADLINE_S)
+
+    assert not ran.exists()
+    assert code == 1
+    assert not (folder / "pid").exists()
+    assert not (folder / "launched").exists()
 
 
 def _wait_for_flock_in(session: int) -> None:

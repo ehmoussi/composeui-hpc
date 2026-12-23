@@ -34,7 +34,7 @@ from composeui_hpc.runner.model import (
     RunRef,
     RunRequest,
 )
-from composeui_hpc.runner.providers import PlainProvider, WaitingForCoresError
+from composeui_hpc.runner.providers import PlainProvider, ProviderError, WaitingForCoresError
 from composeui_hpc.runner.transport import LocalTransport
 
 if TYPE_CHECKING:
@@ -42,8 +42,9 @@ if TYPE_CHECKING:
 
 _DEADLINE_S = 30
 _RUNS = ("A", "B")
-#: the command of each run: it goes on until the file `end` is in its run folder
-_UNTIL_END = "while [ ! -e ../end ]; do sleep 0.05; done"
+#: the command of each run: it goes on until the file `end` is in its run folder, or the folder is
+#: gone, as when a trace failed and left a run that no cancel reaches
+_UNTIL_END = "while [ -e ../request.json ] && [ ! -e ../end ]; do sleep 0.05; done"
 
 
 class _Trace:
@@ -61,7 +62,14 @@ class _Trace:
             tmpdir=PurePosixPath(home),
             environments=(Environment(name="any", path=PurePosixPath("/usr")),),
         )
-        self.provider = PlainProvider(machine, LocalTransport(), computer="desk", cancel_grace=1)
+        # a timeout below the trace's own: a launch that fails says why first
+        self.provider = PlainProvider(
+            machine,
+            LocalTransport(),
+            computer="desk",
+            timeout=_DEADLINE_S / 2,
+            cancel_grace=1,
+        )
         request = RunRequest(
             machine="machine",
             environment="any",
@@ -193,6 +201,33 @@ def _slow_start(trace: _Trace) -> None:
     trace.end("B")
 
 
+def _refused_pid(trace: _Trace) -> None:
+    """Refuse the pid of A, as a full disk does: A runs only once it is launched again."""
+    refused = trace.folder("A") / "pid.tmp"
+    refused.symlink_to("/dev/full")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with (trace.folder("A") / "lock").open("a") as lock:  # run.sh writes pid under it
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            starting = pool.submit(trace.provider.launch, trace.attempts["A"])
+            _wait_until((trace.folder("A") / "launched").exists)
+            trace.log()  # launched: only a refused pid leads from here back to sent
+        try:
+            starting.result(_DEADLINE_S)
+        except ProviderError as error:
+            if "couldn't write its pid" not in str(error):
+                raise
+        else:
+            msg = "A started without its pid"
+            raise RuntimeError(msg)
+    trace.log()
+    trace.launch_in_vain("B")
+    refused.unlink()
+    trace.launch("A")
+    trace.end("A")
+    trace.launch("B")
+    trace.end("B")
+
+
 def _waits_for(lock: Path) -> bool:
     """Return whether a `flock` command waits for `lock`, which is held, as descriptor 9."""
     for process in Path("/proc").glob("[0-9]*"):
@@ -223,7 +258,7 @@ def _home(folder: Path) -> Iterator[Path]:
 def record(folder: Path) -> list[Path]:
     """Write each trace in `folder`, and return their files."""
     files = []
-    for steps in (_one_after_the_other, _stopped_before_its_start, _slow_start):
+    for steps in (_one_after_the_other, _stopped_before_its_start, _slow_start, _refused_pid):
         name = steps.__name__.strip("_")
         with _home(folder / name) as home:
             trace = _Trace(home)
