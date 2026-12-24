@@ -192,7 +192,9 @@ attempt holds the attempt's *claim* until the transfer's last state is written.
   ended a moment before, the message says that it "has just started" the run.
 - **Another computer can try the same run again first.** Its attempt's folder is then on the
   machine: the retry is refused, and nothing of it stays recorded here. Take the other
-  computer's attempt over from the Machines screen to follow it.
+  computer's attempt over from the Machines screen to follow it. When it goes on with an earlier
+  attempt, or has made a later one, the machine refuses this one: the job fails, and the attempt
+  stays recorded as `failed`, with the reason.
 - **An abandon or a removal in another session** gets no call of `transfer_ended` here: the user
   asked for it.
 

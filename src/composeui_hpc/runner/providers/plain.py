@@ -706,7 +706,8 @@ class PlainProvider:
         folder is made, and the errors of ``check_earlier`` for those inputs. Raise
         ``RunFolderExistsError`` when the folder exists: draw a new run ID and try again. Raise
         ``RunFolderError`` when it can't be made, for an attempt canceled or removed since a first
-        try, and when the computer slept more than a day before the folder is made. Raise
+        try, while an earlier attempt goes on, when a later one is on the machine, and when the
+        computer slept more than a day before the folder is made. Raise
         ``InputChangedError`` for an input that changed since ``FileList.dated``. Raise
         ``RequestRefusedError`` when the run takes more cores than the machine has, or allows
         cores that the machine hasn't. A send that fails removes the folder, so that a retry

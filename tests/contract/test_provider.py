@@ -3032,6 +3032,84 @@ def test_an_attempt_whose_send_failed_is_sent_again(provider: PlainProvider) -> 
     assert provider.states([ref])[ref].execution is ExecutionState.waiting_for_cores
 
 
+@pytest.mark.parametrize("case", ["waiting", "running", "the second waiting"])
+def test_an_attempt_isn_t_made_while_an_earlier_one_goes_on(
+    provider: PlainProvider, case: str
+) -> None:
+    """Such as one that its computer sent again since: the two would compute at once."""
+    earlier = _attempt(provider)
+    ref = _start_held(provider) if case == "running" else _make_folder(provider)
+    if case == "the second waiting":
+        provider.cancel(ref)
+        earlier = provider.next_attempt(earlier, Resources())
+        provider.send(earlier)
+    attempt = provider.next_attempt(earlier, Resources())
+
+    with pytest.raises(RunFolderError, match=f"The attempt {earlier.number} of the run goes on"):
+        provider.send(attempt)
+
+    assert not Path(attempt.folder.as_posix()).exists()
+    assert Path(earlier.folder.as_posix()).is_dir()
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "ended",
+        "canceled",
+        "session gone",
+        "rebooted",
+        "damaged pid",
+        "no request.json",
+        "other name",
+    ],
+)
+def test_an_attempt_is_made_beside_one_that_can_t_compute(
+    provider: PlainProvider, case: str
+) -> None:
+    """It has ended, or never starts. A folder that isn't an attempt of the run doesn't count."""
+    if case == "ended":
+        ref = _ended(provider)
+    elif case == "rebooted":
+        ref = _start_held(provider)  # another process can have its pid since
+        (_folder(ref) / "boot_id").write_text("another boot\n")
+    else:
+        ref = _make_folder(provider)
+    folder = _folder(ref)
+    if case == "canceled":
+        provider.cancel(ref)
+    elif case == "session gone":
+        boot_id = Path("/proc/sys/kernel/random/boot_id").read_text()
+        gone = subprocess.Popen(["true"], start_new_session=True)  # noqa: S607
+        gone.wait()
+        (folder / "boot_id").write_text(boot_id)
+        (folder / "pid").write_text(f"{gone.pid}\n")
+    elif case == "damaged pid":
+        (folder / "pid").touch()
+    elif case == "no request.json":
+        (folder / "request.json").unlink()
+    elif case == "other name":
+        folder.rename(folder.with_name("run-1.copy"))
+    second = provider.next_attempt(_attempt(provider), Resources())
+
+    provider.send(second)
+
+    assert Path(second.folder.as_posix()).is_dir()
+
+
+def test_an_attempt_isn_t_made_once_a_later_one_is_on_the_machine(
+    provider: PlainProvider,
+) -> None:
+    """Its computer slept during its send: another one tried the run again meanwhile."""
+    second = provider.next_attempt(_attempt(provider), Resources())
+    provider.send(second)
+
+    with pytest.raises(RunFolderError, match="The attempt 2 of the run is on the machine already"):
+        provider.send(_attempt(provider))
+
+    assert not Path(_attempt(provider).folder.as_posix()).exists()
+
+
 def _holding(tool: str, name: str) -> str:
     """Return a fake ``tool`` that waits, on the path ``name``, while its folder has ``hold``."""
     return f"""for path do :; done
@@ -3062,6 +3140,23 @@ def _held(provider: PlainProvider, act: Callable[[], None]) -> Generator[Future[
             yield acting
         finally:
             hold.unlink()
+
+
+def test_two_attempts_made_at_once_are_never_both_sent(
+    provider: PlainProvider, on_path: Callable[[str, str], None]
+) -> None:
+    """The first has its folder, not its files yet: it finds the second once it has them."""
+    on_path("tar", _holding("tar", "run-1"))
+    first = _attempt(provider)
+    second = provider.next_attempt(first, Resources())
+
+    with _held(provider, lambda: provider.send(first)) as sending:
+        provider.send(second)
+
+    with pytest.raises(RunFolderError, match="The attempt 2 of the run is on the machine already"):
+        sending.result(DEADLINE_S)
+    assert not Path(first.folder.as_posix()).exists()
+    assert Path(second.folder.as_posix()).is_dir()
 
 
 def test_an_attempt_removed_just_before_its_folder_is_made_again_isn_t_sent(
