@@ -342,9 +342,9 @@ it. In its thread, the job does these steps:
    `record.cores` gives the cores that it got, such as `8-15`.
 
 `job.finished` gives the run's ID, and `job.progress` the bytes sent so far. A run that the user
-canceled during its send finishes too, unless another computer took the run over: its record says
-how it stands. `jobs.transfer_progress` gives the bytes of each send with its run's ID and the
-total, for the run table.
+canceled during its send finishes too, unless another computer, or another session of your app, took
+the run over: its record says how it stands. `jobs.transfer_progress` gives the bytes of each send
+with its run's ID and the total, for the run table.
 
 **The run gets the inputs of the click on Run.** A send can wait, and the user can change the case
 for the next run meanwhile. Hold the small files that the user edits, such as the case file:
@@ -504,10 +504,10 @@ if can_retry(record):
   machine's other sends only, also while the first attempt's results are retrieved.
 - **Once a send's transfer state shows `failed` or `send_canceled`,** `jobs.retry` accepts the run
   again, also while `transfer_ended` runs. It first removes the folder that the send may have left
-  on the machine. The job fails when that folder can't be removed, or when its run was launched
-  since: take the run over to follow it. When another computer holds the run, it fails with
-  `RunTakenOverError`, and the run is `taken_over`: see
-  [Take a run over](app-sessions.md#take-a-run-over).
+  on the machine. The job fails when that folder can't be removed, or when its run was launched, or
+  taken over and back, since: take the run over to follow it. When another computer holds the run,
+  it fails with `RunTakenOverError`, and the run is `taken_over`: see [Take a run
+  over](app-sessions.md#take-a-run-over).
 - **Another computer or session can try the same run again first:** see
   [Several sessions and computers](app-sessions.md#two-sessions-on-one-run).
 
@@ -562,9 +562,10 @@ with refusals_shown():
   send it again. If the machine doesn't answer, the folder may stay there, and the reason says so:
   remove it from the Machines screen, or try the run again: `jobs.retry` removes it first. When
   another computer took the run over, its folder stays, the run is `taken_over`, and the job that
-  sends it fails with `RunTakenOverError`. If the connection is lost, the send can take up to a
-  minute to stop, and it isn't tried again. A cancel that comes as the run is launched cancels it on
-  the machine.
+  sends it fails with `RunTakenOverError`. When another session of your app took the run over again
+  meanwhile, this job fails with `RequestRefusedError`, and the run goes on: cancel it again. If the
+  connection is lost, the send can take up to a minute to stop, and it isn't tried again. A cancel
+  that comes as the run is launched cancels it on the machine.
 - **Only a run that hasn't ended can be canceled.** `can_cancel(record)` says so. `jobs.cancel`
   refuses the others with `RequestRefusedError`. It also refuses a run that another session of
   the app sends, and one whose send was cut: the next Open ends it.

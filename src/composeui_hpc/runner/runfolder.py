@@ -586,8 +586,8 @@ def app_files(files: Mapping[str, bytes]) -> dict[PurePosixPath, bytes]:
 NEVER_SENT = ".never-sent-"
 """The start of the name of an empty file beside the run folders: an attempt never to send again.
 
-A removal leaves it for an attempt canceled or removed before its start.
-The computer that sends it may not know yet, such as one that sleeps between two tries of
+A removal leaves it for an attempt canceled or removed before its start, and for one that was taken
+over. The computer that sends it may not know yet, such as one that sleeps between two tries of
 its send: it would compute the run again. On a full disk, it is the folder's ``run.sh`` instead.
 """
 

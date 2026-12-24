@@ -108,8 +108,8 @@ destination.mkdir(parents=True, exist_ok=True)
 desktop.retrieve(run.ref, files, destination)
 ```
 
-`take_over` returns the run's attempt, read from its `request.json`: record it, as for a run
-that you started. Taking over a run that your computer holds changes nothing.
+`take_over` returns the run's attempt, read from its `request.json`: record it, as for a run that
+you started. Taking over a run that your computer holds keeps its holder.
 
 - **Any computer still follows the run.** `states`, `wait` and `follow_log` don't depend on the
   holder. `observe` reads the holder with the state.

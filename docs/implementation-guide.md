@@ -845,8 +845,8 @@ Done: `runner/transfers.py`, and the inputs in `PlainProvider.start`.
 - `PlainProvider.start(attempt, inputs=None, progress=None)` makes the workspace if it is missing
   (`umask 077; mkdir -p`), checks its free space, makes the run folder, sends the inputs in one tar
   stream, then starts `run.sh`. A send that fails removes the folder, so that a retry starts again
-  from the start (§11). The removal (`remove_failed_send`, step 11) keeps a run that another
-  computer took over meanwhile.
+  from the start (§11). The removal (`remove_failed_send`, step 11) keeps a run that a
+  computer took over meanwhile, also this one.
 - `list_results(transport, folder, *, timeout)` lists the files under the run folder's `run/`,
   with their sizes, as `RemoteFile`s. `find -printf '%s %P\0'` separates them with NUL, the only
   byte a name can't hold.
@@ -1186,7 +1186,8 @@ Done: `PlainProvider.stored_runs`, `stored_sizes`, `take_over`, `retrieve` and `
 - `retrieved` is versioned JSON, `RetrievedFile` in `runner/runfolder.py`: each retrieval with
   its computer, its time and its files.
 - `PlainProvider.take_over(ref) -> Attempt` runs one command under `flock` on the folder's
-  `lock`: it prints `request.json`, checks its format version line, and writes `holder`.
+  `lock`: it prints `request.json`, checks its format version line, creates `taken_over`, and
+  writes `holder`.
   Python reads the attempt from the output. A newer version's run raises `NewerFormatError`,
   and a folder without a valid `request.json` raises `UnreadableError`: `holder` stays.
 - **The format line must accept every format this version reads** (`REQUEST_FORMAT`, 2 since
@@ -1280,6 +1281,10 @@ Pitfalls:
     clock, as `time.monotonic` stops while the computer sleeps. `PlainProvider.send` makes no folder
     after it either: the computer can sleep inside one try. `remove` deletes the files older than
     `NEVER_SENT_DAYS`, 30 days.
+- **`holder` doesn't say that this computer took the run back.** Another computer takes the run over
+  during its send, then another session of this one takes it back: `holder` is the sender again. The
+  send that fails then removed the folder that this session follows, before the app read its
+  records. So a takeover leaves `taken_over`, and the removal of a failed send keeps such a folder.
 - **A `tar` that fails before its first byte is a `TransferError`; one that fails later is
   not always.** When a requested file is missing, `tar` still ends the archive: the check of
   the members fails first, with `UnsafeArchiveError`. Either way, nothing is written.
@@ -1306,12 +1311,14 @@ write `holder`, and a `tar` that fails on the machine, are errors that change no
 `tests/test_namespace.py` that `__all__` names each export.
 The holder removes an ended run, twice without error. A run that goes on, a run that may still
 start, another computer's run and a folder not proven ours are kept; a run canceled before its
-start, or never launched, is removed. A send that loses its answer while another computer takes
-the run over keeps the folder, launched or not: the run completes for that computer.
-`tests/test_runfolder.py` holds the lock as a removal,
-starts `run.sh`, checks that it waits without `pid`, then removes the folder: `run.sh` ends
-with `90`, and the command never runs. `tests/sshd/` runs the case of §16 through the real
-OpenSSH, and checks that a retrieval cut on this computer frees the lock on the machine.
+start, or never launched, is removed. An attempt canceled, or removed before its start or once taken
+over, is refused when it is sent again; one whose send failed is made again. An attempt is refused
+while an earlier one is sent, waits or runs, and once a later one is there. A send that loses its
+answer while another computer takes the run over keeps the folder, launched or not: the run
+completes for that computer. `tests/test_runfolder.py` holds the lock as a removal, starts `run.sh`,
+checks that it waits without `pid`, then removes the folder: `run.sh` ends with `90`, and the
+command never runs. `tests/sshd/` runs the case of §16 through the real OpenSSH, and checks that a
+retrieval cut on this computer frees the lock on the machine.
 
 ### Steps 12 to 14: the app layer (§12 to §14)
 
@@ -1376,7 +1383,11 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   app's stop cut. `provider.send` raises its own error, not the holder's: `RunJobs` calls
   `remove_failed_send` again after each failure to learn it, except `RunFolderExistsError`, whose
   folder isn't this send's. It writes only over the state that the attempt had before: the user can
-  take the run back meanwhile. When the holder has the folder's lock, such as for a retrieval, the
+  take the run back meanwhile, from another session. The end of a send, `sent` included, is written
+  over `waiting_to_send` and `sending` only, and a send whose run was taken back or removed isn't
+  tried again, nor is a retry that waited in line while another session took its attempt over. The
+  last look at a cancel comes just before `sent` is written: a later cancel ends the run on its
+  machine, after its launch. When the holder has the folder's lock, such as for a retrieval, the
   removal is refused as busy: `RunJobs` then reads the holder without the lock. The cancel, the send
   and the retry call `transfer_ended`; the check can't (see the service above). `let_go(transfer)`
   in `app/records.py` names the two states, `taken_over` and `abandoned`, that end the checks, the
@@ -1384,8 +1395,10 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
 - Pitfall: a check can read the old holder, then write after this app took the run back. Nothing
   would read the run again. The app's `RunChecks` (`app/checks.py`) counts the takeovers that
   the jobs of its sessions start and end: a holder read across one of them, or during the
-  takeover of this run, is dropped. It doesn't see the takeover of another app on this computer:
-  take the run over again then.
+  takeover of this run, is dropped. It doesn't see the takeover of another app on this computer. So
+  `taken_over` reads the holder again once it has written: when this computer holds the run, the
+  run is `sent` again. When the machine doesn't answer that second read, the run stays
+  `taken_over`: take it over again then.
 - The transfers of another session or app on this computer (done): the records are shared, but
   `_sending` and `_retrieving` are one `RunJobs`'s. `RunRecordTable.claim(attempt)` takes the
   attempt's claim, a `flock` (`msvcrt.locking` on Windows) on a file of the folder
@@ -1627,8 +1640,9 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   launched it: the machine didn't answer. The retry removes the folder under its lock before it
   records the next attempt. When another computer holds the run, it starts nothing, and the earlier
   attempt becomes `taken_over`. Reading the holder alone would let that computer take the folder
-  over, and launch it, just after the read. When this computer took a computed run back without its
-  records, such as from another app, the folder holds results: it is kept, and the retry is refused.
+  over, and launch it, just after the read. When this computer took the run back without its
+  records, such as from another app, the folder can hold results: it is kept, and the retry is
+  refused.
 - The sends wait in a line of their own (§11), apart from the retrievals and the copies: the send
   of a retry doesn't wait for the earlier attempt's retrieval.
 - Pitfall: another computer can make the same attempt's folder first. `send` raises

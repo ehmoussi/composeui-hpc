@@ -9,6 +9,7 @@ import logging
 import math
 import re
 import shutil
+import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -115,6 +116,10 @@ SEND_RETRY_DELAY_S = 2.0
 _SHOW_EVERY_S = 0.1
 #: a send leaves alone a run that the user abandoned meanwhile, such as in another session
 _LEFT = (TransferState.abandoned,)
+
+#: the states that a send doesn't write before its run is sent: its end leaves them
+_NOT_SENDING = other_than(TransferState.waiting_to_send, TransferState.sending)
+
 #: how many new run IDs a start draws when the one it drew is recorded already
 _NEW_IDS = 3
 #: seconds before a log stream that stopped starts again; each try in a row waits twice as
@@ -586,6 +591,39 @@ def _remove_unless_taken(provider: PlainProvider, ref: RunRef) -> None:
         raise
 
 
+def _not_its_own(attempt: Attempt) -> str:
+    """Return why a retry doesn't send ``attempt``, which another computer made first."""
+    return (
+        f"Another computer started the run {attempt.name} first, and another session here follows "
+        "it, or abandoned or removed it: it isn't sent."
+    )
+
+
+def _taken_back(transfer: TransferState) -> bool:
+    """Return whether another session took back or removed, during its send, a run in it."""
+    if (
+        transfer is TransferState.waiting_to_send
+        or transfer is TransferState.sending
+        or transfer is TransferState.abandoned  # the user left it: its send goes on
+    ):
+        return False
+    if (
+        transfer is TransferState.sent
+        or transfer is TransferState.send_canceled
+        or transfer is TransferState.waiting_for_choice
+        or transfer is TransferState.waiting_to_retrieve
+        or transfer is TransferState.retrieving
+        or transfer is TransferState.retrieved
+        or transfer is TransferState.partly_retrieved
+        or transfer is TransferState.failed
+        or transfer is TransferState.destination_missing
+        or transfer is TransferState.taken_over
+        or transfer is TransferState.removed
+    ):
+        return True
+    assert_never(transfer)
+
+
 def _never_launched(transfer: TransferState) -> bool:
     """Return whether the send of a run in ``transfer``, never read on its machine, is over.
 
@@ -972,8 +1010,10 @@ class RunJobs:
         record says how the run stands. Its progress is the bytes of the inputs sent so far. It
         fails with the reason when the run is refused or its send fails, and with
         ``RunTakenOverError`` when another computer took the run over during its send, also after
-        a cancel: the run is then ``taken_over`` here. Each call starts a run: two clicks start
-        two. To cancel the run, call ``cancel``, not the job's ``cancel``.
+        a cancel: the run is then ``taken_over`` here. It fails with ``RequestRefusedError`` after
+        a cancel when another session took the run back during its send: the run goes on. Each
+        call starts a run: two clicks start two. To cancel the run, call ``cancel``, not the job's
+        ``cancel``.
         """
         return self._main_view.jobs.start(
             self._start,
@@ -1002,7 +1042,8 @@ class RunJobs:
         After a send that failed or was canceled, the job first removes the folder that the send
         may have left. It fails with ``RunTakenOverError`` when another computer holds the run,
         which is then ``taken_over`` here, and with ``ProviderError`` when the folder can't be
-        removed, such as for a run that another computer launched: no attempt starts.
+        removed, such as for a run that another computer launched, or that was taken over and
+        back: no attempt starts.
         """
         record = self._records.get(run_id)
         inputs = self._without_results(inputs)
@@ -1081,7 +1122,8 @@ class RunJobs:
         another session of the app sends, or whose send was cut. A cancel that the connection
         cuts fails, and leaves the run's state as it was. The cancel of a run that another
         computer took over fails with ``RunTakenOverError``: the run goes on, and is
-        ``taken_over`` here.
+        ``taken_over`` here. When another session took the run back during its send, the job
+        that sends it fails with ``RequestRefusedError``, and the run goes on: cancel it again.
         """
         with self._sending_lock:
             record = self._records.get(run_id)
@@ -1479,6 +1521,8 @@ class RunJobs:
         except RunFolderExistsError as error:
             if send.tried:
                 raise  # the attempt is failed: its next retry finds who holds the folder
+            if self._records.attempts(run_id)[-1].attempt.number == attempt.number:
+                raise RequestRefusedError(_not_its_own(attempt)) from error
             msg = (
                 f"Another computer started the attempt {attempt.number} of the run {run_id}. "
                 "Take it over from the Machines screen to follow it here."
@@ -1495,7 +1539,8 @@ class RunJobs:
 
         A send that failed here can have left its folder on the machine. It is removed: no
         other computer can then launch it beside this attempt. Raise ``RunTakenOverError``
-        when another computer holds it, and ``ProviderError`` when its run was launched.
+        when another computer holds it, and ``ProviderError`` when its run was launched, or
+        taken over and back.
         """
         if not can_retry(record):
             # it changed since the click, such as taken over
@@ -1532,7 +1577,6 @@ class RunJobs:
             first()
             provider = self._checks.logged(provider, attempt)
             self._send_in_line(send, provider, attempt, inputs)
-            send.raise_if_asked()
         except Exception as error:
             # what a cancel can raise, or a drop that it crossed. Any other error is the run's
             stopped = (_SendCanceledError, JobCanceledError, TransportError)
@@ -1544,7 +1588,10 @@ class RunJobs:
                 raise
             if send.retry and not send.tried and isinstance(error, RunFolderExistsError):
                 # another computer made this attempt first: it is theirs, to take over
-                self._let_go(send, attempt, lambda: self._records.forget(attempt))
+                # taken over already in another session of this app, its record stays
+                self._let_go(
+                    send, attempt, lambda: self._records.forget(attempt, unless=_NOT_SENDING)
+                )
                 raise
             reason = str(error)
             if isinstance(error, JobCanceledError):
@@ -1553,7 +1600,11 @@ class RunJobs:
                 send,
                 attempt,
                 lambda: self._records.set_transfer(
-                    attempt, TransferState.failed, self._clock(), reason=reason, unless=_LEFT
+                    attempt,
+                    TransferState.failed,
+                    self._clock(),
+                    reason=reason,
+                    unless=_NOT_SENDING,
                 ),
             )
             raise
@@ -1594,10 +1645,17 @@ class RunJobs:
     def _end_canceled(self, send: _Send, provider: PlainProvider, attempt: Attempt) -> None:
         """Record that the user canceled the attempt before its launch, its folder removed.
 
-        Raise ``RunTakenOverError``, once recorded, for a run that another computer holds.
+        Raise ``RunTakenOverError``, once recorded, for a run that another computer holds, and
+        ``RequestRefusedError`` for one that another session took back: it stays as it is.
         """
         reason = None
         record = self._records.attempt(attempt.run_id, attempt.number)
+        if _taken_back(record.transfer) and not let_go(record.transfer):
+            msg = (
+                f"The send of the run {attempt.name} is canceled, but another session took the "
+                "run over again: cancel it once more."
+            )
+            raise RequestRefusedError(msg)
         if record.transfer is not TransferState.waiting_to_send:  # else it has no folder
             try:
                 _remove_unless_taken(provider, record.ref)
@@ -1610,9 +1668,17 @@ class RunJobs:
             send,
             attempt,
             lambda: self._records.set_transfer(
-                attempt, TransferState.send_canceled, self._clock(), reason=reason, unless=_LEFT
+                attempt,
+                TransferState.send_canceled,
+                self._clock(),
+                reason=reason,
+                unless=_NOT_SENDING,
             ),
         )
+
+    def _taken_back(self, attempt: Attempt) -> bool:
+        """Return whether another session took the run back, or removed it, during its send."""
+        return _taken_back(self._records.attempt(attempt.run_id, attempt.number).transfer)
 
     def _mark(self, job: Job[str, int], attempt: Attempt, *, retry: bool = False) -> _Send:
         """Mark ``attempt`` as sent or launched by ``job``: Open leaves it alone.
@@ -1708,7 +1774,7 @@ class RunJobs:
         def waiting(place: int) -> None:
             reason = T("{count} sends to this machine before it").format(count=place)
             self._records.set_transfer(
-                attempt, TransferState.waiting_to_send, self._clock(), reason, unless=_LEFT
+                attempt, TransferState.waiting_to_send, self._clock(), reason, unless=_NOT_SENDING
             )
 
         size = 0 if inputs is None else inputs.total
@@ -1742,7 +1808,10 @@ class RunJobs:
         began = self._clock()  # not time.monotonic, which stops while the computer sleeps
         for retry in range(SEND_RETRIES + 1):  # pragma: no branch (it breaks or raises)
             send.raise_if_asked()
-            self._records.set_transfer(attempt, TransferState.sending, self._clock(), unless=_LEFT)
+            self._records.set_transfer(
+                attempt, TransferState.sending, self._clock(), unless=_NOT_SENDING
+            )
+            self._check_its_own(send, attempt, failure)
             if failure is not None and self._clock() - began > SEND_LIMIT:
                 msg = (
                     f"The send of the run {attempt.name} began more than a day ago: it isn't tried "
@@ -1762,29 +1831,44 @@ class RunJobs:
                 )
                 delay *= 2
                 send.tried = True
+                # a cancel removes the folder itself (_end_canceled)
                 if not (send.asked.is_set() and isinstance(error, TransportError)):
-                    self._remove_failed(provider, attempt, error)  # else _end_canceled does
+                    self._remove_failed(provider, attempt, error)
                 if not again:
                     raise
             else:
                 break
-        self._records.set_transfer(attempt, TransferState.sent, self._clock(), unless=_LEFT)
+        # the last look: a cancel that comes once the run is recorded sent ends it on its machine,
+        # after its launch. The run can then be another session's, which took it back
+        send.raise_if_asked()
+        self._records.set_transfer(attempt, TransferState.sent, self._clock(), unless=_NOT_SENDING)
 
-    @staticmethod
-    def _remove_failed(provider: PlainProvider, attempt: Attempt, error: Exception) -> None:
+    def _check_its_own(self, send: _Send, attempt: Attempt, failure: Optional[Exception]) -> None:
+        """Raise ``failure``, the last try's error, if another session took the run back.
+
+        Without a try yet, another computer made the attempt while this retry waited in line. A
+        new run can't be taken over before its first try: its record isn't read.
+        """
+        if (send.retry or failure is not None) and self._taken_back(attempt):
+            raise failure or RequestRefusedError(_not_its_own(attempt))
+
+    def _remove_failed(self, provider: PlainProvider, attempt: Attempt, error: Exception) -> None:
         """Remove the folder of a send that failed with ``error``, if it is still there.
 
         The send removed it, unless the drop cut that removal too, or another computer took the
         run over: raise ``RunTakenOverError`` then. A folder that stays for another reason makes
-        the next try fail, with the reason.
+        the next try fail, with the reason. The folder of a run that another session took back
+        stays, and also when the record can't be read: ``error`` is the job's outcome then.
         """
         try:
+            if self._taken_back(attempt):
+                return
             _remove_unless_taken(
                 provider, RunRef(machine=provider.machine.name, folder=attempt.folder)
             )
         except RunTakenOverError as taken:
             raise taken from error
-        except (TransportError, ProviderError, UnreadableError):
+        except (TransportError, ProviderError, UnreadableError, sqlite3.Error):
             pass
 
     def _follow_again(self, _job: Job[str, None], run_id: str, records: Sequence[RunRecord]) -> str:
@@ -1912,29 +1996,33 @@ class RunJobs:
         """Record the attempt taken over, with ``folder`` as its run's input folder."""
         request = attrs.evolve(attempt.request, input_folder=folder)
         attempt = attrs.evolve(attempt, request=request)
-        try:
-            self._records.add(
-                Run(id=attempt.run_id, request=request, computer=run.computer),
-                attempt,
-                self._clock(),
-            )
-        except RunIdTakenError:
-            # another attempt of the run is recorded here, or this one, such as started here
-            self._records.relocate(attempt.run_id, folder)
+        # in one transaction: a retry of another session, which finds the folder made, forgets an
+        # attempt that it reads being sent
+        with self._records.connection() as db:
+            db.execute("BEGIN IMMEDIATE")  # nor does another app record the run meanwhile
             try:
-                self._records.add_attempt(attempt, self._clock())
-            except AttemptTakenError:
-                recorded = self._records.attempt(attempt.run_id, attempt.number)
-                if recorded.execution is not None:
-                    return  # its states stay until the app has added the run to its study
-                if attempt.number > 1 and recorded.attempt.request != request:
-                    # another computer made this attempt, and a retry from here failed before it
-                    # found out: what was asked here was never sent
-                    self._records.forget(attempt)
+                self._records.add(
+                    Run(id=attempt.run_id, request=request, computer=run.computer),
+                    attempt,
+                    self._clock(),
+                )
+            except RunIdTakenError:
+                # another attempt of the run is recorded here, or this one, such as started here
+                self._records.relocate(attempt.run_id, folder)
+                try:
                     self._records.add_attempt(attempt, self._clock())
-        # at once: Open takes a run that waits to be sent, or that is being sent, for a cut send,
-        # and Retry takes a failed one for a run that nobody launched
-        self._records.set_transfer(attempt, TransferState.sent, self._clock())
+                except AttemptTakenError:
+                    recorded = self._records.attempt(attempt.run_id, attempt.number)
+                    if recorded.execution is not None:
+                        return  # its states stay until the app has added the run to its study
+                    if attempt.number > 1 and recorded.attempt.request != request:
+                        # another computer made this attempt, and a retry from here failed before
+                        # it found out: what was asked here was never sent
+                        self._records.forget(attempt)
+                        self._records.add_attempt(attempt, self._clock())
+            # at once: Open takes a run that waits to be sent, or that is being sent, for a cut
+            # send, and Retry takes a failed one for a run that nobody launched
+            self._records.set_transfer(attempt, TransferState.sent, self._clock())
 
     def _end_cut_sends(self, _job: Job[None, None], interrupted: Sequence[RunRecord]) -> None:
         """Mark failed the runs whose send the app's stop cut, and remove their folders."""

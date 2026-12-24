@@ -296,19 +296,27 @@ class RunRecordTable(SqliteTable):
             request = attrs.evolve(attempt.request, input_folder=folder)
             _insert_attempt(db, attrs.evolve(attempt, request=request), at)
 
-    def forget(self, attempt: Attempt) -> None:
+    def forget(self, attempt: Attempt, *, unless: Collection[TransferState] = ()) -> None:
         """Forget a later attempt that never started from here, with its states and events.
 
         Such as one whose folder another computer made first: that computer's attempt, taken
-        over, is recorded in its place. Raise ``ValueError`` for a first attempt: its run
-        would be left without one.
+        over, is recorded in its place. Nothing is forgotten while its transfer state is one of
+        ``unless``, read in the same statement. Raise ``ValueError`` for a first attempt: its
+        run would be left without one.
         """
         if attempt.number == 1:
             msg = f"The first attempt of the run {attempt.run_id} can't be forgotten."
             raise ValueError(msg)
         key = (attempt.run_id, attempt.number)
         with self.connection() as db:
-            for table_name in ("events", "states", "attempts"):
+            kept = ", ".join("?" for _ in unless)
+            forgotten = db.execute(
+                f"DELETE FROM states WHERE run_id = ? AND number = ? AND transfer NOT IN ({kept})",  # noqa: S608 (only marks)
+                (*key, *(transfer.value for transfer in unless)),
+            )
+            if forgotten.rowcount == 0:
+                return
+            for table_name in ("events", "attempts"):
                 db.execute(
                     f"DELETE FROM {table_name} WHERE run_id = ? AND number = ?",  # noqa: S608 (the tables' names are written here)
                     key,
@@ -501,6 +509,9 @@ class RunRecordTable(SqliteTable):
         last launch here (``note_launch``), or none: its folder may have another computer's.
         """
         with self.connection() as db:
+            if not db.in_transaction:
+                # another app on this computer can't write between the read and the write
+                db.execute("BEGIN IMMEDIATE")
             stored = _stored(db, attempt)
             if stored is not None:
                 if state.observed_at < stored.observed_at or stored.execution.ended:
@@ -544,7 +555,7 @@ class RunRecordTable(SqliteTable):
         """Write the attempt's transfer ``state`` and its ``reason``, if they changed.
 
         Nothing is written while the stored state is one of ``unless``, read in the same
-        transaction: a retrieval that ends never writes over a removal that came first.
+        statement: a retrieval that ends never writes over a removal that came first.
         """
         skip = tuple(transfer.value for transfer in unless)
         self._set(attempt, "transfer", at, skip, transfer=state.value, transfer_reason=reason)
@@ -577,7 +588,8 @@ class RunRecordTable(SqliteTable):
     ) -> None:
         """Write ``columns`` of the attempt's states, and the event of ``kind``, if they are new.
 
-        Nothing is written while the stored value of ``kind`` is one of ``unless``.
+        Nothing is written while the stored value of ``kind`` is one of ``unless``, also when
+        another app writes it just before.
         """
         # the columns' names are written in this module, never a caller's text
         names = ", ".join(columns)
@@ -593,11 +605,15 @@ class RunRecordTable(SqliteTable):
                 raise KeyError(attempt.name)
             if tuple(row) == values or row[kind] in unless:
                 return
-            db.execute(
-                f"UPDATE states SET {assignments} WHERE run_id = ? AND number = ?",  # noqa: S608 (see above)
-                (*values, *key),
+            kept = ", ".join("?" for _ in unless)
+            # the read takes no lock of the file: the condition is read again as it is written
+            written = db.execute(
+                f"UPDATE states SET {assignments} WHERE run_id = ? AND number = ?"  # noqa: S608 (see above)
+                f" AND ifnull({kind}, '') NOT IN ({kept})",
+                (*values, *key, *unless),
             )
-            _event(db, attempt, at, kind, str(columns[kind]))
+            if written.rowcount:
+                _event(db, attempt, at, kind, str(columns[kind]))
 
 
 def _relocated(request: str, input_folder: LocalPath) -> str:

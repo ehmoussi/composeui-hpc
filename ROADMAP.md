@@ -814,6 +814,7 @@ app follow an older app's runs.
                   its cgroup's memory.events
   exit_code       written by run.sh when the command ends, or 137 by the cancel after KILL
   state           sent | running | ended: ended by run.sh, or by the cancel after KILL
+  taken_over      a computer took the run over, also the one that started it
   retrieved       which files have been retrieved, by which computer and when; a format version
   lock            flock's lock: a takeover, a retrieval, a removal, or run.sh's pid, at a time
 ```
@@ -864,8 +865,8 @@ nothing proves that the companion made it, so the companion never removes it.
   `run.sh` writes its `pid` under the same lock: either the removal finds `pid` and refuses, or
   `run.sh` finds the folder gone and starts nothing.
 - **A run canceled or removed is never sent again.** The computer that sends it can sleep between
-  two tries, and not know it. The removal of a run that never wrote its `pid`
-  leaves a hidden file, `.never-sent-<run folder's name>`, in the workspace.
+  two tries, and not know it. The removal of a run that never wrote its `pid`, or that was
+  taken over, leaves a hidden file, `.never-sent-<run folder's name>`, in the workspace.
   The send that finds it is refused. A send that fails leaves none, unless the run was canceled, so
   that its next try works.
   The app doesn't try a send again a day after it began, and a removal that leaves such a file
@@ -916,8 +917,8 @@ nothing proves that the companion made it, so the companion never removes it.
 - A send can fail here once the machine has marked the run `sent`, such as when the computer slept
   before the answer. Another computer can have taken the run over, and launched it, since. So the
   removal checks `holder` under the run folder's lock, as any removal does (section 10), and keeps a
-  run that another computer holds. It also keeps a run that was launched, which this computer can
-  have taken back since: its folder holds results.
+  run that another computer holds. It also keeps a run that was launched, or taken over and back by
+  another session of this computer: the takeover leaves the file `taken_over`.
 - Cancelling while sending removes the remote folder: the transfer state is `send_canceled`, not
   `failed`. The local `ssh` ends the stream and waits a few seconds for the remote `tar` before
   the removal, or `tar` would still write into the folder. A run canceled while it waits
@@ -1168,8 +1169,10 @@ command that started in another folder than on a server.
 | Case | Behavior |
 | --- | --- |
 | The machine doesn't answer at Run | Run refused, with the reason; no run made |
-| The connection drops while sending | 3 retries from the start, each after removing the folder that the drop left, then `failed`, and the remote folder removed when the machine answers |
-| Another computer takes the run over before the send fails here, such as while this computer sleeps | The run folder stays: the run is the other computer's. If the inputs were not all sent, the app never launches it: that computer cancels it, then removes it. Here its transfer is `taken_over`, also when the user canceled the send or the app stopped during it: no Retry starts a second attempt beside it. Take the run over to follow it. When the machine doesn't answer after the send either, nobody says who holds the run: it is `failed`. Retry then asks the machine first: a run that another computer holds becomes `taken_over`, and nothing starts. A folder that this computer still holds is removed before the next attempt. If its run was launched, it is kept, and Retry is refused: take the run over to follow it. One limit remains. When the other computer has already removed the ended run, nothing of it is left: the next try sends and computes it again |
+| The connection drops while sending | 3 retries from the start, each after removing the folder that the drop left, and none a day after the send began, then `failed`, and the remote folder removed when the machine answers |
+| Another computer takes the run over before the send fails here, such as while this computer sleeps | The run folder stays: the run is the other computer's. If the inputs were not all sent, the app never launches it: that computer cancels it, then removes it. Here its transfer is `taken_over`, also when the user canceled the send or the app stopped during it: no Retry starts a second attempt beside it. Take the run over to follow it. When the machine doesn't answer after the send either, nobody says who holds the run: it is `failed`. Retry then asks the machine first: a run that another computer holds becomes `taken_over`, and nothing starts. A folder that this computer still holds is removed before the next attempt. If its run was launched, or taken over and back, it is kept, and Retry is refused: take the run over to follow it. |
+| Another computer removes the run, canceled or ended, before the send's next try here | The machine refuses to make the folder again: the run is `failed`, "canceled or removed". Retry makes a new attempt, which computes: the user asks for it. A run canceled and not removed yet keeps its folder: it is `taken_over` |
+| Another session of this computer takes the run back, or removes it, during its send | A try that fails is the last, and the send's end is not recorded: the run is that session's. The user's cancel of the send says so, and the user cancels again. A Retry that waited in line for this attempt fails, and forgets nothing |
 | The machine refuses the send, such as for its free space | `failed` at once, with the reason; the run folder is removed |
 | The app stopped while sending | On Open, `failed` ("the app stopped while it sent the run"), and the remote folder removed. A machine that doesn't answer: tried again at the next Open. A send that this app still runs is left alone, and its machine is checked |
 | Another session or app on this computer sends, launches or retrieves the run | Each transfer holds its attempt's claim, a file lock in the folder `<records' file>-transfers` beside the records' file, until its last state is written, and a retrieval until the folder that it removes is gone. Open and a check don't end, mark or retrieve a claimed attempt, and read the record again once they claim it. Open doesn't follow a run that another session sends: the session that sends it does, and this one at its next Open. The system releases the claim of an app that crashed, on Windows maybe a little later: its transfer is then a cut one. A cut send ends at the next Open; a cut retrieval goes on at the next Open or check |
@@ -1205,7 +1208,7 @@ command that started in another folder than on a server.
 | The app crashed | The local record and the run folders are on disk; Open finds the runs again |
 | A run from a newer app | "Started by a newer version", left alone; it can't be taken over |
 | Another computer took the run over while it goes on | The next check, or a refused cancel, says so: transfer `taken_over`, and the run goes on for the other computer |
-| This computer takes a run back while a check reads it | The holder that the check read may be the one before: it is dropped, and the next check reads it again |
+| This computer takes a run back while a check reads it | The holder that the check read may be the one before. A takeover by this app: it is dropped, and the next check reads it again. A takeover by another app on this computer: the check reads the holder again after it writes `taken_over`, and the run is `sent` again. If the machine doesn't answer then, the run stays `taken_over`: take it over again |
 | Another computer took the run over | Retrieving refused, "held by <computer>"; transfer `taken_over`. Take it over again to retrieve it here |
 | Another computer tried the run again first | The folder of the attempt exists: the retry is refused, and its record forgotten here. Take the other computer's attempt over to follow it |
 | Another computer goes on with an attempt that this computer's records don't have, or have as ended, at Retry | The machine refuses the new attempt: `failed`, "take it over to follow it" |

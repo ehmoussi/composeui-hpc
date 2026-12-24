@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
@@ -25,8 +26,11 @@ from composeui_hpc.runner.model import (
     RunState,
     TransferState,
 )
+from tests.app.runs import RECORDS_FILES
 
 if TYPE_CHECKING:
+    from collections.abc import Generator, Sequence
+
     from composeui_hpc.app import RunRecordTable
 
 T0 = datetime(2026, 12, 10, 9, 0, tzinfo=timezone.utc)
@@ -352,6 +356,33 @@ def test_a_run_holds_its_machine_while_it_goes_on_or_isn_t_retrieved(
     assert records.holding("server") == (("run-1",) if holds else ())
 
 
+def test_no_other_app_writes_a_state_between_the_read_and_the_write_of_one(
+    records: RunRecordTable,
+) -> None:
+    """A check that read ``running`` would write it over the end that the other app recorded."""
+    run, attempt = _run("run-1")
+    records.add(run, attempt, T0)
+    refused: list[str] = []
+
+    def other_app_writes(statement: str) -> None:
+        if not statement.startswith("SELECT"):
+            return
+        with contextlib.closing(sqlite3.connect(str(RECORDS_FILES[records]), timeout=0)) as other:
+            try:
+                other.execute("UPDATE states SET execution = 'canceled'")
+            except sqlite3.OperationalError as error:
+                refused.append(str(error))
+
+    with records.connection() as db:
+        db.set_trace_callback(other_app_writes)
+
+    records.observe(attempt, RunState(ExecutionState.running, T0))
+
+    with records.connection() as db:
+        db.set_trace_callback(None)
+    assert set(refused) == {"database is locked"}
+
+
 def test_a_machine_s_runs_come_in_the_order_they_were_made_whatever_their_labels(
     records: RunRecordTable,
 ) -> None:
@@ -549,6 +580,47 @@ def test_each_attempt_of_a_run_keeps_its_own_states(records: RunRecordTable) -> 
     # by the names of their folders, for "Remove all retrieved"
     assert records.retrieved("server") == ("r1",)
     assert records.holding("server") == ("r1",)
+
+
+@pytest.mark.parametrize("write", ["set_transfer", "forget"])
+def test_a_state_that_another_app_writes_during_a_write_is_kept(
+    records: RunRecordTable, monkeypatch: pytest.MonkeyPatch, write: str
+) -> None:
+    """Another app on this computer locks nothing here: it can write after the read."""
+    run, first = _run("r1")
+    records.add(run, first, T0)
+    second = _second(first)
+    records.add_attempt(second, T0)
+    connection = records.connection
+    with connection() as db:
+        events = db.execute("SELECT count(*) FROM events").fetchone()[0]
+
+    class Raced:
+        """The database, where the other app records a removal just before the write."""
+
+        def __init__(self, db: sqlite3.Connection) -> None:
+            self._db = db
+
+        def execute(self, statement: str, values: Sequence[object]) -> sqlite3.Cursor:
+            if not statement.startswith("SELECT"):
+                self._db.execute("UPDATE states SET transfer = 'removed'")
+            return self._db.execute(statement, values)
+
+    @contextlib.contextmanager
+    def raced() -> Generator[Raced, None, None]:
+        with connection() as db:
+            yield Raced(db)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(records, "connection", raced)
+        if write == "forget":
+            records.forget(second, unless=[TransferState.removed])
+        else:
+            records.set_transfer(second, TransferState.failed, T0, unless=[TransferState.removed])
+
+    assert records.attempt("r1", 2).transfer is TransferState.removed
+    with connection() as db:
+        assert db.execute("SELECT count(*) FROM events").fetchone()[0] == events
 
 
 def test_an_attempt_recorded_already_or_of_a_run_never_recorded_is_refused(
