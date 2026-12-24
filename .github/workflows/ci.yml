@@ -154,6 +154,28 @@ jobs:
       - run: uv sync --locked --group dev
       - run: uv run --locked pytest tests -n auto
 
+  # macOS keeps what fsync writes in the disk's own cache: only a run there tests the request
+  # that empties this cache, before the last other copy of the results goes
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # setuptools-scm makes the version from the history
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          python-version: "3.14"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --locked --group dev
+      # by their names: a renamed test fails the job
+      - run: >-
+          uv run --locked pytest
+          tests/test_transfers.py::test_the_files_and_their_new_folders_are_put_on_the_disk
+          tests/test_transfers.py::test_a_file_system_without_a_sync_of_folders_isn_t_a_disk_that_refuses
+          tests/test_transfers.py::test_on_macos_a_file_leaves_the_disk_s_own_cache
+
   # the documentation site: any warning fails it
   docs:
     runs-on: ubuntu-latest
@@ -181,7 +203,7 @@ jobs:
   required:
     name: Required checks
     if: always()
-    needs: [check, sshd-ubuntu, typecheck, specs, old-tarfile, windows, docs]
+    needs: [check, sshd-ubuntu, typecheck, specs, old-tarfile, windows, macos, docs]
     runs-on: ubuntu-latest
     steps:
       - name: Verify the required jobs passed

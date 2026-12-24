@@ -13,6 +13,7 @@ import ntpath
 import os
 import posixpath
 import stat
+import sys
 import tarfile
 import tempfile
 from contextlib import nullcontext
@@ -951,7 +952,8 @@ def test_the_files_and_their_new_folders_are_put_on_the_disk(
 
 @posix_only
 @pytest.mark.parametrize(
-    ("code", "raises"), [(errno.EINVAL, False), (errno.ENOTSUP, False), (errno.EIO, True)]
+    ("code", "raises"),
+    [(errno.EINVAL, False), (errno.ENOTSUP, False), (errno.EOPNOTSUPP, False), (errno.EIO, True)],
 )
 def test_a_file_system_without_a_sync_of_folders_isn_t_a_disk_that_refuses(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, *, raises: bool
@@ -970,3 +972,33 @@ def test_a_file_system_without_a_sync_of_folders_isn_t_a_disk_that_refuses(
 
     with expected:
         sync_files([(tmp_path / "log", tmp_path)])
+
+
+if sys.platform == "darwin":
+    import fcntl
+
+    @pytest.mark.parametrize(
+        ("code", "raises"), [(0, False), (errno.ENOTTY, False), (errno.EIO, True)]
+    )
+    def test_on_macos_a_file_leaves_the_disk_s_own_cache(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, *, raises: bool
+    ) -> None:
+        """``fsync`` leaves it there. A disk without the request is no disk that refuses."""
+        (tmp_path / "log").write_text("step 1")
+        asked: set[tuple[int, int]] = set()
+        control = fcntl.fcntl
+
+        def noted(fd: int, command: int) -> int:
+            asked.add((command, os.fstat(fd).st_ino))
+            if code:
+                raise OSError(code, os.strerror(code))
+            return control(fd, command)
+
+        monkeypatch.setattr(fcntl, "fcntl", noted)
+        expected = pytest.raises(OSError, match=os.strerror(code)) if raises else nullcontext()
+
+        with expected:
+            sync_files([(tmp_path / "log", tmp_path)])
+
+        paths = [tmp_path / "log"] if raises else [tmp_path / "log", tmp_path]
+        assert asked == {(fcntl.F_FULLFSYNC, path.stat().st_ino) for path in paths}
