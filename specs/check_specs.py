@@ -30,6 +30,7 @@ SPECS = Path(__file__).resolve().parent
 #: `record(folder)` writes each run as a trace that `everystate conform` reads
 RECORDERS = {
     "Bookings": "bookings_traces",
+    "Queue": "queue_traces",
     "Records": "records_traces",
     "Retrieval": "retrieval_traces",
     "Retries": "retries_traces",
@@ -41,6 +42,9 @@ RECORDERS = {
 #: starts run.sh, and waits for its pid, before a recorder can read anything. A send that loses
 #: its answer ends, and removes its folder or keeps it
 HIDDEN_STEPS = 4
+
+#: the specs whose traces name each step: none is hidden
+NAMES_STEPS = {"Queue"}
 
 _CHECKED = re.compile(r"^\\\* checked: (\d+) distinct states, depth (\d+)$", re.MULTILINE)
 # TLC's last lines, which everystate writes the same
@@ -93,7 +97,8 @@ def _conform(everystate: str, name: str, recorder: str) -> bool:
     with tempfile.TemporaryDirectory() as folder:
         traces: list[Path] = record(Path(folder))
         for trace in traces:
-            options = ["-hidden", str(HIDDEN_STEPS), "-trace", str(trace)]
+            hidden = 0 if name in NAMES_STEPS else HIDDEN_STEPS
+            options = ["-hidden", str(hidden), "-trace", str(trace)]
             done = subprocess.run(  # noqa: S603 (everystate, given to the command)
                 [everystate, "conform", *options, str(SPECS / f"{name}.tla")],
                 capture_output=True,
