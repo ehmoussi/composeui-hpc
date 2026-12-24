@@ -47,12 +47,13 @@ from composeui_hpc.runner.model import (
 from composeui_hpc.runner.providers.base import (
     LOG_GONE,
     ProviderError,
+    RemoteCopyGoneError,
     RequestRefusedError,
     RunBusyError,
     RunTakenOverError,
     WaitingForCoresError,
 )
-from composeui_hpc.runner.providers.plain import PlainProvider, remove_failed_send
+from composeui_hpc.runner.providers.plain import KeptRunError, PlainProvider, remove_failed_send
 from composeui_hpc.runner.runfolder import LOG, SEND_LIMIT, RunFolderExistsError
 from composeui_hpc.runner.serialization import UnreadableError
 from composeui_hpc.runner.transfers import (
@@ -1186,15 +1187,18 @@ class RunJobs:
     def follow_again(self, run_id: str) -> Job[str, None]:
         """Follow the abandoned attempts of the run again in a job; on the main thread.
 
-        The job reads each one's folder on the machine first. An attempt that this computer
-        still holds is ``sent`` again: the checking task of ``checks`` reads its state, and a
-        session retrieves it once it has ended. One that another computer took over meanwhile is
+        The job reads each one's folder on the machine first. An attempt that this computer still
+        holds is ``sent`` again: the checking task of ``checks`` reads its state, and a session
+        retrieves it once it has ended. One that another computer took over meanwhile is
         ``taken_over``. One whose send was cut and that this computer holds is ended as Open ends
-        it: ``failed``, and its folder removed. The job's result is the run's ID. It fails, and
-        the run stays abandoned, when the machine is no longer in the list, doesn't answer, or no
-        longer has a folder. Raise
-        ``KeyError`` for a run that isn't recorded, and ``RequestRefusedError`` for a run
-        with no attempt abandoned.
+        it: ``failed``, and its folder removed. When all its inputs were sent, or the run was
+        launched or taken over, before the app stopped, it is ``sent`` again instead. It starts if
+        all its inputs were sent; otherwise, cancel it, then remove it. The job's result is the
+        run's ID. It fails, and the run stays abandoned, when the machine is no longer in the list,
+        doesn't answer, or no longer has the folder of a run whose state was read. So it does while
+        another session or app still sends the run, or, for a run whose state was never read, locks
+        its folder. Raise ``KeyError`` for a run that isn't recorded, and ``RequestRefusedError``
+        for a run with no attempt abandoned.
         """
         self._records.get(run_id)
         attempts = tuple(
@@ -1369,9 +1373,10 @@ class RunJobs:
         The service of ``checks`` goes on checking the runs that go on. ``follow`` starts again
         the look for the ended runs, which Open cancels. A run whose send the app's stop cut is
         marked failed, and its folder is removed from the machine. When another computer took it
-        over, it is ``taken_over``, and its folder stays. A send, a launch or a
-        retrieval that another session or app on this computer holds the claim of goes on there,
-        and is left alone (``RunRecordTable.claim``). The app's
+        over, it is ``taken_over``, and its folder stays. When the machine doesn't answer, or
+        another app locks the folder, the run stays as it is, for the next Open. A send, a launch
+        or a retrieval that another session or app on this computer holds the claim of goes on
+        there, and is left alone (``RunRecordTable.claim``). The app's
         ``transfer_ended`` is called again, in a job, for each attempt whose transfer has ended.
         """
         interrupted: list[RunRecord] = []
@@ -1871,43 +1876,75 @@ class RunJobs:
         except (TransportError, ProviderError, UnreadableError, sqlite3.Error):
             pass
 
+    def _claim_ended_send(self, attempt: Attempt) -> FileClaim:
+        """Claim an attempt to follow again; refuse while another session or app still sends it.
+
+        It would be ``sending`` once its send has ended: Open would take it for a cut send, and
+        remove a run that waits for its cores.
+        """
+        claim = self._records.claim(attempt)
+        if claim is None:
+            msg = (
+                f"Another session or app on this computer still sends the run {attempt.name}: "
+                "follow it again once its send has ended."
+            )
+            raise RequestRefusedError(msg)
+        return claim
+
     def _follow_again(self, _job: Job[str, None], run_id: str, records: Sequence[RunRecord]) -> str:
         """Follow the abandoned attempts again, once their folders are read; in a job's thread."""
-        provider = self.provider(records[0].run.request.machine)
-        # every folder is read before anything is written: a failure leaves the run abandoned.
-        # The folder is the authority: it is still there, and says which computer holds it. A
-        # cut send may have no folder yet, nor a holder: Open's ending reads it
-        holders = [
-            None if record.execution is None else provider.results(record.ref).holder
-            for record in records
-        ]
-        cut: list[RunRecord] = []
-        for record, holder in zip(records, holders):
-            # an attempt that is no longer abandoned, such as removed meanwhile, stays
-            unless = other_than(TransferState.abandoned)
-            if record.execution is None:
-                # its send was cut: end it as Open does
-                self._records.set_transfer(
-                    record.attempt, TransferState.sending, self._clock(), unless=unless
-                )
-                cut.append(attrs.evolve(record, transfer=TransferState.sending))
-            elif holder != provider.computer:
-                error = RunTakenOverError(record.ref, holder or "")
-                self._records.set_transfer(
-                    record.attempt,
-                    TransferState.taken_over,
-                    self._clock(),
-                    reason=str(error),
-                    unless=unless,
-                )
-            else:
-                self._records.set_transfer(
-                    record.attempt, TransferState.sent, self._clock(), unless=unless
-                )
-        self._end_cut(cut)
+        with contextlib.ExitStack() as claims:
+            for record in records:
+                if record.execution is None:
+                    claims.callback(self._claim_ended_send(record.attempt).release)
+            # read again, once claimed: a send that has just ended wrote its run's state
+            now = [self._records.attempt(run_id, record.attempt.number) for record in records]
+            self._follow_claimed_again(now)
         for record in records:
             self._ended(record.attempt)
         return run_id
+
+    def _follow_claimed_again(self, records: Sequence[RunRecord]) -> None:
+        """Follow the abandoned attempts again, once those without a state are claimed."""
+        provider = self.provider(records[0].run.request.machine)
+        # every folder is read before any state is written: a failure leaves the run abandoned.
+        # The folder is the authority: it is still there, and says which computer holds it
+        ends: list[tuple[TransferState, Optional[str]]] = []
+        for record in records:
+            # not results(): its list of the files fails when the run removes one meanwhile
+            observed = provider.observe([record.ref]).get(record.ref)
+            holder = None if observed is None else observed.holder
+            whole = (  # sent, and not launched
+                observed is not None
+                and holder == provider.computer
+                and observed.state.execution is ExecutionState.waiting_for_cores
+            )
+            if record.execution is None and not whole:
+                # its send was cut: it ends as Open ends it, maybe without a folder. Or the app
+                # stopped once the run was launched or taken over
+                transfer, reason, kept = self._cut_end(record)
+                ends.append((TransferState.sent, None) if kept else (transfer, reason))
+            elif holder is None:
+                raise RemoteCopyGoneError(record.ref)
+            elif holder != provider.computer:
+                taken = RunTakenOverError(record.ref, holder)
+                ends.append((TransferState.taken_over, str(taken)))
+            else:
+                ends.append((TransferState.sent, None))
+        for record, (transfer, end) in zip(records, ends):
+            self._records.set_transfer(
+                record.attempt,
+                transfer,
+                self._clock(),
+                reason=end,
+                # an attempt that is no longer abandoned, such as removed meanwhile, stays
+                unless=other_than(TransferState.abandoned),
+            )
+            if record.execution is None and transfer is TransferState.sent:
+                # as Open does: the checks read whether it started
+                self._records.observe(
+                    record.attempt, RunState(ExecutionState.unknown, self._clock())
+                )
 
     def _cancel(self, _job: Job[None, None], record: RunRecord) -> None:
         """Cancel a run, then record the state it ended in; in a job's thread."""
@@ -2114,26 +2151,44 @@ class RunJobs:
         A run that another computer took over since is ``taken_over``, and keeps its folder.
         """
         # read again, once claimed: a send that has just ended wrote its last state
-        now = self._records.attempt(record.run.id, record.attempt.number)
+        try:
+            now = self._records.attempt(record.run.id, record.attempt.number)
+        except KeyError:
+            return  # forgotten: another computer had made the attempt that a retry sent here
         if not _interrupted(now.transfer):
             return
-        transfer, reason = TransferState.failed, "The app stopped while it sent the run."
         try:
-            provider = self.provider(record.run.request.machine)
-            _remove_unless_taken(self._checks.logged(provider, record.attempt), record.ref)
-        except TransportError:
-            return  # the machine doesn't answer: the run stays as it is, for the next Open
-        except RunTakenOverError as error:
-            transfer, reason = TransferState.taken_over, str(error)
-        except (ProviderError, UnreadableError, RequestRefusedError, MachinesError) as error:
-            reason = f"{reason} Its folder on the machine is kept: {error}"
+            transfer, reason, _ = self._cut_end(now)
+        except (TransportError, RunBusyError):
+            return  # the run stays as it is, for the next Open: nothing says how its send ended
         self._records.set_transfer(
-            record.attempt,
+            now.attempt,
             transfer,
             self._clock(),
             reason=reason,
             unless=other_than(now.transfer),  # the user can have taken the run over meanwhile
         )
+
+    def _cut_end(self, record: RunRecord) -> tuple[TransferState, str, bool]:
+        """Remove the folder of a cut send; return how its transfer ended, and why.
+
+        Return too whether the folder is kept for a run that was launched or taken over. Raise
+        ``TransportError`` when the machine doesn't answer, and ``RunBusyError`` while another
+        app holds the folder's lock.
+        """
+        kept = False
+        reason = "The app stopped while it sent the run."
+        try:
+            provider = self.provider(record.run.request.machine)
+            _remove_unless_taken(self._checks.logged(provider, record.attempt), record.ref)
+        except RunTakenOverError as error:
+            return TransferState.taken_over, str(error), False
+        except (TransportError, RunBusyError):
+            raise
+        except (ProviderError, UnreadableError, RequestRefusedError, MachinesError) as error:
+            kept = isinstance(error, KeptRunError)
+            reason = f"{reason} Its folder on the machine is kept: {error}"
+        return TransferState.failed, reason, kept
 
     def _ended_records(self, _job: Job[tuple[RunRecord, ...], None]) -> tuple[RunRecord, ...]:
         """Return the ended runs that wait to be retrieved, of every machine; in a job."""
