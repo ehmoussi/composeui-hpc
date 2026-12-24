@@ -2558,6 +2558,42 @@ def test_a_run_that_another_session_takes_back_during_its_send_stays_here(
     assert app.records.get(app.study[0]).transfer is TransferState.sent
 
 
+def test_a_run_canceled_and_removed_elsewhere_during_its_send_is_not_sent_again(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its computer slept between two tries. It would compute the run beside its next attempt."""
+    send = PlainProvider.send
+    transport = app.jobs.provider("server").transport
+    desktop = PlainProvider(app.machine, transport, computer="desktop")
+    tries: list[Attempt] = []
+
+    def drops(provider: PlainProvider, attempt: Attempt, *args: Any) -> None:  # noqa: ANN401 (send's own)
+        tries.append(attempt)
+        if len(tries) == 1:
+            send(provider, attempt, *args)
+            raise ConnectionFailedError(SSHErrorKind.refused, "refused")
+        ref = app.records.get(attempt.run_id).ref
+        desktop.take_over(ref)
+        desktop.cancel(ref)
+        desktop.remove(ref)
+        send(provider, attempt, *args)
+
+    def dropped(_provider: PlainProvider, _ref: RunRef) -> None:
+        raise ConnectionFailedError(SSHErrorKind.refused, "refused")
+
+    monkeypatch.setattr(PlainProvider, "send", drops)
+    monkeypatch.setattr(jobs_module, "remove_failed_send", dropped)
+    monkeypatch.setattr(jobs_module, "SEND_RETRY_DELAY_S", 0.01)
+
+    error = app.outcome(app.jobs.run(request()))
+
+    assert "canceled or removed: it isn't sent again" in str(error)
+    assert len(tries) == 2
+    record = app.records.get(app.study[0])
+    assert (record.transfer, record.transfer_reason) == (TransferState.failed, str(error))
+    assert not app.folder(app.study[0]).exists()
+
+
 @pytest.mark.parametrize("machine", ["ssh"], indirect=True)
 def test_a_send_that_fails_keeps_its_reason_when_the_machine_stops_answering(
     app: App, monkeypatch: pytest.MonkeyPatch
@@ -3551,6 +3587,35 @@ def test_an_abandoned_run_lets_its_machine_go_and_is_followed_again_once_it_answ
     (app.folder(run_id) / GATE).touch()
     app.wait_for(run_id, ExecutionState.completed)
     app.wait_for_transfer(run_id, TransferState.retrieved)
+
+
+@pytest.mark.parametrize(("slept", "tries"), [(timedelta(hours=23), 2), (timedelta(hours=25), 1)])
+def test_a_send_that_began_more_than_a_day_ago_is_not_tried_again(
+    app: App, monkeypatch: pytest.MonkeyPatch, slept: timedelta, tries: int
+) -> None:
+    """The computer slept: the machine can have forgotten that the run was removed meanwhile."""
+    monkeypatch.setattr(jobs_module, "SEND_RETRY_DELAY_S", 0.01)
+    monkeypatch.setattr(jobs_module, "SEND_RETRIES", 1)
+    now = [datetime.now(timezone.utc)]
+    app.checks.clock = lambda: now[0]
+    app.jobs = RunJobs(app.main_view, app.records, app.checks, app.study.append)
+    sends: list[Attempt] = []
+
+    def drops(_provider: PlainProvider, attempt: Attempt, *_args: object) -> None:
+        sends.append(attempt)
+        now[0] += slept
+        raise ConnectionFailedError(SSHErrorKind.refused, "the connection dropped")
+
+    monkeypatch.setattr(PlainProvider, "send", drops)
+
+    error = app.outcome(app.jobs.run(request()))
+
+    assert len(sends) == tries
+    record = app.records.get(sends[0].run_id)
+    assert record.transfer is TransferState.failed
+    assert ("began more than a day ago" in str(error)) == (tries == 1)
+    assert "the connection dropped" in str(record.transfer_reason)
+    assert can_retry(record)
 
 
 def test_a_run_is_abandoned_with_each_attempt_that_holds_its_machine(app: App) -> None:

@@ -123,6 +123,12 @@ that you started. Taking over a run that your computer holds changes nothing.
 - **Don't launch a run taken over before all its inputs are sent.** It stays `submitting` when the
   laptop's send fails, and `launch` doesn't check its inputs. A ComposeUI app never launches it.
   Cancel it, then remove it.
+- **A run canceled or removed on the desktop isn't sent again.** When the laptop sleeps between two
+  tries of its send, the next try is refused with `RunFolderError`. Once the run is removed, the
+  machine remembers it in a hidden file of the workspace, `.never-sent-<run folder's name>`.
+  The next removal that leaves such a file deletes those older than 30 days. `RunJobs` stops trying
+  a send after a day, and a `send` that sleeps for longer makes no folder. With the runner layer
+  alone, never send again an attempt that you first sent more than 30 days ago: make a new one.
 - **The last takeover holds the run.** When two computers take a run over, the second one
   holds it. The other one finds it out at its next `observe`, cancel or retrieval.
 
@@ -167,7 +173,8 @@ desktop.remove(run.ref)
 - **A folder gone already stays so**, without an error. This is also true when another app
   removes it while `remove` starts.
 - **A run canceled before its start, or waiting for its cores, is removed at once.** Its
-  `run.sh`, if it starts later, finds the folder gone and starts nothing.
+  `run.sh`, if it starts later, finds the folder gone and starts nothing. This attempt can't be sent
+  again: make a new one.
 
 On the computer that held the run before, `states` then gives the run `unknown`, with the reason
 "The remote copy no longer exists (perhaps retrieved from another computer)." It is no failure:

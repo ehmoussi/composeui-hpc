@@ -160,8 +160,9 @@ app's service, outside any session. A send, a retry, a cancel or a retrieval can
 - **A send that fails can't always tell.** When the machine doesn't answer after it either, the run
   is `failed` here. Retry asks the machine first. When another computer holds the run, no attempt
   starts: the job of `jobs.retry` fails with `RunTakenOverError`, and the run is `taken_over`.
-- **A run that the other computer has already retrieved and removed leaves no trace.** The send's
-  next try, or Retry, then sends and computes it again.
+- **A run that the other computer has removed isn't sent again,** canceled or retrieved. The machine
+  refuses the send's next try, and the run is `failed` here, with the reason. Retry makes a new
+  attempt, which computes the run again: nothing here says how the first one ended.
 
 ## Two sessions on one run
 

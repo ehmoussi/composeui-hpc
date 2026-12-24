@@ -52,7 +52,7 @@ from composeui_hpc.runner.providers.base import (
     WaitingForCoresError,
 )
 from composeui_hpc.runner.providers.plain import PlainProvider, remove_failed_send
-from composeui_hpc.runner.runfolder import LOG, RunFolderExistsError
+from composeui_hpc.runner.runfolder import LOG, SEND_LIMIT, RunFolderExistsError
 from composeui_hpc.runner.serialization import UnreadableError
 from composeui_hpc.runner.transfers import (
     INPUTS,
@@ -1732,14 +1732,23 @@ class RunJobs:
                 send.job.call_on_main_thread(lambda: self._report(attempt, done, total))
 
         delay = SEND_RETRY_DELAY_S
+        failure: Optional[Exception] = None  # the last try's
+        began = self._clock()  # not time.monotonic, which stops while the computer sleeps
         for retry in range(SEND_RETRIES + 1):  # pragma: no branch (it breaks or raises)
             send.raise_if_asked()
             self._records.set_transfer(attempt, TransferState.sending, self._clock(), unless=_LEFT)
+            if failure is not None and self._clock() - began > SEND_LIMIT:
+                msg = (
+                    f"The send of the run {attempt.name} began more than a day ago: it isn't tried "
+                    f"again. Its last try failed: {failure}"
+                )
+                raise RequestRefusedError(msg) from failure
             try:
                 provider.send(attempt, inputs, progress, files)
             except (RunFolderExistsError, _SendCanceledError):
                 raise  # the folder isn't this send's; or _end_canceled removes it
             except Exception as error:
+                failure = error
                 again = (
                     isinstance(error, TransportError)
                     and retry < SEND_RETRIES

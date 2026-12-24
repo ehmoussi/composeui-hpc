@@ -24,6 +24,11 @@ release until version 1.0.
   ComposeUI app, the first computer now shows the run as taken over, without Retry. If the machine
   didn't answer to say so, the run shows as failed, and Retry asks the machine first: it starts
   nothing beside the other computer's run. Update ComposeUI HPC on each computer that starts runs.
+- **A run canceled or removed on another computer no longer starts again.** A computer that slept
+  between two tries of its send sent the run again, and computed it. The machine now refuses the
+  send of a run removed there, and the run shows as failed, with the reason. The app also stops
+  trying a send that began more than a day ago: use Retry. Update ComposeUI HPC on each of your
+  computers.
 - **A run no longer computes when the machine's disk is full as it starts.** `run.sh` started the
   command even when it couldn't write its `pid`. The app said that the run didn't start, or that the
   machine stopped, and another run could take its cores. The command now never starts, and the run

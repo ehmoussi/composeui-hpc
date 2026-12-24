@@ -18,7 +18,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Callable, Optional, Union
 
@@ -68,11 +68,16 @@ from composeui_hpc.runner.providers import (
     WaitingForCoresError,
     plain,
 )
+from composeui_hpc.runner.providers.plain import remove_failed_send
 from composeui_hpc.runner.runfolder import (
     EXIT_CANCELED_BEFORE_START,
+    NEVER_SENT,
+    NEVER_SENT_DAYS,
     FolderState,
     RequestFile,
     Retrieval,
+    RunFolderError,
+    RunFolderExistsError,
     create_run_folder,
     earlier_path,
     run_script,
@@ -2910,6 +2915,182 @@ def test_a_run_that_can_t_start_any_more_is_removed(provider: PlainProvider, how
 
     provider.remove(ref)
 
+    assert not _folder(ref).exists()
+
+
+@pytest.mark.parametrize("how", ["removed", "canceled", "canceled and removed"])
+def test_an_attempt_canceled_or_removed_is_never_sent_again(
+    provider: PlainProvider, how: str
+) -> None:
+    """The computer that sends it can sleep between two tries, and not know it."""
+    ref = _make_folder(provider)
+    desktop = PlainProvider(provider.machine, provider.transport, computer="desktop")
+    if how == "canceled":
+        provider.cancel(ref)  # in another session
+    elif how != "removed":
+        desktop.take_over(ref)
+        desktop.cancel(ref)
+        provider.take_over(ref)
+    if how == "canceled":
+        remove_failed_send(provider, ref)  # what the send does before its next try
+    else:
+        provider.remove(ref)
+
+    with pytest.raises(RunFolderError, match="canceled or removed: it isn't sent again") as raised:
+        provider.send(_attempt(provider))
+
+    assert not isinstance(raised.value, RunFolderExistsError)
+    assert not _folder(ref).exists()
+    assert provider.stored_runs() == StoredRuns()  # what the removal left isn't a run
+
+
+def test_the_removal_of_an_ended_run_by_its_sender_leaves_nothing(provider: PlainProvider) -> None:
+    """Its computer knows that the run ended: the workspace doesn't fill with a file per run."""
+    provider.remove(_ended(provider))
+
+    assert list(Path(provider.machine.workspace.as_posix()).iterdir()) == []
+
+
+@pytest.mark.parametrize("links", [True, False])
+def test_an_attempt_removed_on_a_full_disk_is_never_sent_again(
+    provider: PlainProvider, on_path: Callable[[str, str], None], *, links: bool
+) -> None:
+    """The disk refuses the file that says so: one of the run folder's own takes its place.
+
+    Also where the file system has no hard ``links``.
+    """
+    if not links:
+        on_path("ln", "exit 1\n")
+    ref = _make_folder(provider)
+    mark = _folder(ref).with_name(f"{NEVER_SENT}run-1")
+    mark.symlink_to(_folder(ref).parent / "missing" / "file")  # no file can be made there
+    before = mark.with_name("before")
+    on_path("mv", f'[ ! -e "{mark}" ] || touch "{before}"\nexec /bin/mv "$@"\n')
+
+    provider.remove(ref)
+
+    assert not _folder(ref).exists()
+    assert before.exists() is links  # a link comes before the folder's name is free
+    with pytest.raises(RunFolderError, match="canceled or removed"):
+        provider.send(_attempt(provider))
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["folder", "link"])
+def test_a_removal_forgets_the_runs_removed_long_ago(
+    provider: PlainProvider, tmp_path: Path, *, linked: bool
+) -> None:
+    """The workspace doesn't fill with a file per run, and a run removed lately stays refused."""
+    workspace = Path(provider.machine.workspace.as_posix())
+    if linked:  # as /scratch often is
+        (tmp_path / "scratch").mkdir()
+        workspace.rmdir()
+        workspace.symlink_to(tmp_path / "scratch")
+    days = {f"{NEVER_SENT}old": NEVER_SENT_DAYS + 2, f"{NEVER_SENT}new": NEVER_SENT_DAYS - 2}
+    days["notes.txt"] = NEVER_SENT_DAYS + 2  # a file of the user
+    for name, age in days.items():
+        (workspace / name).touch()
+        then = time.time() - age * 24 * 3600
+        os.utime(workspace / name, (then, then))
+
+    provider.remove(_make_folder(provider))
+
+    left = {path.name for path in workspace.iterdir()}
+    assert left == {f"{NEVER_SENT}new", "notes.txt", f"{NEVER_SENT}run-1"}
+
+
+def test_a_send_that_slept_for_more_than_a_day_makes_no_folder(
+    provider: PlainProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The machine can have forgotten meanwhile that the run was removed."""
+    now = datetime.now(timezone.utc)
+    asleep = PlainProvider(
+        provider.machine, provider.transport, computer=provider.computer, clock=lambda: now
+    )
+    check_earlier = PlainProvider.check_earlier
+
+    def sleeps(self: PlainProvider, request: RunRequest) -> int:
+        nonlocal now
+        now += timedelta(days=40)
+        return check_earlier(self, request)
+
+    monkeypatch.setattr(PlainProvider, "check_earlier", sleeps)
+    attempt = _attempt(provider)
+
+    with pytest.raises(RunFolderError, match="began more than a day ago"):
+        asleep.send(attempt)
+
+    assert not Path(attempt.folder.as_posix()).exists()
+
+
+def test_an_attempt_whose_send_failed_is_sent_again(provider: PlainProvider) -> None:
+    """Nobody canceled it: the next try makes its folder again."""
+    ref = _make_folder(provider)
+    remove_failed_send(provider, ref)
+
+    provider.send(_attempt(provider))
+
+    assert provider.states([ref])[ref].execution is ExecutionState.waiting_for_cores
+
+
+def _holding(tool: str, name: str) -> str:
+    """Return a fake ``tool`` that waits, on the path ``name``, while its folder has ``hold``."""
+    return f"""for path do :; done
+dir=$(dirname "$path")
+if [ "$(basename "$path")" = {name} ] && [ -e "$dir/hold" ]; then
+  touch "$dir/holding"
+  while [ -e "$dir/hold" ]; do sleep 0.02; done
+fi
+exec /bin/{tool} "$@"
+"""
+
+
+@contextlib.contextmanager
+def _held(provider: PlainProvider, act: Callable[[], None]) -> Generator[Future[None]]:
+    """Run ``act`` until its fake tool waits; it goes on once the block ends."""
+    workspace = Path(provider.machine.workspace.as_posix())
+    hold = workspace / "hold"
+    hold.touch()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            acting = pool.submit(act)
+            deadline = time.monotonic() + DEADLINE_S
+            while not (workspace / "holding").exists():
+                if acting.done():
+                    acting.result()  # its own error, not a wait for a tool that never runs
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+            yield acting
+        finally:
+            hold.unlink()
+
+
+def test_an_attempt_removed_just_before_its_folder_is_made_again_isn_t_sent(
+    provider: PlainProvider, on_path: Callable[[str, str], None]
+) -> None:
+    """The send looks for the removal's file once it has the folder's name, not before."""
+    ref = _make_folder(provider)
+    on_path("mkdir", _holding("mkdir", "run-1"))
+
+    with _held(provider, lambda: provider.send(_attempt(provider))) as sending:
+        provider.remove(ref)
+
+    with pytest.raises(RunFolderError, match="canceled or removed: it isn't sent again"):
+        sending.result(DEADLINE_S)
+    assert not _folder(ref).exists()
+
+
+def test_a_removal_leaves_its_file_before_it_frees_the_name_of_the_folder(
+    provider: PlainProvider, on_path: Callable[[str, str], None]
+) -> None:
+    """A send that takes the name just after finds the file."""
+    ref = _make_folder(provider)
+    on_path("mv", _holding("mv", ".removing-run-1"))
+
+    with _held(provider, lambda: provider.remove(ref)) as removing:
+        assert _folder(ref).is_dir()
+        assert _folder(ref).with_name(f"{NEVER_SENT}run-1").exists()
+
+    removing.result(DEADLINE_S)
     assert not _folder(ref).exists()
 
 

@@ -330,12 +330,13 @@ it. In its thread, the job does these steps:
 3. It waits for the machine's other sends, unless its inputs are under 5 MB. The run's transfer
    state is then `waiting_to_send`, and its reason says how many sends come before it. Then the
    job sends the inputs and the app's files.
-4. A dropped connection sends again from the start, up to 3 times, with a growing wait. Before
-   each try, the job removes the folder that a drop left. Any other error, such as too little
-   free space, fails the run at once. A failed send removes the run folder, if the machine still
-   answers. When another computer took the run over during the send, the job fails with
-   `RunTakenOverError`. The folder stays, and the run is `taken_over` here, without Retry: see
-   [Take a run over](app-sessions.md#take-a-run-over).
+4. A dropped connection sends again from the start, up to 3 times, with a growing wait. Before each
+   try, the job removes the folder that a drop left. A send that began more than a day ago, such as
+   on a computer that slept, isn't tried again: the run is `failed`, and Retry sends it. Any other
+   error, such as too little free space, fails the run at once. A failed send removes the run
+   folder, if the machine still answers. When another computer took the run over during the send,
+   the job fails with `RunTakenOverError`. The folder stays, and the run is `taken_over` here,
+   without Retry: see [Take a run over](app-sessions.md#take-a-run-over).
 5. It launches the run. A run whose cores aren't free is `waiting_for_cores`. A launch that
    fails leaves the run sent, not failed. Once a check has read the launched run,
    `record.cores` gives the cores that it got, such as `8-15`.
