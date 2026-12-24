@@ -178,7 +178,7 @@ def _launch_cut(transfer: TransferState) -> bool:
 def can_start_next(record: RunRecord) -> bool:
     """Return whether the run of ``record`` can move to the front of its machine's line.
 
-    It waits for its cores (``waiting_for_cores``), and the user didn't abandon it.
+    It waits for its cores (``waiting_for_cores``), and this computer still follows it.
     """
     return waits_for_cores(record)
 
@@ -186,7 +186,8 @@ def can_start_next(record: RunRecord) -> bool:
 def can_cancel(record: RunRecord) -> bool:
     """Return whether the run of ``record`` can be canceled: it is being sent, or goes on.
 
-    A run that has ended can't, nor one that the user abandoned or another computer took over.
+    A run that has ended can't, nor one that this computer let go: the user abandoned or removed
+    it, or another computer took it over.
     """
     if record.execution is None:
         return _interrupted(record.transfer) or _launch_cut(record.transfer)
@@ -2001,8 +2002,13 @@ class RunJobs:
         A run of another computer, never taken over here, isn't recorded.
         """
         for record in self._records.attempts(run.attempt.run_id):
-            if record.ref == run.ref:
+            if record.ref != run.ref:
+                continue
+            # at once: ended and not removed, a session would retrieve it
+            with self._records.connection():
                 self._records.set_transfer(record.attempt, TransferState.removed, self._clock())
+                if run.state is not None:  # its end, that no check has read yet
+                    self._records.observe(record.attempt, run.state)
 
     def _take_over(
         self,
