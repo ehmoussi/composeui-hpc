@@ -853,6 +853,7 @@ def test_a_slow_start_keeps_its_core_from_another_computer(
             bookings.write_text(json.dumps(data))
             launching = pool.submit(pinned.launch, second)
             _wait_for_a_waiter(bookings.with_name("bookings.lock"), launching)
+            assert not launching.done()  # it waits for the first one's start
             assert not (folder / "pid").exists()  # the first is held until here
         ref = starting.result(DEADLINE_S)
         with pytest.raises(WaitingForCoresError):

@@ -201,7 +201,11 @@ does to a run.
   - the process `pid` is another program than its `run.sh`;
   - the process `pid` is gone, and no process is left in its session;
   - the run has no `pid` and no `cores` file: its start failed, and the launch removed the file;
-  - the run has no `pid` 5 minutes after it was last booked.
+  - the run has no `pid` 5 minutes after it was last booked, and its `run.sh` isn't seen starting.
+- **A `run.sh` slow to start keeps its cores,** also after these 5 minutes: it holds a lock on the
+  run's `launched` file until it writes its `pid`. The booking doesn't see this lock when
+  a computer with version 0.1.0 launched the run, or makes the booking, nor, on some clusters, from
+  another node. Another run can then take the cores after 5 minutes.
 - **A run booked again keeps its cores**, as its `run.sh` may already read them. Its 5 minutes start
   again.
 - **A run that waits for its cores** is `sent`, without a `launched` file, or with that of a start
