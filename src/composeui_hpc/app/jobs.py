@@ -34,6 +34,7 @@ from composeui_hpc.app.records import (
     holds_machine,
     let_go,
     removed_from_machine,
+    started_next,
     waits_for_cores,
 )
 from composeui_hpc.runner.bookings import BookingError
@@ -1529,11 +1530,16 @@ class RunJobs:
     def start_next(self, run_id: str) -> None:
         """Move the run's last attempt to the front of its machine's line; on the main thread.
 
-        Its machine's check launches it first once cores free up: a smaller run may still pass
-        it. The place is recorded: it holds after Open, and for each session. Raise
-        ``KeyError`` for a run that isn't recorded, and ``RequestRefusedError`` for a run whose
-        record doesn't say that it waits for its cores (``can_start_next``). A run that a check
-        has just launched still says so until the next check reads it: its move does nothing.
+        Its machine's check launches it first once its cores are free. Until then, no other run of
+        the app takes a core that it may use, so cores can stay free meanwhile. This holds for the
+        last run moved only: starting another run next ends it for the one before. A run of another
+        app can still take the cores. The place is recorded: it holds after Open, and for each
+        session.
+
+        Raise ``KeyError`` for a run that isn't recorded, and ``RequestRefusedError`` for a run
+        whose record doesn't say that it waits for its cores (``can_start_next``). A run that a
+        check has just launched still says so until the next check reads it: its move only stops
+        keeping the cores for the run moved before.
         """
         record = self._records.get(run_id)
         if not self._records.move_ahead(record.attempt):
@@ -1932,7 +1938,17 @@ class RunJobs:
         raise AssertionError  # pragma: no cover (the loop returns or raises)
 
     def _launch(self, provider: PlainProvider, attempt: Attempt) -> None:
-        """Launch a sent run; a run that can't start yet is left for the checking job."""
+        """Launch a sent run; a run that can't start yet is left for the checking job.
+
+        So is any run while the cores are kept for the one that the user started next: the check
+        knows which cores this one may take. No core is kept when the last launch of the run
+        started next failed for another reason, such as a full disk: free cores wouldn't start it.
+        """
+        ahead = started_next(self._records, attempt.request.machine)
+        if ahead is not None and ahead.execution is not None and ahead.execution.reason is None:
+            waits = RunState(ExecutionState.waiting_for_cores, self._clock())
+            self._records.observe(attempt, waits)
+            return
         try:
             provider.launch(attempt)
         except WaitingForCoresError:

@@ -36,7 +36,9 @@ from composeui_hpc.app import (
     RunRecordTable,
     removed_from_machine,
 )
+from composeui_hpc.app import checks as checks_module
 from composeui_hpc.app import jobs as jobs_module
+from composeui_hpc.app.checks import Round
 from composeui_hpc.app.jobs import (
     LogConnection,
     LogEvent,
@@ -47,7 +49,7 @@ from composeui_hpc.app.jobs import (
     can_retry,
     stream_log,
 )
-from composeui_hpc.app.records import note_launch
+from composeui_hpc.app.records import note_launch, started_next
 from composeui_hpc.runner.bookings import BOOKINGS_FOLDER, BookingError
 from composeui_hpc.runner.model import (
     SSH,
@@ -109,12 +111,11 @@ from composeui_hpc.runner.transport import (
 from tests.app.runs import DEADLINE_S, GATE, RECORDS_FILES, App, CountedChecks, request
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
 
     from composeui.core.jobs import Job
 
     from composeui_hpc.app import RunRecord
-    from composeui_hpc.app.checks import Round
     from composeui_hpc.runner.locks import FileClaim
 
 
@@ -783,6 +784,191 @@ def test_a_small_run_that_passes_a_waiting_one_uses_up_the_cores_free_at_its_wai
             (app.folder(run_id) / GATE).touch()
     for run_id in runs:
         app.wait_for(run_id, ExecutionState.completed)
+
+
+def _wait_for_a_round(app: App) -> None:
+    """Wait for the end of a round of the checks that starts after this call."""
+    asked = len(app.checks.rounds)  # one can go on: the second to end starts after it
+    app.wait(lambda: len(app.checks.rounds) >= asked + 2)
+
+
+@pytest.fixture
+def two_cores(app: App) -> tuple[int, int]:
+    """Give the machine two cores, and the runs a clock that sorts them as they are made."""
+    one, other = sorted(os.sched_getaffinity(0))[-2:]
+    app.machine = _with_cores(app.machine, (one, other))
+    start = datetime.now(timezone.utc)
+    ticks = itertools.count()
+    app.checks.clock = lambda: start + timedelta(seconds=next(ticks))
+    app.jobs = RunJobs(app.main_view, app.records, app.checks, app.study.append)
+    return one, other
+
+
+@pytest.fixture
+def held_runs(app: App) -> Iterator[list[str]]:
+    """Give the list of the test's runs: each held one ends, also when an assertion fails."""
+    runs: list[str] = []
+    yield runs
+    for run_id in runs:
+        (app.folder(run_id) / GATE).touch()
+    for run_id in runs:
+        app.wait_for(run_id, ExecutionState.completed)
+
+
+def _execution(app: App, run_id: str) -> ExecutionState:
+    execution = app.records.get(run_id).execution
+    assert execution is not None
+    return execution.execution
+
+
+@pytest.mark.skipif(len(os.sched_getaffinity(0)) < 2, reason="needs two cores")
+@pytest.mark.parametrize("names_its_cores", [False, True])
+def test_the_cores_are_kept_for_the_run_started_next_until_another_one_is(
+    app: App,
+    two_cores: tuple[int, int],
+    held_runs: list[str],
+    names_its_cores: bool,  # noqa: FBT001 (pytest parameter)
+) -> None:
+    """Neither a run that waits behind it nor one started since takes the core that frees up.
+
+    Once the user starts a small run next, the cores are no longer kept for the big one: the other
+    small run passes it too. The big run may use both cores, whether it names them or not.
+    """
+
+    def run(threads: int = 1, allowed_cores: Optional[tuple[int, ...]] = None) -> str:
+        run_id = app.run("--wait-for", f"../{GATE}", threads=threads, allowed_cores=allowed_cores)
+        held_runs.append(run_id)
+        return run_id
+
+    first, second = run(), run()
+    for run_id in (first, second):
+        app.wait_for(run_id, ExecutionState.running)
+    big = run(threads=2, allowed_cores=two_cores if names_its_cores else None)
+    behind = run()
+    for run_id in (big, behind):
+        app.wait_for(run_id, ExecutionState.waiting_for_cores)
+    app.jobs.start_next(big)
+    _wait_for_a_round(app)  # a round under way at the click goes on with what it read
+
+    _end(app, first)
+    since = run()
+    assert _execution(app, since) is ExecutionState.waiting_for_cores
+    _wait_for_a_round(app)
+
+    waiting = [_execution(app, run_id) for run_id in (big, behind, since)]
+    assert waiting == [ExecutionState.waiting_for_cores] * 3
+
+    app.jobs.start_next(since)
+    app.wait_for(since, ExecutionState.running)
+    _end(app, second)
+    app.wait_for(behind, ExecutionState.running)
+    assert _execution(app, big) is ExecutionState.waiting_for_cores
+
+
+@pytest.mark.skipif(len(os.sched_getaffinity(0)) < 2, reason="needs two cores")
+@pytest.mark.usefixtures("two_cores")
+def test_another_run_started_next_as_a_round_reads_the_line_lets_no_small_run_pass(
+    app: App, held_runs: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The round has read the run started next, and not the line: it goes on as before the click.
+
+    Two runs take both cores each: the first one is started next, then the other one.
+    """
+    held_runs.extend(
+        app.run("--wait-for", f"../{GATE}", threads=threads) for threads in (1, 1, 2, 2, 1)
+    )
+    first, second, big, other, small = held_runs
+    for run_id in (first, second):
+        app.wait_for(run_id, ExecutionState.running)
+    for run_id in (big, other, small):
+        app.wait_for(run_id, ExecutionState.waiting_for_cores)
+    app.jobs.start_next(big)
+    clicked: list[None] = []
+
+    def read(records: RunRecordTable, machine: str) -> Optional[RunRecord]:
+        found = started_next(records, machine)
+        if not clicked and found is not None and found.run.id == big:
+            _end(app, first)
+            app.jobs.start_next(other)  # from the round's thread: its record's write is all it does
+            clicked.append(None)
+        return found
+
+    monkeypatch.setattr(checks_module, "started_next", read)
+
+    app.wait(lambda: bool(clicked))
+    _wait_for_a_round(app)
+    assert _execution(app, small) is ExecutionState.waiting_for_cores
+
+
+@pytest.mark.skipif(len(os.sched_getaffinity(0)) < 2, reason="needs two cores")
+def test_a_run_takes_the_cores_that_the_one_started_next_may_not_use(
+    app: App, two_cores: tuple[int, int], held_runs: list[str]
+) -> None:
+    """The run started next waits for the first core: a run behind it starts on the second."""
+    one, _ = two_cores
+    first = app.run("--wait-for", f"../{GATE}", allowed_cores=(one,))
+    held_runs.append(first)
+    app.wait_for(first, ExecutionState.running)
+    ahead = app.run("--wait-for", f"../{GATE}", allowed_cores=(one,))
+    held_runs.append(ahead)
+    app.wait_for(ahead, ExecutionState.waiting_for_cores)
+    app.jobs.start_next(ahead)
+
+    behind = app.run("--wait-for", f"../{GATE}")
+    held_runs.append(behind)
+
+    app.wait_for(behind, ExecutionState.running)
+    assert _execution(app, ahead) is ExecutionState.waiting_for_cores
+
+
+@pytest.mark.skipif(len(os.sched_getaffinity(0)) < 2, reason="needs two cores")
+@pytest.mark.usefixtures("two_cores")
+def test_a_run_started_next_that_cant_start_keeps_no_core(
+    app: App, held_runs: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its last launch failed, such as on a full disk: a run sent since starts without a check.
+
+    Once it can start, and only lacks its cores, they are kept for it from the first check.
+    """
+    first = app.run("--wait-for", f"../{GATE}")
+    held_runs.append(first)
+    app.wait_for(first, ExecutionState.running)
+    big = app.run("--wait-for", f"../{GATE}", threads=2)
+    held_runs.append(big)
+    app.wait_for(big, ExecutionState.waiting_for_cores)
+    launch = PlainProvider.launch
+
+    def refused(provider: PlainProvider, attempt: Attempt) -> RunRef:
+        if attempt.run_id == big:
+            msg = "No space left on device"
+            raise ProviderError(msg)
+        return launch(provider, attempt)
+
+    held = threading.Event()
+
+    def reads_nothing(*_args: object) -> Round:
+        held.set()
+        return Round(going_on=1)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(PlainProvider, "launch", refused)
+        app.jobs.start_next(big)
+        app.wait(lambda: app.records.cannot_start_yet(app.machine.name).get(big) is not None)
+        # a machine's rounds come one at a time: once one reads nothing, none launches a run
+        patch.setattr(CountedChecks, "read_states", reads_nothing)
+        app.wait(held.is_set)
+
+        since = app.run("--wait-for", f"../{GATE}")
+        held_runs.append(since)
+
+        assert (app.folder(since) / "pid").exists()
+        behind = app.run("--wait-for", f"../{GATE}")
+        held_runs.append(behind)
+        assert _execution(app, behind) is ExecutionState.waiting_for_cores
+        _end(app, first)
+
+    _wait_for_a_round(app)
+    assert app.records.cannot_start_yet(app.machine.name) == {big: None, behind: None}
 
 
 @pytest.mark.skipif(len(os.sched_getaffinity(0)) < 2, reason="needs two cores")

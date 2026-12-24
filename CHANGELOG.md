@@ -36,6 +36,11 @@ release until version 1.0.
 
 ### Fixed
 
+- **"Start next" keeps the cores for the run: smaller runs no longer pass it.** The run came first
+  in the line, and small runs still took each core that freed up: a big run could wait as long as
+  small ones came. It now starts once the runs that go on have freed its cores. Until then, cores
+  can stay free. Start another run next to stop keeping them. A run of another app or computer can
+  still take them.
 - **Two runs no longer share cores when a computer sleeps during a launch.** A computer that
   slept for more than 5 minutes between the booking of a run and its start could start it on
   cores that another run had booked since. The booking and the start are now one command on the

@@ -964,6 +964,11 @@ Done: `runner/bookings.py`, `runner/bookings_remote.py`, and the bookings in `Pl
   counts its cores in another way.
 - The queue of waiting runs belongs to the app layer: each launch tries to book, so a small
   run may pass a big one. "Start next" and the line's order are in the records (step 12).
+  `started_next(records, machine)` gives the run whose cores are kept: the last one moved, while it
+  waits. Once it lacks cores in a check, the runs behind it take none of those that it may use.
+  `RunJobs` launches no run just sent meanwhile: it leaves it to the check, which knows the cores
+  that it may take. It launches it when the last launch of the run started next failed for another
+  reason than its cores.
 - **Each launch books on its own.** A run that ends between two launches of one check frees
   its cores: without a limit, the run behind would take them from the run ahead. Once a run
   waits, a run behind it is tried only if it fits in the cores free at that wait
@@ -1106,7 +1111,9 @@ alone. A run removed as it starts says so. A launch that can't lock the bookings
 folder. Why a launch failed is read on every computer until the next launch, and is cut to its size.
 `tests/app/test_jobs.py` checks the line with allowed cores: a run behind starts on its own free
 core, and doesn't take a core freed during the round of the run ahead. A run that can't start behind
-a waiting one is tried at each round.
+a waiting one is tried at each round. The cores are kept for the run started next, until another one
+is. A run behind it takes the cores that it may not use. One whose last launch failed for another
+reason keeps none.
 
 ### Step 10: the `sshd` image (§16)
 

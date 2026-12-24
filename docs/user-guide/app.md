@@ -337,9 +337,10 @@ it. In its thread, the job does these steps:
    folder, if the machine still answers. When another computer or app took the run over during the
    send, the job fails with `RunTakenOverError`. The folder stays, and the run is `taken_over` here,
    without Retry: see [Take a run over](app-sessions.md#take-a-run-over).
-5. It launches the run. A run whose cores aren't free is `waiting_for_cores`. A launch that
-   fails leaves the run sent, not failed. Once a check has read the launched run,
-   `record.cores` gives the cores that it got, such as `8-15`.
+5. It launches the run. A run whose cores aren't free is `waiting_for_cores`. So is any run while
+   the cores are kept for the one that the user started next, until a check tries it: see [Start and
+   follow](#start-and-follow). A launch that fails leaves the run sent, not failed. Once a check has
+   read the launched run, `record.cores` gives the cores that it got, such as `8-15`.
 
 `job.finished` gives the run's ID, and `job.progress` the bytes sent so far. A run that the user
 canceled during its send finishes too, unless another computer or app, or another session of your
@@ -442,18 +443,27 @@ if can_start_next(record):
 
 - **The last run moved comes first,** then the others moved before it, then the rest in the
   order the runs were made. `records.waiting(machine)` gives the line in this order.
-- **A smaller run may still pass it,** when the cores free fit the smaller run only.
-- **The line is your computer's.** A run of another computer, or of another app, can take the
-  cores first. So can a run that a session sends just now: it tries its cores at once. A place
-  is not a promise.
+- **The cores are kept for the last run moved.** While it waits, no other run of the app takes a
+  core that it may use, nor does a run started since. It starts once the runs that go on have freed
+  its cores. Until then, cores can stay free: beside a run of ten days, for as long.
+- **To let the other runs pass again, start another run next,** such as a small one. The cores are
+  no longer kept for the one before.
+- **Without "Start next", a smaller run may pass a bigger one,** when the free cores fit the
+  smaller run only. A big run can then wait as long as small ones come.
+- **No core is kept for a run that can't start for another reason,** such as a full disk.
+- **The line is your app's.** A run of another computer, or of another app, can take the cores
+  first: the run started next then waits longer, and the runs behind it with it. A place is not a
+  promise.
 - **The order is recorded:** it holds after Open, and in each session of the app on your
   computer. Another process sees it at its next read.
 - **Only a run that waits for its cores can start next:** `can_start_next(record)` says so.
   `jobs.start_next` refuses the others with `RequestRefusedError`, and raises `KeyError` for a
   run that isn't recorded.
 - **The records say what the last check read.** A run that a check has just launched still
-  waits there until the next check, up to `every` seconds later. It keeps its place in the line,
-  and a move of it does nothing.
+  waits there until the next check, up to `every` seconds later. It keeps its place in the line.
+  Starting it next then changes nothing for it, but the cores are no longer kept for the run
+  started next before it. When it was started next itself, a run started meanwhile waits for that
+  check too.
 
 **A dropped connection changes the connection state only.** The runs show `lost`, with their
 last execution state. The task's next read comes later after each failure, and a read that works

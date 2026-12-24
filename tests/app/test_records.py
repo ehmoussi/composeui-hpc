@@ -7,7 +7,7 @@ import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Callable, Optional
 
 import attrs
 import pytest
@@ -19,7 +19,7 @@ from composeui_hpc.app import (
     can_start_next,
     holds_machine,
 )
-from composeui_hpc.app.records import note_launch
+from composeui_hpc.app.records import note_launch, started_next
 from composeui_hpc.runner import serialization
 from composeui_hpc.runner.model import (
     Attempt,
@@ -594,6 +594,39 @@ def test_a_machine_s_line_puts_the_runs_moved_ahead_first_the_last_moved_first(
     assert len(changes) == 2  # a refused move writes nothing
     assert records.move_ahead(attempts["c"])
     assert [record.run.id for record in records.waiting("server")] == ["c", "b", "a"]
+
+
+def test_the_run_started_next_is_the_last_one_moved_while_it_waits(
+    records: RunRecordTable,
+) -> None:
+    """Once it starts, it isn't the one moved before it, nor one of another machine.
+
+    Nor is one that the user abandoned.
+    """
+
+    def next_on(machine: str) -> Optional[str]:
+        record = started_next(records, machine)
+        return None if record is None else record.run.id
+
+    attempts: dict[str, Attempt] = {}
+    for minutes, (run_id, machine) in enumerate(
+        [("a", "server"), ("b", "server"), ("c", "cluster")]
+    ):
+        run, attempt = _run(run_id, machine)
+        records.add(run, attempt, T0 + timedelta(minutes=minutes))
+        records.observe(attempt, RunState(ExecutionState.waiting_for_cores, T0))
+        attempts[run_id] = attempt
+    assert next_on("server") is None
+
+    for run_id in "abc":
+        assert records.move_ahead(attempts[run_id])
+
+    assert next_on("server") == "b"
+    records.observe(attempts["b"], RunState(ExecutionState.running, T0 + timedelta(minutes=9)))
+    assert next_on("server") is None
+    assert next_on("cluster") == "c"
+    records.set_transfer(attempts["c"], TransferState.abandoned, T0)
+    assert next_on("cluster") is None
 
 
 def test_a_machine_is_held_by_its_own_runs_only(records: RunRecordTable) -> None:
