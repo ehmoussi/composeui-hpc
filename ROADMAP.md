@@ -1388,7 +1388,8 @@ from the first version:
     their states;
   - a line of `squeue` that doesn't parse: its job keeps its state, the others are updated;
   - two readers of the same exit-code file: both get the exit code.
-- **Windows:** the client-side tests (paths, names, tar, help texts) run on Windows in CI.
+- **Windows and macOS:** the client-side tests (paths, names, tar, help texts) run on Windows in
+  CI. On macOS, only the tests of the write to the disk (`F_FULLFSYNC`) run.
 - **The runner layer imports nothing from ComposeUI:** a test checks it. The worker module
   imports only the standard library: a test checks it too.
 

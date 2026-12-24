@@ -25,7 +25,7 @@ from composeui_hpc.runner.transport import FileDate, HeldContent, LocalFile
 from composeui_hpc.runner.transport.base import relative_name
 from composeui_hpc.runner.transport.errors import decode_output
 
-if sys.platform == "darwin":  # pragma: no cover (the tests run on Linux and Windows)
+if sys.platform == "darwin":  # pragma: no cover (tested by the job on macOS)
     import fcntl
 
 if TYPE_CHECKING:
@@ -626,8 +626,9 @@ def sync_files(
             _sync_folder(folder)
 
 
-#: the errors of a file system without the request, as some shared ones
-_NO_SYNC = frozenset({errno.EINVAL, errno.ENOTSUP})
+#: the errors of a file system without the request, as some shared ones. macOS has two numbers for
+#: "not supported"
+_NO_SYNC = frozenset({errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP})
 
 
 def _sync_folder(folder: Path) -> None:
@@ -642,7 +643,7 @@ def _sync(path: Path, flags: int) -> None:
     fd = os.open(path, flags)
     try:
         os.fsync(fd)
-        if sys.platform == "darwin":  # pragma: no cover (the tests run on Linux and Windows)
+        if sys.platform == "darwin":  # pragma: no cover (tested by the job on macOS)
             # fsync leaves the content in the disk's own cache there
             try:
                 fcntl.fcntl(fd, fcntl.F_FULLFSYNC)

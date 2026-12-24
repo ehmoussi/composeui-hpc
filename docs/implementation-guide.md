@@ -1535,7 +1535,9 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   and on their folders before the removal of the run's folder. `PlainProvider.retrieve` calls it
   before it writes `retrieved`: else a power cut between the two leaves a cut file that counts as
   retrieved. Windows refuses `os.fsync` on a file opened to be read, and on a folder. Some shared
-  file systems refuse it on a folder too, with `EINVAL` or `ENOTSUP`: only then is it no error.
+  file systems refuse it on a folder too, with `EINVAL` or `ENOTSUP`: only then is it no error. On
+  macOS, `fsync` leaves the content in the disk's own cache: `_sync` also asks for `F_FULLFSYNC`,
+  which some disks don't have (`ENOTTY`). The CI job `macos` tests it.
 - Pitfall: a transfer's job keeps the record that it started with, and the stored state can
   still be `sent` when it starts. So `RunJobs.relocate` reads its own jobs, under their locks,
   and takes the claims of the attempts, which another session holds as it uses the folder.

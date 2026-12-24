@@ -90,6 +90,7 @@ and branches.
   `Host composeui-hpc-sshd`. Without either, they are skipped. Their `ssh` never reads your own
   `~/.ssh/config`, keys or agent.
 - **The client-side tests** (paths, names, tar, help texts) also pass on Windows.
+  The CI job `macos` runs those of the write to the disk.
 - **Wait for the work, not for a time.** A test that reads what another process does waits for
   that state explicitly, never for a fixed sleep.
 
