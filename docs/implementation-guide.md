@@ -591,9 +591,10 @@ The states that the run folder's files give. The first row that matches gives th
 | No folder | `unknown`, with "The run folder no longer exists" |
 
 "Alive" means: the same `boot_id` as now, and `run.sh`'s session goes on. If the process `pid`
-exists, it must be this folder's `run.sh` (its `/proc/<pid>/cmdline`). If it doesn't, the
-session must still hold a process (`pgrep -s <pid>`). The `native` state is
-the word of the `state` file. `observed_at` is the time before the command runs.
+exists, it must be this folder's `run.sh` (its `/proc/<pid>/cmdline`), by this path or another one
+of the same file: two computers can name the workspace through a link. If it doesn't, the session
+must still hold a process (`pgrep -s <pid>`). The `native` state is the word of the `state` file.
+`observed_at` is the time before the command runs.
 
 Pitfalls:
 
@@ -1058,8 +1059,8 @@ Pitfalls:
   shows no old reason. The reason is written under the bookings' lock, before the command ends: a
   slow computer can't write it over a newer launch.
 - **A `pid` is not proof of life.** A booking is freed only when its run is proven gone, with
-  the same rules as `states()`: `boot_id`, the `cmdline` of `run.sh`, or a process left in its
-  session.
+  the same rules as `states()`: `boot_id`, the `cmdline` of `run.sh`, by any path of its folder, or
+  a process left in its session.
 - **A run bigger than the machine would wait forever.** With `ALL_CORES`, only the machine knows
   its cores. Refuse the run in `start`, before the inputs go, not only in the booking: a refusal
   there comes after gigabytes of inputs are sent.

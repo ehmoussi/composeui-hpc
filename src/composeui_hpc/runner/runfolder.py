@@ -89,10 +89,13 @@ FORMAT_CHOICE = "|".join(map(str, range(FORMAT_VERSION, REQUEST_FORMAT + 1)))
 # chpc_alive <folder> <pid>: whether the run's session goes on. A pid isn't an identity alone:
 # Linux gives a pid again only once no session holds it as its ID. So the process <pid>, if
 # any, must be the folder's run.sh; without it, the session is the run's if it holds a process,
-# as when run.sh alone was killed. The caller checks boot_id and that pid is a number first.
+# as when run.sh alone was killed. Another computer can name the same folder by another path,
+# such as through a link: the files are compared too. The caller checks boot_id and that pid is a
+# number first.
 ALIVE = r"""chpc_alive() {
   if [ -e "/proc/$2" ]; then
-    [ "$(tr '\0' '\n' < "/proc/$2/cmdline" 2>/dev/null | sed -n 2p)" = "$1/run.sh" ]
+    chpc_script=$(tr '\0' '\n' < "/proc/$2/cmdline" 2>/dev/null | sed -n 2p)
+    [ "$chpc_script" = "$1/run.sh" ] || [ "$chpc_script" -ef "$1/run.sh" ]
   else
     pgrep -s "$2" >/dev/null
   fi
