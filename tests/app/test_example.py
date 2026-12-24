@@ -237,6 +237,32 @@ def test_the_files_of_a_run_are_read_again_once_the_last_ones_are_retrieved(
     assert not files.buttons.remove_run.is_enabled
 
 
+def test_remove_all_retrieved_removes_the_run_from_its_machine(
+    open_app: Callable[[], Example], home: Path, machine: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user left a file on the machine, so its folder is there: the button removes it."""
+    app = open_app()
+    _results_wait_for_a_choice(home, machine, monkeypatch)
+    run_id = app.run(machine, steps=1)
+    record = app.wait_for_transfer(run_id, TransferState.waiting_for_choice)
+    log, _ = app.app.jobs.provider(machine).results(record.ref).files
+    retrieval = app.app.jobs.retrieve(record.attempt, [log])
+    assert retrieval is not None
+    ended: list[object] = []
+    retrieval.finished.connect(ended.append)
+    app.wait(lambda: bool(ended))  # not only its state: it then looks whether to remove the run
+    app.app.show_machines()
+    screen = app.app.machines_screen
+    screen.machines.selected_ids = [machine]
+    screen.machines.selection_changed.emit([machine])
+    app.wait(lambda: screen.stored_buttons.remove_retrieved.is_enabled)
+
+    screen.stored_buttons.remove_retrieved.clicked.emit()
+    screen.confirm.accept()
+
+    app.wait_for_transfer(run_id, TransferState.removed)
+
+
 def test_a_study_opened_again_finds_its_run_and_retrieves_it(
     open_app: Callable[[], Example], machine: str, tmp_path: Path
 ) -> None:

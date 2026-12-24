@@ -7,6 +7,7 @@ main view that no toolkit shows: on this computer, or over the fake ``ssh``.
 from __future__ import annotations
 
 import contextlib
+import errno
 import itertools
 import json
 import logging
@@ -2356,6 +2357,206 @@ def test_a_remove_leaves_a_run_that_goes_on_and_removes_the_others(app: App) -> 
     assert app.records.get(going_on).transfer is TransferState.sent
     assert not app.folder(ended).exists()
     (app.folder(going_on) / GATE).touch()
+
+
+@pytest.mark.parametrize("change", ["deleted", "cut", "unread", "unread after a choice"])
+def test_a_retrieved_run_whose_results_are_no_longer_here_stays_on_its_machine(
+    app: App, tmp_path: Path, change: str
+) -> None:
+    """The others are removed, and the job names it: the machine has its last copy.
+
+    A ``retrieved`` file that can't be read tells nothing of what came here.
+    """
+    app.case = tmp_path
+    lost, kept = app.run("--steps", "1"), app.run("--steps", "1")
+    app.wait_for_transfer(lost, TransferState.retrieved)
+    app.wait_for_transfer(kept, TransferState.retrieved)
+    log = app.jobs.results_folder(app.records.get(lost)) / "log"
+    if change == "deleted":
+        log.unlink()
+    elif change == "cut":
+        log.write_text("cut")
+    else:
+        if change == "unread after a choice":  # which tells nothing of the other file
+            record = app.records.get(lost)
+            listed = app.jobs.provider("server").results(record.ref).files
+            app.outcome(app.jobs.retrieve(record.attempt, listed[:1]))
+        (app.folder(lost) / "retrieved").write_text("{")
+    stored = _stored(app)
+
+    outcome = app.outcome(app.jobs.remove_retrieved([stored[lost], stored[kept]]))
+
+    assert isinstance(outcome, RequestRefusedError)
+    assert f"{lost}: Results retrieved from it are no longer whole" in str(outcome)
+    assert kept not in str(outcome)
+    assert app.folder(lost).exists()
+    assert app.records.get(lost).transfer is TransferState.retrieved
+    assert app.records.get(kept).transfer is TransferState.removed
+
+
+def test_a_retrieved_run_is_removed_with_its_results_in_a_chosen_folder_or_its_own_gone(
+    app: App, tmp_path: Path
+) -> None:
+    """The user chose the folder of the first one; nothing is left to lose of the second."""
+    app.case = tmp_path
+    chosen, gone = app.run("--steps", "1"), app.run("--steps", "1")
+    app.wait_for_transfer(gone, TransferState.retrieved)
+    record = app.wait_for_transfer(chosen, TransferState.retrieved)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    files = app.jobs.provider("server").results(record.ref).files
+    app.outcome(app.jobs.retrieve(record.attempt, files, elsewhere))
+    shutil.rmtree(app.jobs.results_folder(record))
+    stored = _stored(app)
+    shutil.rmtree(app.folder(gone))
+
+    assert app.outcome(app.jobs.remove_retrieved([stored[chosen], stored[gone]])) is None
+
+    assert not app.folder(chosen).exists()
+    assert app.records.get(chosen).transfer is TransferState.removed
+    assert app.records.get(gone).transfer is TransferState.removed
+
+
+def test_the_files_left_on_the_machine_don_t_keep_a_retrieved_run(app: App, tmp_path: Path) -> None:
+    """The user chose the log alone: "Remove all retrieved" says that the rest goes.
+
+    A first choice of all the files failed before any came: it left nothing here to look for.
+    """
+    app.case = tmp_path
+    app.machine = attrs.evolve(app.machine, retrieve_choose_mb=0)
+    run_id = app.run("--steps", "1")
+    record = app.wait_for_transfer(run_id, TransferState.waiting_for_choice)
+    files = app.jobs.provider("server").results(record.ref).files
+    in_the_way = app.jobs.results_folder(record) / "result.json"
+    in_the_way.mkdir(parents=True)
+    app.outcome(app.jobs.retrieve(record.attempt, files))
+    assert app.records.get(run_id).transfer is TransferState.failed
+    shutil.rmtree(in_the_way)
+    app.outcome(app.jobs.retrieve(record.attempt, files[:1]))
+
+    assert app.outcome(app.jobs.remove_retrieved([_stored(app)[run_id]])) is None
+
+    assert not app.folder(run_id).exists()
+
+
+@pytest.mark.parametrize("again", [False, True], ids=["last choice", "earlier choice"])
+def test_a_chosen_file_that_the_machine_didn_t_note_keeps_the_run(
+    app: App, tmp_path: Path, *, again: bool
+) -> None:
+    """Its disk was full: the file came, then went from here. The machine has its last copy."""
+    app.case = tmp_path
+    app.machine = attrs.evolve(app.machine, retrieve_choose_mb=0)
+    run_id = app.run("--steps", "1")
+    record = app.wait_for_transfer(run_id, TransferState.waiting_for_choice)
+    log, result = app.jobs.provider("server").results(record.ref).files
+    app.outcome(app.jobs.retrieve(record.attempt, [log]))
+    noted = (app.folder(run_id) / "retrieved").read_text()
+    app.outcome(app.jobs.retrieve(record.attempt, [result]))
+    (app.folder(run_id) / "retrieved").write_text(noted)
+    if again:
+        app.outcome(app.jobs.retrieve(record.attempt, [log]))
+    (app.jobs.results_folder(record) / "result.json").unlink()
+
+    outcome = app.outcome(app.jobs.remove_retrieved([_stored(app)[run_id]]))
+
+    assert isinstance(outcome, RequestRefusedError)
+    assert app.folder(run_id).exists()
+
+
+@pytest.mark.parametrize("claimed", [True, False], ids=["another session", "not retrieved"])
+def test_a_run_whose_files_are_asked_again_isn_t_removed_as_retrieved(
+    app: App, tmp_path: Path, *, claimed: bool
+) -> None:
+    """The user clicked before: a file still to come would go with the folder.
+
+    The job names each run that stays, whatever the reason.
+    """
+    app.case = tmp_path
+    asked, lost = app.run("--steps", "1"), app.run("--steps", "1")
+    record = app.wait_for_transfer(asked, TransferState.retrieved)
+    shutil.rmtree(app.jobs.results_folder(app.wait_for_transfer(lost, TransferState.retrieved)))
+    app.main_view.jobs.wait(DEADLINE_S)
+    stored = _stored(app)
+    claim = app.records.claim(record.attempt) if claimed else None
+    if not claimed:
+        app.records.set_transfer(record.attempt, TransferState.waiting_for_choice, _T0)
+    try:
+        outcome = app.outcome(app.jobs.remove_retrieved([stored[asked], stored[lost]]))
+    finally:
+        if claim is not None:
+            claim.release()
+
+    assert isinstance(outcome, RequestRefusedError)
+    reason = (
+        "It is being retrieved, or removed." if claimed else "Its results aren't all retrieved."
+    )
+    assert f"{asked}: {reason}" in str(outcome)
+    assert f"{lost}: Results retrieved from it are no longer whole" in str(outcome)
+    assert app.folder(asked).exists()
+
+
+def test_a_run_whose_workspace_moved_is_looked_at_where_it_is(app: App, tmp_path: Path) -> None:
+    """The folder recorded is gone: the one to remove has the last copy of the results."""
+    app.case = tmp_path
+    run_id = app.run("--steps", "1")
+    record = app.wait_for_transfer(run_id, TransferState.retrieved)
+    stored = _stored(app)[run_id]
+    moved = app.folder(run_id).rename(tmp_path / "moved")
+    (app.jobs.results_folder(record) / "log").unlink()
+    there = RunRef(machine=stored.ref.machine, folder=PurePosixPath(moved.as_posix()))
+
+    outcome = app.outcome(app.jobs.remove_retrieved([attrs.evolve(stored, ref=there)]))
+
+    assert isinstance(outcome, RequestRefusedError)
+    assert moved.exists()
+
+
+def test_a_run_removed_since_the_click_is_no_run_that_stays(app: App, tmp_path: Path) -> None:
+    """Another session removed it first: nothing is left to say."""
+    app.case = tmp_path
+    run_id = app.run("--steps", "1")
+    app.wait_for_transfer(run_id, TransferState.retrieved)
+    stored = [_stored(app)[run_id]]
+    assert app.outcome(app.jobs.remove(stored)) is None
+
+    assert app.outcome(app.jobs.remove_retrieved(stored)) is None
+
+
+def test_a_disk_that_refuses_keeps_the_run_and_the_others_are_removed(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The results could still be lost here: the machine keeps their copy."""
+    app.case = tmp_path
+    refused, kept = app.run("--steps", "1"), app.run("--steps", "1")
+    app.wait_for_transfer(refused, TransferState.retrieved)
+    app.wait_for_transfer(kept, TransferState.retrieved)
+    stored = _stored(app)
+
+    def synced(files: Sequence[tuple[Path, Path]]) -> None:
+        if any(refused in path.parts for path, _ in files):
+            raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(jobs_module, "sync_files", synced)
+    outcome = app.outcome(app.jobs.remove_retrieved([stored[refused], stored[kept]]))
+
+    assert isinstance(outcome, RequestRefusedError)
+    assert f"{refused}: [Errno {errno.EIO}] Input/output error" in str(outcome)
+    assert app.folder(refused).exists()
+    assert not app.folder(kept).exists()
+
+
+def test_a_run_forgotten_since_the_click_stays_on_its_machine(
+    app: App, other_records: RunRecordTable, tmp_path: Path
+) -> None:
+    """No record says where its files came: it isn't removed as retrieved."""
+    elsewhere = App(other_records, app.machine, case=tmp_path)
+    run_id = elsewhere.run("--steps", "1")
+    elsewhere.wait_for_transfer(run_id, TransferState.retrieved)
+
+    outcome = app.outcome(app.jobs.remove_retrieved([_stored(app)[run_id]]))
+
+    assert isinstance(outcome, RequestRefusedError)
+    assert elsewhere.folder(run_id).exists()
 
 
 def test_a_run_removed_through_another_path_of_its_folder_is_recorded_so(
