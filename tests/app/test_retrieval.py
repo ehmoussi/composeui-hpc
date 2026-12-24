@@ -620,13 +620,17 @@ def test_a_retrieval_that_the_app_s_stop_cut_goes_on_into_the_study_s_new_folder
     assert not (_case(app) / "results").exists()
 
 
-def test_a_run_another_computer_took_over_is_not_retrieved_here(
-    app: App, other_records: RunRecordTable
+@pytest.mark.parametrize(
+    ("computer", "holder"),
+    [("desktop", "The computer desktop"), ("laptop", "Another app on this computer")],
+)
+def test_a_run_another_computer_or_app_took_over_is_not_retrieved_here(
+    app: App, other_records: RunRecordTable, computer: str, holder: str
 ) -> None:
     """The listing, or the retrieval, finds another holder: the transfer is ``taken_over``."""
     first, second = _ended(app, choose=True), _ended(app, choose=True)
-    desktop = App(other_records, app.machine, computer="desktop")
-    provider = desktop.jobs.provider("server")
+    other = App(other_records, app.machine, computer=computer)
+    provider = other.jobs.provider("server")
     for run_id in (first, second):
         provider.take_over(app.records.get(run_id).ref)
     _cut(app, first)
@@ -637,7 +641,7 @@ def test_a_run_another_computer_took_over_is_not_retrieved_here(
     for run_id in (first, second):
         record = app.wait_for_transfer(run_id, TransferState.taken_over)
         assert record.transfer_reason is not None
-        assert "desktop" in record.transfer_reason
+        assert record.transfer_reason.startswith(f"{holder} holds the run")
     assert not (_case(app) / "results").exists()
 
 
@@ -1328,6 +1332,34 @@ def test_a_run_whose_files_another_session_copies_keeps_its_folder_until_the_end
     assert len(app.jobs.copies(run_id)) == 1
     other.jobs.relocate(run_id, here)
     assert app.records.get(run_id).run.request.input_folder == str(here)
+
+
+def test_a_run_that_another_app_of_this_computer_takes_over_leaves_the_first_one(
+    app: App, other_records: RunRecordTable, tmp_path: Path
+) -> None:
+    """Each app has its own records. The files come to the new one, which alone holds the run.
+
+    The first one shows it ``taken_over``, and can take it back.
+    """
+    run_id = _ended(app, choose=True)
+    here = _new_folder(tmp_path, "here")
+    machine = attrs.evolve(app.machine, retrieve_choose_mb=2048)
+    other = App(other_records, machine, case=here)
+
+    assert _take_over(other, run_id, here) == run_id
+    other.wait_for_transfer(run_id, TransferState.retrieved)
+    _outcome(app, app.jobs.retrieve(app.records.get(run_id).attempt, _results(app, run_id).files))
+
+    assert _names(here / "results" / run_id) == ["log", "result.json"]
+    record = app.records.get(run_id)
+    assert record.transfer is TransferState.taken_over
+    assert record.transfer_reason is not None
+    assert record.transfer_reason.startswith("Another app on this computer holds the run")
+    assert not (_case(app) / "results").exists()
+    app.machine = machine
+    assert _take_over(app, run_id, _case(app)) == run_id
+    app.wait_for_transfer(run_id, TransferState.retrieved)
+    assert _names(_case(app) / "results" / run_id) == ["log", "result.json"]
 
 
 def test_no_other_session_uses_the_folder_of_a_run_during_its_takeover(

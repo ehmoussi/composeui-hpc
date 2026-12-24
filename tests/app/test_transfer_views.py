@@ -295,7 +295,7 @@ def test_a_choice_of_a_run_gone_says_why_and_a_closed_one_stops_reading(
     assert not dialog.is_accept_enabled
     dialog.is_accept_enabled = True  # a click from a button shown before, as on the web
     assert _refusal(dialog) == (
-        "- The run can't be retrieved now: another computer holds it, or it is gone."
+        "- The run can't be retrieved now: another computer or app holds it, or it is gone."
     )
     entered, release = threading.Event(), threading.Event()
     results = PlainProvider.results

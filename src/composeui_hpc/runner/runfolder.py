@@ -2,8 +2,9 @@
 
 The run folder is the authority on a run (ROADMAP §10). ``run.sh`` writes the files that the
 provider reads: ``boot_id``, ``pid``, ``state``, ``exit_code``, ``cancel_requested`` and
-``canceled``. ``holder`` names the computer that holds the run, and ``retrieved`` what was
-retrieved, and by which computer. ``cannot_start`` says why the last launch failed.
+``canceled``. ``holder`` names the computer that holds the run, ``taken_over`` the app that took it
+over, and ``retrieved`` what was retrieved, and by which computer. ``cannot_start`` says why the
+last launch failed.
 """
 
 from __future__ import annotations

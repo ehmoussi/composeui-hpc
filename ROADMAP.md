@@ -249,9 +249,10 @@ machine. `RunRecords` doesn't record it yet.
 - `pending` is a scheduler's queue. `waiting_for_cores` is the companion's own queue on a plain
   machine (section 9).
 - `machine_stopped`: the process is gone and no exit code was written, such as after a reboot.
-- `taken_over`: another computer took the run over (section 10). It follows the run and retrieves
-  the results; this computer doesn't, and it is no failure. The execution state stays the last one
-  read here, such as `running`, and the run no longer holds its machine here.
+- `taken_over`: another computer, or another app of this one, took the run over (section 10). It
+  follows the run and retrieves the results; this computer doesn't, and it is no failure. The
+  execution state stays the last one read here, such as `running`, and the run no longer holds its
+  machine here.
 - `removed`: the user removed the run folder from the machine, from the Machines screen or the
   run's files. Nothing is left to retrieve or to check: the run no longer holds its machine, also
   when its last execution state read here still says that it goes on.
@@ -261,7 +262,7 @@ machine. `RunRecords` doesn't record it yet.
   Its execution state stays the last one read, never `failed`: nobody knows how the run ended.
   Nothing is done on the machine, where its folder stays. The run no longer holds its machine,
   which the user can then remove or change. "Follow again" reads the folder once the machine
-  answers: the run is followed to its end, or `taken_over` if another computer holds it now.
+  answers: the run is followed to its end, or `taken_over` if another computer or app holds it now.
 - Schedulers also requeue, suspend and preempt jobs: the provider maps these to `pending` or
   `running`, and keeps the native state.
 - Each transfer shows its bytes: "Sending: 120 / 450 MB".
@@ -816,7 +817,7 @@ app follow an older app's runs.
                   its cgroup's memory.events
   exit_code       written by run.sh when the command ends, or 137 by the cancel after KILL
   state           sent | running | ended: ended by run.sh, or by the cancel after KILL
-  taken_over      a computer took the run over, also the one that started it
+  taken_over      <computer>/<app>, the last that took the run over; empty for an app without a name
   retrieved       which files have been retrieved, by which computer and when; a format version
   lock            flock's lock: a takeover, a retrieval, a removal, or run.sh's pid, at a time
 ```
@@ -835,10 +836,11 @@ app follow an older app's runs.
 
 ### Stored on a machine
 
-The Machines screen lists the run folders of each machine, read from their `request.json`,
-`holder`, `retrieved` and their state, in two commands. A folder that can't be read, such as
-one without `request.json` or from a newer version, is listed with the reason, and left alone:
-nothing proves that the companion made it, so the companion never removes it.
+The Machines screen lists the run folders of each machine, read from their
+`request.json`, `holder`, `taken_over`, `retrieved` and their state, in two commands. A folder that
+can't be read, such as one without `request.json` or from a newer version, is listed with the
+reason, and left alone: nothing proves that the companion made it, so the companion never removes
+it.
 
 - Remove one run, several, or all completely retrieved ones.
 - **Take over** a run started from another computer of the same user: follow it, cancel it, and
@@ -851,6 +853,14 @@ nothing proves that the companion made it, so the companion never removes it.
   the state, or when its cancel, its retrieval or the removal of its failed send is refused, "held
   by <computer>". Its transfer state is then `taken_over`, not `failed`. It no longer checks the
   run, nor launches it once its cores are free. To act on the run, it takes it over again.
+- **One app of that computer holds a run taken over.** Two apps of one computer that share a
+  workspace have the same `holder`, and each its records. So a takeover also writes its app in
+  `taken_over`, as `<computer>/<app>`: the other app is then refused as another computer is, and its
+  transfer state is `taken_over`. `RunChecks` names the app by a digest of the path of its records:
+  its sessions have one name. When the records move, the name changes: the user takes over again the
+  runs that the app had taken over. An empty `taken_over`, or one that names another computer than
+  `holder`, leaves the run to every app of the holder: version 0.1.0 writes `holder` alone. So does
+  a run that nobody took over: the records of the app that started it follow it.
 - **A cancel checks `holder` without the run folder's lock,** in the command that stops the run.
   The copy of a run that goes on holds the lock until its stream ends, and a cancel can't wait for
   it. A takeover between the check and the `TERM` gets a canceled run.
@@ -1135,10 +1145,9 @@ resources change. Its send doesn't wait for the retrieval of the earlier attempt
 - The run's log is streamed, from byte N after a reconnection.
 - Once the run folder is gone, such as removed after its retrieval, the log comes from its
   retrieved copy. Without a copy, the view says so: it isn't an error.
-- One checking job per machine, for the whole app, reads the states of its unfinished runs
-  in one command: `state`,
-  `exit_code`, whether `pid` is alive, and `holder`: a run that another computer took over is no
-  longer followed here (section 10). On a scheduler, `squeue` and `sacct`.
+- One checking job per machine, for the whole app, reads the states of its unfinished runs in one
+  command: `state`, `exit_code`, whether `pid` is alive, and `holder`: a run that another computer
+  or app took over is no longer followed here (section 10). On a scheduler, `squeue` and `sacct`.
 - It writes only the states that changed. Each command has a timeout. A failed check changes the
   connection state, never the execution state.
 
@@ -1189,8 +1198,8 @@ command that started in another folder than on a server.
 | Another session of this computer takes the run back, or removes it, during its send | A try that fails is the last, and the send's end is not recorded: the run is that session's. The user's cancel of the send says so, and the user cancels again. A Retry that waited in line for this attempt fails, and forgets nothing |
 | The machine refuses the send, such as for its free space | `failed` at once, with the reason; the run folder is removed |
 | The app stopped while sending | On Open, `failed` ("the app stopped while it sent the run"), and the remote folder removed. A machine that doesn't answer, or a run folder that another app locks: tried again at the next Open. A send that this app still runs is left alone, and its machine is checked. A run of a study never saved has no Open: "Take over" is enabled for it on the Machines screen. Take it over, cancel it, then remove it |
-| Another session or app on this computer sends, launches or retrieves the run | Each transfer holds its attempt's claim, a file lock in the folder `<records' file>-transfers` beside the records' file, until its last state is written, and a retrieval until the folder that it removes is gone. Open and a check don't end, mark or retrieve a claimed attempt, and read the record again once they claim it. Open doesn't follow a run that another session sends: the session that sends it does, and this one at its next Open. The system releases the claim of an app that crashed, on Windows maybe a little later: its transfer is then a cut one. A cut send ends at the next Open; a cut retrieval goes on at the next Open or check |
-| Two sessions or apps on this computer try one run again at once | The first claims the new attempt and sends it. The other's retry is refused, and nothing of it is recorded |
+| Another session or window of the app on this computer sends, launches or retrieves the run | Each transfer holds its attempt's claim, a file lock in the folder `<records' file>-transfers` beside the records' file, until its last state is written, and a retrieval until the folder that it removes is gone. Open and a check don't end, mark or retrieve a claimed attempt, and read the record again once they claim it. Open doesn't follow a run that another session sends: the session that sends it does, and this one at its next Open. The system releases the claim of an app that crashed, on Windows maybe a little later: its transfer is then a cut one. A cut send ends at the next Open; a cut retrieval goes on at the next Open or check |
+| Two sessions or windows of the app on this computer try one run again at once | The first claims the new attempt and sends it. The other's retry is refused, and nothing of it is recorded |
 | An input changes before its send | `failed`, with the file's name, and the remote folder removed: never sent in silence. Not tried again. The small files that the app holds (`FileList.holding`) are sent as they were at Run |
 | Another study is opened while a run is started | A send that goes on isn't stopped, but a dropped connection then fails it without another try, or makes it `taken_over` when another computer holds the run. A run that waits for its turn is `failed`, with the reason, and Retry sends it. A run whose checks go on isn't recorded |
 | Cancel before the launch | The job that sends the run stops, removes the remote folder, and records `send_canceled`. A machine that doesn't answer: the reason says that the folder may remain. Refused for a run that another session sends |
@@ -1225,7 +1234,8 @@ command that started in another folder than on a server.
 | The app crashed | The local record and the run folders are on disk; Open finds the runs again |
 | A run from a newer app | "Started by a newer version", left alone; it can't be taken over |
 | Another computer took the run over while it goes on | The next check, or a refused cancel, says so: transfer `taken_over`, and the run goes on for the other computer |
-| This computer takes a run back while a check reads it | The holder that the check read may be the one before. A takeover by this app: it is dropped, and the next check reads it again. A takeover by another app on this computer: the check reads the holder again after it writes `taken_over`, and the run is `sent` again. If the machine doesn't answer then, the run stays `taken_over`: take it over again |
+| This computer takes a run back while a check reads it | The holder that the check read may be the one before. A takeover by this app: it is dropped, and the next check reads it again. A takeover by another window of this app, with the same records: the check reads the holder again after it writes `taken_over`, and the run is `sent` again. If the machine doesn't answer then, the run stays `taken_over`: take it over again |
+| Another app of this computer took the run over | As another computer: the next check, the cancel or the retrieval says "Another app on this computer holds the run", transfer `taken_over` |
 | Another computer took the run over | Retrieving refused, "held by <computer>"; transfer `taken_over`. Take it over again to retrieve it here |
 | Another computer tried the run again first | The folder of the attempt exists: the retry is refused, and its record forgotten here. Take the other computer's attempt over to follow it |
 | Another computer goes on with an attempt that this computer's records don't have, or have as ended, at Retry | The machine refuses the new attempt: `failed`, "take it over to follow it" |

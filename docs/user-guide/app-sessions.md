@@ -62,7 +62,7 @@ reads the folders of the run's abandoned attempts first:
 
 - **An attempt that your computer still holds is `sent` again,** then checked to its end and
   retrieved.
-- **One that another computer took over meanwhile is `taken_over`.**
+- **One that another computer or app took over meanwhile is `taken_over`.**
 - **One whose send was cut, and that your computer holds, ends as Open ends it:** `failed`, and its
   folder removed. If all its inputs were sent, or the run was launched or taken over, before the
   app stopped, it is `sent` again instead. It starts if all its inputs were sent. Otherwise, cancel
@@ -155,9 +155,16 @@ does it read the run's state, and retrieve the run once it has ended.
 - **No file moves.** The files that your computer retrieved before into another folder come again,
   into the new one. The run's folder stays on the machine until every file is there.
 
+**Two different apps on one computer.** Each app has its own records. When they share a workspace,
+one can take over a run of the other, from the Machines screen. The run is then its own: the other
+app shows it as `taken_over`, and can't retrieve, cancel or remove it, until it takes the run over
+again. An app is known by the path of its records' file: when this file moves, the runs that the app
+had taken over show as `taken_over`, and the user takes them over again. Version 0.1.0 doesn't know
+this rule: update ComposeUI HPC in both apps.
+
 **On the computer that lost the run.** Its checking task reads which computer holds each run. At its
-next read, a run that another computer took over gets the transfer state `taken_over`, before it
-ends. The app's `transfer_ended` is called for it at the next Open: the checking task runs in the
+next read, a run that another computer or app took over gets the transfer state `taken_over`, before
+it ends. The app's `transfer_ended` is called for it at the next Open: the checking task runs in the
 app's service, outside any session. A send, a retry, a cancel or a retrieval can find it first:
 `transfer_ended` is then called at once.
 
@@ -178,8 +185,8 @@ app's service, outside any session. A send, a retry, a cancel or a retrieval can
 
 The sessions of the app on your computer share the run records. Each session has its own
 `RunJobs`. The checking tasks are the app's, in its service: one per machine, whatever the number
-of sessions. Two apps that run at once on your computer, such as two windows of the desktop app,
-each have their own.
+of sessions. Two windows of the desktop app share the records too, and count as one app. Each has
+its own checking tasks.
 
 **A claim keeps one transfer to one session.** A session that sends, launches or retrieves an
 attempt holds the attempt's *claim* until the transfer's last state is written.
@@ -196,10 +203,10 @@ attempt holds the attempt's *claim* until the transfer's last state is written.
 
 **What the other sessions do meanwhile.**
 
-- **Open leaves the attempt alone** while another session or app on your computer sends,
+- **Open leaves the attempt alone** while another session or window of the app sends,
   launches or retrieves it.
 - **`jobs.cancel` refuses a run that another session sends.**
-- **Another session or app on your computer can try the same run again at the same time.** The
+- **Another session or window of the app can try the same run again at the same time.** The
   first one sends the attempt. The job of the other fails with `RequestRefusedError`: "Another
   session or app on this computer is sending the run <run ID>.2." When the first one's send
   ended a moment before, the message says that it "has just started" the run.

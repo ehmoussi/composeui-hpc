@@ -36,6 +36,7 @@ class StoredRun:
     ``attempt`` and ``computer``, the computer that started the run, come from
     ``request.json``; ``holder`` is the computer that holds the run now. ``state`` is ``None``
     when it couldn't be read. ``problem`` says why the ``retrieved`` file couldn't be read.
+    ``other_app``: another app of this computer, the holder, took the run over from this one.
     """
 
     ref: RunRef
@@ -45,17 +46,20 @@ class StoredRun:
     state: Optional[RunState] = None
     retrieved: tuple[Retrieval, ...] = ()
     problem: Optional[UnreadableError] = None
+    other_app: bool = False
 
 
 @attrs.frozen
 class ObservedRun:
     """What one read of a run folder says: the run's ``state``, and the computer that holds it.
 
-    ``holder`` is ``None`` when no computer does, or when the folder is gone.
+    ``holder`` is ``None`` when no computer does, or when the folder is gone. ``other_app``:
+    another app of this computer, the holder, took the run over from this one.
     """
 
     state: RunState
     holder: Optional[str] = None
+    other_app: bool = False
 
 
 @attrs.frozen
@@ -109,12 +113,14 @@ class RunResults:
 
     ``holder`` is the computer that holds the run, and ``retrieved`` each retrieval of its
     results, by any computer. ``problem`` says why the ``retrieved`` file couldn't be read.
+    ``other_app``: another app of this computer, the holder, took the run over from this one.
     """
 
     files: tuple[RemoteFile, ...]
     holder: Optional[str] = None
     retrieved: tuple[Retrieval, ...] = ()
     problem: Optional[UnreadableError] = None
+    other_app: bool = False
 
     def retrieved_by(self, computer: str) -> frozenset[PurePosixPath]:
         """Return the names of the files that ``computer`` retrieved."""
@@ -135,15 +141,21 @@ class ProviderError(Exception):
 
 
 class RunTakenOverError(ProviderError):
-    """Another computer holds the run: it took the run over.
+    """Another computer, or another app of this one, holds the run: it took the run over.
 
-    Only that computer retrieves, cancels or removes the run.
+    Only that computer, or that app, retrieves, cancels or removes the run.
     """
 
-    def __init__(self, ref: RunRef, holder: str) -> None:
-        """Keep where the run is, and the computer that holds it: ``""`` for none."""
+    def __init__(self, ref: RunRef, holder: str, *, other_app: bool = False) -> None:
+        """Keep where the run is, and the computer that holds it: ``""`` for none.
+
+        ``other_app``: the computer is this one, and another of its apps holds the run.
+        """
         super().__init__(
-            f"The computer {holder} holds the run in {ref.folder}: it took the run over. "
+            f"Another app on this computer holds the run in {ref.folder}: it took the run over. "
+            "Take the run over to retrieve or cancel it in this app."
+            if other_app
+            else f"The computer {holder} holds the run in {ref.folder}: it took the run over. "
             "Take the run over to retrieve or cancel it here."
             if holder
             else f"No computer holds the run in {ref.folder}. "
@@ -151,6 +163,7 @@ class RunTakenOverError(ProviderError):
         )
         self.ref = ref
         self.holder = holder
+        self.other_app = other_app
 
 
 class RunBusyError(ProviderError):
@@ -247,8 +260,8 @@ class Provider(Protocol):
 
         ``files`` are the app's files, by their path in the run's working folder, written there
         with the folder. A send that fails removes the run folder it made, if the machine still
-        answers and no other computer took the run over. Once it returns, the run is sent, and
-        waits for ``launch``.
+        answers and no other computer or app took the run over. Once it returns, the run is sent,
+        and waits for ``launch``.
         """
         ...
 
@@ -287,7 +300,7 @@ class Provider(Protocol):
     def cancel(self, ref: RunRef) -> None:
         """Stop the run, and return once it has ended. A run that has ended stays as it is.
 
-        Raise ``RunTakenOverError`` when another computer holds the run: it goes on.
+        Raise ``RunTakenOverError`` when another computer or app holds the run: it goes on.
         """
         ...
 
@@ -320,7 +333,7 @@ class Provider(Protocol):
     ) -> None:
         """Retrieve ``files`` of the run into ``destination``, if this computer holds the run.
 
-        Raise ``RunTakenOverError`` when another computer holds it, ``RunBusyError`` while
+        Raise ``RunTakenOverError`` when another computer or app holds it, ``RunBusyError`` while
         another app retrieves it, and ``RemoteCopyGoneError`` when its folder is gone: nothing
         is then written into ``destination``. The run folder records the files as retrieved once
         they are on this computer's disk: raise ``OSError`` when it refuses.
@@ -353,8 +366,8 @@ class Provider(Protocol):
     def remove(self, ref: RunRef) -> None:
         """Remove the run folder from the machine, if this computer holds the run.
 
-        Raise ``RunTakenOverError`` when another computer holds it, ``ProviderError`` when the
-        run goes on, and ``UnreadableError`` for a folder that nothing proves the companion
+        Raise ``RunTakenOverError`` when another computer or app holds it, ``ProviderError`` when
+        the run goes on, and ``UnreadableError`` for a folder that nothing proves the companion
         made: the folder is then kept. A folder gone already stays so.
         """
         ...

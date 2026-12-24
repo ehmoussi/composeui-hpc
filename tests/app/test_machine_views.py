@@ -1059,6 +1059,27 @@ def test_the_actions_on_the_runs_follow_who_holds_them(
     mine.wait_for(going_on, ExecutionState.completed)
 
 
+def test_a_run_that_another_app_of_this_computer_took_over_can_only_be_taken_back(
+    machines_app: MachinesApp,
+    records: RunRecordTable,
+    other_records: RunRecordTable,
+    server: Machine,
+) -> None:
+    """The computer holds it, for the other app: the row says so."""
+    mine = App(records, server)
+    run_id = mine.run("--steps", "1")
+    mine.wait_for(run_id, ExecutionState.completed)
+    App(other_records, server).jobs.provider("server").take_over(records.get(run_id).ref)
+    machines_app.show()
+
+    ((_, _, _, problem),) = _stored(machines_app)
+    _select_runs(machines_app.screen, run_id)
+
+    assert problem == "Another app on this computer took the run over."
+    buttons = machines_app.screen.stored_buttons
+    assert (buttons.remove.is_enabled, buttons.take_over.is_enabled) == (False, True)
+
+
 def test_runs_removed_once_the_user_confirms_leave_the_table(
     machines_app: MachinesApp, records: RunRecordTable, server: Machine
 ) -> None:

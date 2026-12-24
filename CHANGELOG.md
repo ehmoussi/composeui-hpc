@@ -13,6 +13,9 @@ release until version 1.0.
 - **`RemoteFiles.read` takes the run's results folder.** Give it the new argument `folder`, from
   `RunJobs.results_folder`: a file deleted from your computer, or cut there, no longer shows as
   retrieved, and "Remove from the machine…" counts it among the files that would be lost.
+- **`PlainProvider` takes the name of its app.** With the new argument `app`, a run that it takes
+  over is refused to your computer's other apps that have a name. `RunChecks` gives it by itself.
+  `RunTakenOverError`, `ObservedRun`, `StoredRun` and `RunResults` say `other_app`.
 - **"Take over" is enabled for a run that your computer holds but doesn't follow,** such as after an
   app that stopped during a takeover. Give `MachinesScreen.show` the new argument `followed`, from
   the new `RunRecordTable.followed`.
@@ -41,6 +44,9 @@ release until version 1.0.
 - **A run keeps its folder while another session of the app retrieves or copies it.** A takeover, or
   a new input folder (`relocate`), left its results in the old folder. It is now refused, with the
   reason, until the transfer has ended.
+- **Two apps on your computer no longer retrieve the same run.** When one took over a run of the
+  other, both still followed it, and its results could go to the first one alone. The first app now
+  shows the run as taken over, and the second one gets the files. Update ComposeUI HPC in both apps.
 - **A run canceled or removed on another computer no longer starts again.** A computer that slept
   between two tries of its send sent the run again, and computed it. The machine now refuses the
   send of a run removed there, and the run shows as failed, with the reason. The app also stops

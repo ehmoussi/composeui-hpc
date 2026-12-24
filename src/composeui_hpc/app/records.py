@@ -384,7 +384,7 @@ class RunRecordTable(SqliteTable):
         """Return the attempts on ``machine`` whose execution goes on, for its checking job.
 
         An attempt is there once a provider has read its state, and until that state has ended,
-        the user abandons or removes it, or another computer takes it over.
+        the user abandons or removes it, or another computer or app takes it over.
         """
         records = self._on(machine)
         return tuple(
@@ -501,8 +501,8 @@ class RunRecordTable(SqliteTable):
         """Return the names of the attempts on ``machine`` that these records follow, in order.
 
         A session or app of this computer sends them, they go on, or have their results on the
-        machine, or the user abandoned them and can follow them again. An attempt taken over by
-        another computer or removed isn't there, nor one whose send failed or was canceled, nor
+        machine, or the user abandoned them and can follow them again. An attempt removed, or taken
+        over by another computer or app, isn't there, nor one whose send failed or was canceled, nor
         one sent whose state was never read, nor one whose send the app's stop cut, which only
         Open ends, if the study has the run. When this computer holds one of these on the machine,
         such as after an app that stopped as it took the run over, ``MachinesScreen`` lets the
@@ -680,7 +680,7 @@ def _relocated(request: str, input_folder: LocalPath) -> str:
 def let_go(transfer: TransferState) -> bool:
     """Return whether this computer no longer follows a run in ``transfer``, whatever its state.
 
-    The user abandoned the run, or removed its folder, or another computer took it over. Its
+    The user abandoned the run, or removed its folder, or another computer or app took it over. Its
     execution state stays the last one read here, which can still say that it goes on.
     """
     if (
@@ -711,7 +711,7 @@ def note_launch(records: RunRecordTable, attempt: Attempt, reason: Optional[str]
 
     Nothing is written once the records say that the attempt no longer waits, read in the same
     statement: one that another session canceled, or read running, meanwhile stays as it is. So
-    does one that the user abandoned or removed, or that another computer took over: it isn't
+    does one that the user abandoned or removed, or that another computer or app took over: it isn't
     tried again.
     """
     with records.connection() as db:
@@ -765,7 +765,7 @@ def holds_machine(record: RunRecord) -> bool:
 
     A run whose send failed or was canceled never started. A run retrieved, removed from the
     machine leaves nothing that this computer still needs there. Nor does a run that the user
-    abandoned, or that another computer took over, whatever its last state: this computer let
+    abandoned, or that another computer or app took over, whatever its last state: this computer let
     its machine go.
     """
     transfer = record.transfer

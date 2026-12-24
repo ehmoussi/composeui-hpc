@@ -535,8 +535,8 @@ Done: `runner/providers/`, and the fake solver `examples/solver.py`.
 - `base.py`: the `Provider` protocol of §9, `RequestRefusedError` (a `ValueError`) and
   `ProviderError`. The protocol has `follow_log(ref, offset)` beyond the first sketch of §9:
   it returns the argv of the log's stream, which the app layer runs with `Job.run_process`.
-- `plain.py`: `PlainProvider(machine, transport, *, computer, timeout, cancel_grace, clock)`,
-  for `local` and `ssh` machines. Each method runs one command, with a timeout.
+- `plain.py`: `PlainProvider(machine, transport, *, computer, app, timeout, cancel_grace,
+  clock)`, for `local` and `ssh` machines. Each method runs one command, with a timeout.
   - `check(request)`: refuses a request for another machine, or with an environment that the
     machine lacks. A plain machine applies each field of `Resources`.
   - `new_attempt(request)`: the first attempt of a new run, its run ID from `clock`, its folder
@@ -1166,12 +1166,12 @@ Done: `PlainProvider.stored_runs`, `stored_sizes`, `take_over`, `retrieve` and `
 - `create_run_folder` writes `holder`, the computer that holds the run, with `request.json`.
   The computer that starts a run holds it.
 - `PlainProvider.stored_runs() -> StoredRuns` lists the folders of the workspace. One command
-  reads each folder's `request.json`, `holder` and `retrieved`; `states()` then reads the states
-  of the runs that could be read. `StoredRuns.runs` holds a `StoredRun` per folder whose
+  reads each folder's `request.json`, `holder`, `taken_over` and `retrieved`; `states()` then reads
+  the states of the runs that could be read. `StoredRuns.runs` holds a `StoredRun` per folder whose
   `request.json` is read: the `ref`, the `attempt`, the `computer` that started the run, the
-  `holder`, the `state`, the `retrieved` list of `Retrieval`s, and the `problem` of an unreadable
-  `retrieved`. `StoredRuns.unreadable` holds an `UnreadableFolder` per other folder, with its
-  `problem`. Each list is sorted by name.
+  `holder`, `other_app`, the `state`, the `retrieved` list of `Retrieval`s, and the `problem` of an
+  unreadable `retrieved`. `StoredRuns.unreadable` holds an `UnreadableFolder` per other folder, with
+  its `problem`. Each list is sorted by name.
 - Two types, not one `StoredRun` with `Optional` fields: an unreadable folder then can't hold an
   attempt or a state, and a readable one can't lack them. mypy checks it, not a test. Two lists,
   not one tuple of both types, so that a caller needs no `isinstance`. No caller needs the two
@@ -1187,8 +1187,8 @@ Done: `PlainProvider.stored_runs`, `stored_sizes`, `take_over`, `retrieve` and `
 - `retrieved` is versioned JSON, `RetrievedFile` in `runner/runfolder.py`: each retrieval with
   its computer, its time and its files.
 - `PlainProvider.take_over(ref) -> Attempt` runs one command under `flock` on the folder's
-  `lock`: it prints `request.json`, checks its format version line, creates `taken_over`, and
-  writes `holder`.
+  `lock`: it prints `request.json`, checks its format version line, writes `taken_over`, then
+  `holder`.
   Python reads the attempt from the output. A newer version's run raises `NewerFormatError`,
   and a folder without a valid `request.json` raises `UnreadableError`: `holder` stays.
 - **The format line must accept every format this version reads** (`REQUEST_FORMAT`, 2 since
@@ -1196,25 +1196,30 @@ Done: `PlainProvider.stored_runs`, `stored_sizes`, `take_over`, `retrieve` and `
   of take over and remove are the guard: an older version whose check passed would write
   `holder` on a run it then can't read. So `request.json` is written in the oldest format that
   holds its request (`request_format`), and an unset new field is left out of the JSON.
-- `PlainProvider.retrieve(ref, files, destination, *, progress)` calls `transfers.retrieve`
-  with a `wrapper`: the remote `tar` runs under the lock, after a check that `holder` names
-  this computer. `Transport.receive_tar` and `transfers.retrieve` take the `wrapper`, a command
-  put before `tar`. Then the machine's `python3`, under the lock, adds a `Retrieval` to
-  `retrieved`. After `PartlyRetrievedError`, only the files in place are recorded.
-- The errors: `RunTakenOverError(ref, holder)`, `RunBusyError(ref)` when the lock isn't free
-  within the provider's `timeout` (`flock -w`, `-E 75`), and `RemoteCopyGoneError(ref)`.
+- `PlainProvider.retrieve(ref, files, destination, *, progress)` calls `transfers.retrieve` with a
+  `wrapper`: the remote `tar` runs under the lock, after a check that `holder` names this computer.
+  `Transport.receive_tar` and `transfers.retrieve` take the `wrapper`, a command put before `tar`.
+  Then `sync_files` puts the files on this computer's disk, and the machine's `python3`, under the
+  lock, adds a `Retrieval` to `retrieved`. After `PartlyRetrievedError`, only the files in place are
+  recorded.
+- `PlainProvider(app=...)` names the app among those of its computer; `RunChecks` gives it. The
+  takeover writes `<computer>/<app>` in `taken_over`. The cancel, the retrieval and the removal read
+  it after `holder` (`_OTHER_APP`), and `ObservedRun`, `RunResults` and `StoredRun` say `other_app`.
+  Without `app`, a provider acts for the whole computer, and takes a run over for all its apps.
+- The errors: `RunTakenOverError(ref, holder, other_app=...)`, `RunBusyError(ref)` when the lock
+  isn't free within the provider's `timeout` (`flock -w`, `-E 75`), and `RemoteCopyGoneError(ref)`.
 - `PlainProvider.remove(ref)` removes the run folder under the lock, if this computer holds
   the run and the run can't go on: `exit_code` is written, or the session is gone, or `run.sh`
   was never launched, or was canceled before it started. A run that goes on raises
   `ProviderError`, "cancel it first". A folder gone already stays so.
 - `states()` gives a folder that is gone the reason of §10: "The remote copy no longer exists
   (perhaps retrieved from another computer)."
-- `PlainProvider.observe(refs)` gives an `ObservedRun` per run: its `RunState` and its `holder`,
-  read in the same command. `states()` keeps the `RunState`s alone: the holder is no part of a
-  run's execution state, and a record that compares two states must not see it.
-- `PlainProvider.cancel(ref)` raises `RunTakenOverError` when another computer holds the run. A
-  folder without `holder` is nobody else's: its run can be canceled.
-- `TransferState.taken_over` is the transfer state of a run that another computer took over.
+- `PlainProvider.observe(refs)` gives an `ObservedRun` per run: its `RunState`, its `holder` and
+  `other_app`, read in the same command. `states()` keeps the `RunState`s alone: the holder is no
+  part of a run's execution state, and a record that compares two states must not see it.
+- `PlainProvider.cancel(ref)` raises `RunTakenOverError` when another computer or app holds the run.
+  A folder without `holder` is nobody else's: its run can be canceled.
+- `TransferState.taken_over` is the transfer state of a run that another computer or app took over.
 - `transfers.retrieve` is no longer in the package's namespace: it doesn't check the holder.
 
 Pitfalls:
@@ -1286,6 +1291,11 @@ Pitfalls:
   during its send, then another session of this one takes it back: `holder` is the sender again. The
   send that fails then removed the folder that this session follows, before the app read its
   records. So a takeover leaves `taken_over`, and the removal of a failed send keeps such a folder.
+- **`holder` doesn't tell two apps of one computer apart.** After a takeover by the second one, both
+  retrieved the run, and the first one could remove the folder before the second one had its files.
+  `taken_over` names the computer beside the app: a takeover that is cut between the writes of
+  `taken_over` and `holder`, or one by version 0.1.0, which leaves `taken_over` as it is, then
+  names a computer that isn't the holder, and refuses nobody.
 - **A `tar` that fails before its first byte is a `TransferError`; one that fails later is
   not always.** When a requested file is missing, `tar` still ends the archive: the check of
   the members fails first, with `UnsafeArchiveError`. Either way, nothing is written.
@@ -1299,7 +1309,8 @@ A second app finds a held run, takes it over, retrieves it and removes it; the f
 retrieval is refused and writes nothing, then the first app reads the remote copy gone. The
 last of two takeovers holds the run. A folder without `holder` is retrieved once taken over, and
 its run can be canceled. The first computer's cancel of a run taken over is refused and leaves no
-mark, also before `pid` is written; the new holder's cancel ends the run.
+mark, also before `pid` is written; the new holder's cancel ends the run. Two apps of one computer
+do the same with `app=`.
 With the lock held by the test, a takeover, a retrieval and a removal raise `RunBusyError` and
 change nothing. A takeover during a retrieval's stream, held by a result bigger than the pipes,
 is refused. A fake `flock` removes the folder just before the real one: the takeover and the
@@ -1379,9 +1390,9 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
 - `RunJobs.cancel(run_id)` (done): a job that calls `provider.cancel`, then reads the run's state
   and records it. One cancel per run at a time: a second returns `None`. `can_cancel(record)`
   refuses an ended run, an abandoned one, one taken over, and one removed.
-- A run that another computer holds (done): the check, or the refused cancel, writes `taken_over`.
-  So does a send whose removal is refused: one that failed, that the user canceled, or that the
-  app's stop cut. `provider.send` raises its own error, not the holder's: `RunJobs` calls
+- A run that another computer or app holds (done): the check, or the refused cancel, writes
+  `taken_over`. So does a send whose removal is refused: one that failed, that the user canceled, or
+  that the app's stop cut. `provider.send` raises its own error, not the holder's: `RunJobs` calls
   `remove_failed_send` again after each failure to learn it, except `RunFolderExistsError`, whose
   folder isn't this send's. It writes only over the state that the attempt had before: the user can
   take the run back meanwhile, from another session. The end of a send, `sent` included, is written
@@ -1397,7 +1408,7 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
 - Pitfall: a check can read the old holder, then write after this app took the run back. Nothing
   would read the run again. The app's `RunChecks` (`app/checks.py`) counts the takeovers that
   the jobs of its sessions start and end: a holder read across one of them, or during the
-  takeover of this run, is dropped. It doesn't see the takeover of another app on this computer. So
+  takeover of this run, is dropped. It doesn't see the takeover of another window of the app. So
   `taken_over` reads the holder again once it has written: when this computer holds the run, the
   run is `sent` again. When the machine doesn't answer that second read, the run stays
   `taken_over`: take it over again then.

@@ -387,9 +387,9 @@ to the provider's `timeout`, plus the grace, plus 10 s.
   cancel at the end of a run leaves its exit code: `0` stays `completed`.
 - **A cancel before `run.sh` has written its `pid`** only marks the run. The run is then
   `canceled`. If `run.sh` starts later, it ends before the command starts.
-- **Only the computer that holds the run cancels it.** When another computer took the run over,
-  `cancel` raises `RunTakenOverError`, and the run goes on. Take it over first. A run that no
-  computer holds can be canceled from any computer.
+- **Only the computer that holds the run cancels it.** When another computer, or another app on your
+  computer, took the run over, `cancel` raises `RunTakenOverError`, and the run goes on. Take it
+  over first. A run that no computer holds can be canceled from any computer.
 - **Killing the local `ssh` doesn't stop the remote run.** Only `cancel` does.
 
 ## Caps on time, memory and cores
@@ -434,7 +434,7 @@ execution state:
 | `InputChangedError` | `start` | An input changed or was removed since the file list was dated: it isn't sent |
 | `WaitingForCoresError` | `start`, `launch` | The run is sent, and its cores aren't free: launch it later |
 | `BookingError` | `start`, `launch`, `free_cores` | The bookings script failed, such as without `python3` or `flock`, or for a run that has started already |
-| `RunTakenOverError` | `cancel` | Another computer holds the run: it goes on |
+| `RunTakenOverError` | `cancel` | Another computer holds the run, or another app on your computer took it over (`other_app`): it goes on |
 | `ProviderError` | `start`, `launch`, `cores`, `states`, `observe`, `wait`, `cancel`, `results`, `remove`, `stored_runs`, `take_over` | A command of the provider failed on the machine |
 | `TransportError` | each call that runs a command | The transport couldn't bring a command to its end |
 

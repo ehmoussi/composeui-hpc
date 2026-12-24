@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import functools
+import hashlib
 import logging
+import os
 import threading
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Callable, Optional, Union
@@ -33,7 +35,8 @@ if TYPE_CHECKING:
     from composeui.core.jobs import Job, Jobs, Task
 
     from composeui_hpc.app.records import RunRecord, RunRecordTable
-    from composeui_hpc.runner.model import Machine
+    from composeui_hpc.runner.model import Machine, RunRef
+    from composeui_hpc.runner.providers.base import ObservedRun
     from composeui_hpc.runner.transport import Transport
 
 __all__ = ["RunChecks"]
@@ -49,6 +52,20 @@ def utc_now() -> datetime:
 def other_than(*transfers: TransferState) -> tuple[TransferState, ...]:
     """Return the transfer states but ``transfers``: a write that expects them skips the others."""
     return tuple(state for state in TransferState if state not in transfers)
+
+
+def taken_error(
+    ref: RunRef, observed: Optional[ObservedRun], computer: str
+) -> Optional[RunTakenOverError]:
+    """Return the error of a run that another computer or app holds, or ``None``.
+
+    ``None`` too for a folder without a holder, or gone.
+    """
+    if observed is None or observed.holder is None:
+        return None
+    if observed.holder != computer or observed.other_app:
+        return RunTakenOverError(ref, observed.holder, other_app=observed.other_app)
+    return None
 
 
 @attrs.frozen
@@ -71,11 +88,12 @@ class RunChecks:
     runs. Pass it to ComposeUI's ``run``, as ``services=[checks.service]``, and give the
     ``RunChecks`` to each session's ``RunJobs``.
 
-    ``records`` is the file of the run records, as the app's model gives it to
-    ``shared(RunRecords, location=...)``. ``machines`` gives the machines as they are now.
-    ``computer`` names this computer in the run folders: ``None`` for its network name.
-    ``clock`` gives the time of the records. ``remote_log`` gives the ``remote.log`` of an
-    attempt, or ``None`` for none.
+    ``records`` is the file of the run records, as the app's model gives it to ``shared(RunRecords,
+    location=...)``. Its path also names the app among those of this computer: a run that one of
+    them takes over leaves the others. ``machines`` gives the machines as they are now.
+    ``computer`` names this computer in the run folders: ``None`` for its network name. ``clock``
+    gives the time of the records. ``remote_log`` gives the ``remote.log`` of an attempt, or
+    ``None`` for none.
     """
 
     def __init__(  # noqa: PLR0913 (each setting is a keyword argument with a default)
@@ -96,6 +114,7 @@ class RunChecks:
         self.computer = computer
         self.clock = clock
         self._remote_log = remote_log
+        self._location = records
 
         class Records(DatabaseModel):
             runs = shared(RunRecords, location=records)
@@ -141,7 +160,20 @@ class RunChecks:
 
     def through(self, machine: Machine, transport: Transport) -> PlainProvider:
         """Return the provider of ``machine`` through ``transport``."""
-        return PlainProvider(machine, transport, computer=self.computer, clock=self.clock)
+        return PlainProvider(
+            machine, transport, computer=self.computer, app=self._app, clock=self.clock
+        )
+
+    @functools.cached_property
+    def _app(self) -> str:
+        """The name of this app on its computer: a digest of the path of its records.
+
+        Every session of the app gives the same one. The machine doesn't learn the path. It is
+        read once: the sessions open keep their file when ``location`` gives another one later.
+        """
+        location = self._location() if callable(self._location) else self._location
+        path = os.path.normcase(location.resolve())
+        return hashlib.sha256(os.fsencode(path)).hexdigest()[:16]
 
     def held(self, provider: PlainProvider) -> PlainProvider:
         """Return ``provider`` with its commands held, for ``logged`` to write them later."""
@@ -189,14 +221,14 @@ class RunChecks:
         error: RunTakenOverError,
         takeovers: int,
     ) -> None:
-        """Record that another computer holds a run that goes on, as ``error`` says.
+        """Record that another computer or app holds a run that goes on, as ``error`` says.
 
         ``takeovers`` is ``takeovers()`` before the holder was read. If a job of a session took
         a run over since then, or takes this one over now, the holder read may be the one
         before: nothing is written, and the next check or cancel reads it again. Nor is
         anything written over another transfer state, such as a removal.
 
-        The holder is then read again: another app on this computer can have taken the run back
+        The holder is then read again: another window of this app can have taken the run back
         since the first read. The run is ``sent`` again when this computer holds it, and stays
         ``taken_over`` when the machine doesn't answer.
         """
@@ -210,14 +242,18 @@ class RunChecks:
                 reason=str(error),
                 unless=other_than(TransferState.sent),
             )
-        # another app on this computer can have taken the run back since the read, and recorded it
+        # another window of this app can have taken the run back since the read, and recorded it
         # before this write. One that takes it back after the read below records it after too
         try:
             provider = self.provider(error.ref.machine)
             observed = provider.observe([error.ref]).get(error.ref)
         except (ProviderError, TransportError, RequestRefusedError, MachinesError):
             return
-        if observed is None or observed.holder != provider.computer:
+        if (
+            observed is None
+            or observed.holder is None
+            or taken_error(error.ref, observed, provider.computer) is not None
+        ):
             return
         with self._takeovers_lock:
             if attempt.run_id in self._taking or self._takeovers != takeovers:
@@ -258,8 +294,8 @@ class RunChecks:
                 continue
             records.observe(record.attempt, observed.state)
             # a folder without a holder is nobody else's: its run is still followed
-            if observed.holder is not None and observed.holder != provider.computer:
-                error = RunTakenOverError(record.ref, observed.holder)
+            error = taken_error(record.ref, observed, provider.computer)
+            if error is not None:
                 self.taken_over(records, record.attempt, error, takeovers)
                 taken_over(record.attempt)
             elif observed.state.execution is ExecutionState.waiting_for_cores:

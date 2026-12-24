@@ -290,6 +290,8 @@ new = [f for f in results.files if f.name not in results.retrieved_by("laptop")]
 
 - **`results.retrieved_by` says which files a computer retrieved,** not where, nor whether they are
   still there. Look into the destination folder before you remove the run from the machine.
+- **`results.other_app` says whether another app on your computer took the run over:** `retrieve`
+  then raises `RunTakenOverError`.
 
 ## Retrieve the results
 
@@ -342,7 +344,7 @@ before it stay in place, and `PartlyRetrievedError` names both lists.
 | `UnsafeArchiveError` | A name or a member that isn't a requested file, such as a link out of the folder |
 | `PartlyRetrievedError` | Some files are in place, the others couldn't be moved there |
 | `RetrievalError` | The base of `DestinationMissingError`, `UnsafeArchiveError` and `PartlyRetrievedError`, not of `NotEnoughSpaceError`; alone, a result whose place is taken, or a Python that can't unpack safely |
-| `RunTakenOverError` | Another computer holds the run, named in its `holder`, or `""` when none holds it: take the run over to retrieve it. Nothing was retrieved |
+| `RunTakenOverError` | Another computer holds the run, named in its `holder` (`""` when none does), or another app on your computer took it over (`other_app`). Take the run over to retrieve it. Nothing was retrieved |
 | `RunBusyError` | Another app retrieves the run, or takes it over, now: try again once it has ended |
 | `RemoteCopyGoneError` | The run folder no longer exists, perhaps retrieved from another computer |
 | `OSError` | Your disk refused the files: they don't count as retrieved |
