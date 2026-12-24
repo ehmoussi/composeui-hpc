@@ -234,8 +234,9 @@ jobs:
 
           results = json.loads(os.environ["RESULTS"])
           failed = {job: r["result"] for job, r in results.items() if r["result"] != "success"}
-          # canceled on a Mac, such as past its time limit, the job can hide a test that failed
-          if failed.get("macos") == "cancelled" and found_no_mac():
+          # GitHub's API and pages say "cancelled" for this result. A job canceled on a Mac, such as
+          # past its time limit, can hide a test that failed
+          if failed.get("macos") == "abandoned" and found_no_mac():
               del failed["macos"]
               print("::warning::GitHub found no Mac: the macOS tests did not run.")
           if failed:
