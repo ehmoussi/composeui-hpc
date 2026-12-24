@@ -29,9 +29,10 @@ check a commit's branch and message against a part of the rules of `AGENTS.md` (
 Two workflows run on each pull request:
 
 - **`ci.yml`** runs the checks, the tests, the specs and the documentation's build. Its job
-  "Required checks" passes only when the other jobs that run on a pull request pass. A job of a
-  matrix has a name that changes with the matrix, such as `check (3.9)`, so the ruleset requires
-  this one job in their place.
+  "Required checks" passes only when the other jobs that run on a pull request pass. One exception:
+  GitHub cancels the job `macos` when it finds no Mac for it. "Required checks" then passes with a
+  warning. A macOS test that fails still blocks the merge. A job of a matrix has a name that changes
+  with the matrix, such as `check (3.9)`, so the ruleset requires "Required checks" in their place.
 - **`pull-request.yml`** runs the hooks of `.githooks/` on the branch's name and on each commit's
   message. Its job `commits` also refuses a `fixup!` commit: fold it into its commit first.
 
