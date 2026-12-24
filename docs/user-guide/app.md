@@ -527,8 +527,9 @@ main_view.loaded.connect(lambda: jobs.follow(model.study.runs.ids()))
   while the app is closed.
 - **A run whose send the app's stop cut** gets the transfer state `failed`, with the reason "The app
   stopped while it sent the run.", and its folder is removed from the machine. When the machine
-  doesn't answer, the run stays as it is, for the next Open. When another computer took the run over
-  meanwhile, the run is `taken_over`, and its folder stays.
+  doesn't answer, or another app holds the run folder's lock, the run stays as it is, for the next
+  Open. When another computer took the run over meanwhile, the run is `taken_over`, and its folder
+  stays.
 - **A run sent, whose launch the app's stop cut,** gets the execution state `unknown`. The
   checking task reads its folder, and launches it when its cores are free.
 - **The retrievals that the app's stop cut go on,** and `transfer_ended` is called again for each

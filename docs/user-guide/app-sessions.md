@@ -64,9 +64,14 @@ reads the folders of the run's abandoned attempts first:
   retrieved.
 - **One that another computer took over meanwhile is `taken_over`.**
 - **One whose send was cut, and that your computer holds, ends as Open ends it:** `failed`, and its
-  folder removed.
+  folder removed. If all its inputs were sent, or the run was launched or taken over, before the
+  app stopped, it is `sent` again instead. It starts if all its inputs were sent. Otherwise, cancel
+  it, then remove it.
 - **The job fails, and the run stays `abandoned`,** when the machine isn't in the list, doesn't
-  answer, or no longer has a folder for the run.
+  answer, or no longer has the folder of a run whose state was read. It fails too while another
+  session or app of your computer still sends the run. For a run whose state was never read, it
+  also fails while another app locks the run folder, such as for a retrieval. Follow the run again
+  once that has ended.
 
 ## A study that moved
 

@@ -1440,6 +1440,15 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   checking round also reads the record again before it launches a waiting run. The records'
   `schema_version` 3 changes no table: an older app then refuses records it can't read. Nor does
   5, for `send_canceled`.
+  - Pitfall: another session can still send the run when the user follows it again. The run would
+    be `sending` once sent, and the next Open would remove it as a cut send. So `follow_again`
+    takes the attempt's claim first, and refuses when a send holds it. It then reads the record
+    again, and keeps the claim until it has written: the send can end just after the click.
+  - Pitfall: a record without an execution state isn't always a cut send. The app can stop once the
+    run is launched, before it writes so. The machine then refuses to remove the folder, with
+    `KeptRunError`, and the run is `sent` again. Or it can stop between the send and the launch: the
+    folder reads `waiting_for_cores`, and the checks launch it. After any other refusal, such as for
+    a folder without `request.json`, the send is `failed`: nothing would ever start this run.
 - `RunRecord.cores` (done): the cores that the attempt got, from the last `RunState`. `observe`
   keeps the cores read before when a state comes without them. `schema_version` 6 adds their column.
   The memory cap of `RunState` is kept the same way: `schema_version` 8 adds its column.

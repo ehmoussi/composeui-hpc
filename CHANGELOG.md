@@ -37,6 +37,11 @@ release until version 1.0.
   follows. A Retry that waited for its turn could also forget the attempt that it follows. Nor
   does the run stay shown as taken over when a check had read the other computer as its holder just
   before.
+- **"Follow again" no longer lets the app remove a run that waits.** When another session still sent
+  the run, the next Open took it for a send that had stopped. "Follow again" now asks you to wait
+  until the send has ended. A run that was sent or launched just before the app stopped is followed
+  again, and no longer shows as failed. At Open, a send that the app's stop cut no longer shows as
+  failed while another app locks its folder: the next Open ends it.
 - **A run no longer computes when the machine's disk is full as it starts.** `run.sh` started the
   command even when it couldn't write its `pid`. The app said that the run didn't start, or that the
   machine stopped, and another run could take its cores. The command now never starts, and the run

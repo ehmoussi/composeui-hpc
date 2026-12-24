@@ -1147,9 +1147,9 @@ def test_a_lost_connection_leaves_the_execution_state_and_comes_back(
     app.wait_for(run_id, ExecutionState.completed)
 
 
-def _attempt(app: App, run_id: str) -> Attempt:
+def _attempt(app: App, run_id: str, *arguments: str) -> Attempt:
     return Attempt(
-        run_id=run_id, number=1, request=request(), folder=app.machine.workspace / run_id
+        run_id=run_id, number=1, request=request(*arguments), folder=app.machine.workspace / run_id
     )
 
 
@@ -1166,9 +1166,9 @@ def _record(app: App, run_id: str, transfer: TransferState) -> Run:
     return run
 
 
-def _record_sent(app: App, run_id: str) -> Run:
+def _record_sent(app: App, run_id: str, *arguments: str) -> Run:
     """Record a run that is sent, and whose launch the app's stop cut."""
-    attempt = _attempt(app, run_id)
+    attempt = _attempt(app, run_id, *arguments)
     run = Run(id=run_id, request=attempt.request, computer="laptop")
     now = datetime.now(timezone.utc)
     app.records.add(run, attempt, now)
@@ -3910,6 +3910,78 @@ def test_a_takeover_is_recorded_at_once_for_the_other_apps(
     assert (record.attempt.number, record.transfer) == (2, TransferState.sent)
 
 
+def test_open_ends_the_cut_sends_beside_an_attempt_that_a_retry_forgets(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The retry found that another computer had made the attempt, as Open claimed it."""
+    _record(app, "retried", TransferState.failed)
+    first = app.records.get("retried").attempt
+    second = app.jobs.provider("server").next_attempt(first, Resources())
+    app.records.add_attempt(second, datetime.now(timezone.utc))
+    _record(app, "cut", TransferState.sending)
+    claim = RunRecordTable.claim
+
+    def forgotten_first(records: RunRecordTable, attempt: Attempt) -> FileClaim | None:
+        if attempt == second:
+            records.forget(attempt)
+        return claim(records, attempt)
+
+    monkeypatch.setattr(RunRecordTable, "claim", forgotten_first)
+
+    app.jobs.follow(["retried", "cut"])
+
+    app.wait_for_transfer("cut", TransferState.failed)
+
+
+def test_a_run_sent_whole_as_the_app_stopped_starts_once_followed_again(app: App) -> None:
+    """Nothing of its send is left to do: Open would launch it too."""
+    run = _record_sent(app, "whole", "--steps", "1")
+    app.jobs.abandon(run.id)
+
+    assert app.outcome(app.jobs.follow_again(run.id)) == run.id
+
+    app.wait_for(run.id, ExecutionState.completed)
+
+
+def test_a_run_taken_over_as_the_app_stopped_is_followed_again_after_an_abandon(app: App) -> None:
+    """Another session took it over before its launch: its folder is no failed send's."""
+    _record(app, "taken", TransferState.sending)
+    app.jobs.provider("server").take_over(app.records.get("taken").ref)
+    app.jobs.abandon("taken")
+
+    assert app.outcome(app.jobs.follow_again("taken")) == "taken"
+
+    assert app.records.get("taken").transfer is TransferState.sent
+    assert app.folder("taken").exists()
+
+
+@pytest.mark.parametrize("click", ["follow again", "open"])
+def test_a_run_without_a_state_stays_as_it_is_while_another_app_holds_its_lock(
+    app: App, monkeypatch: pytest.MonkeyPatch, click: str
+) -> None:
+    """Such as for a retrieval: ``failed``, it would hide a run that computes or has ended."""
+    _record(app, "busy", TransferState.sending)
+    remove = remove_failed_send
+
+    def busy(provider: PlainProvider, ref: RunRef) -> None:
+        if ref.folder.name == "busy":
+            raise RunBusyError(ref)
+        remove(provider, ref)
+
+    monkeypatch.setattr(jobs_module, "remove_failed_send", busy)
+    before = TransferState.sending
+    if click == "open":
+        _record(app, "cut", TransferState.sending)
+        app.jobs.follow(["busy", "cut"])
+        app.wait_for_transfer("cut", TransferState.failed)  # Open goes on with the others
+    else:
+        app.jobs.abandon("busy")
+        before = TransferState.abandoned
+        assert isinstance(app.outcome(app.jobs.follow_again("busy")), RunBusyError)
+
+    assert app.records.get("busy").transfer is before
+
+
 @pytest.mark.parametrize(("slept", "tries"), [(timedelta(hours=23), 2), (timedelta(hours=25), 1)])
 def test_a_send_that_began_more_than_a_day_ago_is_not_tried_again(
     app: App, monkeypatch: pytest.MonkeyPatch, slept: timedelta, tries: int
@@ -3937,6 +4009,117 @@ def test_a_send_that_began_more_than_a_day_ago_is_not_tried_again(
     assert ("began more than a day ago" in str(error)) == (tries == 1)
     assert "the connection dropped" in str(record.transfer_reason)
     assert can_retry(record)
+
+
+def test_a_run_launched_as_the_app_stopped_is_followed_again_after_an_abandon(
+    app: App, on_path: Callable[[str, str], None]
+) -> None:
+    """Its record has no state: it isn't a cut send, and its folder says that it runs.
+
+    Its files can't be listed, as when the run removes one at that moment.
+    """
+    run = _record_sent(app, "launched", "--wait-for", f"../{GATE}")
+    attempt = app.records.get(run.id).attempt
+    app.jobs.provider("server").launch(attempt)
+    app.jobs.abandon(run.id)
+    on_path(
+        "find",
+        '[ -e "$PWD/find-works" ] && exec /usr/bin/find "$@"\n'
+        'echo "find: No such file or directory" >&2; exit 1',
+    )
+
+    assert app.outcome(app.jobs.follow_again(run.id)) == run.id
+
+    record = app.records.get(run.id)
+    assert (record.transfer, record.transfer_reason) == (TransferState.sent, None)
+    assert record.execution is not None
+    (app.folder(run.id) / GATE).touch()
+    app.wait_for(run.id, ExecutionState.completed)
+
+
+@pytest.mark.parametrize("machine", ["ssh"], indirect=True)
+def test_a_cut_send_stays_abandoned_when_its_machine_doesn_t_answer(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Followed again, it would be ``sending`` with no send, and hold its machine."""
+    _record(app, "cut", TransferState.sending)
+    app.jobs.abandon("cut")
+    monkeypatch.setenv("FAKE_SSH_FAIL", "refused")
+
+    assert isinstance(app.outcome(app.jobs.follow_again("cut")), TransportError)
+
+    assert app.records.get("cut").transfer is TransferState.abandoned
+
+
+def test_a_run_whose_send_ends_just_as_it_is_followed_again_stays_in_the_line(
+    app: App, mesh: FileList, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The click read it without a state: ended as a cut send, its folder would be removed."""
+    app.machine = _with_cores(app.machine, (max(os.sched_getaffinity(0)),))
+    first = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(first, ExecutionState.running)
+    held = HeldSend(monkeypatch, "while")
+    job = app.jobs.run(request(), mesh)
+    other = App(app.records, app.machine, case=app.case, checks=app.checks)
+    claim = RunRecordTable.claim
+
+    def claims_once_sent(records: RunRecordTable, attempt: Attempt) -> Union[FileClaim, None]:
+        held.release.set()
+        deadline = time.monotonic() + DEADLINE_S
+        while (taken := claim(records, attempt)) is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return taken
+
+    try:
+        assert held.arrived.wait(DEADLINE_S)
+        run_id = held.sent[0]
+        other.jobs.abandon(run_id)
+        monkeypatch.setattr(RunRecordTable, "claim", claims_once_sent)
+
+        assert other.outcome(other.jobs.follow_again(run_id)) == run_id
+    finally:
+        held.release.set()
+    assert app.outcome(job) == run_id
+
+    record = app.records.get(run_id)
+    assert record.transfer is TransferState.sent
+    assert app.folder(run_id).is_dir()
+    other.jobs.follow([run_id])
+    (app.folder(first) / GATE).touch()
+    app.wait_for(run_id, ExecutionState.completed)
+
+
+def test_a_run_abandoned_while_another_session_sends_it_is_followed_again_once_sent(
+    app: App, mesh: FileList, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Followed again too early, it would stay ``sending``: Open would remove it as it waits."""
+    app.machine = _with_cores(app.machine, (max(os.sched_getaffinity(0)),))
+    first = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(first, ExecutionState.running)
+    held = HeldSend(monkeypatch, "while")
+    job = app.jobs.run(request(), mesh)
+    other = App(app.records, app.machine, case=app.case, checks=app.checks)
+    try:
+        assert held.arrived.wait(DEADLINE_S)
+        run_id = held.sent[0]
+        other.jobs.abandon(run_id)
+
+        error = other.outcome(other.jobs.follow_again(run_id))
+
+        assert isinstance(error, RequestRefusedError)
+        assert "follow it again once its send has ended" in str(error)
+        assert app.records.get(run_id).transfer is TransferState.abandoned
+    finally:
+        held.release.set()
+    assert app.outcome(job) == run_id
+
+    assert other.outcome(other.jobs.follow_again(run_id)) == run_id
+
+    other.jobs.follow([run_id])
+    app.wait_for(run_id, ExecutionState.waiting_for_cores)
+    assert app.records.get(run_id).transfer is TransferState.sent
+    (app.folder(first) / GATE).touch()
+    app.wait_for(run_id, ExecutionState.completed)
 
 
 def test_a_run_is_abandoned_with_each_attempt_that_holds_its_machine(app: App) -> None:
@@ -4133,6 +4316,19 @@ def test_a_cut_send_abandoned_then_followed_again_ends_as_open_ends_it(app: App)
     assert record.transfer is TransferState.failed
     assert record.transfer_reason == "The app stopped while it sent the run."
     assert _workspace(app) == []
+
+
+def test_a_cut_send_whose_folder_can_t_be_removed_is_failed_once_followed_again(app: App) -> None:
+    """Cut before its request.json, it has no run: ``sent``, it would seem to start for ever."""
+    _record(app, "cut", TransferState.sending)
+    (app.folder("cut") / "request.json").unlink()
+    app.jobs.abandon("cut")
+
+    assert app.outcome(app.jobs.follow_again("cut")) == "cut"
+
+    record = app.records.get("cut")
+    assert (record.transfer, record.execution) == (TransferState.failed, None)
+    assert "Its folder on the machine is kept" in str(record.transfer_reason)
 
 
 def test_a_run_followed_again_with_one_folder_gone_stays_abandoned_whole(app: App) -> None:
