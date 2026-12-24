@@ -66,11 +66,14 @@ class _AskedChecks(RunChecks):
         super().read_states(records, "machine", lambda _: None)
 
 
-class _Computer:
+class Computer:
     """The app of one computer: its records, and the jobs that drive its runs."""
 
-    def __init__(self, name: str, home: Path, machine: Machine) -> None:
-        file = home / f"{name}.sqlite"
+    def __init__(
+        self, name: str, home: Path, machine: Callable[[], Machine], app: str = ""
+    ) -> None:
+        """Open the records of `app` on the computer `name`; `machine` gives the machine now."""
+        file = home / f"{app or name}.sqlite"
 
         class Model(DatabaseModel):
             runs = shared(RunRecords, location=file)
@@ -80,14 +83,14 @@ class _Computer:
         self.folder = home / name  # the input folder of its runs, where their results come
         self.folder.mkdir(exist_ok=True)  # another session of the app has it too
         self.main_view = MainView()
-        self.checks = _AskedChecks(file, lambda: [machine], computer=name)
+        self.checks = _AskedChecks(file, lambda: [machine()], computer=name)
         self._service = contextlib.ExitStack()
         self._service.enter_context(running_services(self.checks.service))
         self.study: list[str] = []
         self.jobs = RunJobs(
             self.main_view, self.records, self.checks, self.study.append, retry_delay=0.01
         )
-        self.provider = self.jobs.provider(machine.name)
+        self.provider = self.jobs.provider(machine().name)
 
     def outcome(self, job: Optional[Job[Any, Any]]) -> object:
         """Wait for the end of `job`; return its result, or its error, which a trace expects."""
@@ -130,7 +133,7 @@ def _execution(record: RunRecord) -> str:
     return "failed" if state.ended else "on"
 
 
-def _transfer(record: RunRecord) -> str:
+def transfer_name(record: RunRecord) -> str:
     """Return the spec's name of the attempt's transfer state."""
     if record.transfer is TransferState.waiting_to_send:
         return "sending"
@@ -171,10 +174,10 @@ class Trace:
             tmpdir=PurePosixPath(home),
             environments=(Environment(name="any", path=PurePosixPath("/usr")),),
         )
-        self.laptop = _Computer("laptop", home, machine)
+        self.laptop = Computer("laptop", home, lambda: machine)
         #: another session of the laptop's app: the same records, other jobs
-        self.session = _Computer("laptop", home, machine)
-        self.desk = _Computer("desk", home, machine)
+        self.session = Computer("laptop", home, lambda: machine)
+        self.desk = Computer("desk", home, lambda: machine)
         self.run_id = ""
         self.holders: list[dict[str, Any]] = [{"name": "nobody", "taken": False}] * attempts
         self.lines: list[dict[str, Any]] = []
@@ -206,10 +209,10 @@ class Trace:
 
     def _transfer(self, record: RunRecord) -> str:
         """Return the transfer state in the spec: without a retrieval, the run stays sent."""
-        transfer = _transfer(record)
+        transfer = transfer_name(record)
         return transfer if self.retrieves or transfer not in {"retrieving", "retrieved"} else "sent"
 
-    def _records(self, computer: _Computer) -> list[dict[str, str]]:
+    def _records(self, computer: Computer) -> list[dict[str, str]]:
         found = [{"transfer": "none", "execution": "none"} for _ in range(self.attempts)]
         for record in computer.records.attempts(self.run_id):
             found[record.attempt.number - 1] = {
@@ -293,7 +296,7 @@ class Trace:
         self.log()
         return outcome
 
-    def retry(self, computer: _Computer, *, fails: str = "") -> None:
+    def retry(self, computer: Computer, *, fails: str = "") -> None:
         """Try the run again on `computer`; with `fails`, check that it fails for this reason."""
         with self._sends():
             job = computer.jobs.retry(self.run_id, Resources())
@@ -303,39 +306,39 @@ class Trace:
                 computer.done(job)
         self.log()
 
-    def open(self, computer: _Computer) -> None:
+    def open(self, computer: Computer) -> None:
         """Open the study again on `computer`, which follows its run."""
         computer.jobs.follow([self.run_id])
         computer.main_view.jobs.wait(DEADLINE_S)
         self.log()
 
-    def check(self, computer: _Computer) -> None:
+    def check(self, computer: Computer) -> None:
         """Read the run's state on `computer`, as its service does."""
         computer.checks.check(computer.records)
         self.log()
 
-    def take_over(self, computer: _Computer) -> None:
+    def take_over(self, computer: Computer) -> None:
         """Take the run over on `computer`, from its Machines screen."""
         stored = computer.provider.stored_runs().runs[0]
         computer.done(computer.jobs.take_over(stored, computer.folder))
         self.log()
 
-    def cancel(self, computer: _Computer) -> None:
+    def cancel(self, computer: Computer) -> None:
         """Cancel the last attempt on `computer`."""
         computer.done(computer.jobs.cancel(self.run_id))
         self.log()
 
-    def remove(self, computer: _Computer) -> None:
+    def remove(self, computer: Computer) -> None:
         """Remove the run from the machine on `computer`."""
         computer.done(computer.jobs.remove(computer.provider.stored_runs().runs[:1]))
         self.log()
 
-    def abandon(self, computer: _Computer) -> None:
+    def abandon(self, computer: Computer) -> None:
         """Stop following the run on `computer`, whose machine doesn't answer."""
         computer.jobs.abandon(self.run_id)
         self.log()
 
-    def follow_again(self, computer: _Computer) -> None:
+    def follow_again(self, computer: Computer) -> None:
         """Follow the abandoned run again on `computer`."""
         computer.done(computer.jobs.follow_again(self.run_id))
         self.log()
@@ -349,11 +352,11 @@ class Trace:
         )
         self.log()
 
-    def retrieved(self, computer: _Computer, number: int = 1) -> None:
+    def retrieved(self, computer: Computer, number: int = 1) -> None:
         """Wait until the app has retrieved the attempt, and removed its folder."""
         computer.main_view.jobs.wait(
             DEADLINE_S,
-            until=lambda: _transfer(computer.records.attempt(self.run_id, number)) == "cleared",
+            until=lambda: transfer_name(computer.records.attempt(self.run_id, number)) == "cleared",
         )
         self.log()
 

@@ -31,8 +31,10 @@ SPECS = Path(__file__).resolve().parent
 RECORDERS = {
     "Bookings": "bookings_traces",
     "Records": "records_traces",
+    "Retrieval": "retrieval_traces",
     "Retries": "retries_traces",
     "RunFolder": "run_folder_traces",
+    "TwoApps": "two_apps_traces",
 }
 
 #: the steps of the spec that the code can take between two lines of a trace: a launch books,
