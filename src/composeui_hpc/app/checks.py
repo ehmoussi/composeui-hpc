@@ -46,9 +46,9 @@ def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def other_than(transfer: TransferState) -> tuple[TransferState, ...]:
-    """Return the transfer states but ``transfer``: a write that expects it skips the others."""
-    return tuple(state for state in TransferState if state is not transfer)
+def other_than(*transfers: TransferState) -> tuple[TransferState, ...]:
+    """Return the transfer states but ``transfers``: a write that expects them skips the others."""
+    return tuple(state for state in TransferState if state not in transfers)
 
 
 @attrs.frozen
@@ -195,6 +195,10 @@ class RunChecks:
         a run over since then, or takes this one over now, the holder read may be the one
         before: nothing is written, and the next check or cancel reads it again. Nor is
         anything written over another transfer state, such as a removal.
+
+        The holder is then read again: another app on this computer can have taken the run back
+        since the first read. The run is ``sent`` again when this computer holds it, and stays
+        ``taken_over`` when the machine doesn't answer.
         """
         with self._takeovers_lock:
             if attempt.run_id in self._taking or self._takeovers != takeovers:
@@ -205,6 +209,24 @@ class RunChecks:
                 self.clock(),
                 reason=str(error),
                 unless=other_than(TransferState.sent),
+            )
+        # another app on this computer can have taken the run back since the read, and recorded it
+        # before this write. One that takes it back after the read below records it after too
+        try:
+            provider = self.provider(error.ref.machine)
+            observed = provider.observe([error.ref]).get(error.ref)
+        except (ProviderError, TransportError, RequestRefusedError, MachinesError):
+            return
+        if observed is None or observed.holder != provider.computer:
+            return
+        with self._takeovers_lock:
+            if attempt.run_id in self._taking or self._takeovers != takeovers:
+                return  # a session of this app takes it back: its job records it
+            records.set_transfer(
+                attempt,
+                TransferState.sent,
+                self.clock(),
+                unless=other_than(TransferState.taken_over),
             )
 
     def read_states(

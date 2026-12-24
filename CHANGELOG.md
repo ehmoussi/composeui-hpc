@@ -32,6 +32,11 @@ release until version 1.0.
 - **Two attempts of a run no longer compute at once.** Two computers could each try the same run
   again. The machine now refuses an attempt while an earlier one goes on, or once a later one is
   there. Update ComposeUI HPC on each of your computers.
+- **A run taken over again in another session no longer shows as failed, nor disappears.** When its
+  first send failed later, or was canceled, this end was written over the run that the other session
+  follows. A Retry that waited for its turn could also forget the attempt that it follows. Nor
+  does the run stay shown as taken over when a check had read the other computer as its holder just
+  before.
 - **A run no longer computes when the machine's disk is full as it starts.** `run.sh` started the
   command even when it couldn't write its `pid`. The app said that the run didn't start, or that the
   machine stopped, and another run could take its cores. The command now never starts, and the run

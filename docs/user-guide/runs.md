@@ -165,10 +165,11 @@ restarts.
 
 **Send, then launch, to tell the errors apart.** `start` calls `provider.send(attempt, inputs,
 progress)`, then `provider.launch(attempt)`. An error of `send` removes the run folder, if the
-machine still answers: the run can start again from the start. It keeps the folder of a run that
-another computer [took over](stored-runs.md#take-a-run-over) meanwhile. An error of `launch` comes
-after the inputs are sent: the run's transfer state is then `sent`, and its execution state tells
-whether it started. The run folder is kept: `run.sh` may still start. An app calls the two apart.
+machine still answers: the run can start again from the start. It keeps the folder of a run that a
+computer [took over](stored-runs.md#take-a-run-over) meanwhile, also yours. An error of `launch`
+comes after the inputs are sent: the run's transfer state is then `sent`, and its execution state
+tells whether it started. The run folder is kept: `run.sh` may still start. An app calls the two
+apart.
 
 **A run starts once.** A second launch of the same attempt, from your computer or another, is
 refused with `BookingError`. When the machine's disk is full as the run starts, the command doesn't

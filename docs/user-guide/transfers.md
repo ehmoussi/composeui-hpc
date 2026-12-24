@@ -138,10 +138,11 @@ ref = provider.start(attempt, inputs=inputs, progress=show_bytes_sent)
   /scratch/user/my-app: 12.0 GB needed, 3.1 GB free."
 - **One tar stream** goes through the transport. `progress` gets the bytes sent so far.
 - **A send that fails removes the run folder**, so that a new try starts again from the start. It
-  keeps the folder when another computer [took the run over](stored-runs.md#take-a-run-over)
-  meanwhile. With the runner layer alone, call `start` again. `RunJobs` of the app layer tries a
-  send that the connection drops again, up to 3 times: first after 2 s, then each time twice as
-  long.
+  keeps the folder when a computer [took the run over](stored-runs.md#take-a-run-over) meanwhile.
+  This can be your own computer, from another session. With the runner layer alone, call `start`
+  again. `RunJobs` of the app layer tries a send that the connection drops again, up to 3 times:
+  first after 2 s, then each time twice as long. It doesn't try again a send that began more than a
+  day ago.
 
 ## Keep the inputs as they are at Run
 

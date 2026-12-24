@@ -6,10 +6,12 @@ main view that no toolkit shows: on this computer, or over the fake ``ssh``.
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import json
 import logging
 import os
+import platform
 import shutil
 import sqlite3
 import subprocess
@@ -27,7 +29,12 @@ from composeui.core.jobs import JobCanceledError
 from composeui.core.services import ServiceError
 from composeui.core.view import MainView
 
-from composeui_hpc.app import RunChecks, RunJobs, RunRecordTable, removed_from_machine
+from composeui_hpc.app import (
+    RunChecks,
+    RunJobs,
+    RunRecordTable,
+    removed_from_machine,
+)
 from composeui_hpc.app import jobs as jobs_module
 from composeui_hpc.app.jobs import (
     LogConnection,
@@ -2374,6 +2381,62 @@ def _take_elsewhere(app: App, run_id: str) -> None:
     desktop.take_over(app.records.get(run_id).ref)
 
 
+@pytest.mark.parametrize("named", [True, False], ids=["named", "machine's own name"])
+@pytest.mark.parametrize(
+    ("second_read", "expected"),
+    [
+        ("held here", TransferState.sent),
+        ("folder gone", TransferState.taken_over),
+        ("no answer", TransferState.taken_over),
+        ("taken over here", TransferState.taken_over),
+    ],
+)
+def test_a_run_that_another_app_took_back_during_a_check_is_still_followed(
+    app: App,
+    monkeypatch: pytest.MonkeyPatch,
+    second_read: str,
+    expected: TransferState,
+    *,
+    named: bool,
+) -> None:
+    """The check read the desktop as the holder, before the other app here took the run back.
+
+    It reads the holder again. A takeover by a session of this app records the run itself.
+    """
+    run_id = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(run_id, ExecutionState.running)
+    observe = PlainProvider.observe
+    _no_check_reads(app, monkeypatch)
+    record = app.records.get(run_id)
+    if not named:
+        app.checks.computer = None
+        (app.folder(run_id) / "holder").write_text(f"{platform.node()}\n")
+    no_answer = PlainProvider.observe
+
+    def reads(provider: PlainProvider, refs: Sequence[RunRef]) -> dict[RunRef, ObservedRun]:
+        if threading.current_thread() is not threading.main_thread() or second_read == "no answer":
+            return no_answer(provider, refs)
+        if second_read == "taken over here":
+            app.checks.start_takeover(run_id)
+        read = observe(provider, refs)
+        if second_read == "folder gone":
+            gone = RunState(ExecutionState.unknown, datetime.now(timezone.utc))
+            return {ref: ObservedRun(state=gone, holder=None) for ref in read}
+        return read
+
+    monkeypatch.setattr(PlainProvider, "observe", reads)
+
+    app.checks.taken_over(
+        app.records,
+        record.attempt,
+        RunTakenOverError(record.ref, "desktop"),
+        app.checks.takeovers(),
+    )
+
+    assert app.records.get(run_id).transfer is expected
+    (app.folder(run_id) / GATE).touch()
+
+
 def test_a_run_taken_over_while_it_goes_on_is_let_go_at_the_next_check(app: App) -> None:
     """It is ``taken_over`` before it ends, and the app is told at Open; the run goes on.
 
@@ -2556,6 +2619,144 @@ def test_a_run_that_another_session_takes_back_during_its_send_stays_here(
 
     assert isinstance(error, RunTakenOverError)
     assert app.records.get(app.study[0]).transfer is TransferState.sent
+
+
+def _takes_back_then_drops(
+    app: App, monkeypatch: pytest.MonkeyPatch, *, removes: bool = False
+) -> list[Attempt]:
+    """Make the first try of a send drop, once another session took the run back here.
+
+    The desktop had taken it over meanwhile. The run is sent, and waits to be launched, or the
+    session ``removes`` it. Return the attempt of each try.
+    """
+    send = PlainProvider.send
+    tries: list[Attempt] = []
+
+    def drops(provider: PlainProvider, attempt: Attempt, *args: Any) -> None:  # noqa: ANN401 (send's own)
+        tries.append(attempt)
+        send(provider, attempt, *args)
+        _take_elsewhere(app, attempt.run_id)
+        app.records.set_transfer(
+            provider.take_over(app.records.get(attempt.run_id).ref),
+            TransferState.sent,
+            datetime.now(timezone.utc),
+        )
+        if removes:
+            provider.remove(app.records.get(attempt.run_id).ref)
+            app.records.set_transfer(attempt, TransferState.removed, datetime.now(timezone.utc))
+        raise ConnectionFailedError(SSHErrorKind.refused, "refused")
+
+    monkeypatch.setattr(PlainProvider, "send", drops)
+    monkeypatch.setattr(jobs_module, "SEND_RETRY_DELAY_S", 0.01)
+    return tries
+
+
+@pytest.mark.parametrize("retries", [0, 3])
+def test_a_send_that_fails_leaves_a_run_that_another_session_took_back(
+    app: App, monkeypatch: pytest.MonkeyPatch, retries: int
+) -> None:
+    """The run and its folder are that session's: it is no failure, and isn't sent again."""
+    tries = _takes_back_then_drops(app, monkeypatch)
+    monkeypatch.setattr(jobs_module, "SEND_RETRIES", retries)
+
+    error = app.outcome(app.jobs.run(request()))
+
+    assert isinstance(error, ConnectionFailedError)
+    assert len(tries) == 1
+    record = app.records.get(app.study[0])
+    assert (record.transfer, record.transfer_reason) == (TransferState.sent, None)
+    assert app.folder(app.study[0]).is_dir()
+
+
+def test_a_send_that_fails_leaves_a_run_that_another_session_removed(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user removed it there: it is no failure, and isn't sent again."""
+    tries = _takes_back_then_drops(app, monkeypatch, removes=True)
+
+    error = app.outcome(app.jobs.run(request()))
+
+    assert isinstance(error, ConnectionFailedError)
+    assert len(tries) == 1
+    record = app.records.get(app.study[0])
+    assert (record.transfer, record.transfer_reason) == (TransferState.removed, None)
+    assert not app.folder(app.study[0]).exists()
+
+
+def test_the_cancel_of_a_send_leaves_a_run_that_another_session_took_back(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user cancels it again, now on its machine: the first cancel says so."""
+    _takes_back_then_drops(app, monkeypatch)
+    monkeypatch.setattr(jobs_module, "SEND_RETRY_DELAY_S", 3600.0)
+    job = app.jobs.run(request())
+    app.wait(
+        lambda: bool(app.study) and app.records.get(app.study[0]).transfer is TransferState.sent
+    )
+
+    assert app.jobs.cancel(app.study[0]) is None
+
+    error = app.outcome(job)
+    assert isinstance(error, RequestRefusedError)
+    assert "cancel it once more" in str(error)
+    assert app.records.get(app.study[0]).transfer is TransferState.sent
+    assert app.folder(app.study[0]).is_dir()
+
+
+def test_a_cancel_during_the_bytes_leaves_the_folder_that_another_session_took_back(
+    app: App, mesh: FileList, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The send that stops removes its folder itself, before the app reads the records."""
+    held = HeldSend(monkeypatch, "while")
+    job = app.jobs.run(request(), mesh)
+    try:
+        assert held.arrived.wait(DEADLINE_S)
+        run_id = held.sent[0]
+        _take_elsewhere(app, run_id)
+        taken = app.jobs.provider("server").take_over(app.records.get(run_id).ref)
+        app.records.set_transfer(taken, TransferState.sent, datetime.now(timezone.utc))
+        assert app.jobs.cancel(run_id) is None
+    finally:
+        held.release.set()
+
+    error = app.outcome(job)
+
+    assert isinstance(error, RequestRefusedError)
+    assert "cancel it once more" in str(error)
+    assert app.records.get(run_id).transfer is TransferState.sent
+    assert app.folder(run_id).is_dir()
+
+
+def test_a_cancel_after_the_last_bytes_leaves_a_run_that_another_session_took_back(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The send succeeds, but the run is that session's, which can have launched it."""
+    send = PlainProvider.send
+    arrived, release = threading.Event(), threading.Event()
+
+    def ends_late(provider: PlainProvider, attempt: Attempt, *args: Any) -> None:  # noqa: ANN401 (send's own)
+        send(provider, attempt, *args)
+        _take_elsewhere(app, attempt.run_id)
+        taken = provider.take_over(app.records.get(attempt.run_id).ref)
+        app.records.set_transfer(taken, TransferState.sent, datetime.now(timezone.utc))
+        arrived.set()
+        assert release.wait(DEADLINE_S)
+
+    monkeypatch.setattr(PlainProvider, "send", ends_late)
+    job = app.jobs.run(request())
+    try:
+        assert arrived.wait(DEADLINE_S)
+        run_id = _added(app, 1)
+        assert app.jobs.cancel(run_id) is None
+    finally:
+        release.set()
+
+    error = app.outcome(job)
+
+    assert isinstance(error, RequestRefusedError)
+    assert "cancel it once more" in str(error)
+    assert app.records.get(run_id).transfer is TransferState.sent
+    assert app.folder(run_id).is_dir()
 
 
 def test_a_run_canceled_and_removed_elsewhere_during_its_send_is_not_sent_again(
@@ -2777,7 +2978,7 @@ def test_a_retry_keeps_the_results_of_a_run_that_came_back(
     error = app.outcome(app.jobs.retry(run_id, Resources(threads=2)))
 
     assert isinstance(error, ProviderError)
-    assert "was launched: take it over" in str(error)
+    assert "was launched or taken over: take it over" in str(error)
     assert "step 1/1" in (app.folder(run_id) / "run" / "log").read_text()
     assert app.records.get(run_id).attempt.number == 1
 
@@ -3485,6 +3686,50 @@ def test_an_attempt_that_another_computer_started_first_is_forgotten_here(
     assert (theirs / "request.json").exists()
 
 
+@pytest.mark.parametrize("left", [TransferState.sent, TransferState.abandoned])
+@pytest.mark.parametrize("when", ["before its turn", "as its folder is made"])
+def test_a_retry_leaves_its_attempt_that_another_session_took_over_first(
+    app: App, monkeypatch: pytest.MonkeyPatch, when: str, left: TransferState
+) -> None:
+    """The desktop made the attempt while this retry waited in line: that session follows it."""
+    run_id = app.run("--steps", "1", "--exit-code", "3")
+    app.wait_for_transfer(run_id, TransferState.retrieved)
+    here = app.jobs.provider("server")
+    desktop = PlainProvider(app.machine, here.transport, computer="desktop")
+    send = PlainProvider.send
+    add_attempt = RunRecordTable.add_attempt
+
+    def made_elsewhere(attempt: Attempt) -> None:
+        send(desktop, attempt)
+        taken = here.take_over(app.records.attempt(run_id, 2).ref)
+        app.records.set_transfer(taken, left, datetime.now(timezone.utc))
+
+    def adds(records: RunRecordTable, attempt: Attempt, at: datetime) -> None:
+        add_attempt(records, attempt, at)
+        made_elsewhere(attempt)
+
+    def sends(provider: PlainProvider, attempt: Attempt, *args: Any) -> None:  # noqa: ANN401 (send's own)
+        if when == "as its folder is made":
+            made_elsewhere(attempt)
+        tries.append(attempt)
+        send(provider, attempt, *args)
+
+    tries: list[Attempt] = []
+    monkeypatch.setattr(PlainProvider, "send", sends)
+    if when == "before its turn":
+        monkeypatch.setattr(RunRecordTable, "add_attempt", adds)
+
+    error = app.outcome(app.jobs.retry(run_id, Resources()))
+
+    assert isinstance(error, RequestRefusedError)
+    assert "another session here follows it" in str(error)
+    # nothing is sent for an attempt that another session follows
+    assert len(tries) == (0 if (when, left) == ("before its turn", TransferState.sent) else 1)
+    record = app.records.get(run_id)
+    assert (record.attempt.number, record.transfer) == (2, left)
+    assert app.folder(run_id).with_name(f"{run_id}.2").is_dir()
+
+
 @pytest.mark.parametrize("whole", [True, False])
 def test_a_retry_removes_the_folder_that_an_earlier_attempt_left(app: App, *, whole: bool) -> None:
     """Version 0.1.0 left it there: the machine would refuse each new attempt beside it.
@@ -3614,6 +3859,55 @@ def test_an_abandoned_run_lets_its_machine_go_and_is_followed_again_once_it_answ
     (app.folder(run_id) / GATE).touch()
     app.wait_for(run_id, ExecutionState.completed)
     app.wait_for_transfer(run_id, TransferState.retrieved)
+
+
+def test_a_takeover_is_recorded_at_once_for_the_other_apps(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The desktop made the attempt, and a retry from here records it as being sent.
+
+    The retry finds the folder made as the takeover is recorded: it can't forget the attempt in
+    the middle, nor can another app record the run first.
+    """
+    run_id = app.run("--steps", "1", "--exit-code", "3")
+    app.wait_for_transfer(run_id, TransferState.retrieved)
+    here = app.jobs.provider("server")
+    desktop = PlainProvider(app.machine, here.transport, computer="desktop")
+    second = here.next_attempt(app.records.get(run_id).attempt, Resources())
+    desktop.send(second)
+    app.records.add_attempt(second, datetime.now(timezone.utc))
+    stored = next(run for run in here.stored_runs().runs if run.attempt.number == 2)
+    add, add_attempt = RunRecordTable.add, RunRecordTable.add_attempt
+    refused: list[str] = []
+
+    def another_writes() -> None:
+        with contextlib.closing(
+            sqlite3.connect(str(RECORDS_FILES[app.records]), timeout=0)
+        ) as other:
+            try:
+                other.execute("DELETE FROM attempts WHERE number = 2")
+            except sqlite3.OperationalError as error:
+                refused.append(str(error))
+
+    def adds_run(records: RunRecordTable, run: Run, attempt: Attempt, at: datetime) -> None:
+        another_writes()
+        add(records, run, attempt, at)
+
+    def adds(records: RunRecordTable, attempt: Attempt, at: datetime) -> None:
+        try:
+            add_attempt(records, attempt, at)
+        finally:
+            another_writes()
+
+    monkeypatch.setattr(RunRecordTable, "add", adds_run)
+    monkeypatch.setattr(RunRecordTable, "add_attempt", adds)
+    assert app.case is not None
+
+    assert app.outcome(app.jobs.take_over(stored, app.case)) == run_id
+
+    assert refused == ["database is locked"] * 2
+    record = app.records.get(run_id)
+    assert (record.attempt.number, record.transfer) == (2, TransferState.sent)
 
 
 @pytest.mark.parametrize(("slept", "tries"), [(timedelta(hours=23), 2), (timedelta(hours=25), 1)])
@@ -3960,7 +4254,10 @@ def test_a_canceled_job_doesn_t_call_the_app(app: App) -> None:
 def test_a_record_that_can_t_be_read_for_the_call_leaves_the_job_s_own_error(
     app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The send's refusal is the job's outcome, not the record's read that fails after it."""
+    """The send's refusal is the job's outcome, not a read of the record that fails after it.
+
+    Neither the read before its folder is removed, nor the one for ``transfer_ended``.
+    """
     (tmp_path / "case.json").write_text("{}")
     huge = ListedFile(
         tmp_path / "case.json", PurePosixPath("inputs/case.json"), 10**18, FileDate(10**18, 0)

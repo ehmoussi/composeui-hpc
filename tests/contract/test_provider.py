@@ -635,17 +635,21 @@ def test_the_folder_of_a_failed_send_is_removed_also_when_a_file_comes_meanwhile
     assert list(Path(provider.machine.workspace.as_posix()).iterdir()) == []
 
 
-@pytest.mark.parametrize("launched", [True, False], ids=["launched", "waiting"])
-def test_a_send_that_fails_keeps_a_run_that_another_computer_took_over(
-    provider: PlainProvider, monkeypatch: pytest.MonkeyPatch, *, launched: bool
+@pytest.mark.parametrize("case", ["launched", "waiting", "taken back"])
+def test_a_send_that_fails_keeps_a_run_that_was_taken_over(
+    provider: PlainProvider, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     """The laptop sleeps before it hears that its run is sent, and the desktop takes the run over.
 
-    Back, the laptop takes its send for a failed one. The run is the desktop's, with its results.
+    Back, the laptop takes its send for a failed one. The run is the desktop's, with its results,
+    or another session's of the laptop, which took it back and follows it.
     """
+    launched = case == "launched"
     attempt = _attempt(provider, "--wait-for", f"../{GATE}")
     ref = RunRef(provider.machine.name, attempt.folder)
     desktop = _other(provider, "desktop")
+    back = _other(provider, provider.computer)
+    follower = back if case == "taken back" else desktop
     run = provider.transport.run
     sessions: list[str] = []  # the fixture doesn't find a run whose folder is gone
 
@@ -656,6 +660,8 @@ def test_a_send_that_fails_keeps_a_run_that_another_computer_took_over(
         if (_folder(ref) / "state").exists():  # the machine has just marked the run sent
             monkeypatch.setattr(provider.transport, "run", run)  # it is back
             taken = desktop.take_over(ref)
+            if case == "taken back":
+                back.take_over(ref)
             if launched:
                 desktop.launch(taken)
                 sessions.append((_folder(ref) / "pid").read_text().strip())
@@ -669,10 +675,10 @@ def test_a_send_that_fails_keeps_a_run_that_another_computer_took_over(
 
         assert _folder(ref).exists()
         if not launched:
-            desktop.launch(attempt)
+            follower.launch(attempt)
         (_folder(ref) / GATE).touch()
-        _wait_for_state(desktop, ref, ExecutionState.completed)
-        assert desktop.results(ref).holder == "desktop"
+        _wait_for_state(follower, ref, ExecutionState.completed)
+        assert follower.results(ref).holder == follower.computer
     finally:
         for session in sessions:
             subprocess.run(["pkill", "-KILL", "-s", session], check=False)  # noqa: S603, S607
@@ -2815,6 +2821,21 @@ def test_a_takeover_that_can_t_write_the_holder_is_an_error(provider: PlainProvi
     assert (_folder(ref) / "holder").read_text() == "laptop\n"
 
 
+def test_a_takeover_that_a_full_disk_refuses_leaves_the_folder_to_its_send(
+    provider: PlainProvider,
+) -> None:
+    """Marked as taken over, the folder of a send that fails would stay, and fill the disk."""
+    ref = _make_folder(provider)
+    (_folder(ref) / "holder.tmp").symlink_to("/dev/full")
+
+    with pytest.raises(ProviderError, match="couldn't be taken over"):
+        _other(provider, "desktop").take_over(ref)
+
+    assert (_folder(ref) / "holder").read_text() == "laptop\n"
+    remove_failed_send(provider, ref)
+    assert not _folder(ref).exists()
+
+
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root writes anywhere")
 def test_a_partial_retrieval_records_only_the_files_in_place(
     provider: PlainProvider, tmp_path: Path
@@ -2918,14 +2939,31 @@ def test_a_run_that_can_t_start_any_more_is_removed(provider: PlainProvider, how
     assert not _folder(ref).exists()
 
 
-@pytest.mark.parametrize("how", ["removed", "canceled", "canceled and removed"])
+@pytest.mark.parametrize(
+    "how",
+    [
+        "removed",
+        "canceled",
+        "canceled and removed",
+        "ended and removed elsewhere",
+        "ended elsewhere and taken back",
+    ],
+)
 def test_an_attempt_canceled_or_removed_is_never_sent_again(
     provider: PlainProvider, how: str
 ) -> None:
     """The computer that sends it can sleep between two tries, and not know it."""
-    ref = _make_folder(provider)
+    ended = how.startswith("ended")
+    ref = _ended(provider) if ended else _make_folder(provider)
     desktop = PlainProvider(provider.machine, provider.transport, computer="desktop")
-    if how == "canceled":
+    if ended:
+        desktop.take_over(ref)
+        remover = desktop
+        if how == "ended elsewhere and taken back":  # by another session, not the one that sends
+            provider.take_over(ref)
+            remover = provider
+        remover.remove(ref)
+    elif how == "canceled":
         provider.cancel(ref)  # in another session
     elif how != "removed":
         desktop.take_over(ref)
@@ -2933,7 +2971,7 @@ def test_an_attempt_canceled_or_removed_is_never_sent_again(
         provider.take_over(ref)
     if how == "canceled":
         remove_failed_send(provider, ref)  # what the send does before its next try
-    else:
+    elif not ended:
         provider.remove(ref)
 
     with pytest.raises(RunFolderError, match="canceled or removed: it isn't sent again") as raised:

@@ -16,9 +16,9 @@
 (* A send can fail for its computer at any step (`Cut`), also once the     *)
 (* machine has marked the run sent, such as when the computer slept before *)
 (* the answer. The computer then removes the folder (`CleanUp`), unless    *)
-(* another computer holds the run, or a computer launched it. Before, it   *)
-(* did so without reading either: with `CleanUpChecks` FALSE, it removes a *)
-(* run that another computer took over.                                    *)
+(* a computer took the run over, or launched it. Before, it did so without *)
+(* reading either: with `CleanUpChecks` FALSE, it removes a run that       *)
+(* another computer took over.                                             *)
 (*                                                                         *)
 (* A takeover, a removal, and run.sh's `pid` are one step each: they run   *)
 (* under the folder's lock. A launch takes another lock: the run.sh of one *)
@@ -48,12 +48,14 @@ CONSTANTS
     Computers,
     Sender,         \* the computer that starts the run
     CleanUpChecks   \* a failed send reads who holds the run, and whether it was launched
+                    \* or taken over
 
 Nobody == "nobody"
 
 VARIABLES
     folder,    \* "none", "there" or "gone"
-    holder,    \* the computer that the `holder` file names, or Nobody
+    holder,    \* `name`: the computer that the `holder` file names, or Nobody. `taken`: whether a
+               \* computer took the run over, as the `taken_over` file says
     \* whether each file is written; what they say once the folder is gone doesn't matter
     sent,      \* `state` says that the inputs are sent
     launched,
@@ -80,7 +82,7 @@ Cancels == {"none", "looked", "marked", "found"}
 
 TypeOK ==
     /\ folder \in {"none", "there", "gone"}
-    /\ holder \in Computers \cup {Nobody}
+    /\ holder \in [name : Computers \cup {Nobody}, taken : BOOLEAN]
     /\ {sent, launched, asked, pid, exited, canceled} \subseteq BOOLEAN
     /\ script \in Scripts
     /\ sending \in {"new", "going", "done", "cut", "failed"}
@@ -88,7 +90,7 @@ TypeOK ==
     /\ remover \in Computers \cup {Nobody}
 
 Init ==
-    /\ folder = "none" /\ holder = Nobody
+    /\ folder = "none" /\ holder = [name |-> Nobody, taken |-> FALSE]
     /\ sent = FALSE /\ launched = FALSE /\ asked = FALSE /\ pid = FALSE /\ exited = FALSE
     /\ script = "none" /\ sending = "new"
     /\ cancel = [c \in Computers |-> "none"]
@@ -101,7 +103,8 @@ There == folder = "there"
 
 Create ==
     /\ sending = "new"
-    /\ folder' = "there" /\ holder' = Sender /\ sending' = "going"
+    /\ folder' = "there" /\ holder' = [name |-> Sender, taken |-> FALSE]
+    /\ sending' = "going"
     /\ UNCHANGED <<files, script, cancel, remover, canceled>>
 
 \* `_SENT`: the machine marks the run sent
@@ -128,7 +131,7 @@ Cut ==
 
 \* `_REMOVE`: `c` holds the run, and the run can't go on
 CanRemove(c) ==
-    /\ There /\ holder = c
+    /\ There /\ holder.name = c
     /\ \/ exited
        \/ pid /\ script = "ended"
        \/ ~pid /\ (launched => asked \/ script = "ended")
@@ -140,11 +143,12 @@ Remove(c) ==
     /\ Removed(c)
     /\ UNCHANGED <<holder, files, script, sending, cancel, canceled>>
 
-\* `remove_failed_send`: the send that failed removes its folder, if nobody launched the run
+\* `remove_failed_send`: the send that failed removes its folder, if nobody launched
+\* the run nor took it over
 CleanUp ==
     /\ sending = "cut"
     /\ sending' = "failed"
-    /\ IF There /\ (CleanUpChecks => CanRemove(Sender) /\ ~launched)
+    /\ IF There /\ (CleanUpChecks => CanRemove(Sender) /\ ~launched /\ ~holder.taken)
        THEN Removed(Sender)
        ELSE UNCHANGED <<folder, remover>>
     /\ UNCHANGED <<holder, files, script, cancel, canceled>>
@@ -154,13 +158,14 @@ CleanUp ==
 
 TakeOver(c) ==
     /\ There
-    /\ holder' = c
+    /\ holder' = [name |-> c, taken |-> TRUE]
     /\ UNCHANGED <<folder, files, script, sending, cancel, remover, canceled>>
 
-\* the sender launches the run once its send has ended, or failed and it took the run over again
+\* the sender launches the run once its send has ended or failed. Another session of its computer can
+\* launch it before, once the run was taken over
 Launch(c) ==
     /\ There /\ sent /\ ~launched
-    /\ c = Sender => sending \in {"done", "failed"}
+    /\ c = Sender => sending \in {"done", "failed"} \/ holder.taken  \* by another session
     /\ launched' = TRUE /\ script' = "starting"
     /\ UNCHANGED <<folder, holder, sent, asked, pid, exited, sending, cancel, remover, canceled>>
 
@@ -208,7 +213,7 @@ Crash ==
 
 \* it reads `holder`, `exit_code` and `pid`. With a `pid`, it marks the cancel, then stops run.sh
 Look(c) ==
-    /\ There /\ holder = c /\ ~exited /\ cancel[c] = "none"
+    /\ There /\ holder.name = c /\ ~exited /\ cancel[c] = "none"
     /\ cancel' = [cancel EXCEPT ![c] = IF pid THEN "found" ELSE "looked"]
     /\ asked' = (asked \/ pid)
     /\ UNCHANGED <<folder, holder, sent, launched, pid, exited, script, sending, remover,
@@ -252,7 +257,7 @@ Spec == Init /\ [][Next]_vars
 -----------------------------------------------------------------------------
 
 \* only the computer that holds a run removes it
-RemovedByItsHolder == folder = "gone" => remover = holder
+RemovedByItsHolder == folder = "gone" => remover = holder.name
 
 \* a run that goes on keeps its folder, where its results go: so no command starts once the
 \* folder is removed. A run that starts keeps it too, unless a cancel was asked
@@ -263,13 +268,17 @@ RunKeepsItsFolder ==
 \* once a cancel has ended, the command doesn't run, and never starts
 CanceledNeverComputes == canceled => script # "computing"
 
-\* a send that fails leaves no folder behind, when its computer still holds the run and nobody
-\* launched it
+\* a send that fails leaves no folder behind, when nobody took the run over nor launched it
 FailedSendLeavesNothing ==
-    [][sending = "cut" /\ sending' = "failed" /\ holder = Sender /\ ~launched
+    [][sending = "cut" /\ sending' = "failed"
+            /\ holder.name = Sender /\ ~holder.taken /\ ~launched
         => folder' = "gone"]_vars
 
 \* nor does it remove what a run computed, also when its computer took the run back
 FailedSendKeepsResults ==
     [][sending = "cut" /\ sending' = "failed" /\ There /\ exited => folder' = "there"]_vars
+
+\* nor a run that a computer took over, also its own, from another session: that one follows it
+FailedSendKeepsTakenRun ==
+    [][sending = "cut" /\ sending' = "failed" /\ There /\ holder.taken => folder' = "there"]_vars
 =============================================================================

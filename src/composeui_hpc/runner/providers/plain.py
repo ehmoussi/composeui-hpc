@@ -279,7 +279,7 @@ _HELD_ELSEWHERE = 76  # another computer holds the run
 _GONE = LOG_GONE  # the run folder no longer exists
 _NOT_THIS_FORMAT = 78  # request.json is missing, or not in this version's format
 _GOES_ON = 79  # the run goes on, or run.sh may still start
-_LAUNCHED = 80  # the run was launched, and its folder may hold results
+_LAUNCHED = 80  # the run was launched, or taken over: its folder isn't a failed send's any more
 
 # A run that has ended, or whose session is gone, is left as it is. Otherwise mark the cancel,
 # then TERM run.sh, which forwards it to the command, and writes canceled if the cancel came
@@ -434,14 +434,17 @@ exec "$@"
 
 # Under the lock: print request.json, then make this computer the holder, if request.json is
 # in this version's format: its version line is the one that to_versioned_json writes. A
-# removal may have taken the lock first. $1: the run folder; $2: this computer.
+# removal may have taken the lock first. taken_over comes before the holder, and only once the
+# holder's text is written, which a full disk refuses: the send that made the folder, when it
+# fails later, leaves it to the session that took the run over, also one of its own computer.
+# $1: the run folder; $2: this computer.
 _TAKE_OVER = f"""umask 077
 d=$1
 [ -d "$d" ] || exit {_GONE}
 cat -- "$d/request.json" || exit {_NOT_THIS_FORMAT}
 grep -qxE '  "format_version": ({FORMAT_CHOICE}),' "$d/request.json" ||
   exit {_NOT_THIS_FORMAT}
-printf '%s\\n' "$2" > "$d/holder.tmp" && mv -f "$d/holder.tmp" "$d/holder"
+printf '%s\\n' "$2" > "$d/holder.tmp" && : > "$d/taken_over" && mv -f "$d/holder.tmp" "$d/holder"
 """
 
 # Under the lock: remove the run folder, if this computer holds the run, and the run can't go on.
@@ -457,13 +460,13 @@ printf '%s\\n' "$2" > "$d/holder.tmp" && mv -f "$d/holder.tmp" "$d/holder"
 # left by a removal that failed goes first.
 # The run's cgroup goes too, if run.sh was killed before it removed it: rmdir removes only an
 # empty one, and a process left in it keeps it.
-# An attempt that never wrote a pid leaves its NEVER_SENT file:
+# An attempt that never wrote a pid, or that was taken over, leaves its NEVER_SENT file:
 # the computer that sends it can be between two tries, and would make it again. Its own failed
 # send leaves none, unless the run was canceled. The files older than NEVER_SENT_DAYS go: no send
 # lasts that long. A full disk can refuse a new file: the folder's run.sh takes its
 # name then, by a hard link, or once the folder is moved where the file system has none.
 # $1: the run folder; $2: this computer; $3: never-launched for the folder of a failed send,
-# which is kept once a computer has launched the run.
+# which is kept once a computer has launched the run or taken it over.
 _REMOVE = (
     ALIVE
     + START_DIED
@@ -473,7 +476,9 @@ grep -qxE '  "format_version": ({FORMAT_CHOICE}),' "$d/request.json" \
   2>/dev/null || exit {_NOT_THIS_FORMAT}
 holder=$(cat "$d/holder" 2>/dev/null)
 [ "$holder" = "$me" ] || {{ printf '%s\\n' "$holder" >&2; exit {_HELD_ELSEWHERE}; }}
-if [ "$3" = never-launched ] && [ -e "$d/launched" ]; then exit {_LAUNCHED}; fi
+for f in launched taken_over; do
+  [ "$3" = any ] || [ ! -e "$d/$f" ] || exit {_LAUNCHED}
+done
 if [ ! -e "$d/exit_code" ]; then
   if pid=$(cat "$d/pid" 2>/dev/null); then
     case $pid in ''|0|*[!0-9]*) ;; *)
@@ -489,7 +494,7 @@ fi
 [ ! -f "$d/cgroup" ] || rmdir -- "$(cat "$d/cgroup")" 2>/dev/null || :
 m=
 if [ -e "$d/cancel_requested" ] || [ "$3" = any ]; then
-  if [ ! -e "$d/pid" ]; then
+  if [ ! -e "$d/pid" ] || [ -e "$d/taken_over" ]; then
     find "$(dirname -- "$d")/." -maxdepth 1 -type f -name '{NEVER_SENT}*' \
       -mtime +{NEVER_SENT_DAYS} -exec rm -f -- {{}} + 2>/dev/null || :
     m=$(dirname -- "$d")/{NEVER_SENT}$(basename -- "$d")
@@ -680,8 +685,8 @@ class PlainProvider:
     ) -> RunRef:
         """Send the attempt's run with ``send``, then ``launch`` it.
 
-        An error of ``send`` removes the run folder, if the machine answers and no other computer
-        took the run over. The errors of ``launch`` come after the inputs are sent: the run is
+        An error of ``send`` removes the run folder, if the machine answers and nobody took the
+        run over. The errors of ``launch`` come after the inputs are sent: the run is
         then ``sent``. Call the two apart to tell them apart.
         """
         self.send(attempt, inputs, progress, files)
@@ -711,8 +716,9 @@ class PlainProvider:
         ``InputChangedError`` for an input that changed since ``FileList.dated``. Raise
         ``RequestRefusedError`` when the run takes more cores than the machine has, or allows
         cores that the machine hasn't. A send that fails removes the folder, so that a retry
-        starts again from the start. It keeps the folder when another computer took the run over
-        meanwhile. Once it returns, the run is ``sent``, and waits for ``launch``.
+        starts again from the start. It keeps the folder when a computer took the run over
+        meanwhile, also this one again. Once it returns, the run is ``sent``, and waits for
+        ``launch``.
         """
         checked = app_files(files or {})
         script = self.script(attempt)
@@ -938,7 +944,7 @@ class PlainProvider:
         """Make this computer hold the run, and return its attempt, read from ``request.json``.
 
         One command reads ``request.json`` and changes the holder, under the run folder's lock:
-        never during a retrieval. Taking over a run that this computer holds changes nothing.
+        never during a retrieval. Taking over a run that this computer holds keeps its holder.
         Raise ``RunBusyError`` when the lock isn't free within ``timeout``,
         ``RemoteCopyGoneError`` when the folder is gone, and ``UnreadableError``
         (``NewerFormatError`` for a newer version) when ``request.json`` is missing or not in
@@ -1075,7 +1081,7 @@ class PlainProvider:
         ``UnreadableError`` when ``request.json`` is missing or not in this version's format,
         as nothing then proves that ComposeUI HPC made the folder, and ``RunBusyError`` when
         the lock isn't free within ``timeout``. The folder is then kept. An attempt removed before
-        its start can't be sent again.
+        its start, or once taken over, can't be sent again.
         """
         _remove(self, ref)
 
@@ -1162,7 +1168,7 @@ class PlainProvider:
     def _remove_quietly(self, folder: PurePosixPath) -> None:
         """Remove the folder of a send that failed, if the machine answers.
 
-        It is kept when another computer took the run over, or once the run was launched: the
+        It is kept once a computer took the run over, this one included, or launched it: the
         send can fail here once the machine has marked the run ``sent``, such as when this
         computer slept before the answer.
         """
@@ -1224,8 +1230,8 @@ def _remove(provider: PlainProvider, ref: RunRef, *, launched: bool = True) -> N
         )
         raise UnreadableError(msg)
     if removed.returncode == _LAUNCHED:
-        msg = f"The run in {folder} was launched: take it over to follow it here."
-        raise ProviderError(msg)
+        msg = f"The run in {folder} was launched or taken over: take it over to follow it here."
+        raise KeptRunError(msg)
     if removed.returncode == _GOES_ON:
         msg = f"The run in {folder} goes on: cancel it first, then remove it."
         raise ProviderError(msg)
@@ -1234,12 +1240,17 @@ def _remove(provider: PlainProvider, ref: RunRef, *, launched: bool = True) -> N
         raise ProviderError(msg)
 
 
-def remove_failed_send(provider: PlainProvider, ref: RunRef) -> None:
-    """Remove the folder that a send that didn't end well left, if nobody launched its run.
+class KeptRunError(ProviderError):
+    """The folder of a send that didn't end well is kept: its run was launched or taken over."""
 
-    Another computer can have taken the run over and computed it since, and this one taken it
-    back: ``remove`` would then remove its results. Raise ``ProviderError`` for a run that was
-    launched, and the errors of ``remove``: the folder is then kept.
+
+def remove_failed_send(provider: PlainProvider, ref: RunRef) -> None:
+    """Remove the folder that a send that didn't end well left, if its run is still its own.
+
+    Another computer can have taken the run over and computed it since, and another session of
+    this one taken it back: ``remove`` would then remove what they follow, and its results. Raise
+    ``KeptRunError`` for a run that was launched or taken over, and the errors of ``remove``: the
+    folder is then kept.
     """
     _remove(provider, ref, launched=False)
 

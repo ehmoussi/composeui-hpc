@@ -94,7 +94,7 @@ class _Trace:
             run_id="run", number=1, request=request, folder=PurePosixPath(self.folder)
         )
         self.ref = RunRef("machine", self.attempt.folder)
-        self.holder = "nobody"
+        self.holder: dict[str, Any] = {"name": "nobody", "taken": False}
         self.session: Optional[str] = None  # run.sh's, for a run whose folder is gone
         self.lines: list[dict[str, Any]] = []
         self.log()
@@ -110,7 +110,10 @@ class _Trace:
             sent = self.folder / "state"
             state = {name: (self.folder / file).exists() for name, file in _FILES.items()}
             state["folder"] = "there"
-            self.holder = (self.folder / "holder").read_text().strip()
+            self.holder = {
+                "name": (self.folder / "holder").read_text().strip(),
+                "taken": (self.folder / "taken_over").exists(),
+            }
             state["holder"] = self.holder
             state["sent"] = sent.exists()
         else:
