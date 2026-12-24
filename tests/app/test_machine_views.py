@@ -8,6 +8,7 @@ a temporary folder, the records of the test, and a machine on this computer or o
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -1122,7 +1123,7 @@ def test_the_runs_retrieved_here_are_removed_together_once_the_user_confirms(
 
     screen.stored_buttons.remove_retrieved.clicked.emit()
     assert screen.confirm.title == "Remove the 1 retrieved runs from server?"
-    assert "no longer whole on your computer are lost" in screen.confirm.text
+    assert "no longer whole on your computer stays" in screen.confirm.text
     screen.confirm.accept()
     machines_app.wait(lambda: records.get(retrieved).transfer is TransferState.removed)
 
@@ -1131,6 +1132,26 @@ def test_the_runs_retrieved_here_are_removed_together_once_the_user_confirms(
     assert not screen.stored_buttons.remove_retrieved.is_enabled
     screen.stored_buttons.remove_retrieved.clicked.emit()
     assert not screen.confirm.is_visible
+
+
+def test_remove_all_retrieved_says_which_runs_stay(
+    machines_app: MachinesApp, records: RunRecordTable, server: Machine, tmp_path: Path
+) -> None:
+    """The results of the run were deleted here: its folder stays, and the screen says so."""
+    runs = App(records, server, case=tmp_path)
+    run_id = runs.run("--steps", "1")
+    record = runs.wait_for_transfer(run_id, TransferState.retrieved)
+    shutil.rmtree(runs.jobs.results_folder(record))
+    machines_app.show()
+    _stored(machines_app)
+    screen = machines_app.screen
+
+    screen.stored_buttons.remove_retrieved.clicked.emit()
+    screen.confirm.accept()
+    machines_app.wait(lambda: screen.notice.is_visible)
+
+    assert run_id in screen.notice.text
+    assert runs.folder(run_id).exists()
 
 
 def test_remove_all_retrieved_leaves_a_later_attempt_whose_results_wait(

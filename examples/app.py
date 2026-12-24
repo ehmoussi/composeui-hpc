@@ -728,6 +728,9 @@ class ExampleApp:
         screen.test_clicked.connect(self.test)
         screen.stored_runs_wanted.connect(self.read_stored)
         screen.remove_runs_clicked.connect(lambda runs: self._then_read(self.jobs.remove(runs)))
+        screen.remove_retrieved_clicked.connect(
+            lambda runs: self._then_read(self.jobs.remove_retrieved(runs))
+        )
         screen.take_over_clicked.connect(self.take_over)
         connection = self.main_view.pages.machines.connection
         connection.versions_found.connect(self.save_versions)

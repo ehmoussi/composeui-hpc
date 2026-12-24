@@ -914,8 +914,10 @@ class MachinesScreen(VerticalView):
     - ``stored_runs_wanted`` gives the machine whose runs to read: the app calls
       ``read_stored`` with its provider.
     - ``remove_runs_clicked`` and ``take_over_clicked`` give the runs to remove, once the
-      user confirms, and the run to take over. "Remove all retrieved" emits
-      ``remove_runs_clicked`` too, with the runs retrieved that this computer holds.
+      user confirms, and the run to take over.
+    - ``remove_retrieved_clicked`` gives the runs of "Remove all retrieved", once the user
+      confirms: those retrieved that this computer holds. ``RunJobs.remove_retrieved`` keeps
+      those whose results are no longer here.
 
     A folder that can't be read shows with its reason, at its place: nothing acts on it.
 
@@ -942,6 +944,7 @@ class MachinesScreen(VerticalView):
     test_clicked: Signal[Machine] = Factory(Signal[Machine])
     stored_runs_wanted: Signal[str] = Factory(Signal[str])
     remove_runs_clicked: Signal[tuple[StoredRun, ...]] = Factory(Signal[tuple[StoredRun, ...]])
+    remove_retrieved_clicked: Signal[tuple[StoredRun, ...]] = Factory(Signal[tuple[StoredRun, ...]])
     take_over_clicked: Signal[StoredRun] = Factory(Signal[StoredRun])
     #: the sources of the tables, kept typed: a table's field holds any source
     _machine_source: RowSource[MachineRow] = attrs.field(
@@ -1375,10 +1378,10 @@ class MachinesScreen(VerticalView):
         )
         self.confirm.text = self.tr(
             "Their folders are deleted from the machine, with the files that weren't retrieved. "
-            "Results that are no longer whole on your computer are lost for good."
+            "A run whose retrieved results are no longer whole on your computer stays."
         )
         self.confirm.accept_text = self.tr("Remove runs")
-        self.confirm.ask(lambda: self.remove_runs_clicked.emit(runs))
+        self.confirm.ask(lambda: self.remove_retrieved_clicked.emit(runs))
 
     def _take_over(self) -> None:
         runs = self.selected_runs

@@ -1612,8 +1612,9 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   fake solver's log in `RunLog`, in a main view that no toolkit shows.
 - `MachinesScreen` and `TestConnection` (done, in `app/views/machines.py` and
   `app/views/connection.py`). The screen emits `machine_saved`, `machine_removed`,
-  `test_clicked`, `stored_runs_wanted`, `remove_runs_clicked` and `take_over_clicked`; the app
-  gives it `show(machines, holding)` and `read_stored(provider)`. `TestConnection.start(machine)`
+  `test_clicked`, `stored_runs_wanted`, `remove_runs_clicked`, `remove_retrieved_clicked` and
+  `take_over_clicked`; the app gives it `show(machines, holding)` and
+  `read_stored(provider)`. `TestConnection.start(machine)`
   runs `check_connection` in a task, and emits `versions_found`, and `cores_found` for a machine
   without a core list. `MachinesScreen.show_cores` keeps those cores for the session, not in
   `machines.json`: the "Cores" column shows `all — 0-5` while the machine keeps the kind and
@@ -1721,8 +1722,11 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   removal: the attempt is then `failed`, and the next retry finds who holds the folder.
 - Pitfall: "Remove all retrieved" names attempts (`Attempt.name`), not runs: a run ID would
   remove a later attempt whose results wait.
-- Tests: `tests/app/test_jobs.py` owns Retry, on this computer and over the fake `ssh`;
-  `tests/app/test_machine_views.py` owns "Remove all retrieved" for a later attempt.
+- Pitfall: the record `retrieved` doesn't say that the files are still here.
+  `RunJobs.remove_retrieved` looks for them in its job, not on the main thread.
+- Tests: `tests/app/test_jobs.py` owns Retry, on this computer and over the fake `ssh`, and
+  `remove_retrieved`; `tests/app/test_machine_views.py` owns "Remove all retrieved" for a later
+  attempt.
 - The views of Retry: `RunDetails.show(records)` takes a run's attempts, lists them from two,
   and shows the one selected; Retry… emits `retry_clicked`, Retrieve… `retrieve_clicked` for the
   attempt selected, and a selection `attempt_selected`, for its log. `RunTable` has the column

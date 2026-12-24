@@ -29,6 +29,10 @@ release until version 1.0.
   files of two runs in one folder no longer replace each other's, which could lose the last copy.
   An app that reads the files of `retrieve(..., into=folder)` finds them in `record.choice.into`.
   The app reads the run's log there too, once its folder has left the machine.
+- **"Remove all retrieved" keeps the runs whose results are no longer on your computer,** and names
+  them. `MachinesScreen` now emits the new `remove_retrieved_clicked` for it, no longer
+  `remove_runs_clicked`: connect it to the new `RunJobs.remove_retrieved`, or the button does
+  nothing.
 
 ### Fixed
 
@@ -49,8 +53,8 @@ release until version 1.0.
   another folder, the results were lost. A run taken over into another folder now brings all its
   files there, and "Retrieve…" lists again the files that you deleted. The files are also put on
   your disk before they count as retrieved, so that a power cut keeps them. A file here whose size
-  isn't the machine's keeps the run's folder too. The Machines screen's questions before a removal
-  now say that results no longer whole on your computer are lost for good.
+  isn't the machine's keeps the run's folder too. The question of "Remove runs" now says that
+  results no longer whole on your computer are lost for good.
 - **A choice of files that the app's stop cut goes on as it was made.** The files of "Retrieve
   into…" came into the study's folder instead, with those that the user had left out. Big results
   asked for the choice again.

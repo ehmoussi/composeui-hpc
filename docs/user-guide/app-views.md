@@ -612,6 +612,7 @@ class App:
         screen.test_clicked.connect(self.test)
         screen.stored_runs_wanted.connect(self.read_stored)
         screen.remove_runs_clicked.connect(self.remove_runs)
+        screen.remove_retrieved_clicked.connect(self.remove_retrieved)
         main_view.connection.versions_found.connect(self.save_versions)
         main_view.connection.cores_found.connect(screen.show_cores)
         model.runs.records.changed.connect(self.show_machines)
@@ -671,6 +672,9 @@ class App:
 
     def remove_runs(self, runs: tuple[hpc.StoredRun, ...]) -> None:
         self.then_refresh(self.jobs.remove(runs))
+
+    def remove_retrieved(self, runs: tuple[hpc.StoredRun, ...]) -> None:
+        self.then_refresh(self.jobs.remove_retrieved(runs))
 
     def then_refresh(self, job: cui.Job[Any, Any]) -> None:
         """Read the runs of the machine again once the job ends."""
@@ -775,7 +779,11 @@ cancels the read.
   workspace is the same, is in the second case: that app loses the run. A run that another app took
   over says so in its "Problem", and can only be taken over again.
 - **"Remove all retrieved" acts on the runs shown that your computer can remove and whose
-  results it retrieved.** It asks first, then emits `remove_runs_clicked` with them. It doesn't look
-  for the results on your computer: the question says that those no longer whole there are
-  lost for good.
+  results it retrieved.** It asks first, then emits `remove_retrieved_clicked` with them.
+- **`jobs.remove_retrieved(runs)` looks for the results on your computer first.** A run stays on its
+  machine when a file retrieved from it is whole neither in the run's results folder, nor in the
+  folder that the user chose for its last retrieval. So does a run that a session retrieves, or
+  whose `retrieved` file can't be read. The job removes the others, then fails with
+  `RequestRefusedError`, which names each run that stays, with the reason. "Remove runs" still
+  removes them.
 - **Read the runs again with `screen.refresh()` once a job ends,** as `then_refresh` does.

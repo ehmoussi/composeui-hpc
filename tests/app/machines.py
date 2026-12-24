@@ -69,6 +69,9 @@ class MachinesApp:
         screen.test_clicked.connect(self._test)
         screen.stored_runs_wanted.connect(self._read_stored)
         screen.remove_runs_clicked.connect(lambda runs: self._then_read(self.jobs.remove(runs)))
+        screen.remove_retrieved_clicked.connect(
+            lambda runs: self._then_read(self.jobs.remove_retrieved(runs))
+        )
         screen.take_over_clicked.connect(self._take_over)
         self.main_view.connection.versions_found.connect(self._save_versions)
         self.main_view.connection.cores_found.connect(screen.show_cores)

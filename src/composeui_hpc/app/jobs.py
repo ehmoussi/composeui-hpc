@@ -1336,7 +1336,7 @@ class RunJobs:
         Call it on the main thread. Return the job, or ``None`` while a retrieval of the
         attempt goes on, here or in another session or app on this computer: until its last
         state is written, such as ``destination_missing``, or until its folder is removed once
-        all retrieved.
+        all retrieved. ``remove_retrieved`` holds it in the same way.
         Raise ``RequestRefusedError`` for an attempt that ``can_retrieve`` refuses, or whose
         folder is being removed from its machine once all retrieved. The attempt is
         ``waiting_to_retrieve`` once this returns, so that a choice of files ends at once. The
@@ -1443,6 +1443,19 @@ class RunJobs:
         machine that doesn't answer fails the job at once.
         """
         return self._main_view.jobs.start(self._remove, tuple(runs))
+
+    def remove_retrieved(self, runs: Sequence[StoredRun]) -> Job[None, None]:
+        """Remove the folders of retrieved ``runs`` as ``remove``, if their results are still here.
+
+        A run stays on its machine when a file that this computer retrieved is no longer whole
+        in the run's results folder, nor in the one that the user chose for its last retrieval
+        (``RunRecord.choice``). So does a run whose files retrieved aren't known, one that a
+        session retrieves, and one that ``remove`` refuses. The others are removed: the job then
+        fails with ``RequestRefusedError``, which names each run that stays, with the reason. A
+        machine that doesn't answer fails the job at once. The files that the user left on the
+        machine are removed with the folder.
+        """
+        return self._main_view.jobs.start(self._remove_retrieved, tuple(runs))
 
     def take_over(
         self,
@@ -2152,6 +2165,75 @@ class RunJobs:
                 self._removed(run)
         if refusals:
             raise refusals[0]
+
+    def _remove_retrieved(self, _job: Job[None, None], runs: Sequence[StoredRun]) -> None:
+        """Remove the retrieved runs whose files are still here; in a job's thread."""
+        providers: dict[str, PlainProvider] = {}
+        #: the runs that stay, by reason
+        stay: dict[str, list[str]] = {}
+        for run in runs:
+            machine = run.ref.machine
+            provider = providers.get(machine) or providers.setdefault(
+                machine, self.provider(machine)
+            )
+            try:
+                reason = self._remove_whole(provider, run)
+            except (ProviderError, UnreadableError, OSError) as error:
+                reason = str(error)
+            if reason is not None:
+                stay.setdefault(reason, []).append(run.attempt.name)
+        if stay:
+            reasons = [f"{', '.join(names)}: {reason}" for reason, names in stay.items()]
+            raise RequestRefusedError("\n".join(["These runs stay on their machine.", *reasons]))
+
+    def _remove_whole(self, provider: PlainProvider, run: StoredRun) -> Optional[str]:
+        """Remove the folder of a retrieved ``run`` if its files are still here, and record it.
+
+        Else, return why it stays: a file still to come would go with the folder, or a file here
+        no longer would have no other copy.
+        """
+        lost = (
+            "Results retrieved from it are no longer whole on this computer. Retrieve them again, "
+            'or select the run and click "Remove runs".'
+        )
+        run_id, number = run.attempt.run_id, run.attempt.number
+        try:
+            with self._transfers_lock:  # a retrieval that ends writes its state, then lets it go
+                claim = self._records.claim(self._records.attempt(run_id, number).attempt)
+        except KeyError:  # not recorded here: nobody knows where its files came
+            return lost
+        if claim is None:
+            return "It is being retrieved, or removed."
+        try:
+            # read once claimed: the user can have asked for other files since the click
+            record = self._records.attempt(run_id, number)
+            if record.transfer is TransferState.removed:
+                return None  # by another session, since the click
+            if record.transfer is not TransferState.retrieved:
+                return "Its results aren't all retrieved. Retrieve them again."
+            if not self._still_here(provider, run.ref, record):
+                return lost
+            provider.remove(run.ref)
+            self._removed(run)
+            return None
+        finally:
+            claim.release()
+
+    def _still_here(self, provider: PlainProvider, ref: RunRef, record: RunRecord) -> bool:
+        """Return whether the files that this computer retrieved from the run are whole here.
+
+        ``ref`` is the folder to remove: the record can name it by a path that is gone.
+        """
+        try:
+            results = provider.results(ref)
+        except RemoteCopyGoneError:
+            return True  # nothing is left to lose: the removal records it
+        retrieved = results.retrieved_by(provider.computer)
+        if results.files and not retrieved:  # such as a ``retrieved`` file that can't be read
+            return False
+        retrieved |= record.received  # the machine can have failed to note some
+        files = [file for file in results.files if file.name in retrieved]
+        return self._keep_on_disk(record, files)
 
     def _removed(self, run: StoredRun) -> None:
         """Record that the folder of ``run`` is removed, if this computer records its attempt.

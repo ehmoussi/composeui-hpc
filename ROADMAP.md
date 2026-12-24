@@ -1051,7 +1051,8 @@ the inputs. Their content depends on the attempt: its folder on the machine, its
   files on the disk (`fsync`), so that a power cut just after the removal keeps them; a disk that
   refuses keeps the remote copy. The record notes it, and the transfer stays `retrieved`. A partial
   choice keeps the copy. "Remove all retrieved" on the Machines screen removes the retrieved runs'
-  folders later: it asks first, and says that the results no longer whole here are then lost.
+  folders later. It asks first. A run stays when a file retrieved from it is no longer whole here,
+  and the screen names it.
 - **The app's work after a transfer:** once an attempt's transfer ends as `retrieved`,
   `partly_retrieved`, `failed`, `send_canceled`, `destination_missing` or `taken_over`, `RunJobs`
   calls the app's
