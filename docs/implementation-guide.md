@@ -1410,6 +1410,8 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
 - Pitfall: a free claim doesn't prove a cut transfer. Its holder may have just written its last
   state: read the record again once claimed, also for a retrieval of the files that the user
   chose. The claim is held while the work goes on, never taken to test, released, then acted on.
+  `followed` alone takes it for an instant, to know whether a send goes on: so Open tries the claim
+  of a cut send up to three times before it leaves it to another session.
   A retry that claims an attempt that another session has just sent finds it recorded
   (`AttemptTakenError`): it is refused, without the call of `transfer_ended`, which is that
   session's.
@@ -1587,7 +1589,17 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   (app). The dialog locks the fields, and the app checks again in `update_machines`: a run can
   start while the dialog is open.
 - `RunJobs.remove(runs)` and `RunJobs.take_over(run, folder, add_to_study=...)`. A removed run
-  gets the transfer state `removed`, which holds no machine.
+  gets the transfer state `removed`, which holds no machine, and the execution state that the stored
+  run was read with.
+- `RunRecordTable.followed(machine)` (done): the attempts that the user can act on from this
+  computer, for `MachinesScreen.show`. "Take over" is enabled for a run that this computer holds and
+  that isn't among them.
+- Pitfall: the machine names the new holder before the job records the run. An app that stops
+  between the two leaves a run that this computer holds and nothing follows: with the holder alone,
+  "Take over" would stay disabled.
+- Pitfall: a send that the app's stop cut is ended by Open, for a run of the study. A run of a study
+  never saved would hold its machine for ever. So `followed` leaves out a run being sent whose claim
+  nobody holds: the user takes it over, cancels it, then removes it.
 - Pitfall: the session's look for the ended runs can run already when a run is taken over. It would
   retrieve the run before the app's `add_to_study` has returned. `RunJobs` keeps the runs that it
   takes over in `_taking`: until the job ends, nothing of them is retrieved, copied, relocated or

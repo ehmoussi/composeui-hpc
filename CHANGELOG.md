@@ -10,6 +10,9 @@ release until version 1.0.
 - **`MachinesScreen.show` takes the reasons of your computer's records.** Give it the new argument
   `cannot_start_yet`, from the new `RunRecordTable.cannot_start_yet`: they know first when a reason
   is over, and have it when the run folder couldn't keep it.
+- **"Take over" is enabled for a run that your computer holds but doesn't follow,** such as after an
+  app that stopped during a takeover. Give `MachinesScreen.show` the new argument `followed`, from
+  the new `RunRecordTable.followed`.
 
 ### Fixed
 

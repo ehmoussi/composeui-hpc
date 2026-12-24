@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import sqlite3
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Callable
@@ -26,12 +27,13 @@ from composeui_hpc.runner.model import (
     RunState,
     TransferState,
 )
-from tests.app.runs import RECORDS_FILES
+from tests.app.runs import DEADLINE_S, RECORDS_FILES
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
 
     from composeui_hpc.app import RunRecordTable
+    from composeui_hpc.runner.locks import FileClaim
 
 T0 = datetime(2026, 12, 10, 9, 0, tzinfo=timezone.utc)
 # the same instant as `T0 + 1 h`, written in another zone, as a provider may read it
@@ -356,6 +358,126 @@ def test_a_run_holds_its_machine_while_it_goes_on_or_isn_t_retrieved(
     assert records.holding("server") == (("run-1",) if holds else ())
 
 
+_FOLLOWED = [
+    *(
+        (transfer, execution, True)
+        for transfer, execution, holds in _HOLD
+        if holds and transfer not in (TransferState.waiting_to_send, TransferState.sending)
+    ),
+    (TransferState.waiting_to_send, None, False),  # its send was cut: no job holds its claim
+    (TransferState.sending, None, False),
+    (TransferState.retrieved, ExecutionState.completed, True),  # its files can come again
+    (TransferState.abandoned, ExecutionState.running, True),  # the user can follow it again
+    (TransferState.abandoned, None, True),  # so can one whose send was cut
+    (TransferState.failed, None, False),
+    (TransferState.sent, None, False),  # a takeover cut before the study has the run
+    (TransferState.send_canceled, None, False),
+    (TransferState.taken_over, ExecutionState.running, False),
+    (TransferState.removed, ExecutionState.running, False),
+]
+
+
+@pytest.mark.parametrize(("transfer", "execution", "followed"), _FOLLOWED)
+def test_a_run_is_followed_while_its_user_can_act_on_it_from_here(
+    records: RunRecordTable,
+    transfer: TransferState,
+    execution: ExecutionState | None,
+    followed: bool,  # noqa: FBT001 (pytest parameter)
+) -> None:
+    """Another one that this computer holds on the machine can only be taken over again."""
+    run, attempt = _run("run-1")
+    records.add(run, attempt, T0)
+    if execution is not None:
+        records.observe(attempt, RunState(execution, T0))
+    records.set_transfer(attempt, transfer, T0)
+
+    assert records.followed("server") == (("run-1",) if followed else ())
+
+
+@pytest.mark.parametrize("transfer", [TransferState.waiting_to_send, TransferState.sending])
+def test_a_run_is_followed_while_a_job_of_this_computer_sends_it(
+    records: RunRecordTable, transfer: TransferState
+) -> None:
+    """The job holds the claim of the attempt, also when another app runs it."""
+    run, attempt = _run("run-1")
+    records.add(run, attempt, T0)
+    records.set_transfer(attempt, transfer, T0)
+    claim = records.claim(attempt)
+    assert claim is not None
+
+    try:
+        assert records.followed("server") == ("run-1",)
+    finally:
+        claim.release()
+
+
+def test_a_send_that_ends_as_the_screen_looks_at_it_is_no_cut_send(
+    records: RunRecordTable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its job wrote ``sent`` and released the claim, just before the screen took it."""
+    run, attempt = _run("run-1")
+    records.add(run, attempt, T0)
+    records.set_transfer(attempt, TransferState.sending, T0)
+    claim = records.claim
+
+    def ends_first(claimed: Attempt) -> FileClaim | None:
+        records.set_transfer(claimed, TransferState.sent, T0)
+        return claim(claimed)
+
+    monkeypatch.setattr(records, "claim", ends_first)
+
+    assert records.followed("server") == ("run-1",)
+
+
+def test_an_attempt_forgotten_as_the_screen_looks_at_it_is_not_followed(
+    records: RunRecordTable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A retry found that another computer had made the attempt first."""
+    run, first = _run("run-1")
+    records.add(run, first, T0)
+    records.set_transfer(first, TransferState.failed, T0)
+    second = _second(first)
+    records.add_attempt(second, T0)
+    claim = records.claim
+
+    def forgotten_first(claimed: Attempt) -> FileClaim | None:
+        records.forget(claimed)
+        return claim(claimed)
+
+    monkeypatch.setattr(records, "claim", forgotten_first)
+
+    assert records.followed("server") == ()
+
+
+def test_two_sessions_that_look_at_once_both_see_a_cut_send(
+    records: RunRecordTable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The claim that one holds for an instant isn't a send's: the other waits for its turn."""
+    run, attempt = _run("run-1")
+    records.add(run, attempt, T0)
+    records.set_transfer(attempt, TransferState.sending, T0)
+    claim = records.claim
+    looks: list[tuple[str, ...]] = []
+    asked = threading.Event()
+    other = threading.Thread(target=lambda: looks.append(records.followed("server")))
+
+    def held(claimed: Attempt) -> FileClaim | None:
+        if threading.current_thread() is other:
+            asked.set()
+            return claim(claimed)
+        taken = claim(claimed)
+        other.start()
+        assert not asked.wait(0.3)  # it waits, or it would find the claim held
+        return taken
+
+    monkeypatch.setattr(records, "claim", held)
+
+    looks.append(records.followed("server"))
+    other.join(DEADLINE_S)
+
+    assert looks == [(), ()]
+
+
 def test_no_other_app_writes_a_state_between_the_read_and_the_write_of_one(
     records: RunRecordTable,
 ) -> None:
@@ -381,6 +503,31 @@ def test_no_other_app_writes_a_state_between_the_read_and_the_write_of_one(
     with records.connection() as db:
         db.set_trace_callback(None)
     assert set(refused) == {"database is locked"}
+
+
+def test_each_attempt_followed_has_its_own_name(records: RunRecordTable) -> None:
+    """The name is its folder's on the machine, where the first attempt's can be taken over."""
+    run, first = _run("run-1")
+    records.add(run, first, T0)
+    records.set_transfer(first, TransferState.failed, T0)
+    second = _second(first)
+    records.add_attempt(second, T0)
+    records.observe(second, RunState(ExecutionState.running, T0))
+    records.set_transfer(second, TransferState.sent, T0)
+
+    assert records.followed("server") == ("run-1.2",)
+
+
+def test_a_run_removed_once_retrieved_is_no_longer_followed(records: RunRecordTable) -> None:
+    """Nothing of it is on the machine: it stays ``retrieved``."""
+    run, attempt = _run("run-1")
+    records.add(run, attempt, T0)
+    records.observe(attempt, RunState(ExecutionState.completed, T0))
+    records.set_transfer(attempt, TransferState.retrieved, T0)
+
+    records.set_removed_after_retrieval(attempt)
+
+    assert records.followed("server") == ()
 
 
 def test_a_machine_s_runs_come_in_the_order_they_were_made_whatever_their_labels(

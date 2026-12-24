@@ -742,6 +742,7 @@ class ExampleApp:
             {m.name: records.holding(m.name) for m in machines},
             {m.name: records.retrieved(m.name) for m in machines},
             cannot_start_yet={m.name: records.cannot_start_yet(m.name) for m in machines},
+            followed={m.name: records.followed(m.name) for m in machines},
         )
 
     def _update(self, change: Callable[[tuple[hpc.Machine, ...]], Sequence[hpc.Machine]]) -> None:
@@ -803,7 +804,7 @@ class ExampleApp:
         self.machines_screen.read_stored(provider)
 
     def take_over(self, stored: hpc.StoredRun) -> None:
-        """Take over a run that another computer holds, and add it to the study.
+        """Take over a run of the Machines screen, and add it to the study.
 
         Its results come into the case's folder: the folder of its request is a path of the
         computer that started it.
