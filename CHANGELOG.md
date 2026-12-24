@@ -32,6 +32,10 @@ release until version 1.0.
   send of a run removed there, and the run shows as failed, with the reason. The app also stops
   trying a send that began more than a day ago: use Retry. Update ComposeUI HPC on each of your
   computers.
+- **A run that computes no longer reads as `machine_stopped` through another path.** When two
+  computers name the same workspace by two paths, such as `/scratch/me` and a link to it, the second
+  one took the run for a dead one: it could remove its folder, or try it again beside the first.
+  Update ComposeUI HPC on each of your computers.
 - **Two attempts of a run no longer compute at once.** Two computers could each try the same run
   again. The machine now refuses an attempt while an earlier one goes on, or once a later one is
   there. Update ComposeUI HPC on each of your computers.

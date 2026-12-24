@@ -2358,6 +2358,22 @@ def test_a_remove_leaves_a_run_that_goes_on_and_removes_the_others(app: App) -> 
     (app.folder(going_on) / GATE).touch()
 
 
+def test_a_run_removed_through_another_path_of_its_folder_is_recorded_so(
+    app: App, tmp_path: Path
+) -> None:
+    """The computer that sent a run taken over here can name the workspace through a link."""
+    run_id = app.run("--steps", "1")
+    app.wait_for_transfer(run_id, TransferState.retrieved)
+    stored = _stored(app)[run_id]
+    link = tmp_path / "link"
+    link.symlink_to(app.folder(run_id).parent)
+    there = RunRef(machine=stored.ref.machine, folder=PurePosixPath(str(link / run_id)))
+
+    assert app.outcome(app.jobs.remove([attrs.evolve(stored, ref=there)])) is None
+
+    assert app.records.get(run_id).transfer is TransferState.removed
+
+
 def test_a_removed_run_recorded_elsewhere_leaves_the_records_here_alone(
     app: App, other_records: RunRecordTable
 ) -> None:

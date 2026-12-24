@@ -426,8 +426,8 @@ def test_the_bookings_of_runs_that_ended_are_freed(
 
     Freed: an exit code, a folder gone, a process gone, a pid unreadable, another boot, a pid
     given again to another process, no start in time, a start that failed (no cores file). Kept:
-    a run that goes on, a run whose run.sh alone was killed, and a run that hasn't written its
-    pid yet.
+    a run that goes on, also one started by another path of its folder, a run whose run.sh alone
+    was killed, and a run that hasn't written its pid yet.
     """
     folders = {
         name: _run_folder(tmp_path, name)
@@ -442,6 +442,7 @@ def test_the_bookings_of_runs_that_ended_are_freed(
             "alive",
             "orphan",
             "starting",
+            "linked",
         )
     }
     for name in ("never-started", "starting"):
@@ -456,7 +457,10 @@ def test_the_bookings_of_runs_that_ended_are_freed(
     # its pid is now another run's process: Linux gave it again
     (folders["reused"] / "pid").write_text((folders["alive"] / "pid").read_text())
     (folders["reused"] / "boot_id").write_text(f"{BOOT_ID}\n")
+    (folders["reused"] / "run.sh").write_text("sleep 600\n")
     start_run(folders["orphan"], "sleep 600 &\nexit\n")
+    (tmp_path / "link").symlink_to(tmp_path / "workspace")
+    start_run(tmp_path / "link" / "linked", "sleep 600\n")
     now = time.time()
     booked_at = dict.fromkeys(folders, now)
     booked_at["never-started"] = now - bookings_remote.LAUNCH_GRACE_S - 60
@@ -481,12 +485,12 @@ def test_the_bookings_of_runs_that_ended_are_freed(
         )
     )
 
-    answer = _book(transport, _run_folder(tmp_path, "new"), 8, tuple(range(11)))
+    answer = _book(transport, _run_folder(tmp_path, "new"), 8, tuple(range(12)))
 
-    # the kept bookings hold cores 7, 8 and 9
-    assert answer == Booked((0, 1, 2, 3, 4, 5, 6, 10), (0, 1, 2, 3, 4, 5, 6, 10))
+    # the kept bookings hold cores 7, 8, 9 and 10
+    assert answer == Booked((0, 1, 2, 3, 4, 5, 6, 11), (0, 1, 2, 3, 4, 5, 6, 11))
     kept = [booking["folder"] for booking in _bookings(home)["bookings"]]
-    assert kept[:-1] == [str(folders[name]) for name in ("alive", "orphan", "starting")]
+    assert kept[:-1] == [str(folders[name]) for name in ("alive", "orphan", "starting", "linked")]
 
 
 def test_a_run_booked_again_keeps_its_cores(

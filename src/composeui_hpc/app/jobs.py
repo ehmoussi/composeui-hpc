@@ -2002,7 +2002,11 @@ class RunJobs:
         A run of another computer, never taken over here, isn't recorded.
         """
         for record in self._records.attempts(run.attempt.run_id):
-            if record.ref != run.ref:
+            # not by its folder: the computer that sent it can name it by another path
+            if (record.ref.machine, record.attempt.number) != (
+                run.ref.machine,
+                run.attempt.number,
+            ):
                 continue
             # at once: ended and not removed, a session would retrieve it
             with self._records.connection():

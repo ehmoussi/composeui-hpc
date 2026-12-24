@@ -1887,6 +1887,20 @@ def test_a_pid_taken_by_another_process_is_not_the_run(provider: PlainProvider) 
         other.wait()
 
 
+def test_a_pid_taken_by_another_run_is_not_the_run(provider: PlainProvider) -> None:
+    """The process is a ``run.sh`` too, of another folder: the cancel leaves it alone."""
+    other = _start_held(provider)
+    ref = _make_folder(provider, run_id="run-2")
+    for name in ("pid", "boot_id"):
+        shutil.copy(_folder(other) / name, _folder(ref) / name)
+    (_folder(ref) / "state").write_text("running\n")
+
+    assert provider.states([ref])[ref].execution is ExecutionState.machine_stopped
+    provider.cancel(ref)
+
+    assert _session_alive(other)
+
+
 def test_a_run_whose_run_sh_alone_was_killed_runs_until_its_session_ends(
     provider: PlainProvider,
 ) -> None:
@@ -2987,6 +3001,28 @@ def test_the_removal_of_an_ended_run_by_its_sender_leaves_nothing(provider: Plai
     provider.remove(_ended(provider))
 
     assert list(Path(provider.machine.workspace.as_posix()).iterdir()) == []
+
+
+def test_a_run_that_goes_on_is_seen_alive_through_another_path(
+    provider: PlainProvider, tmp_path: Path
+) -> None:
+    """Two computers name one workspace by two paths: neither takes the other's run for dead."""
+    ref = _start_held(provider)
+    (tmp_path / "link").symlink_to(_folder(ref).parent)
+    machine = attrs.evolve(provider.machine, workspace=remote_path(tmp_path / "link"))
+    linked = PlainProvider(machine, provider.transport, computer="laptop", cancel_grace=1)
+    there = RunRef(machine=ref.machine, folder=machine.workspace / ref.folder.name)
+
+    state = linked.states([there])[there]
+
+    assert state.execution is ExecutionState.running
+    with pytest.raises(ProviderError, match="goes on"):
+        linked.remove(there)
+    with pytest.raises(RunFolderError, match="goes on"):
+        linked.send(linked.next_attempt(_attempt(linked), Resources()))
+    assert _session_alive(ref)
+    linked.cancel(there)
+    assert not _session_alive(ref)
 
 
 @pytest.mark.parametrize("links", [True, False])

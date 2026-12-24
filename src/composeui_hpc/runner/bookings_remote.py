@@ -104,7 +104,13 @@ def _alive(folder: Path, pid: int) -> bool:
         arguments = Path("/proc", str(pid), "cmdline").read_bytes().split(b"\0")
     except OSError:
         return _session_holds_a_process(pid)
-    return arguments[1:2] == [os.fsencode(str(folder / "run.sh"))]
+    script = folder / "run.sh"
+    if arguments[1:2] == [os.fsencode(str(script))]:
+        return True
+    try:  # another computer can name the same folder by another path, such as through a link
+        return len(arguments) > 1 and script.samefile(os.fsdecode(arguments[1]))
+    except (OSError, ValueError):
+        return False
 
 
 def is_stale(booking: Dict[str, Any], boot: Optional[str], now: float) -> bool:
