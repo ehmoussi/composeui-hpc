@@ -323,6 +323,10 @@ cases already known to matter are in `ROADMAP.md` §16.
   It models the attempts that the machine refuses too: `_CREATE` in `runner/runfolder.py`, and the
   `NEVER_SENT` file that `remove` leaves in `runner/providers/plain.py`.
   `Retries.tla` takes the same steps with a second attempt.
+  `Retrieval.tla` models the files of an ended run, from its machine to the studies: the retrieval,
+  the takeover, `relocate`, the copies and their claims in `app/jobs.py`, and `retrieve`,
+  `take_over` and `remove` in `runner/providers/plain.py`. `TwoApps.tla` takes the same steps with a
+  second app on the computer.
   - The spec's `.cfg` records what checking it finds (`\* checked: N distinct states, depth D`).
     Change the line with the spec: a checker that misses states passes a broken spec.
   - The `specs/*_traces.py` record runs of the real code, and everystate checks that the spec allows

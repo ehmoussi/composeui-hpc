@@ -1368,8 +1368,12 @@ from the first version:
   and a canceled run never computes. `Records.tla` holds what the apps of two computers record of a
   run, and what they decide from it (sections 6 and 13): a send that fails removes no results, and
   the user can always act on a run that their computer holds. `Retries.tla` adds the next attempt:
-  two attempts of a run never compute at once. The spec of a later provider, such as SLURM's, can
-  come before its code. Runs of the real code are checked against each spec.
+  two attempts of a run never compute at once. `Retrieval.tla` holds the retrieval of an ended run
+  by the sessions of an app, and `TwoApps.tla` by two apps of one computer (sections 10 and 11): the
+  last copy of a file never goes, the files of a run come into the folder of its study, and
+  a run that shows as retrieved without a byte received has its files there. The spec of a later
+  provider, such as SLURM's, can come before its code. Runs of the real code are checked against
+  each spec.
 - **A SLURM in a container** runs the SLURM provider's contract tests. It doesn't replace a test
   on a real cluster: accounting, file systems and policies differ between sites.
 - **The cases found so far**, each a test:

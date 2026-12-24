@@ -100,7 +100,9 @@ protocol that several machines share through files. `specs/Bookings.tla` models 
 and the start of a run. `specs/RunFolder.tla` models a run folder from its send to its removal, with
 the takeovers and the cancels. `specs/Records.tla` models what the apps of two computers record of a
 run, and what they decide from it. `specs/Retries.tla` takes the same steps with a second attempt.
-The first comment of each says what it leaves out and what it assumes.
+`specs/Retrieval.tla` models the files of an ended run, from its machine to the studies, and
+`specs/TwoApps.tla` takes the same steps with a second app on the computer. The first comment of
+each says what it leaves out and what it assumes.
 
 - **`make specs` checks each spec in every state that it can reach,** with everystate, a TLA+ model
   checker without Java. The spec's `.cfg` file names the properties to check.
@@ -109,9 +111,10 @@ The first comment of each says what it leaves out and what it assumes.
   with the spec: a checker that misses states would pass a broken spec.
 - **Then `make specs` compares the code with the spec.** `specs/bookings_traces.py` and
   `specs/run_folder_traces.py` record runs of the real `PlainProvider`, in a `HOME` of their own.
-  `specs/records_traces.py` and `specs/retries_traces.py` do so for the `RunJobs` of two computers.
-  Then everystate checks that the spec allows each. A run that it refuses means that the spec no
-  longer describes the code.
+  `specs/records_traces.py` and `specs/retries_traces.py` do so for the `RunJobs` of two computers,
+  `specs/retrieval_traces.py` for the sessions of an app, and `specs/two_apps_traces.py` for two
+  apps. Then everystate checks that the spec allows each. A run that it refuses means that the spec
+  no longer describes the code.
 - **everystate is downloaded once** into `specs/vendor/`, which is not committed. Its version and
   the SHA-256 of its archives are in the `Makefile`: change them together.
 - **CI also checks the specs with TLC,** TLA+'s first model checker. It must find the same numbers.
