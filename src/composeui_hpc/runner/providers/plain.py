@@ -98,12 +98,13 @@ from composeui_hpc.runner.transfers import (
     PartlyRetrievedError,
     check_free_space,
     parse_listing,
+    sync_files,
 )
 from composeui_hpc.runner.transfers import retrieve as retrieve_files
 from composeui_hpc.runner.transport.errors import TransferError, TransportError, decode_output
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Mapping, Sequence
     from pathlib import Path
 
     from composeui_hpc.runner.model import Environment, Machine, RunRequest
@@ -984,18 +985,23 @@ class PlainProvider:
 
         The remote ``tar`` runs under the run folder's lock, once the holder is checked: no
         other app retrieves the run, or takes it over, until the stream ends. Then
-        ``retrieved`` records the files in place, and this computer. Raise
-        ``RunTakenOverError`` when another computer holds the run, ``RunBusyError`` when the
-        lock isn't free within ``timeout``, and ``RemoteCopyGoneError`` when the folder is
-        gone: nothing is then written into ``destination``. The other errors are those of
+        ``retrieved`` records the files in place, once they are on this computer's disk: a power
+        cut never leaves a file recorded and incomplete. Raise ``OSError`` when the disk refuses:
+        the files are in place, and not recorded. Raise ``RunTakenOverError``
+        when another computer holds the run, ``RunBusyError`` when the
+        lock isn't free within ``timeout``, and ``RemoteCopyGoneError`` when the folder is gone:
+        nothing is then written into ``destination``. The other errors are those of
         ``transfers.retrieve``.
         """
         try:
             self._receive(ref, files, destination, progress)
         except PartlyRetrievedError as partly:
-            self._record(ref, partly.retrieved)
+            try:
+                self._record(ref, partly.retrieved, destination)
+            except OSError as error:  # not recorded: they come again
+                _LOGGER.warning("The retrieval from %s wasn't recorded: %s", ref.folder, error)
             raise
-        self._record(ref, [file.name for file in files])
+        self._record(ref, [file.name for file in files], destination)
 
     def results(self, ref: RunRef) -> RunResults:
         """Return the files that the run wrote in its working folder, read in one command.
@@ -1085,16 +1091,17 @@ class PlainProvider:
         """
         _remove(self, ref)
 
-    def _record(self, ref: RunRef, names: Iterable[PurePosixPath]) -> None:
+    def _record(self, ref: RunRef, names: Sequence[PurePosixPath], destination: Path) -> None:
         """Add a retrieval of ``names`` by this computer to ``retrieved``, or log why not.
 
-        The files are in place already: a record that the machine refuses, as for a
-        ``retrieved`` that is damaged or of a newer version, doesn't fail the retrieval. A
-        transport error is raised: retrieving again is safe.
+        The files are in place in ``destination`` already, and are put on the disk first. A record
+        that the machine refuses, as for a ``retrieved`` that is damaged or of a newer version,
+        doesn't fail the retrieval. A transport error is raised: retrieving again is safe.
         """
         retrieval = Retrieval(
             computer=self.computer, retrieved_at=self._clock(), files=tuple(names)
         )
+        sync_files((destination.joinpath(*name.parts), destination) for name in names)
         completed = self.transport.run(
             [
                 *_locked(self, ref),

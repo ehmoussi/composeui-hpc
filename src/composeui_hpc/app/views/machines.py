@@ -1354,7 +1354,8 @@ class MachinesScreen(VerticalView):
             count=len(runs), name=self._stored_machine
         )
         self.confirm.text = self.tr(
-            "Their folders are deleted from the machine, with the results not retrieved."
+            "Their folders are deleted from the machine, with the results not retrieved. "
+            "Results that are no longer whole on your computer are lost for good."
         )
         self.confirm.accept_text = self.tr("Remove runs")
         self.confirm.ask(lambda: self.remove_runs_clicked.emit(runs))
@@ -1367,7 +1368,8 @@ class MachinesScreen(VerticalView):
             count=len(runs), name=self._stored_machine
         )
         self.confirm.text = self.tr(
-            "Their folders are deleted from the machine, with the files that weren't retrieved."
+            "Their folders are deleted from the machine, with the files that weren't retrieved. "
+            "Results that are no longer whole on your computer are lost for good."
         )
         self.confirm.accept_text = self.tr("Remove runs")
         self.confirm.ask(lambda: self.remove_runs_clicked.emit(runs))

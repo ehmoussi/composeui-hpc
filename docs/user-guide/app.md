@@ -596,8 +596,9 @@ such as a web app with no tab, the runs are checked, and the ended ones wait for
 - **The folder of the results can have another name,** such as `RunJobs(..., results="out")`.
   It is one folder's name, at the root of the input folder: `RunJobs` refuses a path. A folder
   of the same name deeper in the input folder is yours: it is sent.
-- **The files that your computer retrieved before are left out.** The machine's `retrieved` file
-  says which they are.
+- **The files that your computer retrieved before are left out,** while they are in the run's
+  results folder. The machine's `retrieved` file says which they are. A file that you deleted since
+  comes again at the next retrieval.
 - **Big results wait for the user.** Above the machine's `retrieve_choose_mb`, nothing comes. The
   transfer state is `waiting_for_choice`, and the main view of the session that retrieves the run
   shows "The run … ended: choose the files to retrieve." Then call
@@ -614,10 +615,13 @@ such as a web app with no tab, the runs are checked, and the ended ones wait for
   under 5 MB doesn't wait.
 - **A dropped connection tries again,** up to 3 times, with a growing wait. Then the transfer
   state is `failed`, with the reason; the run's execution state stays as it was.
-- **The run folder is removed once every file came here,** when the machine's
-  `remove_after_retrieval` says so (the default). A run whose request has
-  `keep_on_machine=True` keeps it, such as for a later run that takes its files
-  ([Take a file from an earlier run](transfers.md#take-a-file-from-an-earlier-run)). A folder
+- **The run folder is removed once every file came here, and is still here,** when the machine's
+  `remove_after_retrieval` says so (the default). Each file is in the run's results folder, or in
+  the folder of this retrieval (`into=`), with its size on the machine: a file whose size changed
+  since keeps the run's folder. So do two results that are one file on your computer, such as `Log`
+  and `log` on Windows. The files are put on your disk first: a power cut just after keeps them. A
+  run whose request has `keep_on_machine=True` keeps it, such as for a later run that takes its
+  files ([Take a file from an earlier run](transfers.md#take-a-file-from-an-earlier-run)). A folder
   whose `request.json` is gone is kept, and a warning is logged.
 - **The transfer state is `retrieved` first, then the folder goes,** and
   `removed_from_machine(record)` becomes true. `transfer_ended` gets the record once the removal
@@ -653,7 +657,9 @@ into `results/<run ID>/copies/<local time>/`.
 - **`jobs.copies(run_id)` lists the copies,** and `jobs.remove_copies(run_id)` removes them, and
   nothing else of `copies/`, also while the run goes on.
 - **A copy and a removal of the copies never overlap:** during a copy, `remove_copies` raises
-  `RequestRefusedError`, and during a removal, `copy` returns `None`.
+  `RequestRefusedError`, and during a removal, `copy` returns `None`. This is also true for a copy
+  or a removal in another session of the app. Both refuse in the same way during a takeover of the
+  run.
 
 ### Keep a log of what the app did
 

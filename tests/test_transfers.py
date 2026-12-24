@@ -7,12 +7,15 @@ plays a machine that sends a hostile stream.
 
 from __future__ import annotations
 
+import errno
 import io
 import ntpath
 import os
 import posixpath
+import stat
 import tarfile
 import tempfile
+from contextlib import nullcontext
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Callable
 
@@ -39,6 +42,7 @@ from composeui_hpc.runner.transfers import (
     name_problem,
     next_transfers,
     retrieve,
+    sync_files,
 )
 from composeui_hpc.runner.transport import FileDate, HeldContent, LocalTransport
 from tests.conftest import posix_only, remote_path
@@ -914,3 +918,55 @@ def test_a_named_path_never_leads_out_of_the_input_folder(pieces: list[str]) -> 
     windows = ntpath.normpath(ntpath.join("C:\\study", *path.parts))
     assert posix.startswith("/study/")
     assert windows.startswith("C:\\study\\")
+
+
+@pytest.mark.parametrize(
+    "windows", [pytest.param(False, marks=posix_only), True], ids=["posix", "windows"]
+)
+def test_the_files_and_their_new_folders_are_put_on_the_disk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, windows: bool
+) -> None:
+    """A folder holds its files' names: without it, a power cut can lose a file just written.
+
+    Windows can't put a folder on the disk. The folders above the one given stay out.
+    """
+    root = tmp_path / "study"
+    results = root / "results" / "run-1"
+    results.mkdir(parents=True)
+    (results / "log").write_text("step 1")
+    synced: set[int] = set()
+    fsync = os.fsync
+
+    def noted(fd: int) -> None:
+        fsync(fd)
+        synced.add(os.fstat(fd).st_ino)
+
+    monkeypatch.setattr(os, "fsync", noted)
+
+    sync_files([(results / "log", root)], windows=windows)
+
+    folders: list[Path] = [] if windows else [results, results.parent, root]
+    assert synced == {path.stat().st_ino for path in (results / "log", *folders)}
+
+
+@posix_only
+@pytest.mark.parametrize(
+    ("code", "raises"), [(errno.EINVAL, False), (errno.ENOTSUP, False), (errno.EIO, True)]
+)
+def test_a_file_system_without_a_sync_of_folders_isn_t_a_disk_that_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, *, raises: bool
+) -> None:
+    """Some shared file systems have none: the run folders would never leave the machine."""
+    (tmp_path / "log").write_text("step 1")
+    fsync = os.fsync
+
+    def refused(fd: int) -> None:
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError(code, os.strerror(code))
+        fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", refused)
+    expected = pytest.raises(OSError, match=os.strerror(code)) if raises else nullcontext()
+
+    with expected:
+        sync_files([(tmp_path / "log", tmp_path)])

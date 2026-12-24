@@ -1101,6 +1101,7 @@ def test_the_runs_retrieved_here_are_removed_together_once_the_user_confirms(
 
     screen.stored_buttons.remove_retrieved.clicked.emit()
     assert screen.confirm.title == "Remove the 1 retrieved runs from server?"
+    assert "no longer whole on your computer are lost" in screen.confirm.text
     screen.confirm.accept()
     machines_app.wait(lambda: records.get(retrieved).transfer is TransferState.removed)
 

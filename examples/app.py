@@ -533,7 +533,12 @@ class ExampleApp:
         record = self.record(run_id)
         with self.refusals_shown():
             provider = self.jobs.provider(record.run.request.machine)
-            self.runs_page.tabs.files.files.read(record, provider, self.jobs.copies(run_id))
+            self.runs_page.tabs.files.files.read(
+                record,
+                provider,
+                self.jobs.copies(run_id),
+                folder=self.jobs.results_folder(record),
+            )
 
     def retrieve_files(self, attempt: hpc.Attempt, files: tuple[hpc.RemoteFile, ...]) -> None:
         """Retrieve the files chosen in the run's files."""

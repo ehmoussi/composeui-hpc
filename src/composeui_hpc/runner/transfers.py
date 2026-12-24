@@ -7,6 +7,7 @@ first, in ``.<run folder>.partial/``: a failed retrieval never leaves a file hal
 
 from __future__ import annotations
 
+import errno
 import fnmatch
 import os
 import platform
@@ -24,8 +25,11 @@ from composeui_hpc.runner.transport import FileDate, HeldContent, LocalFile
 from composeui_hpc.runner.transport.base import relative_name
 from composeui_hpc.runner.transport.errors import decode_output
 
+if sys.platform == "darwin":  # pragma: no cover (the tests run on Linux and Windows)
+    import fcntl
+
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Sequence
+    from collections.abc import Callable, Collection, Iterable, Sequence
 
     from composeui_hpc.runner.model import Attempt, InputPaths
     from composeui_hpc.runner.transport import Transport
@@ -599,6 +603,54 @@ def _move_into_place(partial: Path, destination: Path, names: Sequence[PurePosix
             partial.joinpath(*name.parts).replace(target)
         except OSError as error:
             raise PartlyRetrievedError(names[:index], names[index:], str(error)) from error
+
+
+def sync_files(
+    files: Iterable[tuple[Path, Path]], *, windows: bool = sys.platform == "win32"
+) -> None:
+    """Put files on this computer's disk, so that a power cut keeps them.
+
+    Each comes with a folder above it: the folders from the file up to that one are put there
+    too, except on Windows, which can't. Raise ``OSError`` when the disk refuses, but for the
+    folders of a file system that has no such request, as some shared ones.
+    """
+    folders: set[Path] = set()
+    for path, root in files:
+        _sync(path, os.O_RDWR if windows else os.O_RDONLY)  # Windows refuses it read-only
+        for folder in path.parents:
+            folders.add(folder)
+            if folder == root:
+                break
+    if not windows:
+        for folder in folders:
+            _sync_folder(folder)
+
+
+#: the errors of a file system without the request, as some shared ones
+_NO_SYNC = frozenset({errno.EINVAL, errno.ENOTSUP})
+
+
+def _sync_folder(folder: Path) -> None:
+    try:
+        _sync(folder, os.O_RDONLY)
+    except OSError as error:
+        if error.errno not in _NO_SYNC:
+            raise
+
+
+def _sync(path: Path, flags: int) -> None:
+    fd = os.open(path, flags)
+    try:
+        os.fsync(fd)
+        if sys.platform == "darwin":  # pragma: no cover (the tests run on Linux and Windows)
+            # fsync leaves the content in the disk's own cache there
+            try:
+                fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+            except OSError as error:
+                if error.errno not in {*_NO_SYNC, errno.ENOTTY}:
+                    raise
+    finally:
+        os.close(fd)
 
 
 def _unpack(stream: BinaryIO, partial: Path, expected: set[PurePosixPath]) -> None:

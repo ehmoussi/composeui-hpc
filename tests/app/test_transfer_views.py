@@ -261,6 +261,20 @@ def test_a_choice_of_a_run_retrieved_whole_says_so(views: App) -> None:
     assert not dialog.is_accept_enabled
 
 
+def test_a_choice_shows_again_the_files_deleted_from_this_computer(views: App) -> None:
+    """The machine still says that this computer retrieved them."""
+    run_id = views.run("--steps", "1")
+    record = views.wait_for_transfer(run_id, TransferState.retrieved)
+    (views.jobs.results_folder(record) / "log").unlink()
+    dialog = _main(views).choice
+
+    _open_choice(views, run_id)
+    views.wait(lambda: not dialog.reading.is_running)
+
+    assert [row.name for row in dialog.content.files.records] == ["log"]
+    assert dialog.is_accept_enabled
+
+
 def test_a_choice_of_a_run_gone_says_why_and_a_closed_one_stops_reading(
     views: App, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -463,6 +477,30 @@ def test_an_ended_run_is_removed_from_its_machine_once_confirmed(
     assert not files.buttons.remove_run.is_enabled
     files.buttons.remove_run.clicked.emit()
     assert not files.confirm.is_visible
+
+
+@pytest.mark.parametrize("deleted", [True, False], ids=["deleted", "cut"])
+def test_the_files_no_longer_whole_on_this_computer_don_t_show_as_retrieved(
+    views: App, *, deleted: bool
+) -> None:
+    """With the run's results folder, the removal's question counts them too."""
+    run_id = views.run("--steps", "1")
+    record = views.wait_for_transfer(run_id, TransferState.retrieved)
+    folder = views.jobs.results_folder(record)
+    if deleted:
+        (folder / "log").unlink()
+    else:
+        (folder / "log").write_text("cut")
+    files = _main(views).files
+
+    files.read(record, views.jobs.provider("server"), folder=folder)
+
+    assert _files(views) == [["log", ""], ["result.json", "Yes"]]
+    files.buttons.remove_run.clicked.emit()
+    assert files.confirm.text == (
+        "Every file of the run is deleted from server. Files that aren't whole in the run's "
+        "results folder: 1. They are lost for good, unless you have them elsewhere."
+    )
 
 
 def test_the_files_of_a_run_gone_from_the_machine_say_so(

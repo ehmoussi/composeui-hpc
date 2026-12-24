@@ -2450,6 +2450,11 @@ def _results(provider: PlainProvider, ref: RunRef) -> tuple[RemoteFile, ...]:
     return list_results(provider.transport, ref.folder, timeout=DEADLINE_S)
 
 
+def _refused_by_the_disk(_fd: int) -> None:
+    msg = "Input/output error"
+    raise OSError(msg)
+
+
 def _empty_folder(path: Path) -> Path:
     path.mkdir()
     return path
@@ -2477,6 +2482,23 @@ def _lock_held(ref: RunRef) -> Generator[None, None, None]:
     finally:
         gate.touch()
         holding.wait(timeout=DEADLINE_S)
+
+
+def test_files_that_the_disk_refuses_are_not_recorded_as_retrieved(
+    provider: PlainProvider, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A power cut could leave them cut here, while the machine says that they came."""
+    ref = _ended(provider)
+    files = _results(provider, ref)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fsync", _refused_by_the_disk)
+        with pytest.raises(OSError, match="Input/output error"):
+            provider.retrieve(ref, files, _empty_folder(tmp_path / "refused"))
+    assert provider.results(ref).retrieved == ()
+
+    provider.retrieve(ref, files, _empty_folder(tmp_path / "accepted"))
+    assert provider.results(ref).retrieved_by("laptop") == {file.name for file in files}
 
 
 def test_a_run_taken_over_is_retrieved_by_its_new_holder_alone(
@@ -2851,10 +2873,14 @@ def test_a_takeover_that_a_full_disk_refuses_leaves_the_folder_to_its_send(
 
 
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root writes anywhere")
+@pytest.mark.parametrize("refused", [False, True], ids=["on the disk", "disk refuses"])
 def test_a_partial_retrieval_records_only_the_files_in_place(
-    provider: PlainProvider, tmp_path: Path
+    provider: PlainProvider, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, refused: bool
 ) -> None:
-    """The record in ``retrieved`` names what is in the destination, not what was asked for."""
+    """The record in ``retrieved`` names what is in the destination, not what was asked for.
+
+    A disk that refuses them hides neither the partial retrieval nor its lists.
+    """
     ref = _ended(provider)
     (_folder(ref) / "run" / "results").mkdir()
     (_folder(ref) / "run" / "results" / "b.txt").write_text("b")
@@ -2863,14 +2889,18 @@ def test_a_partial_retrieval_records_only_the_files_in_place(
     study = _empty_folder(tmp_path / "study")
     (study / "results").mkdir()
     (study / "results").chmod(0o500)  # a folder that this account can't write to
+    if refused:
+        monkeypatch.setattr(os, "fsync", _refused_by_the_disk)
     try:
-        with pytest.raises(PartlyRetrievedError):
+        with pytest.raises(PartlyRetrievedError) as raised:
             provider.retrieve(ref, files, study)
     finally:
         (study / "results").chmod(0o700)
 
     (run,) = provider.stored_runs().runs
-    assert [retrieval.files for retrieval in run.retrieved] == [(PurePosixPath("a.txt"),)]
+    recorded: list[tuple[PurePosixPath, ...]] = [] if refused else [(PurePosixPath("a.txt"),)]
+    assert [retrieval.files for retrieval in run.retrieved] == recorded
+    assert tuple(raised.value.retrieved) == (PurePosixPath("a.txt"),)
 
 
 def test_a_tar_that_fails_on_the_machine_is_a_transfer_error(

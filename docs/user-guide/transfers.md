@@ -288,6 +288,9 @@ new = [f for f in results.files if f.name not in results.retrieved_by("laptop")]
 `results.problem` says why that file couldn't be read, such as one written by a newer version:
 `retrieved` is then empty. `results` raises `RemoteCopyGoneError` when the run folder is gone.
 
+- **`results.retrieved_by` says which files a computer retrieved,** not where, nor whether they are
+  still there. Look into the destination folder before you remove the run from the machine.
+
 ## Retrieve the results
 
 The provider's `retrieve` gets the chosen files into a destination folder:
@@ -342,6 +345,7 @@ before it stay in place, and `PartlyRetrievedError` names both lists.
 | `RunTakenOverError` | Another computer holds the run, named in its `holder`, or `""` when none holds it: take the run over to retrieve it. Nothing was retrieved |
 | `RunBusyError` | Another app retrieves the run, or takes it over, now: try again once it has ended |
 | `RemoteCopyGoneError` | The run folder no longer exists, perhaps retrieved from another computer |
+| `OSError` | Your disk refused the files: they don't count as retrieved |
 | `TransportError`, such as `ConnectionFailedError` or `TransferError` | The connection dropped, or the `tar` on the machine failed: retrieving again is safe |
 
 **When the connection drops,** retrieving again is safe. During the stream, the partial folder is
@@ -373,9 +377,9 @@ others. See [Core concepts](core-concepts.md) for the four states.
 
 **The run folder stays on the machine after a retrieval,** with the runner layer alone:
 `retrieve` never removes it. Remove it with the provider's `remove` (see
-[Stored runs](stored-runs.md)). The app layer removes it once every file is retrieved, when the
-machine's `remove_after_retrieval` is on, as it is by default, unless the request has
-`keep_on_machine=True`.
+[Stored runs](stored-runs.md)). The app layer removes it once every file is retrieved and is still
+on your computer, when the machine's `remove_after_retrieval` is on, as it is by default, unless the
+request has `keep_on_machine=True`.
 
 `copy` gets the files of a run that goes on, as they are now, with the same checks. Its
 destination must exist, as for `retrieve`:
@@ -442,7 +446,8 @@ hpc.earlier_path(attempt, base)  # <run folder>/earlier/<earlier folder's name>/
 - **A path inside another path of the same earlier run is refused:** it would be copied twice.
   The same path given twice is copied once.
 - **The earlier run must still be on the machine.** The app layer removes a run folder once
-  everything is retrieved, when the machine's `remove_after_retrieval` is on. The folder stays
+  everything is retrieved and is still on your computer, when the machine's
+  `remove_after_retrieval` is on. The folder stays
   when the earlier run's request has `keep_on_machine=True`, or while a file of it isn't
   retrieved, such as a big file left out of the choice of files. When it is gone, send the file
   again as an external input.

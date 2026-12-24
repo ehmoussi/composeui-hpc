@@ -9,7 +9,7 @@ records and the ``RunJobs``, and wires them (see "Structure an app" in ComposeUI
 
 from __future__ import annotations
 
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Optional
 
 import attrs
@@ -44,17 +44,18 @@ from composeui_hpc.app.jobs import (
     always_retrieved,
     can_copy,
     can_retrieve,
+    missing_files,
     read_results,
+    whole_files,
 )
 from composeui_hpc.app.records import RunRecord, removed_from_machine
 from composeui_hpc.app.views.texts import text_column
 from composeui_hpc.runner.model import Attempt, Machine, RunRequest
-from composeui_hpc.runner.providers.base import RemoteCopyGoneError, RunResults, StoredRun
+from composeui_hpc.runner.providers.base import RemoteCopyGoneError, StoredRun
 from composeui_hpc.runner.transfers import FileList, ListedFile, RemoteFile
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from pathlib import PurePosixPath
 
     from composeui.core.jobs import Job
 
@@ -203,6 +204,13 @@ class SendDialog(ContentDialogView[SendChoice]):
 # The choice before a retrieval
 
 
+def _read_missing(
+    job: Job[tuple[RemoteFile, ...], None], provider: PlainProvider, ref: RunRef, folder: Path
+) -> tuple[RemoteFile, ...]:
+    """Return the files of the run to retrieve into ``folder``: the function of a job."""
+    return missing_files(read_results(job, provider, ref), provider.computer, folder)
+
+
 @define_view
 class RetrieveChoice(VerticalView):
     """The results not retrieved yet, each with its box, and where they go."""
@@ -216,9 +224,9 @@ class RetrieveChoice(VerticalView):
 class RetrieveDialog(ContentDialogView[RetrieveChoice]):
     """The choice of the results to retrieve, read from the machine.
 
-    ``choose`` reads the files of the run that this computer hasn't retrieved yet, each
-    ticked. The files that ``always`` matches, such as ``*.log``, stay ticked. "Retrieve"
-    emits ``retrieve_clicked`` with the run's attempt, the files ticked, and the folder to retrieve
+    ``choose`` reads the files of the run that aren't in its results folder yet, each ticked. The
+    files that ``always`` matches, such as ``*.log``, stay ticked. "Retrieve" emits
+    ``retrieve_clicked`` with the run's attempt, the files ticked, and the folder to retrieve
     into, ``None`` for the folder that ``choose`` got: the app calls ``RunJobs.retrieve``.
     """
 
@@ -232,9 +240,6 @@ class RetrieveDialog(ContentDialogView[RetrieveChoice]):
     )
     _into: Optional[Path] = attrs.field(
         default=None, init=False, repr=False, eq=False, metadata={OMIT: True}
-    )
-    _computer: str = attrs.field(
-        default="", init=False, repr=False, eq=False, metadata={OMIT: True}
     )
     _always: tuple[str, ...] = attrs.field(
         default=(), init=False, repr=False, eq=False, metadata={OMIT: True}
@@ -253,8 +258,8 @@ class RetrieveDialog(ContentDialogView[RetrieveChoice]):
         files.cell_edit_applied.connect(lambda *_: self._show_total())
         self.add_check(self._check, files.cell_edit_applied, self.content.into.text_changed)
         self.accepting.connect(self._retrieve)
-        task: Task[RunResults, [PlainProvider, RunRef], None] = self.build_task(
-            read_results, debounce=0
+        task: Task[tuple[RemoteFile, ...], [PlainProvider, RunRef, Path], None] = self.build_task(
+            _read_missing, debounce=0
         )
         task.finished.connect(self._show)
         task.failed.connect(self._failed)
@@ -266,11 +271,12 @@ class RetrieveDialog(ContentDialogView[RetrieveChoice]):
     def choose(
         self, record: RunRecord, provider: PlainProvider, into: Path, always: Sequence[str] = ()
     ) -> None:
-        """Open the dialog on the run's files that this computer hasn't retrieved yet.
+        """Open the dialog on the run's files to retrieve into ``into``.
 
-        ``into`` is the folder that "Retrieve into" holds first: ``RunJobs.results_folder``.
+        ``into`` is the folder that "Retrieve into" holds first: ``RunJobs.results_folder``. The
+        files that this computer retrieved before, and that are still in ``into``, don't show.
         """
-        self._record, self._computer, self._always = record, provider.computer, tuple(always)
+        self._record, self._always = record, tuple(always)
         self._into = into
         self._files = ()
         self.content.files.records = []
@@ -278,7 +284,7 @@ class RetrieveDialog(ContentDialogView[RetrieveChoice]):
         self.content.into.text = str(into)
         self.content.total.text = self.tr("Reading the files…")
         self.is_accept_enabled = False
-        self.reading.start_latest(provider, record.ref)
+        self.reading.start_latest(provider, record.ref, into)
         self.open()
 
     def chosen(self) -> tuple[RemoteFile, ...]:
@@ -294,9 +300,8 @@ class RetrieveDialog(ContentDialogView[RetrieveChoice]):
         into = None if text == str(self._into) else Path(text)
         self.retrieve_clicked.emit(record.attempt, self.chosen(), into)
 
-    def _show(self, results: RunResults) -> None:
-        retrieved = results.retrieved_by(self._computer)
-        self._files = tuple(file for file in results.files if file.name not in retrieved)
+    def _show(self, files: tuple[RemoteFile, ...]) -> None:
+        self._files = files
         self.content.files.records = [
             FileRow(chosen=True, name=str(file.name), size=size_text(file.size))
             for file in self._files
@@ -366,20 +371,34 @@ def _yes_text(value: bool) -> str:  # noqa: FBT001 (a column's text gets the val
     return T("Yes") if value else ""
 
 
-def _read_files(
-    job: Job[Optional[RunResults], None], provider: PlainProvider, ref: RunRef
-) -> Optional[RunResults]:
-    """Return the results as ``read_results``, or ``None`` when the run folder is gone.
+@attrs.frozen
+class _FilesRead:
+    """The files of a run on its machine, and the names of those that count as retrieved."""
 
-    A folder gone, such as one removed after its retrieval, is an outcome to show: ComposeUI
+    files: tuple[RemoteFile, ...]
+    retrieved: frozenset[PurePosixPath]
+
+
+def _read_files(
+    job: Job[Optional[_FilesRead], None],
+    provider: PlainProvider,
+    ref: RunRef,
+    folder: Optional[Path],
+) -> Optional[_FilesRead]:
+    """Return the run's files, or ``None`` when the run folder is gone.
+
+    With ``folder``, a file retrieved before counts only while it is whole there. A run
+    folder gone, such as one removed after its retrieval, is an outcome to show: ComposeUI
     logs each job that fails as an error.
     """
     try:
-        return provider.results(ref)
+        results = read_results(job, provider, ref)
     except RemoteCopyGoneError:
         return None
-    finally:
-        job.raise_if_canceled()
+    retrieved = results.retrieved_by(provider.computer)
+    if folder is not None:
+        retrieved &= whole_files(results.files, folder)
+    return _FilesRead(results.files, retrieved)
 
 
 @define_view
@@ -435,12 +454,12 @@ class RemoteFiles(VerticalView):
     remove_copies_clicked: Signal[str] = Factory(Signal[str])
     remove_run_clicked: Signal[StoredRun] = Factory(Signal[StoredRun])
     files_wanted: Signal[str] = Factory(Signal[str])
-    #: the run shown, the computer that reads it, its files by name, and its copies
+    #: the run shown, the folder of its results, its files by name, and its copies
     _record: Optional[RunRecord] = attrs.field(
         default=None, init=False, repr=False, eq=False, metadata={OMIT: True}
     )
-    _computer: str = attrs.field(
-        default="", init=False, repr=False, eq=False, metadata={OMIT: True}
+    _folder: Optional[Path] = attrs.field(
+        default=None, init=False, repr=False, eq=False, metadata={OMIT: True}
     )
     _files: dict[str, RemoteFile] = attrs.field(
         factory=dict, init=False, repr=False, eq=False, metadata={OMIT: True}
@@ -460,8 +479,8 @@ class RemoteFiles(VerticalView):
         buttons.copy.clicked.connect(self._copy)
         buttons.remove_copies.clicked.connect(self._remove_copies)
         buttons.remove_run.clicked.connect(self._remove_run)
-        task: Task[Optional[RunResults], [PlainProvider, RunRef], None] = self.build_task(
-            _read_files, debounce=0
+        task: Task[Optional[_FilesRead], [PlainProvider, RunRef, Optional[Path]], None] = (
+            self.build_task(_read_files, debounce=0)
         )
         task.finished.connect(self._show)
         task.failed.connect(self._failed)
@@ -476,15 +495,24 @@ class RemoteFiles(VerticalView):
         rows = self.files.records
         return tuple(self._files[r.name] for r in rows if r.chosen and r.name in self._files)
 
-    def read(self, record: RunRecord, provider: PlainProvider, copies: Sequence[Path] = ()) -> None:
+    def read(
+        self,
+        record: RunRecord,
+        provider: PlainProvider,
+        copies: Sequence[Path] = (),
+        *,
+        folder: Optional[Path] = None,
+    ) -> None:
         """Read the files of ``record``'s run, in place of those shown; ``copies`` are its copies.
 
+        ``folder`` is the run's results folder, ``RunJobs.results_folder``: a file shows as
+        retrieved while it is there. Without it, a file that the user deleted since still does.
         The files and their ticks stay while the same run is read again. A run whose folder is
         removed (``removed_from_machine``) has none: its machine isn't asked.
         """
         if self._record is None or self._record.run.id != record.run.id:
             self._show_files(())
-        self._record, self._computer, self._copies = record, provider.computer, tuple(copies)
+        self._record, self._folder, self._copies = record, folder, tuple(copies)
         self.title.text = self.tr("Files of {run} on {machine}").format(
             run=record.run.id, machine=record.run.request.machine
         )
@@ -493,7 +521,7 @@ class RemoteFiles(VerticalView):
             self._show(None)
             return
         self._show_notice(self.tr("Reading the files…"), TextRole.BODY)
-        self.reading.start_latest(provider, record.ref)
+        self.reading.start_latest(provider, record.ref, folder)
         self._update_buttons()
 
     def clear(self) -> None:
@@ -505,15 +533,14 @@ class RemoteFiles(VerticalView):
         self.notice.is_visible = False
         self._update_buttons()
 
-    def _show(self, results: Optional[RunResults]) -> None:
+    def _show(self, results: Optional[_FilesRead]) -> None:
         if results is None:
             self._show_files(())
             text = self.tr("The run's folder is no longer on the machine.")
             self._show_notice(text, TextRole.BODY)
             return
         self.notice.is_visible = False
-        retrieved = results.retrieved_by(self._computer)
-        self._show_files(results.files, retrieved)
+        self._show_files(results.files, results.retrieved)
         if not results.files:
             self._show_notice(self.tr("The run wrote no file."), TextRole.BODY)
 
@@ -596,10 +623,16 @@ class RemoteFiles(VerticalView):
         text = self.tr(
             "Every file of the run is deleted from {machine}. All of them are retrieved."
         )
-        if left:
+        if left and self._folder is None:
             text = self.tr(
                 "Every file of the run is deleted from {machine}. "
                 "Files not retrieved, lost for good: {count}."
+            )
+        elif left:
+            text = self.tr(
+                "Every file of the run is deleted from {machine}. Files that aren't whole in "
+                "the run's results folder: {count}. They are lost for good, unless you have them "
+                "elsewhere."
             )
         self.confirm.text = text.format(machine=machine, count=left)
         self.confirm.accept_text = self.tr("Remove from the machine")

@@ -322,7 +322,8 @@ class Provider(Protocol):
 
         Raise ``RunTakenOverError`` when another computer holds it, ``RunBusyError`` while
         another app retrieves it, and ``RemoteCopyGoneError`` when its folder is gone: nothing
-        is then written into ``destination``.
+        is then written into ``destination``. The run folder records the files as retrieved once
+        they are on this computer's disk: raise ``OSError`` when it refuses.
         """
         ...
 

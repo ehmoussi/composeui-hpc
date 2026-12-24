@@ -10,6 +10,9 @@ release until version 1.0.
 - **`MachinesScreen.show` takes the reasons of your computer's records.** Give it the new argument
   `cannot_start_yet`, from the new `RunRecordTable.cannot_start_yet`: they know first when a reason
   is over, and have it when the run folder couldn't keep it.
+- **`RemoteFiles.read` takes the run's results folder.** Give it the new argument `folder`, from
+  `RunJobs.results_folder`: a file deleted from your computer, or cut there, no longer shows as
+  retrieved, and "Remove from the machine…" counts it among the files that would be lost.
 - **"Take over" is enabled for a run that your computer holds but doesn't follow,** such as after an
   app that stopped during a takeover. Give `MachinesScreen.show` the new argument `followed`, from
   the new `RunRecordTable.followed`.
@@ -27,6 +30,17 @@ release until version 1.0.
   ComposeUI app, the first computer now shows the run as taken over, without Retry. If the machine
   didn't answer to say so, the run shows as failed, and Retry asks the machine first: it starts
   nothing beside the other computer's run. Update ComposeUI HPC on each computer that starts runs.
+- **The app no longer removes the last copy of your results by itself.** It removes a run's folder
+  from the machine only when every file is in place on your computer. Before, it trusted the
+  machine's list of the files retrieved: when you had deleted the files, or had retrieved them into
+  another folder, the results were lost. A run taken over into another folder now brings all its
+  files there, and "Retrieve…" lists again the files that you deleted. The files are also put on
+  your disk before they count as retrieved, so that a power cut keeps them. A file here whose size
+  isn't the machine's keeps the run's folder too. The Machines screen's questions before a removal
+  now say that results no longer whole on your computer are lost for good.
+- **A run keeps its folder while another session of the app retrieves or copies it.** A takeover, or
+  a new input folder (`relocate`), left its results in the old folder. It is now refused, with the
+  reason, until the transfer has ended.
 - **A run canceled or removed on another computer no longer starts again.** A computer that slept
   between two tries of its send sent the run again, and computed it. The machine now refuses the
   send of a run removed there, and the run shows as failed, with the reason. The app also stops

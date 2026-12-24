@@ -438,7 +438,8 @@ class App:
         record = self.model.runs.records.get(run_id)
         with self.refusals_shown():
             provider = self.jobs.provider(record.run.request.machine)
-            self.main_view.files.read(record, provider, self.jobs.copies(run_id))
+            folder = self.jobs.results_folder(record)
+            self.main_view.files.read(record, provider, self.jobs.copies(run_id), folder=folder)
 
     def retrieve_files(self, attempt: hpc.Attempt, files: tuple[hpc.RemoteFile, ...]) -> None:
         with self.refusals_shown():
@@ -484,7 +485,8 @@ class App:
 ### The choice of the results
 
 - **`RetrieveDialog.choose(record, provider, into, always)` reads the files** that your computer
-  hasn't retrieved, each ticked. The files that `always` matches stay ticked.
+  hasn't retrieved, or that are no longer in `into`, each ticked. The files that `always` matches
+  stay ticked.
 - **"Retrieve into" holds `into`:** give it `jobs.results_folder(record)`.
 - **"Retrieve" refuses nothing ticked, an empty folder, and a run that `can_retrieve` no longer
   accepts.** It emits `retrieve_clicked` with the run's attempt, the files, and the folder:
@@ -496,9 +498,11 @@ class App:
 
 ### The files of a run
 
-- **`RemoteFiles.read(record, provider, copies)` shows the run's files on its machine,** with
-  "Yes" for those that your computer retrieved. Give it `jobs.copies(run_id)`. `clear()` shows
-  no run.
+- **`RemoteFiles.read(record, provider, copies, folder=...)` shows the run's files on its machine,**
+  with "Yes" for those that your computer retrieved. Give it `jobs.copies(run_id)`, and
+  `jobs.results_folder(record)` as `folder`: a file deleted from that folder since then, or whose
+  size there isn't the machine's, no longer shows "Yes". Tick it and click "Retrieve" to replace it.
+  Without `folder`, it still shows "Yes". `clear()` shows no run.
 - **"Fetch a copy" acts on a run that goes on, "Retrieve" on an ended run,** both on the files
   ticked. The ticks stay when the same run is read again.
 - **"Refresh" emits `files_wanted` with the run's ID:** read the run again.
@@ -509,8 +513,8 @@ class App:
 - **`RemoteFiles` has two removals, and both ask first.** "Remove copies" deletes the copies from
   your computer, also while the run goes on.
 - **"Remove from the machine…" deletes the folder of an ended run from its machine,** with every
-  file, ticked or not. Its question counts the files that aren't retrieved: they are lost. What
-  your computer retrieved stays.
+  file, ticked or not. Its question counts the files that aren't whole in the run's results folder:
+  they are lost, unless you have them elsewhere. What your computer retrieved stays.
 
 The files of an ended run, two of them not retrieved yet:
 
@@ -769,5 +773,7 @@ cancels the read.
   workspace is the same, is in the second case: the user must leave it to that app, or both would
   retrieve it.
 - **"Remove all retrieved" acts on the runs shown that your computer can remove and whose
-  results it retrieved.** It asks first, then emits `remove_runs_clicked` with them.
+  results it retrieved.** It asks first, then emits `remove_runs_clicked` with them. It doesn't look
+  for the results on your computer: the question says that those no longer whole there are
+  lost for good.
 - **Read the runs again with `screen.refresh()` once a job ends,** as `then_refresh` does.
