@@ -28,6 +28,7 @@ from typing_extensions import assert_never
 from composeui_hpc.app.checks import RunChecks, other_than, taken_error
 from composeui_hpc.app.records import (
     AttemptTakenError,
+    RetrievalChoice,
     RunIdTakenError,
     RunRecord,
     holds_machine,
@@ -947,8 +948,8 @@ class RunJobs:
     has ended: ``retrieved``, ``partly_retrieved``, ``failed`` (a send or a retrieval; a send
     has no ``execution``), ``send_canceled``, ``destination_missing`` or ``taken_over``. It is
     called by the job that wrote the state, once written, and again by ``follow`` for each such
-    attempt, such as after Open. A run that the service's check finds taken over by another
-    computer is ``taken_over`` at once, but the call then comes only from ``follow``, such as at the
+    attempt, such as after Open. A run that the service's check finds taken over by another computer
+    or app is ``taken_over`` at once, but the call then comes only from ``follow``, such as at the
     next Open. Make its work such that a second call does no harm. The calls of a run come one
     at a time, in the order asked, each with the record as read when asked;
     those of several runs can run at once. A send or a retrieval asks as it writes its last
@@ -1168,9 +1169,10 @@ class RunJobs:
         Call it on the main thread, and before ``follow`` when the study opens from its new
         place: ``follow`` starts the retrievals at once. Each attempt's ``results_folder``, and
         so its next retrieval, its copies and its retrieved log, are in ``folder`` from now on.
-        So are the inputs of a retry. Only the record changes: no file moves, nothing is
-        retrieved, and the external inputs keep their paths. The run folder on the machine keeps
-        the old path, which another computer that takes the run over records.
+        So are the inputs of a retry. Only the record changes: no file moves, nothing is retrieved,
+        and the external inputs keep their paths. A cut retrieval into another folder that the user
+        chose still goes on there. The run folder on the machine keeps the old path, which another
+        computer that takes the run over records.
 
         Raise ``KeyError`` for a run that isn't recorded, ``DestinationMissingError`` when
         ``folder`` isn't a folder, and ``RequestRefusedError`` while this ``RunJobs``
@@ -1190,6 +1192,13 @@ class RunJobs:
                 self._records.relocate(run_id, LocalPath(str(folder)))
             finally:
                 claims.release()
+
+    def _retrieved_log(self, record: RunRecord) -> Path:
+        """Return where the retrieved log is, or would come."""
+        chosen = _chosen_folder(record)
+        if chosen is not None and in_place(chosen, LOG):
+            return chosen / LOG
+        return self.results_folder(record) / LOG
 
     def _attempts(self, run_id: str) -> tuple[Attempt, ...]:
         """Return the run's attempts recorded here."""
@@ -1276,13 +1285,19 @@ class RunJobs:
                 )
                 raise RequestRefusedError(msg)
             for record in attempts:
-                # a state written since the read, such as removed by a job, stays
-                self._records.set_transfer(
-                    record.attempt,
-                    TransferState.abandoned,
-                    self._clock(),
-                    unless=other_than(record.transfer),
-                )
+                attempt = record.attempt
+                with self._records.connection():
+                    # a state written since the read, such as removed by a job, stays
+                    self._records.set_transfer(
+                        attempt,
+                        TransferState.abandoned,
+                        self._clock(),
+                        unless=other_than(record.transfer),
+                    )
+                    left = self._records.attempt(attempt.run_id, attempt.number).transfer
+                    # a choice that a stop cut goes on later, and so does another session's
+                    if left is TransferState.abandoned and not _retrieves(record.transfer):
+                        self._records.set_choice(attempt, None)
 
     def follow_again(self, run_id: str) -> Job[str, None]:
         """Follow the abandoned attempts of the run again in a job; on the main thread.
@@ -1312,7 +1327,11 @@ class RunJobs:
     def retrieve(
         self, attempt: Attempt, files: Sequence[RemoteFile], into: Optional[Path] = None
     ) -> Optional[Job[None, int]]:
-        """Retrieve ``files`` of a run's attempt in a job, into ``into`` or ``results_folder``.
+        """Retrieve ``files`` of a run's attempt in a job, into ``results_folder`` or ``into``.
+
+        In ``into``, a folder that exists, the files come into a folder named after the attempt:
+        two runs retrieved there don't mix. The record keeps this choice (``RunRecord.choice``): a
+        retrieval that the app's stop cuts goes on with the same files, in the same place.
 
         Call it on the main thread. Return the job, or ``None`` while a retrieval of the
         attempt goes on, here or in another session or app on this computer: until its last
@@ -1491,7 +1510,7 @@ class RunJobs:
         return LogStream(
             self.provider(record.run.request.machine),
             record.ref,
-            retrieved=self.results_folder(record) / LOG,
+            retrieved=self._retrieved_log(record),
         )
 
     def start_next(self, run_id: str) -> None:
@@ -2203,6 +2222,7 @@ class RunJobs:
             except RunIdTakenError:
                 # another attempt of the run is recorded here, or this one, such as started here
                 self._records.relocate(attempt.run_id, folder)
+                self._records.set_choice(attempt, None)  # its files come into ``folder``
                 try:
                     self._records.add_attempt(attempt, self._clock())
                 except AttemptTakenError:
@@ -2389,7 +2409,8 @@ class RunJobs:
         claimed, the record is read again: with ``files``, raise ``RequestRefusedError`` if
         ``can_retrieve`` now refuses it, such as a folder removed since.
         With ``files``, the user's choice, the attempt waits to be retrieved from now on: a
-        retry asked right after the choice finds it made, before the job's thread begins.
+        retry asked right after the choice finds it made, before the job's thread begins. The
+        choice is recorded: without ``files``, a retrieval that an app's stop cut goes on with it.
         """
         name = record.attempt.name
         with self._sending_lock, self._transfers_lock:
@@ -2414,12 +2435,19 @@ class RunJobs:
             if files is not None and not can_retrieve(record):
                 claim.release()
                 raise _not_retrievable(record.attempt)
+            if files is not None:
+                # a folder of its own: two runs in one folder would overwrite each other's files
+                folder = None if into is None else LocalPath(str(into.absolute() / name))
+                choice = RetrievalChoice(tuple(file.name for file in files), folder)
+                record = attrs.evolve(record, choice=choice)
             retrieval = self._retrieving[name] = _Retrieval(record, claim)
         try:
             if files is not None:
-                self._set_transfer(record.attempt, TransferState.waiting_to_retrieve)
+                with self._records.connection():  # both, for a stop of the app just after
+                    self._records.set_choice(record.attempt, record.choice)
+                    self._set_transfer(record.attempt, TransferState.waiting_to_retrieve)
             # once started, the job's function runs, and releases the claim
-            return self._main_view.jobs.start(self._retrieve, retrieval, files, into)
+            return self._main_view.jobs.start(self._retrieve, retrieval, files)
         except BaseException:  # pragma: no cover (no test makes the records' write fail)
             with self._transfers_lock:
                 del self._retrieving[name]
@@ -2438,7 +2466,6 @@ class RunJobs:
         job: Job[None, int],
         retrieval: _Retrieval,
         files: Optional[tuple[RemoteFile, ...]],
-        into: Optional[Path],
     ) -> None:
         """List the run's results unless ``files`` are given, then retrieve them; in a job."""
         record, attempt = retrieval.record, retrieval.attempt
@@ -2447,7 +2474,7 @@ class RunJobs:
             if files is None:
                 files = self._wanted(job, provider, retrieval)
             if files is not None:
-                self._transfer(job, provider, retrieval, files, into)
+                self._transfer(job, provider, retrieval, files)
         except (RequestRefusedError, MachinesError, ProviderError, UnreadableError) as error:
             # the record says why: such as a folder gone, or a machine no longer listed
             self._last(retrieval, TransferState.failed, error)
@@ -2500,8 +2527,10 @@ class RunJobs:
     ) -> Optional[tuple[RemoteFile, ...]]:
         """Return the files of the run to retrieve now, or ``None`` when none is, with why.
 
-        The files that this computer retrieved before, and still has in ``results_folder``, are
-        left out. Above the machine's ``retrieve_choose_mb``, the run waits for the user's choice.
+        A retrieval of the user's choice, which the app's stop cut, brings the files chosen again,
+        whatever their size. Else, the files that this computer retrieved before, and still has in
+        ``results_folder``, are left out. Above the machine's ``retrieve_choose_mb``, the run waits
+        for the user's choice.
         """
         record, attempt = retrieval.record, retrieval.attempt
         try:
@@ -2513,9 +2542,11 @@ class RunJobs:
             error = RunTakenOverError(record.ref, results.holder or "", other_app=results.other_app)
             self._last(retrieval, TransferState.taken_over, error)
             return None
+        if record.choice is not None:
+            return self._chosen(retrieval, record.choice, results)
         wanted = missing_files(results, provider.computer, self.results_folder(record))
         if not wanted:
-            self._retrieved(provider, retrieval, results, None)
+            self._retrieved(provider, retrieval, results)
             return None
         if _size(wanted) > provider.machine.retrieve_choose_mb * _MB:
             self._last(retrieval, TransferState.waiting_for_choice)
@@ -2524,16 +2555,28 @@ class RunJobs:
             return None
         return wanted
 
+    def _chosen(
+        self, retrieval: _Retrieval, choice: RetrievalChoice, results: RunResults
+    ) -> Optional[tuple[RemoteFile, ...]]:
+        """Return the files that the user chose, or ``None``, with why, when one is gone."""
+        listed = {file.name: file for file in results.files}
+        gone = [str(name) for name in choice.files if name not in listed]
+        if gone:
+            msg = f"These files are no longer on the machine: {', '.join(gone)}"
+            self._last(retrieval, TransferState.failed, msg)
+            return None
+        return tuple(listed[name] for name in choice.files)
+
     def _transfer(
         self,
         job: Job[None, int],
         provider: PlainProvider,
         retrieval: _Retrieval,
         files: tuple[RemoteFile, ...],
-        into: Optional[Path],
     ) -> None:
         """Retrieve ``files`` once the machine's other transfers have ended; record the outcome."""
         record, attempt = retrieval.record, retrieval.attempt
+        into = _chosen_folder(record)
         size = _size(files)
         self._set_transfer(attempt, TransferState.waiting_to_retrieve)
 
@@ -2548,16 +2591,16 @@ class RunJobs:
 
         with self._slot(job, self._slots, provider.machine.name, size, waiting):
             self._set_transfer(attempt, TransferState.retrieving)
-            try:
-                destination = into or _made(self.results_folder(record))
-            except DestinationMissingError as error:
-                self._last(retrieval, TransferState.destination_missing, error)
-                return
+            destination = self.results_folder(record) if into is None else into
             try:
 
                 def receive() -> bool:
+                    _made(destination) if into is None else _made_in(destination)
                     progress = _FewReports(show)  # each try counts from 0
-                    provider.retrieve(record.ref, files, destination, progress=progress)
+                    try:
+                        provider.retrieve(record.ref, files, destination, progress=progress)
+                    finally:  # also when the machine, or this disk, refuses to note them
+                        self._records.add_received(attempt, whole_files(files, destination))
                     progress.last()
                     return True
 
@@ -2580,7 +2623,10 @@ class RunJobs:
                 _remove_if_empty(destination, into)
                 self._last(retrieval, TransferState.failed, error)
                 return
-        self._retrieved(provider, retrieval, None, into)
+            except ProviderError:  # such as a folder gone from the machine: the caller records it
+                _remove_if_empty(destination, into)
+                raise
+        self._retrieved(provider, retrieval)
 
     def _tried(self, job: Job[None, int], call: Callable[[], _T]) -> _T:
         """Return ``call()``, tried again after a dropped connection or a busy run folder.
@@ -2605,8 +2651,7 @@ class RunJobs:
         self,
         provider: PlainProvider,
         retrieval: _Retrieval,
-        results: Optional[RunResults],
-        into: Optional[Path],
+        results: Optional[RunResults] = None,
     ) -> None:
         """Write ``retrieved``, then remove the run folder if the machine says so.
 
@@ -2615,8 +2660,7 @@ class RunJobs:
         removal finds the run ``retrieved``, its folder left or gone. The run is free during
         the removal, but ``retrieve`` refuses it. The record notes the removal. A removal that
         fails leaves the folder. So does a file that isn't whole on this computer's disk, in the
-        run's results folder or in ``into``, the folder of this retrieval: the machine has its
-        last copy.
+        run's results folder or in the one that the user chose: the machine has its last copy.
         """
         record = retrieval.record
         removes = (
@@ -2628,7 +2672,9 @@ class RunJobs:
         try:
             if results is None:
                 results = provider.results(record.ref)
-            if not self._keep_on_disk(record, results, provider.computer, into):
+            names = {file.name for file in results.files}
+            retrieved = results.retrieved_by(provider.computer)
+            if not (names <= retrieved and self._keep_on_disk(record, results.files)):
                 _LOGGER.info(
                     "The run folder %s is kept: some of its files aren't whole on this computer",
                     record.ref.folder,
@@ -2644,24 +2690,21 @@ class RunJobs:
         except (TransportError, ProviderError, UnreadableError, OSError) as error:
             _LOGGER.warning("The run folder %s is kept: %s", record.ref.folder, error)
 
-    def _keep_on_disk(
-        self, record: RunRecord, results: RunResults, computer: str, into: Optional[Path]
-    ) -> bool:
-        """Return whether every file came to ``computer`` and is there, once on its disk.
+    def _keep_on_disk(self, record: RunRecord, files: Sequence[RemoteFile]) -> bool:
+        """Return whether each of ``files`` is whole on this computer, once on its disk.
 
-        Each is whole in the run's results folder, or in ``into``. A power cut would else lose
-        files that the system hasn't written yet, once their last other copy is removed. Raise
-        ``OSError`` when the disk refuses.
+        Each is in the run's results folder, or in the one that the user chose. A power cut would
+        else lose files that the system hasn't written yet, once their last other copy is
+        removed. Raise ``OSError`` when the disk refuses.
         """
         # each folder, with the one above it that the retrieval didn't make
         folders = [(self.results_folder(record), Path(record.run.request.input_folder))]
-        if into is not None:
-            folders.append((into, into))
-        places = [(folder, root, whole_files(results.files, folder)) for folder, root in folders]
-        retrieved = results.retrieved_by(computer)
-        for file in results.files:
-            if file.name not in retrieved or not any(file.name in whole for _, _, whole in places):
-                return False
+        chosen = _chosen_folder(record)
+        if chosen is not None:
+            folders.append((chosen, chosen.parent))
+        places = [(folder, root, whole_files(files, folder)) for folder, root in folders]
+        if not all(any(file.name in whole for _, _, whole in places) for file in files):
+            return False
         kept = [
             (folder.joinpath(*name.parts), root) for folder, root, whole in places for name in whole
         ]
@@ -2773,14 +2816,33 @@ def _made(folder: Path) -> Path:
     return folder
 
 
+def _made_in(folder: Path) -> Path:
+    """Make ``folder``, a run's own, in the folder that the user chose, and return it.
+
+    Raise ``DestinationMissingError`` when the folder chosen is gone.
+    """
+    if not folder.parent.is_dir():
+        msg = f"The folder chosen for the results no longer exists: {folder.parent}"
+        raise DestinationMissingError(msg)
+    folder.mkdir(exist_ok=True)
+    return folder
+
+
+def _chosen_folder(record: RunRecord) -> Optional[Path]:
+    """Return the attempt's own folder in the one that the user chose, ``None`` without one."""
+    if record.choice is None or record.choice.into is None:
+        return None
+    return Path(record.choice.into)
+
+
 def _remove_if_empty(destination: Path, into: Optional[Path]) -> None:
     """Remove the run's results folder, and the folder of the results, while they are empty.
 
-    A folder that the user chose, ``into``, stays.
+    Of a retrieval ``into`` the folder that the user chose, only the run's own folder goes.
     """
-    if into is None:
-        with contextlib.suppress(OSError):  # it holds files: it stays
-            destination.rmdir()
+    with contextlib.suppress(OSError):  # it holds files: it stays
+        destination.rmdir()
+        if into is None:
             destination.parent.rmdir()
 
 

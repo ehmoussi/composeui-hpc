@@ -102,7 +102,7 @@ job = self.jobs.retrieve(record.attempt, files)  # into <new_folder>/results/<ru
   `KeyError` for a run that isn't recorded.
 - **When the study opens from its new place, call `jobs.relocate` before `jobs.follow`.**
   `follow` starts the retrievals at once, also one that the app's stop cut: they then go to the
-  new folder.
+  new folder. A cut retrieval into another folder, chosen with `into=`, still goes on there.
 
 ## Take a run over
 

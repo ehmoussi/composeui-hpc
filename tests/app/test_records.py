@@ -12,7 +12,13 @@ from typing import TYPE_CHECKING, Callable
 import attrs
 import pytest
 
-from composeui_hpc.app import AttemptTakenError, RunIdTakenError, can_start_next, holds_machine
+from composeui_hpc.app import (
+    AttemptTakenError,
+    RetrievalChoice,
+    RunIdTakenError,
+    can_start_next,
+    holds_machine,
+)
 from composeui_hpc.app.records import note_launch
 from composeui_hpc.runner import serialization
 from composeui_hpc.runner.model import (
@@ -845,6 +851,14 @@ def test_records_of_version_1_give_their_states_to_each_run_s_first_attempt(
     assert (record.transfer, record.connection) == (TransferState.retrieved, ConnectionState.lost)
     assert record.execution == RunState(ExecutionState.failed, T0, exit_code=3)
     assert not record.removed_after_retrieval
+    assert record.choice is None
+    choice = RetrievalChoice((PurePosixPath("log"),), LocalPath("/archive/r1"))
+    records.set_choice(attempt, choice)
+    assert records.get(run.id).choice == choice
+    assert record.received == frozenset()
+    records.add_received(attempt, [PurePosixPath("log")])
+    records.add_received(attempt, [PurePosixPath("out/a b")])
+    assert records.get(run.id).received == {PurePosixPath("log"), PurePosixPath("out/a b")}
     later = _second(attempt)
     records.add_attempt(later, T0)
     records.observe(later, RunState(ExecutionState.running, T0, cores="0-3"))

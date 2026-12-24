@@ -383,12 +383,12 @@ def _read_files(
     job: Job[Optional[_FilesRead], None],
     provider: PlainProvider,
     ref: RunRef,
-    folder: Optional[Path],
+    folders: tuple[Path, ...],
 ) -> Optional[_FilesRead]:
     """Return the run's files, or ``None`` when the run folder is gone.
 
-    With ``folder``, a file retrieved before counts only while it is whole there. A run
-    folder gone, such as one removed after its retrieval, is an outcome to show: ComposeUI
+    With ``folders``, a file retrieved before counts only while it is whole in one of them. A
+    run folder gone, such as one removed after its retrieval, is an outcome to show: ComposeUI
     logs each job that fails as an error.
     """
     try:
@@ -396,8 +396,8 @@ def _read_files(
     except RemoteCopyGoneError:
         return None
     retrieved = results.retrieved_by(provider.computer)
-    if folder is not None:
-        retrieved &= whole_files(results.files, folder)
+    if folders:
+        retrieved &= frozenset().union(*(whole_files(results.files, each) for each in folders))
     return _FilesRead(results.files, retrieved)
 
 
@@ -479,7 +479,7 @@ class RemoteFiles(VerticalView):
         buttons.copy.clicked.connect(self._copy)
         buttons.remove_copies.clicked.connect(self._remove_copies)
         buttons.remove_run.clicked.connect(self._remove_run)
-        task: Task[Optional[_FilesRead], [PlainProvider, RunRef, Optional[Path]], None] = (
+        task: Task[Optional[_FilesRead], [PlainProvider, RunRef, tuple[Path, ...]], None] = (
             self.build_task(_read_files, debounce=0)
         )
         task.finished.connect(self._show)
@@ -506,7 +506,8 @@ class RemoteFiles(VerticalView):
         """Read the files of ``record``'s run, in place of those shown; ``copies`` are its copies.
 
         ``folder`` is the run's results folder, ``RunJobs.results_folder``: a file shows as
-        retrieved while it is there. Without it, a file that the user deleted since still does.
+        retrieved while it is whole there, or in the folder that the user chose for the run's last
+        retrieval. Without ``folder``, a file that the user deleted since still does.
         The files and their ticks stay while the same run is read again. A run whose folder is
         removed (``removed_from_machine``) has none: its machine isn't asked.
         """
@@ -521,7 +522,9 @@ class RemoteFiles(VerticalView):
             self._show(None)
             return
         self._show_notice(self.tr("Reading the files…"), TextRole.BODY)
-        self.reading.start_latest(provider, record.ref, folder)
+        chosen = None if record.choice is None else record.choice.into
+        folders = () if folder is None else (folder, Path(chosen or folder))
+        self.reading.start_latest(provider, record.ref, folders)
         self._update_buttons()
 
     def clear(self) -> None:
@@ -630,9 +633,9 @@ class RemoteFiles(VerticalView):
             )
         elif left:
             text = self.tr(
-                "Every file of the run is deleted from {machine}. Files that aren't whole in "
-                "the run's results folder: {count}. They are lost for good, unless you have them "
-                "elsewhere."
+                "Every file of the run is deleted from {machine}. Files that aren't whole "
+                "where they were retrieved: {count}. They are lost for good, unless you have "
+                "them elsewhere."
             )
         self.confirm.text = text.format(machine=machine, count=left)
         self.confirm.accept_text = self.tr("Remove from the machine")

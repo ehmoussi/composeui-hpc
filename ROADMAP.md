@@ -1014,13 +1014,16 @@ the inputs. Their content depends on the attempt: its folder on the machine, its
   attempt's copies, a file lock beside the one of its transfers (section 13).
 - **Destination gone:** if the app's folder was moved or deleted since the run started, nothing
   is retrieved automatically: "Retrieve into…" picks where. The remote copy is kept until then.
-- **A study moved:** "Retrieve into…" serves one retrieval only. `RunJobs.relocate` writes the
-  study's new folder in the record of the run and of each of its attempts. Every later step then
-  starts from it: a retrieval, a copy, the retrieved log, a retry. It is refused while a job of this
-  session sends, retrieves, copies or takes over the run, or while another session with the same
-  records retrieves, copies or takes it over, because that job keeps the old folder. At Open, it
-  comes before `follow`, which starts the retrievals. No file moves, external inputs keep their
-  paths, and `request.json` on the machine stays as it was sent.
+- **Another folder:** "Retrieve into…" gives each run a folder of its own there, `<folder>/<run
+  ID>/`, as in a study: the files of two runs never replace each other's. It serves one retrieval,
+  up to its end, also after a stop of the app. A takeover forgets the choice.
+- **A study moved:** `RunJobs.relocate` writes the study's new folder in the record of the run and
+  of each of its attempts. Every later step then starts from it: a retrieval, a copy, the retrieved
+  log, a retry. It is refused while a job of this session sends, retrieves, copies or takes over the
+  run, or while another session with the same records retrieves, copies or takes it over, because
+  that job keeps the old folder. At Open, it comes before `follow`, which starts the retrievals. No
+  file moves, external inputs keep their paths, and `request.json` on the machine stays as it was
+  sent.
 - **A run taken over:** `request.json` names the input folder of the computer that started the
   run. That path can be missing here, or hold another study. So `RunJobs.take_over` needs a
   folder of this computer, and records the run with it. Nothing of the run is retrieved until the
@@ -1223,7 +1226,7 @@ command that started in another folder than on a server.
 | Cancel after the time limit, while `timeout` ends the command | Ignored by `run.sh`: the run is `timeout` |
 | A state older than the one stored | Dropped |
 | Retrieving failed | Transfer `failed`, retried alone; the execution state stays `completed` |
-| The app stopped while retrieving | On Open, the run is listed again, and the files not retrieved yet come. Those of a retrieval into another folder ("Retrieve into…") come again, into the run's results folder: its record doesn't name that other folder |
+| The app stopped while retrieving | On Open, the run is listed again, and the files not retrieved yet come. A choice of the user goes on as it was made, whatever its size: the record keeps the files and the folder of "Retrieve into…" (`RunRecord.choice`). If that folder is gone, the transfer is `destination_missing`: nothing comes into a folder that the user didn't choose |
 | The user removes an ended run whose end no check read | The end that the Machines screen read is recorded, if it had read it. The run is `removed`, and nothing checks it any more |
 | The user removes the run folder while it is retrieved | The transfer stays `removed`: the retrieval's end never writes over it |
 | The run folder is gone before its retrieval | Transfer `failed`, with the reason; its log says that no copy of it is left, without an error |
@@ -1370,10 +1373,10 @@ from the first version:
   the user can always act on a run that their computer holds. `Retries.tla` adds the next attempt:
   two attempts of a run never compute at once. `Retrieval.tla` holds the retrieval of an ended run
   by the sessions of an app, and `TwoApps.tla` by two apps of one computer (sections 10 and 11): the
-  last copy of a file never goes, the files of a run come into the folder of its study, and
-  a run that shows as retrieved without a byte received has its files there. The spec of a later
-  provider, such as SLURM's, can come before its code. Runs of the real code are checked against
-  each spec.
+  last copy of a file never goes, the files of a run come into the folder of its study or where the
+  user chose, also after a stop, and a run that shows as retrieved without a byte received has its
+  files there. The spec of a later provider, such as SLURM's, can come before its code. Runs of the
+  real code are checked against each spec.
 - **A SLURM in a container** runs the SLURM provider's contract tests. It doesn't replace a test
   on a real cluster: accounting, file systems and policies differ between sites.
 - **The cases found so far**, each a test:

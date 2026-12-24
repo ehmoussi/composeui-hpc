@@ -20,7 +20,13 @@ import pytest
 from composeui.core.jobs import JobCanceledError
 from composeui.core.view import MainView
 
-from composeui_hpc.app import RunJobs, RunRecordTable, can_retrieve, removed_from_machine
+from composeui_hpc.app import (
+    RetrievalChoice,
+    RunJobs,
+    RunRecordTable,
+    can_retrieve,
+    removed_from_machine,
+)
 from composeui_hpc.app import jobs as jobs_module
 from composeui_hpc.runner.model import (
     ExecutionState,
@@ -292,7 +298,7 @@ def test_results_whose_input_folder_is_gone_are_retrieved_into_another_folder(
     )
 
     assert app.records.get(run_id).transfer is TransferState.retrieved
-    assert sorted(path.name for path in elsewhere.iterdir()) == ["log", "result.json"]
+    assert _names(elsewhere / run_id) == ["log", "result.json"]
 
 
 def test_a_retrieval_asked_while_the_app_hears_of_the_last_one_starts(
@@ -333,7 +339,7 @@ def test_a_retrieval_asked_while_the_app_hears_of_the_last_one_starts(
         ("in", TransferState.retrieved),
         ("out", TransferState.retrieved),
     ]
-    assert sorted(path.name for path in elsewhere.iterdir()) == ["log", "result.json"]
+    assert _names(elsewhere / run_id) == ["log", "result.json"]
 
 
 def test_a_run_whose_folder_is_being_removed_is_free_but_not_retrieved_again(
@@ -620,6 +626,195 @@ def test_a_retrieval_that_the_app_s_stop_cut_goes_on_into_the_study_s_new_folder
     assert not (_case(app) / "results").exists()
 
 
+def _cut_choice(app: App, run_id: str, files: Sequence[RemoteFile], into: Path) -> None:
+    """Choose ``files``, and stop the app before one of them comes; the machine then removes."""
+    _outcome(app, app.jobs.retrieve(app.records.get(run_id).attempt, files, into))
+    shutil.rmtree(into / run_id)
+    app.machine = attrs.evolve(app.machine, remove_after_retrieval=True)
+    _cut(app, run_id)
+
+
+def test_a_retrieval_into_another_folder_that_the_app_s_stop_cut_goes_on_there(
+    app: App, tmp_path: Path
+) -> None:
+    """Nothing comes into the study, the run folder can go, and no choice is asked again.
+
+    The results are above the machine's limit.
+    """
+    run_id = _ended(app, choose=True)
+    elsewhere = _new_folder(tmp_path, "elsewhere")
+    _cut_choice(app, run_id, _results(app, run_id).files, elsewhere)
+
+    app.jobs.follow([run_id])
+
+    app.wait(lambda: removed_from_machine(app.records.get(run_id)))
+    assert _names(elsewhere / run_id) == ["log", "result.json"]
+    assert not (_case(app) / "results").exists()
+    # the log comes from there, while it is there
+    assert app.jobs.log(run_id).retrieved == elsewhere / run_id / "log"
+    (elsewhere / run_id / "log").unlink()
+    results = app.jobs.results_folder(app.records.get(run_id))
+    assert app.jobs.log(run_id).retrieved == results / "log"
+
+
+def test_a_choice_that_the_app_s_stop_cut_brings_the_files_chosen_alone(
+    app: App, tmp_path: Path
+) -> None:
+    """The user left the other file on the machine: its folder stays."""
+    run_id = _ended(app, choose=True)
+    elsewhere = _new_folder(tmp_path, "elsewhere")
+    log, _ = _results(app, run_id).files
+    _cut_choice(app, run_id, [log], elsewhere)
+
+    app.jobs.follow([run_id])
+
+    record = app.wait_for_transfer(run_id, TransferState.retrieved)
+    app.main_view.jobs.wait(DEADLINE_S)
+    assert _names(elsewhere / run_id) == ["log"]
+    assert not removed_from_machine(record)
+    assert app.folder(run_id).exists()
+
+
+def test_two_runs_retrieved_into_one_folder_don_t_mix(app: App, tmp_path: Path) -> None:
+    """Both have a ``log``: the second one's would replace the last copy of the first one's."""
+    first, second = _ended(app, choose=True), _ended(app, choose=True)
+    app.machine = attrs.evolve(app.machine, remove_after_retrieval=True)
+    elsewhere = _new_folder(tmp_path, "elsewhere")
+
+    for run_id in (first, second):
+        files = _results(app, run_id).files
+        _outcome(app, app.jobs.retrieve(app.records.get(run_id).attempt, files, elsewhere))
+
+    assert _names(elsewhere) == sorted([first, second])
+    for run_id in (first, second):
+        assert _names(elsewhere / run_id) == ["log", "result.json"]
+        assert removed_from_machine(app.records.get(run_id))
+
+
+def test_the_choice_is_recorded_before_the_first_file_comes(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The app can stop at any moment, then start in another working directory."""
+    run_id = _ended(app, choose=True)
+    log, _ = _results(app, run_id).files
+    elsewhere = _new_folder(tmp_path, "elsewhere")
+    monkeypatch.chdir(tmp_path)
+    entered, release = _held_retrievals(monkeypatch)
+    try:
+        job = app.jobs.retrieve(app.records.get(run_id).attempt, [log], Path("elsewhere"))
+        assert entered.wait(DEADLINE_S)
+        choice = RetrievalChoice((log.name,), LocalPath(str(elsewhere / run_id)))
+        assert app.records.get(run_id).choice == choice
+    finally:
+        release.set()
+    _outcome(app, job)
+
+
+def test_a_cut_retrieval_whose_chosen_folder_is_gone_says_so(app: App, tmp_path: Path) -> None:
+    """The files don't go to the study instead: the user chooses again, and can take it."""
+    run_id = _ended(app, choose=True)
+    files = _results(app, run_id).files
+    elsewhere = _new_folder(tmp_path, "elsewhere")
+    _cut_choice(app, run_id, files, elsewhere)
+    elsewhere.rmdir()
+
+    app.jobs.follow([run_id])
+
+    record = app.wait_for_transfer(run_id, TransferState.destination_missing)
+    assert record.transfer_reason is not None
+    assert str(elsewhere) in record.transfer_reason
+    _outcome(app, app.jobs.retrieve(record.attempt, files))
+    assert _names(app.jobs.results_folder(record)) == ["log", "result.json"]
+
+
+def test_a_chosen_folder_that_can_t_be_made_fails_the_retrieval(app: App, tmp_path: Path) -> None:
+    """The user reads why, and chooses again: the run doesn't stay ``retrieving``."""
+    run_id = _ended(app, choose=True)
+    files = _results(app, run_id).files
+    elsewhere = _new_folder(tmp_path, "elsewhere")
+    (elsewhere / run_id).write_text("a file with the run's name")
+
+    _outcome(app, app.jobs.retrieve(app.records.get(run_id).attempt, files, elsewhere))
+
+    record = app.records.get(run_id)
+    assert record.transfer is TransferState.failed
+    assert record.transfer_reason is not None
+    assert run_id in record.transfer_reason
+    _outcome(app, app.jobs.retrieve(record.attempt, files))
+    assert app.records.get(run_id).transfer is TransferState.retrieved
+
+
+def test_a_cut_choice_whose_file_left_the_machine_fails(app: App, tmp_path: Path) -> None:
+    """A cleaning of the machine removed it: the run doesn't show as retrieved without it."""
+    run_id = _ended(app, choose=True)
+    log, _ = _results(app, run_id).files
+    _cut_choice(app, run_id, [log], _new_folder(tmp_path, "elsewhere"))
+    (app.folder(run_id) / "run" / "log").unlink()
+
+    app.jobs.follow([run_id])
+
+    record = app.wait_for_transfer(run_id, TransferState.failed)
+    assert record.transfer_reason == "These files are no longer on the machine: log"
+
+
+@pytest.mark.parametrize("cut", [True, False])
+def test_an_abandoned_run_keeps_the_choice_that_a_stop_cut_alone(
+    app: App, tmp_path: Path, *, cut: bool
+) -> None:
+    """Followed again, it goes on with that choice. One whose retrieval ended is over."""
+    run_id = _ended(app, choose=True)
+    elsewhere = _new_folder(tmp_path, "elsewhere")
+    files = _results(app, run_id).files
+    if not cut:
+        elsewhere.rmdir()
+    _outcome(app, app.jobs.retrieve(app.records.get(run_id).attempt, files, elsewhere))
+    if cut:
+        app.main_view.jobs.cancel()  # the session stops: it would go on with the retrieval
+        app.main_view.jobs.wait(DEADLINE_S)
+        _cut(app, run_id)
+
+    app.jobs.abandon(run_id)
+
+    assert (app.records.get(run_id).choice is not None) is cut
+
+
+def test_an_abandon_keeps_the_choice_just_made_in_another_session(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It read the run before that choice: the run isn't abandoned, and its files come there."""
+    run_id = _ended(app, choose=True)
+    read_before = app.records.attempts(run_id)
+    log, _ = _results(app, run_id).files
+    _cut_choice(app, run_id, [log], _new_folder(tmp_path, "elsewhere"))
+    choice = app.records.get(run_id).choice
+
+    def attempts(_records: RunRecordTable, _run_id: str) -> tuple[RunRecord, ...]:
+        return read_before
+
+    monkeypatch.setattr(type(app.records), "attempts", attempts)
+
+    app.jobs.abandon(run_id)
+
+    record = app.records.get(run_id)
+    assert record.transfer is TransferState.retrieving
+    assert choice is not None
+    assert record.choice == choice
+
+
+def test_a_run_taken_over_forgets_the_choice_made_before(app: App, tmp_path: Path) -> None:
+    """Every file comes into the folder given to the takeover, not into the earlier one."""
+    run_id = _ended(app, choose=True)
+    elsewhere, here = _new_folder(tmp_path, "elsewhere"), _new_folder(tmp_path, "here")
+    log, _ = _results(app, run_id).files
+    _outcome(app, app.jobs.retrieve(app.records.get(run_id).attempt, [log], elsewhere))
+    app.machine = attrs.evolve(app.machine, retrieve_choose_mb=2048)
+
+    assert _take_over(app, run_id, here) == run_id
+
+    app.wait((here / "results" / run_id / "result.json").is_file)
+    assert app.records.get(run_id).choice is None
+
+
 @pytest.mark.parametrize(
     ("computer", "holder"),
     [("desktop", "The computer desktop"), ("laptop", "Another app on this computer")],
@@ -657,6 +852,7 @@ def test_a_run_folder_gone_before_its_retrieval_fails_it_with_why(app: App) -> N
     assert record.transfer is TransferState.failed
     assert record.transfer_reason is not None
     assert "no longer exists" in record.transfer_reason
+    assert not app.jobs.results_folder(record).exists()  # no empty folder is left
 
 
 def test_a_run_whose_machine_left_the_list_fails_its_retrieval_with_why(app: App) -> None:
@@ -1186,7 +1382,7 @@ def test_a_run_folder_stays_while_a_file_of_the_run_isn_t_on_this_computer(
 
     _outcome(app, app.jobs.retrieve(record.attempt, [log], tmp_path / "here"))
 
-    assert (tmp_path / "here" / "log").is_file()
+    assert (tmp_path / "here" / run_id / "log").is_file()
     assert not app.folder(run_id).exists()  # a file in the folder of this retrieval counts
 
 

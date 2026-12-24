@@ -13,12 +13,22 @@ release until version 1.0.
 - **`RemoteFiles.read` takes the run's results folder.** Give it the new argument `folder`, from
   `RunJobs.results_folder`: a file deleted from your computer, or cut there, no longer shows as
   retrieved, and "Remove from the machine…" counts it among the files that would be lost.
+- **`RunRecord.choice` is what the user chose at the run's last retrieval,** a `RetrievalChoice`:
+  the files, and the run's folder in the one of "Retrieve into…". It is `None` when every file came
+  by itself. `RunRecord.received` holds each file that came whole.
 - **`PlainProvider` takes the name of its app.** With the new argument `app`, a run that it takes
   over is refused to your computer's other apps that have a name. `RunChecks` gives it by itself.
   `RunTakenOverError`, `ObservedRun`, `StoredRun` and `RunResults` say `other_app`.
 - **"Take over" is enabled for a run that your computer holds but doesn't follow,** such as after an
   app that stopped during a takeover. Give `MachinesScreen.show` the new argument `followed`, from
   the new `RunRecordTable.followed`.
+
+### Changed
+
+- **"Retrieve into…" gives each run a folder of its own there,** named after it, as in a study. The
+  files of two runs in one folder no longer replace each other's, which could lose the last copy.
+  An app that reads the files of `retrieve(..., into=folder)` finds them in `record.choice.into`.
+  The app reads the run's log there too, once its folder has left the machine.
 
 ### Fixed
 
@@ -41,6 +51,9 @@ release until version 1.0.
   your disk before they count as retrieved, so that a power cut keeps them. A file here whose size
   isn't the machine's keeps the run's folder too. The Machines screen's questions before a removal
   now say that results no longer whole on your computer are lost for good.
+- **A choice of files that the app's stop cut goes on as it was made.** The files of "Retrieve
+  into…" came into the study's folder instead, with those that the user had left out. Big results
+  asked for the choice again.
 - **A run keeps its folder while another session of the app retrieves or copies it.** A takeover, or
   a new input folder (`relocate`), left its results in the old folder. It is now refused, with the
   reason, until the transfer has ended.

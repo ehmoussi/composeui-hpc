@@ -1495,6 +1495,13 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   state: each app that tests `retrieved` would miss most of its runs, as machines remove them by
   default. `removed_from_machine` leaves out `send_canceled`, whose folder can stay on a machine
   that doesn't answer.
+- `RunRecord.choice` (done), a `RetrievalChoice`: the files that the user chose at the last
+  retrieval, and the run's own folder in the one that they chose. A cut retrieval goes on with it
+  (§13). `schema_version` 9 adds the column. It is written with `waiting_to_retrieve`, in one
+  transaction: a stop just after can't send the files elsewhere. A takeover forgets
+  it, and so does an abandon, unless a stop cut the retrieval.
+- `RunRecord.received` (done): each file that came whole to this computer. Pitfall: a machine whose
+  disk is full doesn't note in `retrieved` a file that came. A removal looks for both.
 - `RunChecks(remote_log=...)` (done): the `remote.log` of each attempt (§11). `RunChecks.held`
   (`app/checks.py`) keeps the commands of a provider in a `HeldTransport`, and `RunChecks.logged`
   writes them to the attempt's file, then logs there. The checks of a start are held until the
@@ -1560,11 +1567,11 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
 - Pitfall: a retrieval can end after the user removed the run folder. Its `failed` would then
   write over `removed`. `set_transfer(..., unless=(removed,))` reads the stored state and
   writes in one transaction.
-- Pitfall: a run folder removed after its retrieval holds no log, and its state reads
-  `unknown`: the stream would try forever. `_FOLLOW` exits with `LOG_GONE`. The stream then
-  reads the rest from `LogStream.retrieved`, the copy in `results_folder`, from its byte, and
-  ends. Without the copy, it reports `LogGone`: an event, not an error, because ComposeUI logs
-  each job that fails with its traceback.
+- Pitfall: a run folder removed after its retrieval holds no log, and its state reads `unknown`: the
+  stream would try forever. `_FOLLOW` exits with `LOG_GONE`. The stream then reads the rest from
+  `LogStream.retrieved`, the copy in the folder of `RunRecord.choice` or in `results_folder`, from
+  its byte, and ends. Without the copy, it reports `LogGone`: an event, not an error, because
+  ComposeUI logs each job that fails with its traceback.
 - The choice before a retrieval always keeps `run/log` (`runfolder.LOG`): the log of an old
   run is read from its copy, once its folder is removed.
 - Pitfall: a test that waits for many tries of a stream lets its delay grow to 30 s. Hold
