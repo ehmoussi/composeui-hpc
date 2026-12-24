@@ -47,7 +47,8 @@ and a newer app can follow an older app's runs.
   exit_code         written by run.sh when it ends, or by a cancel that had to kill run.sh
   state             sent by the provider once the inputs are sent; running, then ended, by
                     run.sh, or ended by a cancel that had to kill it
-  taken_over        a computer took the run over, also the one that started it
+  taken_over        <computer>/<app>, the last that took the run over; empty for an app without
+                    a name
   retrieved         each retrieval: the computer, its time, its files; a format version
   lock              the lock of a takeover, a retrieval, a removal or run.sh's pid, with flock
 ```
@@ -55,8 +56,8 @@ and a newer app can follow an older app's runs.
 - **Each attempt of a run has its folder.** A run tried again runs in `<workspace>/<run-id>.2/`,
   then `.3`. The folder of the first attempt keeps its name, `<run-id>`.
 - **The folder is private.** It is made with `umask 077`: only the account can read it.
-- **Each file is written beside, then moved,** except four. `cancel_requested` and `taken_over` are
-  created empty, and stay so. `cannot_start` is written in place. `launched` gets its name with a
+- **Each file is written beside, then moved,** except three. `cancel_requested` is
+  created empty, and stays so. `cannot_start` is written in place. `launched` gets its name with a
   hard link, once it is filled. On a file system without hard links, it is created empty, then
   filled. A reader never finds an empty `pid` or `exit_code`.
 - **Format versions.** `request.json` and `retrieved` carry a format version. `request.json` is
@@ -86,8 +87,8 @@ The files of the run folder come in this order, each written by one part of Comp
 5. **A cancel of a run that hasn't ended** writes `cancel_requested`. If it has to kill
    `run.sh`, it writes `canceled`, `exit_code` `137` and `ended` itself.
 6. **A retrieval** writes `retrieved`, with the computer, its time and its files.
-7. **A takeover** creates `taken_over`, empty, then writes `holder`. A send that fails later leaves
-   this folder to the session that took the run over.
+7. **A takeover** writes `taken_over`, with the computer and its app, then `holder`. A send that
+   fails later leaves this folder to the session that took the run over.
 8. **A removal** moves the folder to a hidden `.removing-<folder>` beside it, then deletes it. For a
    run that never started, or that was taken over, it first leaves a `.never-sent-<folder>` file
    there: this attempt is never sent again. A send that fails removes its folder without this file,

@@ -71,7 +71,7 @@ For example, a run on a plain machine, in part (ROADMAP §9, §11, §13):
 
 | State | Cancel | `exit_code` appears | Process gone, no `exit_code` | Check fails |
 | --- | --- | --- | --- | --- |
-| Sending | Stop, remove the remote folder: `send_canceled`. If another computer took the run over, keep the folder: `taken_over` | Cannot happen: `run.sh` has not started | Cannot happen: no `pid` yet | Retry the send, up to 3 times |
+| Sending | Stop, remove the remote folder: `send_canceled`. If another computer or app took the run over, keep the folder: `taken_over` | Cannot happen: `run.sh` has not started | Cannot happen: no `pid` yet | Retry the send, up to 3 times |
 | `waiting_for_cores` | `canceled`, leave the queue; its folder goes as an ended run's | Cannot happen: `run.sh` has not started | Cannot happen: no `pid` yet | Connection state only |
 | `running` | `TERM` to the group, `KILL` after a grace | Ended: the exit code decides the state | `machine_stopped` | Connection state only |
 | `running`, cancel asked | Ignore: already asked | The exit code wins over the cancel | `canceled` | Connection state only |
@@ -127,9 +127,10 @@ These are common answers, grouped by kind. Your table can need another one.
 
 - **Write beside, then move.** Retrieved files go to `.<run-id>.partial/`, then into place. A
   failure or a cancel leaves no half-filled folder, and reports no success.
-- **Each remote copy has one owner at each moment.** It is removed only when everything is
-  retrieved, and only by the computer that holds the run. Another computer may have taken the run
-  over or retrieved it: a remote copy that is gone is a state, not an error.
+- **Each remote copy has one owner at each moment.** The app removes it by itself only when every
+  file is retrieved and still on this computer. Only the computer and the app that hold the run can
+  remove it. Another computer may have taken the run over or retrieved it: a remote copy that is
+  gone is a state, not an error.
 - **A retry starts from a known point.** A send restarts from the start; a log stream restarts
   from byte N, counted in bytes. A retry has a bound and a growing delay.
 - **A file from a newer version is left alone.** Read the format version first; "Started by a newer

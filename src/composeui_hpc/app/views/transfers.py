@@ -333,7 +333,7 @@ class RetrieveDialog(ContentDialogView[RetrieveChoice]):
         # the dialog may show a run before its last change, as on the web
         if self._record is None or not can_retrieve(self._record):
             return self.tr(
-                "The run can't be retrieved now: another computer holds it, or it is gone."
+                "The run can't be retrieved now: another computer or app holds it, or it is gone."
             )
         if not self.chosen():
             return self.tr("Tick the files to retrieve.")

@@ -25,7 +25,7 @@ from composeui.core.signal import Signal
 from composeui.core.view import LogType, T
 from typing_extensions import assert_never
 
-from composeui_hpc.app.checks import RunChecks, other_than
+from composeui_hpc.app.checks import RunChecks, other_than, taken_error
 from composeui_hpc.app.records import (
     AttemptTakenError,
     RunIdTakenError,
@@ -191,7 +191,7 @@ def can_cancel(record: RunRecord) -> bool:
     """Return whether the run of ``record`` can be canceled: it is being sent, or goes on.
 
     A run that has ended can't, nor one that this computer let go: the user abandoned or removed
-    it, or another computer took it over.
+    it, or another computer or app took it over.
     """
     if record.execution is None:
         return _interrupted(record.transfer) or _launch_cut(record.transfer)
@@ -547,7 +547,7 @@ def _retrieves(transfer: TransferState) -> bool:
 def can_retrieve(record: RunRecord) -> bool:
     """Return whether the user can retrieve files of the run: it has ended, and isn't retrieved now.
 
-    A run that another computer took over, or whose folder is removed, can't.
+    A run that another computer or app took over, or whose folder is removed, can't.
     """
     if removed_from_machine(record):
         return False
@@ -592,10 +592,9 @@ def _remove_unless_taken(provider: PlainProvider, ref: RunRef) -> None:
         remove_failed_send(provider, ref)
     except RunBusyError as busy:
         # not results(): its list of the files fails when the run removes one meanwhile
-        observed = provider.observe([ref]).get(ref)
-        holder = None if observed is None else observed.holder
-        if holder is not None and holder != provider.computer:
-            raise RunTakenOverError(ref, holder) from busy
+        taken = taken_error(ref, provider.observe([ref]).get(ref), provider.computer)
+        if taken is not None:
+            raise taken from busy
         raise
 
 
@@ -719,7 +718,7 @@ def _not_retrievable(attempt: Attempt) -> RequestRefusedError:
     """Return the refusal of a retrieval that ``can_retrieve`` refuses."""
     return RequestRefusedError(
         f"The run {attempt.name} can't be retrieved: it goes on, it is retrieved now, "
-        "another computer took it over, or its folder was removed."
+        "another computer or app took it over, or its folder was removed."
     )
 
 
@@ -1104,11 +1103,11 @@ class RunJobs:
         Return the job. Its result is the run's ID, also for a run that the user canceled: the
         record says how the run stands. Its progress is the bytes of the inputs sent so far. It
         fails with the reason when the run is refused or its send fails, and with
-        ``RunTakenOverError`` when another computer took the run over during its send, also after
-        a cancel: the run is then ``taken_over`` here. It fails with ``RequestRefusedError`` after
-        a cancel when another session took the run back during its send: the run goes on. Each
-        call starts a run: two clicks start two. To cancel the run, call ``cancel``, not the job's
-        ``cancel``.
+        ``RunTakenOverError`` when another computer or app took the run over during its send, also
+        after a cancel: the run is then ``taken_over`` here. It fails with
+        ``RequestRefusedError`` after a cancel when another session took the run back during its
+        send: the run goes on. Each call starts a run: two clicks start two. To cancel the run,
+        call ``cancel``, not the job's ``cancel``.
         """
         return self._main_view.jobs.start(
             self._start,
@@ -1135,8 +1134,8 @@ class RunJobs:
         takes over now. The job fails with ``RequestRefusedError`` when another session or app
         on this computer starts the same attempt: it sends it now, or has just started it.
         After a send that failed or was canceled, the job first removes the folder that the send
-        may have left. It fails with ``RunTakenOverError`` when another computer holds the run,
-        which is then ``taken_over`` here, and with ``ProviderError`` when the folder can't be
+        may have left. It fails with ``RunTakenOverError`` when another computer or app holds the
+        run, which is then ``taken_over`` here, and with ``ProviderError`` when the folder can't be
         removed, such as for a run that another computer launched, or that was taken over and
         back: no attempt starts.
         """
@@ -1215,7 +1214,7 @@ class RunJobs:
 
         A run being sent is canceled by the job that sends it, and ``None`` is returned: the
         job stops the send, removes the run folder, and records ``send_canceled``, or
-        ``taken_over`` when another computer holds the run: its folder then stays. If it
+        ``taken_over`` when another computer or app holds the run: its folder then stays. If it
         launches the run at that moment, it cancels it there. Otherwise, a job cancels the run
         on its machine and records the state it ended in: return it, or ``None`` while a cancel
         of the run goes on.
@@ -1223,7 +1222,7 @@ class RunJobs:
         Raise ``RequestRefusedError`` for a run that ``can_cancel`` refuses, and for a run that
         another session of the app sends, or whose send was cut. A cancel that the connection
         cuts fails, and leaves the run's state as it was. The cancel of a run that another
-        computer took over fails with ``RunTakenOverError``: the run goes on, and is
+        computer or app took over fails with ``RunTakenOverError``: the run goes on, and is
         ``taken_over`` here. When another session took the run back during its send, the job
         that sends it fails with ``RequestRefusedError``, and the run goes on: cancel it again.
         """
@@ -1290,8 +1289,8 @@ class RunJobs:
 
         The job reads each one's folder on the machine first. An attempt that this computer still
         holds is ``sent`` again: the checking task of ``checks`` reads its state, and a session
-        retrieves it once it has ended. One that another computer took over meanwhile is
-        ``taken_over``. One whose send was cut and that this computer holds is ended as Open ends
+        retrieves it once it has ended. One that another computer or app took over meanwhile
+        is ``taken_over``. One whose send was cut and that this computer holds is ended as Open ends
         it: ``failed``, and its folder removed. When all its inputs were sent, or the run was
         launched or taken over, before the app stopped, it is ``sent`` again instead. It starts if
         all its inputs were sent; otherwise, cancel it, then remove it. The job's result is the
@@ -1420,8 +1419,8 @@ class RunJobs:
         """Remove the folders of ``runs`` from their machines in a job; on the main thread.
 
         A run recorded here gets the transfer state ``removed``. A run that its machine
-        refuses to remove, as one that goes on or that another computer holds, is left as it
-        is, and the others are removed: the job then fails with the first refusal. A
+        refuses to remove, as one that goes on or that another computer or app holds, is left as
+        it is, and the others are removed: the job then fails with the first refusal. A
         machine that doesn't answer fails the job at once.
         """
         return self._main_view.jobs.start(self._remove, tuple(runs))
@@ -1514,12 +1513,12 @@ class RunJobs:
 
         The service of ``checks`` goes on checking the runs that go on. ``follow`` starts again
         the look for the ended runs, which Open cancels. A run whose send the app's stop cut is
-        marked failed, and its folder is removed from the machine. When another computer took it
-        over, it is ``taken_over``, and its folder stays. When the machine doesn't answer, or
-        another app locks the folder, the run stays as it is, for the next Open. A send, a launch
-        or a retrieval that another session or app on this computer holds the claim of goes on
-        there, and is left alone (``RunRecordTable.claim``). The app's
-        ``transfer_ended`` is called again, in a job, for each attempt whose transfer has ended.
+        marked failed, and its folder is removed from the machine. When another computer or app
+        took it over, it is ``taken_over``, and its folder stays. When the machine doesn't answer,
+        or another app locks the folder, the run stays as it is, for the next Open. A send, a
+        launch or a retrieval that another session or app on this computer holds the claim of goes
+        on there, and is left alone (``RunRecordTable.claim``). The app's ``transfer_ended`` is
+        called again, in a job, for each attempt whose transfer has ended.
         """
         interrupted: list[RunRecord] = []
         ended: set[str] = set()
@@ -2055,10 +2054,11 @@ class RunJobs:
         for record in records:
             # not results(): its list of the files fails when the run removes one meanwhile
             observed = provider.observe([record.ref]).get(record.ref)
-            holder = None if observed is None else observed.holder
+            taken = taken_error(record.ref, observed, provider.computer)
             whole = (  # sent, and not launched
                 observed is not None
-                and holder == provider.computer
+                and observed.holder is not None
+                and taken is None
                 and observed.state.execution is ExecutionState.waiting_for_cores
             )
             if record.execution is None and not whole:
@@ -2066,11 +2066,10 @@ class RunJobs:
                 # stopped once the run was launched or taken over
                 transfer, reason, kept = self._cut_end(record)
                 ends.append((TransferState.sent, None) if kept else (transfer, reason))
-            elif holder is None:
-                raise RemoteCopyGoneError(record.ref)
-            elif holder != provider.computer:
-                taken = RunTakenOverError(record.ref, holder)
+            elif taken is not None:
                 ends.append((TransferState.taken_over, str(taken)))
+            elif observed is None or observed.holder is None:
+                raise RemoteCopyGoneError(record.ref)
             else:
                 ends.append((TransferState.sent, None))
         for record, (transfer, end) in zip(records, ends):
@@ -2510,8 +2509,8 @@ class RunJobs:
         except _GaveUpError as gave_up:
             self._last(retrieval, TransferState.failed, gave_up.error)
             return None
-        if results.holder != provider.computer:
-            error = RunTakenOverError(record.ref, results.holder or "")
+        if results.holder != provider.computer or results.other_app:
+            error = RunTakenOverError(record.ref, results.holder or "", other_app=results.other_app)
             self._last(retrieval, TransferState.taken_over, error)
             return None
         wanted = missing_files(results, provider.computer, self.results_folder(record))

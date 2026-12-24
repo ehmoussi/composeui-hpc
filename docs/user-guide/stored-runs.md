@@ -14,7 +14,8 @@ The examples use `hpc`, `server` and `provider`, as
 
 **One computer holds each run:** the one that started it, at first. Its name is in the run
 folder's `holder` file. Only the computer that holds a run retrieves it, cancels it or removes
-it: see [Take a run over](#take-a-run-over). The provider names your computer with its
+it: see [Take a run over](#take-a-run-over). Two apps of one computer can also be told apart, with
+the `app` setting. The provider names your computer with its
 `computer` setting, your computer's host name by default:
 `hpc.PlainProvider(server, transport, computer="desktop")`.
 
@@ -41,6 +42,7 @@ Each `StoredRun` holds:
 | `attempt` | The attempt, read from `request.json`: the run ID and the request |
 | `computer` | The computer that started the run |
 | `holder` | The computer that holds the run now |
+| `other_app` | Whether another app on your computer took the run over: this one can only take it over again |
 | `state` | The run's `RunState`, as `states()` reads it, with its execution state, or `None` |
 | `retrieved` | Each retrieval of the results: its `computer`, its `retrieved_at` time, its `files` |
 | `problem` | Why the `retrieved` file can't be read, or `None`. The run is still listed with its state |
@@ -117,6 +119,11 @@ you started. Taking over a run that your computer holds keeps its holder.
   `cancel` and `retrieve` raise `RunTakenOverError`, with `holder == "desktop"`. The run goes
   on, and nothing is written. It isn't a failed transfer: in a ComposeUI app, the run's transfer
   state is `taken_over`. To cancel or retrieve the run on the laptop, take it over again.
+- **Two apps on one computer can be told apart.** Give each one's provider a name,
+  `hpc.PlainProvider(server, transport, app="plates")`. A run that an app takes over is then its
+  own: the providers of your computer with another `app` get `RunTakenOverError`, with `other_app`
+  true. A provider without `app` acts for the whole computer. `RunChecks` names a ComposeUI app by
+  itself.
 - **A run can be taken over during its send.** The laptop can sleep before it hears that its run is
   sent. Its send then fails, but it doesn't remove a run that the desktop holds. In a ComposeUI app,
   the run's transfer state on the laptop is `taken_over`. Take the run over to follow it there.
@@ -147,7 +154,7 @@ retrieves it or removes it meanwhile.
 
 | Error | Meaning |
 | --- | --- |
-| `RunTakenOverError` | Another computer holds the run, named in its `holder` |
+| `RunTakenOverError` | Another computer holds the run, named in its `holder`, or another app on your computer took it over (`other_app`) |
 | `RunBusyError` | Another app retrieves the run, copies it, takes it over or removes it now |
 | `RemoteCopyGoneError` | The run folder no longer exists, perhaps retrieved from another computer. Another app may remove it while the action starts: the error is the same |
 | `NewerFormatError` | A newer version started the run: `take_over` leaves it alone |
@@ -161,8 +168,9 @@ retrieves it or removes it meanwhile.
 desktop.remove(run.ref)
 ```
 
-- **Only the computer that holds the run removes it.** On another computer, `remove` raises
-  `RunTakenOverError`. Take the run over first.
+- **Only the computer that holds the run removes it.** On another computer, or in another app of
+  that computer when an app took the run over, `remove` raises `RunTakenOverError`. Take the run
+  over first.
 - **A run that goes on is kept.** `remove` raises `ProviderError`: cancel the run first.
 - **A run that another app retrieves is kept too.** `remove` waits for the run folder's lock,
   then raises `RunBusyError`: try again once the retrieval has ended.

@@ -91,8 +91,9 @@ lost its connection. So a run has four states, each with its own values.
   a reboot.
 - **`send_canceled`:** the user canceled the run before it was launched. It is no failure, and
   nothing of it started.
-- **`taken_over`:** another computer took the run over: it follows the run and retrieves it. Your
-  computer doesn't: it is no failure. Its execution state stays the last one read.
+- **`taken_over`:** another computer, or another app on your computer, took the run over: it follows
+  the run and retrieves it. This app doesn't: it is no failure. Its execution state stays the last
+  one read.
 - **`abandoned`:** the user stopped following the run, such as one whose machine no longer
   answers. Its execution state stays the last one read, and its folder stays on the machine.
 - **The native state stays readable.** `RunState.native` holds what the provider read, such as

@@ -2438,10 +2438,19 @@ def test_a_run_taken_back_keeps_its_record(
     assert _stored(app)[run_id].holder == "laptop"
 
 
-def _take_elsewhere(app: App, run_id: str) -> None:
-    """Make the computer "desktop" hold the run, as its app does, without following it there."""
-    desktop = PlainProvider(app.machine, app.jobs.provider("server").transport, computer="desktop")
-    desktop.take_over(app.records.get(run_id).ref)
+#: another computer that took a run over, or another app of this one, and how a message names it
+OTHER_HOLDERS = pytest.mark.parametrize(
+    ("computer", "holder"),
+    [("desktop", "The computer desktop"), ("laptop", "Another app on this computer")],
+    ids=["computer", "app"],
+)
+
+
+def _take_elsewhere(app: App, run_id: str, computer: str = "desktop") -> None:
+    """Make another app hold the run, on ``computer``, without following it there."""
+    transport = app.jobs.provider("server").transport
+    other = PlainProvider(app.machine, transport, computer=computer, app="other")
+    other.take_over(app.records.get(run_id).ref)
 
 
 @pytest.mark.parametrize("named", [True, False], ids=["named", "machine's own name"])
@@ -2500,7 +2509,10 @@ def test_a_run_that_another_app_took_back_during_a_check_is_still_followed(
     (app.folder(run_id) / GATE).touch()
 
 
-def test_a_run_taken_over_while_it_goes_on_is_let_go_at_the_next_check(app: App) -> None:
+@OTHER_HOLDERS
+def test_a_run_taken_over_while_it_goes_on_is_let_go_at_the_next_check(
+    app: App, computer: str, holder: str
+) -> None:
     """It is ``taken_over`` before it ends, and the app is told at Open; the run goes on.
 
     The service of the checks writes it: it has no session's function to call.
@@ -2508,11 +2520,11 @@ def test_a_run_taken_over_while_it_goes_on_is_let_go_at_the_next_check(app: App)
     run_id = app.run("--wait-for", f"../{GATE}")
     app.wait_for(run_id, ExecutionState.running)
 
-    _take_elsewhere(app, run_id)
+    _take_elsewhere(app, run_id, computer)
 
     record = app.wait_for_transfer(run_id, TransferState.taken_over)
     assert record.transfer_reason is not None
-    assert "desktop" in record.transfer_reason
+    assert record.transfer_reason.startswith(f"{holder} holds the run")
     app.wait_unchecked("server")
     assert app.ended == []
     app.jobs.follow([run_id])
@@ -4367,19 +4379,23 @@ def _attempt_of(app: App, run_id: str) -> Attempt:
     return app.records.get(run_id).attempt
 
 
+@OTHER_HOLDERS
 def test_a_run_taken_over_while_abandoned_isn_t_followed_again(
-    app: App, other_records: RunRecordTable, tmp_path: Path
+    app: App, other_records: RunRecordTable, tmp_path: Path, computer: str, holder: str
 ) -> None:
-    """Another computer holds it now: it is ``taken_over`` here."""
+    """Another computer or app holds it now: it is ``taken_over`` here."""
     run_id = app.run("--wait-for", f"../{GATE}")
     app.wait_for(run_id, ExecutionState.running)
     app.jobs.abandon(run_id)
-    elsewhere = App(other_records, app.machine, computer="desktop")
+    elsewhere = App(other_records, app.machine, computer=computer)
     assert elsewhere.outcome(elsewhere.jobs.take_over(_stored(app)[run_id], tmp_path)) == run_id
 
     assert app.outcome(app.jobs.follow_again(run_id)) == run_id
 
-    assert app.records.get(run_id).transfer is TransferState.taken_over
+    record = app.records.get(run_id)
+    assert record.transfer is TransferState.taken_over
+    assert record.transfer_reason is not None
+    assert record.transfer_reason.startswith(f"{holder} holds the run")
     assert app.ended == [(run_id, TransferState.taken_over)]
     (app.folder(run_id) / GATE).touch()
     elsewhere.main_view.jobs.cancel()
@@ -4589,3 +4605,20 @@ def test_a_record_that_can_t_be_read_for_the_call_leaves_the_job_s_own_error(
 
     assert isinstance(error, NotEnoughSpaceError)
     assert app.ended == []
+
+
+def test_an_app_keeps_its_name_while_it_runs_when_its_records_move(
+    machine: Machine, tmp_path: Path
+) -> None:
+    """The sessions open keep their file: the runs that they took over must stay theirs."""
+    location = tmp_path / "first.sqlite"
+    checks = RunChecks(lambda: location, lambda: [machine], computer="laptop")
+    name = checks.provider("server").app
+    restarted = RunChecks(location, lambda: [machine], computer="laptop")
+    location = tmp_path / "second.sqlite"
+
+    assert name is not None
+    assert restarted.provider("server").app == name  # else its own runs would be another app's
+    assert checks.provider("server").app == name
+    later = RunChecks(location, lambda: [machine], computer="laptop")
+    assert later.provider("server").app != name

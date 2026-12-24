@@ -569,7 +569,8 @@ def show_machines(self) -> None:
 
 - **`RunRecordTable.holding(name)` returns the IDs of the machine's runs that hold it:** those
   that go on, wait, or aren't completely retrieved. A run that the user abandoned or removed, or
-  that another computer took over, doesn't hold it. `holds_machine(record)` tells it for one record.
+  that another computer or app took over, doesn't hold it. `holds_machine(record)` tells it for one
+  record.
 - **`RunRecordTable.retrieved(name)` returns the names of the machine's attempts whose results
   are retrieved:** their folders' names, `Attempt.name`, such as `<run ID>` or `<run ID>.2`.
 - **`RunRecordTable.cannot_start_yet(name)` returns why the machine's waiting attempts can't start
@@ -585,8 +586,8 @@ def show_machines(self) -> None:
   - A run whose send failed or was canceled, when the machine didn't answer and its folder stayed.
   - A run of another app on your computer.
 
-  Without `followed`, it is enabled only for the runs
-  that another computer holds.
+  Without `followed`, it is enabled only for the runs that another computer holds, and for those
+  that another app on your computer took over.
 
 The Machines screen, with the runs stored on the machine selected:
 
@@ -762,7 +763,8 @@ cancels the read.
   table, such as "Your workspace on server holds 12.0 GB." Above the machine's "Warn when the
   workspace passes", it says so as a warning, and asks the user to remove the runs that they no
   longer need.
-- **"Remove runs" acts on runs that your computer holds and that have ended.** It asks first,
+- **"Remove runs" acts on runs that your computer holds and that have ended,** and that no other app
+  on your computer took over. It asks first,
   then emits `remove_runs_clicked`. `jobs.remove(runs)` removes them in a job.
 - **A run that the machine refuses stays,** such as one taken over since the read. The job fails
   with the first refusal, after it removes the others. The record of each removed run gets the
@@ -770,8 +772,8 @@ cancels the read.
 - **"Take over" acts on one run that another computer holds,** or that yours holds without following
   it (`followed`). Connect `take_over_clicked` to a function that gives the run a folder: see
   [Take a run over](app-sessions.md#take-a-run-over). A run of another app on your computer, whose
-  workspace is the same, is in the second case: the user must leave it to that app, or both would
-  retrieve it.
+  workspace is the same, is in the second case: that app loses the run. A run that another app took
+  over says so in its "Problem", and can only be taken over again.
 - **"Remove all retrieved" acts on the runs shown that your computer can remove and whose
   results it retrieved.** It asks first, then emits `remove_runs_clicked` with them. It doesn't look
   for the results on your computer: the question says that those no longer whole there are

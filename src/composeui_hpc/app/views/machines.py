@@ -210,6 +210,8 @@ class StoredRow:
         another computer's, the folder says it.
         """
         problems = [] if run.problem is None else [str(run.problem)]
+        if run.other_app:
+            problems.append("Another app on this computer took the run over.")
         state = run.state
         if state is not None and state.execution is ExecutionState.waiting_for_cores:
             state = attrs.evolve(
@@ -1078,7 +1080,7 @@ class MachinesScreen(VerticalView):
         (``RunRecordTable.cannot_start_yet``). The others show the reason of their folder. A run
         that this computer holds can be taken over too when ``followed`` doesn't name it
         (``RunRecordTable.followed``), such as after an app that stopped as it took the run over.
-        Without ``followed``, only the runs of other computers can.
+        Without ``followed``, only a run that another computer or app holds can.
         """
         reasons = {name: dict(runs) for name, runs in (cannot_start_yet or {}).items()}
         changed = reasons != self._cannot_start_yet
@@ -1312,15 +1314,19 @@ class MachinesScreen(VerticalView):
         self.stored_notice.is_visible = True
 
     def _removable(self, run: StoredRun) -> bool:
-        """Return whether this computer can remove ``run``: it holds it, and the run has ended."""
-        return run.holder == self._computer and (run.state is None or run.state.execution.ended)
+        """Return whether this app can remove ``run``: it holds it, and the run has ended."""
+        return (
+            run.holder == self._computer
+            and not run.other_app
+            and (run.state is None or run.state.execution.ended)
+        )
 
     def _takeable(self, run: StoredRun) -> bool:
         """Return whether ``run`` can be taken over.
 
-        Another computer holds it, or no record of this app follows it.
+        Another computer or app holds it, or no record of this app follows it.
         """
-        if run.holder != self._computer:
+        if run.holder != self._computer or run.other_app:
             return True
         followed = self._followed.get(self._stored_machine or "")
         return followed is not None and run.attempt.name not in followed

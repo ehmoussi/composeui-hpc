@@ -7,6 +7,7 @@ over the fake ``ssh``.
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import logging
 import os
@@ -2446,6 +2447,17 @@ def _ended(provider: PlainProvider) -> RunRef:
     return ref
 
 
+def _app(provider: PlainProvider, app: str) -> PlainProvider:
+    """Return the provider of the app ``app``, on the computer of ``provider``."""
+    return PlainProvider(
+        provider.machine,
+        provider.transport,
+        computer=provider.computer,
+        app=app,
+        cancel_grace=1,
+    )
+
+
 def _results(provider: PlainProvider, ref: RunRef) -> tuple[RemoteFile, ...]:
     return list_results(provider.transport, ref.folder, timeout=DEADLINE_S)
 
@@ -2540,6 +2552,67 @@ def test_a_run_taken_over_is_retrieved_by_its_new_holder_alone(
         provider.retrieve(ref, files, laptop_study)
 
 
+def test_a_run_taken_over_by_an_app_leaves_the_other_apps_of_its_computer(
+    provider: PlainProvider, tmp_path: Path
+) -> None:
+    """Its cancel, its results and its removal are that app's, until another takes it over.
+
+    A provider without an app acts for the whole computer.
+    """
+    ref = _start_held(provider)
+    first, second = _app(provider, "first"), _app(provider, "second")
+    assert not first.observe([ref])[ref].other_app  # started here: every app's
+
+    second.take_over(ref)
+
+    seen = first.observe([ref])[ref]
+    assert (seen.holder, seen.other_app) == ("laptop", True)
+    assert not second.observe([ref])[ref].other_app
+    assert not provider.observe([ref])[ref].other_app
+    with pytest.raises(RunTakenOverError, match="Another app on this computer") as raised:
+        first.cancel(ref)
+    assert (raised.value.holder, raised.value.other_app) == ("laptop", True)
+    (_folder(ref) / GATE).touch()
+    _wait_for_state(provider, ref, ExecutionState.completed)
+    files = _results(provider, ref)
+    study = _empty_folder(tmp_path / "study")
+    with pytest.raises(RunTakenOverError, match="Another app on this computer"):
+        first.retrieve(ref, files, study)
+    for remove in (first.remove, functools.partial(remove_failed_send, first)):
+        with pytest.raises(RunTakenOverError, match="Another app on this computer"):
+            remove(ref)
+    assert [run.other_app for run in first.stored_runs().runs] == [True]
+    assert first.results(ref).other_app
+    second.retrieve(ref, files, study)
+    assert (study / "log").is_file()
+    assert not second.results(ref).other_app
+    provider.retrieve(ref, files, _empty_folder(tmp_path / "whole"))
+    assert (tmp_path / "whole" / "log").is_file()
+
+    first.take_over(ref)
+    assert second.observe([ref])[ref].other_app
+    provider.take_over(ref)
+
+    assert not any(app.observe([ref])[ref].other_app for app in (first, second))
+    second.remove(ref)
+    assert not _folder(ref).exists()
+
+
+@pytest.mark.parametrize("text", ["", "desktop/second"])
+def test_a_run_whose_last_takeover_names_no_app_of_its_holder_is_every_app_s(
+    provider: PlainProvider, text: str
+) -> None:
+    """Version 0.1.0 took it over, or another computer whose takeover was cut before it held it."""
+    ref = _ended(provider)
+    (_folder(ref) / "taken_over").write_text(text)
+    first = _app(provider, "first")
+
+    assert not first.observe([ref])[ref].other_app
+    first.remove(ref)
+
+    assert not _folder(ref).exists()
+
+
 def test_a_run_taken_over_is_canceled_by_its_new_holder_alone(provider: PlainProvider) -> None:
     """The states name the new holder; a cancel of the first computer leaves no mark.
 
@@ -2563,11 +2636,12 @@ def test_a_run_taken_over_is_canceled_by_its_new_holder_alone(provider: PlainPro
 
 
 def test_a_run_that_no_computer_holds_can_be_canceled(provider: PlainProvider) -> None:
-    """Such as one whose ``holder`` is lost: nobody else follows it."""
+    """Such as one whose ``holder`` is lost: nobody else follows it, whoever took it over."""
     ref = _start_held(provider)
+    _app(provider, "first").take_over(ref)
     (_folder(ref) / "holder").unlink()
 
-    provider.cancel(ref)
+    _app(provider, "second").cancel(ref)
 
     observed = provider.observe([ref])[ref]
     assert (observed.holder, observed.state.execution) == (None, ExecutionState.canceled)
@@ -2857,15 +2931,16 @@ def test_a_takeover_that_can_t_write_the_holder_is_an_error(provider: PlainProvi
     assert (_folder(ref) / "holder").read_text() == "laptop\n"
 
 
+@pytest.mark.parametrize("name", ["holder.tmp", "taken_over.tmp"])
 def test_a_takeover_that_a_full_disk_refuses_leaves_the_folder_to_its_send(
-    provider: PlainProvider,
+    provider: PlainProvider, name: str
 ) -> None:
     """Marked as taken over, the folder of a send that fails would stay, and fill the disk."""
     ref = _make_folder(provider)
-    (_folder(ref) / "holder.tmp").symlink_to("/dev/full")
+    (_folder(ref) / name).symlink_to("/dev/full")
 
     with pytest.raises(ProviderError, match="couldn't be taken over"):
-        _other(provider, "desktop").take_over(ref)
+        _app(_other(provider, "desktop"), "first").take_over(ref)
 
     assert (_folder(ref) / "holder").read_text() == "laptop\n"
     remove_failed_send(provider, ref)

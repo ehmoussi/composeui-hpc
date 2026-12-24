@@ -231,7 +231,7 @@ done
 # One line per run folder, in the order of the arguments, with its index first:
 #   <index> folder <state or -> <exit_code or -> <cancel_requested 0/1> <canceled 0/1>
 #     <out_of_memory 0/1> <pid 0/1> <alive 0/1> <launched 0/1> <cores or -> <memory_cap or ->
-#     <holder, empty when missing> <why the last launch failed, or blanks>
+#     <holder, empty when missing> <taken_over, the same> <why the last launch failed, or blanks>
 #   <index> missing
 # "alive" is read before exit_code: run.sh writes exit_code before it ends, so a process
 # found gone has either written exit_code by then, or never will. cores is read after launched:
@@ -263,9 +263,10 @@ for d do
     memory=$(tr '\t\n' '  ' 2>/dev/null < "$d/memory_cap") || memory=-
     why=$(tr -s '\t\n ' '   ' 2>/dev/null < "$d/cannot_start")
     holder=$(tr '\t\n' '  ' 2>/dev/null < "$d/holder")
-    printf '%s\tfolder\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$i" "$state" \
+    taker=$(tr '\t\n' '  ' 2>/dev/null < "$d/taken_over")
+    printf '%s\tfolder\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$i" "$state" \
       "$code" "$asked" "$canceled" "$oom" "$started" "$alive" "$launched" "$cores" "$memory" \
-      "$holder" "$why"
+      "$holder" "$taker" "$why"
   else
     printf '%s\tmissing\n' "$i"
   fi
@@ -277,10 +278,23 @@ done
 # The exit codes of the commands below that the provider tells apart
 _BUSY = 75  # flock -E: the lock wasn't taken in time
 _HELD_ELSEWHERE = 76  # another computer holds the run
+_HELD_BY_APP = 81  # this computer holds the run, for another of its apps that took it over
 _GONE = LOG_GONE  # the run folder no longer exists
 _NOT_THIS_FORMAT = 78  # request.json is missing, or not in this version's format
 _GOES_ON = 79  # the run goes on, or run.sh may still start
 _LAUNCHED = 80  # the run was launched, or taken over: its folder isn't a failed send's any more
+
+# Whether another app of this computer took the run over, once this computer is read as the
+# holder. taken_over holds "<computer>/<app>", or nothing: a run taken over by version 0.1.0, or
+# by a provider without an app, is every app's. So is one whose text names another computer: its
+# takeover was cut before it held the run, or version 0.1.0 took the run over since. A provider
+# without an app acts for the whole computer. $1: the run folder; $2: this computer; $3: its app.
+_OTHER_APP = """chpc_other_app() {
+  [ -n "$3" ] || return 1
+  case $(cat "$1/taken_over" 2>/dev/null) in "$2/$3") return 1;; "$2/"*) return 0;; esac
+  return 1
+}
+"""
 
 # A run that has ended, or whose session is gone, is left as it is. Otherwise mark the cancel,
 # then TERM run.sh, which forwards it to the command, and writes canceled if the cancel came
@@ -293,15 +307,17 @@ _LAUNCHED = 80  # the run was launched, or taken over: its folder isn't a failed
 # cancel can't wait for it. A takeover between the check and TERM gets a canceled run, as one
 # just after the cancel does.
 # $1: the run folder; $2: the grace, in tenths of a second; $3: the wait after KILL, the same;
-# $4: this computer.
+# $4: this computer; $5: its app, or nothing.
 _CANCEL = (
     ALIVE
+    + _OTHER_APP
     + f"""umask 077
 d=$1
 [ -d "$d" ] || exit 0
 holder=$(cat "$d/holder" 2>/dev/null)
 [ -z "$holder" ] || [ "$holder" = "$4" ] ||
   {{ printf '%s\\n' "$holder" >&2; exit {_HELD_ELSEWHERE}; }}
+[ -z "$holder" ] || ! chpc_other_app "$d" "$4" "$5" || exit {_HELD_BY_APP}
 [ -e "$d/exit_code" ] && exit 0
 if ! pid=$(cat "$d/pid" 2>/dev/null); then
   touch "$d/cancel_requested" || exit 1
@@ -358,7 +374,7 @@ _STORED = r"""[ -d "$1" ] || exit 0
 for d in "$1"/*; do
   { [ -d "$d" ] && [ ! -L "$d" ]; } || continue
   printf '%s\0' "${d##*/}"
-  for f in request.json holder retrieved; do
+  for f in request.json holder retrieved taken_over; do
     if [ -f "$d/$f" ]; then printf +; tr -d '\000' < "$d/$f"; else printf -; fi
     printf '\0'
   done
@@ -366,7 +382,7 @@ done
 """
 # the formats of request.json that this version reads, as a message names them: "1, 2, 3 or 4"
 _FORMATS = ", ".join(map(str, range(FORMAT_VERSION, REQUEST_FORMAT))) + f" or {REQUEST_FORMAT}"
-_STORED_FIELDS = 4  # the name, then request.json, holder and retrieved
+_STORED_FIELDS = 5  # the name, then request.json, holder, retrieved and taken_over
 
 # The disk space of each entry of the workspace: "+" when du read it whole, else "-", its size in
 # KB, a space, its name when _STORED lists it, and a NUL. An entry that goes meanwhile is left
@@ -404,11 +420,11 @@ code=$?
 exit "$code"
 """
 
-# The run's holder and retrieved, each "-" when missing or "+" and its text, a NUL after each,
-# then each file of its working folder as "<size> <name>" and a NUL. $1: the run folder.
+# The run's holder, retrieved and taken_over, each "-" when missing or "+" and its text, a NUL
+# after each, then each file of its working folder as "<size> <name>" and a NUL. $1: the run folder.
 _RESULTS = rf"""d=$1
 [ -d "$d" ] || exit {_GONE}
-for f in holder retrieved; do
+for f in holder retrieved taken_over; do
   if [ -f "$d/$f" ]; then printf +; tr -d '\000' < "$d/$f"; else printf -; fi
   printf '\0'
 done
@@ -425,27 +441,33 @@ exit "$code"
 """
 
 # Under the lock: run the command that follows if this computer holds the run, as the remote
-# tar of a retrieval. Otherwise print the holder. $1: the run folder; $2: this computer.
-_IF_HOLDER = f"""d=$1; me=$2; shift 2
+# tar of a retrieval. Otherwise print the holder. $1: the run folder; $2: this computer; $3: its
+# app, or nothing.
+_IF_HOLDER = (
+    _OTHER_APP
+    + f"""d=$1; me=$2; app=$3; shift 3
 [ -d "$d" ] || exit {_GONE}
 holder=$(cat "$d/holder" 2>/dev/null)
 [ "$holder" = "$me" ] || {{ printf '%s\n' "$holder" >&2; exit {_HELD_ELSEWHERE}; }}
+! chpc_other_app "$d" "$me" "$app" || exit {_HELD_BY_APP}
 exec "$@"
 """
+)
 
 # Under the lock: print request.json, then make this computer the holder, if request.json is
 # in this version's format: its version line is the one that to_versioned_json writes. A
-# removal may have taken the lock first. taken_over comes before the holder, and only once the
-# holder's text is written, which a full disk refuses: the send that made the folder, when it
+# removal may have taken the lock first. taken_over comes before the holder, and only once both
+# texts are written, which a full disk refuses: the send that made the folder, when it
 # fails later, leaves it to the session that took the run over, also one of its own computer.
-# $1: the run folder; $2: this computer.
+# $1: the run folder; $2: this computer; $3: the text of taken_over (_OTHER_APP).
 _TAKE_OVER = f"""umask 077
 d=$1
 [ -d "$d" ] || exit {_GONE}
 cat -- "$d/request.json" || exit {_NOT_THIS_FORMAT}
 grep -qxE '  "format_version": ({FORMAT_CHOICE}),' "$d/request.json" ||
   exit {_NOT_THIS_FORMAT}
-printf '%s\\n' "$2" > "$d/holder.tmp" && : > "$d/taken_over" && mv -f "$d/holder.tmp" "$d/holder"
+printf '%s\\n' "$2" > "$d/holder.tmp" && printf '%s' "$3" > "$d/taken_over.tmp" &&
+  mv -f "$d/taken_over.tmp" "$d/taken_over" && mv -f "$d/holder.tmp" "$d/holder"
 """
 
 # Under the lock: remove the run folder, if this computer holds the run, and the run can't go on.
@@ -467,9 +489,11 @@ printf '%s\\n' "$2" > "$d/holder.tmp" && : > "$d/taken_over" && mv -f "$d/holder
 # lasts that long. A full disk can refuse a new file: the folder's run.sh takes its
 # name then, by a hard link, or once the folder is moved where the file system has none.
 # $1: the run folder; $2: this computer; $3: never-launched for the folder of a failed send,
-# which is kept once a computer has launched the run or taken it over.
+# which is kept once a computer has launched the run or taken it over; $4: this computer's app,
+# or nothing.
 _REMOVE = (
     ALIVE
+    + _OTHER_APP
     + START_DIED
     + f"""d=$1; me=$2
 [ -d "$d" ] || exit 0
@@ -477,6 +501,7 @@ grep -qxE '  "format_version": ({FORMAT_CHOICE}),' "$d/request.json" \
   2>/dev/null || exit {_NOT_THIS_FORMAT}
 holder=$(cat "$d/holder" 2>/dev/null)
 [ "$holder" = "$me" ] || {{ printf '%s\\n' "$holder" >&2; exit {_HELD_ELSEWHERE}; }}
+! chpc_other_app "$d" "$me" "$4" || exit {_HELD_BY_APP}
 for f in launched taken_over; do
   [ "$3" = any ] || [ ! -e "$d/$f" ] || exit {_LAUNCHED}
 done
@@ -554,6 +579,11 @@ class PlainProvider:
     run gets to end after ``TERM``, before ``KILL``. ``clock`` gives the time of each
     observation. ``windows`` says that this computer runs Windows, where the local machine
     refuses its runs: they need Linux.
+
+    ``app`` names this app among those of this computer, such as by the file of its records. The
+    runs that it takes over are then its own: another app of this computer that has a name can't
+    retrieve, cancel or remove them, until it takes them over. ``None`` acts for the whole
+    computer, and takes a run over for all its apps.
     """
 
     def __init__(  # noqa: PLR0913 (each setting is a keyword argument with a default)
@@ -562,6 +592,7 @@ class PlainProvider:
         transport: Transport,
         *,
         computer: Optional[str] = None,
+        app: Optional[str] = None,
         timeout: float = 30,
         cancel_grace: float = CANCEL_GRACE_S,
         clock: Callable[[], datetime] = _now,
@@ -571,6 +602,7 @@ class PlainProvider:
         self.machine = machine
         self.transport = transport
         self.computer = computer if computer is not None else platform.node()
+        self.app = app
         self.timeout = timeout
         self.cancel_grace = cancel_grace
         self._clock = clock
@@ -858,7 +890,8 @@ class PlainProvider:
     def observe(self, refs: Sequence[RunRef]) -> dict[RunRef, ObservedRun]:
         """Return the state of each run as ``states`` does, with the computer that holds it.
 
-        One command reads both. A run that another computer took over names that computer.
+        One command reads both. A run that another computer took over names that computer. One
+        that another app of this computer took over says so (``other_app``).
         """
         # the time before the command: an observation that crosses a cancel is the older one
         observed_at = self._clock()
@@ -873,7 +906,7 @@ class PlainProvider:
         runs: dict[RunRef, ObservedRun] = {}
         # not splitlines, which cuts at the other line ends that a text of the machine can hold
         for line in filter(None, completed.stdout.decode(errors="replace").split("\n")):
-            parsed = _parse_line(line, refs, observed_at)
+            parsed = _parse_line(self, line, refs, observed_at)
             if parsed is None:
                 _LOGGER.warning("Skipped a line of the run states: %r", line)
             else:
@@ -911,8 +944,9 @@ class PlainProvider:
         A run that has ended, whose session is gone, or whose folder is gone, stays as it is.
         Before ``run.sh`` has written its ``pid``, the cancel is only marked: the run is then
         ``canceled``, and ``run.sh``, if it starts, ends before the command starts. Raise
-        ``RunTakenOverError`` when another computer holds the run, which is left as it is: take
-        it over to cancel it. A run that no computer holds can be canceled.
+        ``RunTakenOverError`` when another computer, or another app of this one, took the run over:
+        the run is left as it is, take it over to cancel it. A run that no computer holds can be
+        canceled.
         """
         grace = _tenths(self.cancel_grace)
         completed = self.transport.run(
@@ -925,11 +959,13 @@ class PlainProvider:
                 str(grace),
                 str(_tenths(_AFTER_KILL_S)),
                 self.computer,
+                self.app or "",
             ],
             timeout=self.timeout + self.cancel_grace + _AFTER_KILL_S,
         )
-        if completed.returncode == _HELD_ELSEWHERE:
-            raise RunTakenOverError(ref, decode_output(completed.stderr).strip())
+        taken = _taken_error(self, ref, completed.returncode, decode_output(completed.stderr))
+        if taken is not None:
+            raise taken
         if completed.returncode != 0:
             msg = f"The run in {ref.folder} couldn't be canceled: "
             raise ProviderError(msg + decode_output(completed.stderr))
@@ -945,14 +981,18 @@ class PlainProvider:
         """Make this computer hold the run, and return its attempt, read from ``request.json``.
 
         One command reads ``request.json`` and changes the holder, under the run folder's lock:
-        never during a retrieval. Taking over a run that this computer holds keeps its holder.
+        never during a retrieval. Taking over a run that this computer holds keeps its holder, and
+        gives the run to ``app``, or to every app of this computer without one.
         Raise ``RunBusyError`` when the lock isn't free within ``timeout``,
         ``RemoteCopyGoneError`` when the folder is gone, and ``UnreadableError``
         (``NewerFormatError`` for a newer version) when ``request.json`` is missing or not in
         this version's format: the run is then left as it is.
         """
         folder = ref.folder
-        taken = _run_locked(self, ref, ["sh", "-c", _TAKE_OVER, "sh", str(folder), self.computer])
+        taker = "" if self.app is None else f"{self.computer}/{self.app}"
+        taken = _run_locked(
+            self, ref, ["sh", "-c", _TAKE_OVER, "sh", str(folder), self.computer, taker]
+        )
         text = decode_output(taken.stdout)
         if taken.returncode == _NOT_THIS_FORMAT:
             # left as it is: say why, a newer version's run first
@@ -988,7 +1028,7 @@ class PlainProvider:
         ``retrieved`` records the files in place, once they are on this computer's disk: a power
         cut never leaves a file recorded and incomplete. Raise ``OSError`` when the disk refuses:
         the files are in place, and not recorded. Raise ``RunTakenOverError``
-        when another computer holds the run, ``RunBusyError`` when the
+        when another computer, or another app of this one, holds the run, ``RunBusyError`` when the
         lock isn't free within ``timeout``, and ``RemoteCopyGoneError`` when the folder is gone:
         nothing is then written into ``destination``. The other errors are those of
         ``transfers.retrieve``.
@@ -1017,13 +1057,14 @@ class PlainProvider:
         if completed.returncode != 0:
             msg = f"The results in {ref.folder} couldn't be listed: "
             raise ProviderError(msg + decode_output(completed.stderr))
-        holder, retrieved, listing = completed.stdout.split(b"\0", 2)
+        holder, retrieved, taken_over, listing = completed.stdout.split(b"\0", 3)
         retrievals, problem = _retrievals(retrieved)
         return RunResults(
             files=parse_listing(listing),
             holder=_holder(holder),
             retrieved=retrievals,
             problem=problem,
+            other_app=_other_app(self, _holder(holder), _holder(taken_over) or ""),
         )
 
     def copy(
@@ -1056,7 +1097,7 @@ class PlainProvider:
         folder = ref.folder
         wrapper = (
             *_locked(self, ref),
-            *("sh", "-c", _IF_HOLDER, "sh", str(folder), self.computer),
+            *("sh", "-c", _IF_HOLDER, "sh", str(folder), self.computer, self.app or ""),
             *changing,
         )
         try:
@@ -1070,9 +1111,10 @@ class PlainProvider:
                 wrapper=wrapper,
             )
         except TransferError as error:
-            if error.returncode == _HELD_ELSEWHERE:
-                holder = error.stderr.strip().splitlines()
-                raise RunTakenOverError(ref, holder[-1] if holder else "") from error
+            holder = error.stderr.strip().splitlines()
+            taken = _taken_error(self, ref, error.returncode, holder[-1] if holder else "")
+            if taken is not None:
+                raise taken from error
             lock_error = _lock_error(ref, error.returncode)
             if lock_error is None:
                 raise
@@ -1081,13 +1123,13 @@ class PlainProvider:
     def remove(self, ref: RunRef) -> None:
         """Remove the run folder from the machine, if this computer holds the run.
 
-        A run folder that is gone already stays so. The removal runs under the run folder's
-        lock: never during a retrieval. Raise ``RunTakenOverError`` when another computer
-        holds the run, ``ProviderError`` when the run goes on (cancel it first),
-        ``UnreadableError`` when ``request.json`` is missing or not in this version's format,
-        as nothing then proves that ComposeUI HPC made the folder, and ``RunBusyError`` when
-        the lock isn't free within ``timeout``. The folder is then kept. An attempt removed before
-        its start, or once taken over, can't be sent again.
+        A run folder that is gone already stays so. The removal runs under the run folder's lock:
+        never during a retrieval. Raise ``RunTakenOverError`` when another computer, or another app
+        of this one, holds the run, ``ProviderError`` when the run goes on (cancel it first),
+        ``UnreadableError`` when ``request.json`` is missing or not in this version's format, as
+        nothing then proves that ComposeUI HPC made the folder, and ``RunBusyError`` when the lock
+        isn't free within ``timeout``. The folder is then kept. An attempt removed before its
+        start, or once taken over, can't be sent again.
         """
         _remove(self, ref)
 
@@ -1134,7 +1176,7 @@ class PlainProvider:
         fields = completed.stdout.split(b"\0")
         folders = sorted(
             (
-                _stored_run(self.machine.name, workspace, fields[start : start + _STORED_FIELDS])
+                _stored_run(self, workspace, fields[start : start + _STORED_FIELDS])
                 for start in range(0, len(fields) - _STORED_FIELDS + 1, _STORED_FIELDS)
             ),
             key=lambda folder: folder.ref.folder,
@@ -1218,18 +1260,45 @@ def _lock_error(ref: RunRef, returncode: int) -> Optional[ProviderError]:
     return None
 
 
+def _other_app(provider: PlainProvider, holder: Optional[str], taken_over: str) -> bool:
+    """Return whether another app of this computer holds the run, as ``_OTHER_APP`` does."""
+    return (
+        provider.app is not None
+        and holder == provider.computer
+        and taken_over.startswith(f"{provider.computer}/")
+        and taken_over != f"{provider.computer}/{provider.app}"
+    )
+
+
+def _taken_error(
+    provider: PlainProvider, ref: RunRef, returncode: Optional[int], holder: str
+) -> Optional[RunTakenOverError]:
+    """Return the error of a command that a run held elsewhere refused, or ``None``."""
+    if returncode == _HELD_ELSEWHERE:
+        return RunTakenOverError(ref, holder.strip())
+    if returncode == _HELD_BY_APP:
+        return RunTakenOverError(ref, provider.computer, other_app=True)
+    return None
+
+
 def _remove(provider: PlainProvider, ref: RunRef, *, launched: bool = True) -> None:
     """Remove the run folder, as ``PlainProvider.remove`` says; a run launched, if ``launched``."""
     folder = ref.folder
     which = "any" if launched else "never-launched"
     try:
         removed = _run_locked(
-            provider, ref, ["sh", "-c", _REMOVE, "sh", str(folder), provider.computer, which]
+            provider,
+            ref,
+            [
+                *("sh", "-c", _REMOVE, "sh", str(folder)),
+                *(provider.computer, which, provider.app or ""),
+            ],
         )
     except RemoteCopyGoneError:
         return
-    if removed.returncode == _HELD_ELSEWHERE:
-        raise RunTakenOverError(ref, decode_output(removed.stderr).strip())
+    taken = _taken_error(provider, ref, removed.returncode, decode_output(removed.stderr))
+    if taken is not None:
+        raise taken
     if removed.returncode == _NOT_THIS_FORMAT:
         msg = (
             f"The folder {folder} is left as it is: its request.json is missing, or not in "
@@ -1267,11 +1336,11 @@ def _tenths(seconds: float) -> int:
 
 
 def _stored_run(
-    machine: str, workspace: PurePosixPath, fields: Sequence[bytes]
+    provider: PlainProvider, workspace: PurePosixPath, fields: Sequence[bytes]
 ) -> Union[StoredRun, UnreadableFolder]:
     """Read one run folder of the listing: its name, then its files, each ``-`` or ``+text``."""
-    name, request, holder, retrieved = fields
-    ref = RunRef(machine=machine, folder=workspace / os.fsdecode(name))
+    name, request, holder, retrieved, taken_over = fields
+    ref = RunRef(machine=provider.machine.name, folder=workspace / os.fsdecode(name))
     retrievals, retrieved_problem = _retrievals(retrieved)
     request_file = _request_file(request)
     if isinstance(request_file, UnreadableError):
@@ -1285,6 +1354,7 @@ def _stored_run(
         holder=_holder(holder),
         retrieved=retrievals,
         problem=retrieved_problem,
+        other_app=_other_app(provider, _holder(holder), _holder(taken_over) or ""),
     )
 
 
@@ -1334,6 +1404,7 @@ _LINE = re.compile(
     r"\t(?P<started>[01])\t(?P<alive>[01])"
     # any text: cores that can't be read don't hide the run's state
     r"\t(?P<launched>[01])\t(?P<cores>[^\t]*)\t(?P<memory_cap>[^\t]*)\t(?P<holder>[^\t]*)"
+    r"\t(?P<taken_over>[^\t]*)"
     r"\t(?P<why>[^\t]*))"
 )
 
@@ -1364,7 +1435,7 @@ def _count(output: bytes) -> Optional[int]:
 
 
 def _parse_line(
-    line: str, refs: Sequence[RunRef], observed_at: datetime
+    provider: PlainProvider, line: str, refs: Sequence[RunRef], observed_at: datetime
 ) -> Optional[tuple[RunRef, ObservedRun]]:
     """Read one line of the states command, or return ``None`` when it doesn't parse."""
     match = _LINE.fullmatch(line)
@@ -1390,7 +1461,10 @@ def _parse_line(
     )
     if state.execution is ExecutionState.waiting_for_cores:
         state = attrs.evolve(state, reason=match["why"].rstrip(" \ufffd") or None)
-    return ref, ObservedRun(state, holder=match["holder"].strip() or None)
+    holder = match["holder"].strip() or None
+    return ref, ObservedRun(
+        state, holder, _other_app(provider, holder, match["taken_over"].strip())
+    )
 
 
 def _memory_cap(text: str) -> Optional[MemoryCap]:
