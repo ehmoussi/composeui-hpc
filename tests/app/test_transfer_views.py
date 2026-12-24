@@ -498,9 +498,28 @@ def test_the_files_no_longer_whole_on_this_computer_don_t_show_as_retrieved(
     assert _files(views) == [["log", ""], ["result.json", "Yes"]]
     files.buttons.remove_run.clicked.emit()
     assert files.confirm.text == (
-        "Every file of the run is deleted from server. Files that aren't whole in the run's "
-        "results folder: 1. They are lost for good, unless you have them elsewhere."
+        "Every file of the run is deleted from server. Files that aren't whole where they "
+        "were retrieved: 1. They are lost for good, unless you have them elsewhere."
     )
+
+
+def test_the_files_retrieved_into_a_chosen_folder_show_as_retrieved(
+    views: App, tmp_path: Path
+) -> None:
+    """The results folder has none of them, and nothing would be lost."""
+    run_id = views.run("--steps", "1")
+    record = views.wait_for_transfer(run_id, TransferState.retrieved)
+    provider = views.jobs.provider("server")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    listed = provider.results(record.ref).files
+    views.outcome(views.jobs.retrieve(record.attempt, listed, elsewhere))
+    folder = views.jobs.results_folder(record)
+    shutil.rmtree(folder)
+
+    _main(views).files.read(views.records.get(run_id), provider, folder=folder)
+
+    assert _files(views) == [["log", "Yes"], ["result.json", "Yes"]]
 
 
 def test_the_files_of_a_run_gone_from_the_machine_say_so(

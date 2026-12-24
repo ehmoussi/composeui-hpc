@@ -6,6 +6,7 @@ the same run twice. The run folder on the machine stays the authority: the recor
 
 from __future__ import annotations
 
+import json
 import threading
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -34,12 +35,13 @@ from composeui_hpc.runner.model import (
 
 if TYPE_CHECKING:
     import sqlite3
-    from collections.abc import Collection, Iterator, Mapping, Sequence
+    from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 
     from composeui_hpc.runner.locks import FileClaim
 
 __all__ = [
     "AttemptTakenError",
+    "RetrievalChoice",
     "RunIdTakenError",
     "RunRecord",
     "RunRecordTable",
@@ -70,6 +72,18 @@ class AttemptTakenError(RefusedError):
 
 
 @attrs.frozen
+class RetrievalChoice:
+    """What the user chose to retrieve of an attempt: the files, and where they come.
+
+    ``into`` is the attempt's own folder, in the folder that the user chose. ``None`` is the
+    run's results folder, ``RunJobs.results_folder``.
+    """
+
+    files: tuple[PurePosixPath, ...]
+    into: Optional[LocalPath] = None
+
+
+@attrs.frozen
 class RunRecord:
     """What the app knows of one attempt of a run: the run, the attempt, and its states apart.
 
@@ -78,6 +92,10 @@ class RunRecord:
     ``removed_after_retrieval``: this computer had every file of the run, and removed its folder
     from the machine, whose ``remove_after_retrieval`` says so. The transfer stays ``retrieved``.
     ``removed_from_machine`` also counts the folder that the user removed.
+    ``choice`` is what the user chose at the last retrieval that they asked for: ``None`` when
+    every file came by itself.
+    ``received`` holds each file that a retrieval brought whole to this computer, also when the
+    machine couldn't note it in its ``retrieved`` file. It can be deleted from here since.
     """
 
     run: Run
@@ -87,6 +105,8 @@ class RunRecord:
     execution: Optional[RunState] = None
     transfer_reason: Optional[str] = None
     removed_after_retrieval: bool = False
+    choice: Optional[RetrievalChoice] = None
+    received: frozenset[PurePosixPath] = frozenset()
 
     @property
     def ref(self) -> RunRef:
@@ -124,6 +144,8 @@ class _Row:
     cores: Optional[str]
     memory_cap: Optional[str]
     removed_after_retrieval: int
+    choice: Optional[str]
+    received: str
 
 
 # each attempt of each run, with its states
@@ -135,7 +157,8 @@ SELECT runs.id, runs.computer, runs.request,
        attempts.number, attempts.request AS attempt_request, attempts.folder,
        states.transfer, states.transfer_reason, states.connection,
        states.execution, states.observed_at, states.native, states.reason, states.exit_code,
-       states.cores, states.memory_cap, states.removed_after_retrieval
+       states.cores, states.memory_cap, states.removed_after_retrieval,
+       states.choice, states.received
 FROM runs
 JOIN attempts ON attempts.run_id = runs.id
 JOIN states ON states.run_id = attempts.run_id AND states.number = attempts.number
@@ -169,7 +192,9 @@ _STATES = _STATES_2.replace(
     """exit_code INTEGER,
     cores TEXT,
     removed_after_retrieval INTEGER NOT NULL DEFAULT 0,
-    memory_cap TEXT,""",
+    memory_cap TEXT,
+    choice TEXT,
+    received TEXT NOT NULL DEFAULT '[]',""",
 )
 
 
@@ -220,6 +245,12 @@ def _removed_after_retrieval(db: sqlite3.Connection) -> None:
 def _memory_cap(db: sqlite3.Connection) -> None:
     """Give each attempt how its memory was capped, from version 8: none is known yet."""
     db.execute("ALTER TABLE states ADD COLUMN memory_cap TEXT")
+
+
+def _choice(db: sqlite3.Connection) -> None:
+    """Note what the user chose, and the files received, from version 9: none is known yet."""
+    db.execute("ALTER TABLE states ADD COLUMN choice TEXT")
+    db.execute("ALTER TABLE states ADD COLUMN received TEXT NOT NULL DEFAULT '[]'")
 
 
 class RunRecordTable(SqliteTable):
@@ -626,6 +657,27 @@ class RunRecordTable(SqliteTable):
                 (attempt.run_id, attempt.number),
             )
 
+    def set_choice(self, attempt: Attempt, choice: Optional[RetrievalChoice]) -> None:
+        """Write what the user chose to retrieve; ``None`` forgets it.
+
+        A retrieval that the app's stop cut then goes on with this choice.
+        """
+        text = None if choice is None else serialization.to_json(choice)
+        with self.connection() as db:
+            db.execute(
+                "UPDATE states SET choice = ? WHERE run_id = ? AND number = ?",
+                (text, attempt.run_id, attempt.number),
+            )
+
+    def add_received(self, attempt: Attempt, names: Iterable[PurePosixPath]) -> None:
+        """Note that the files ``names`` came here whole, beside those noted before."""
+        with self.connection() as db:
+            received = self.attempt(attempt.run_id, attempt.number).received.union(names)
+            db.execute(
+                "UPDATE states SET received = ? WHERE run_id = ? AND number = ?",
+                (json.dumps(sorted(map(str, received))), attempt.run_id, attempt.number),
+            )
+
     def set_connection(self, attempt: Attempt, state: ConnectionState, at: datetime) -> None:
         """Write whether the app reaches the attempt's machine, if it changed.
 
@@ -866,7 +918,7 @@ class RunRecords(SqliteDatabase):
     """
 
     records = table(RunRecordTable)
-    schema_version: ClassVar[int] = 8
+    schema_version: ClassVar[int] = 9
     migrations: ClassVar[Mapping[int, Callable[[sqlite3.Connection], None]]] = {
         1: _attempt_states,
         2: _abandoned_state,
@@ -875,6 +927,7 @@ class RunRecords(SqliteDatabase):
         5: _cores,
         6: _removed_after_retrieval,
         7: _memory_cap,
+        8: _choice,
     }
 
 
@@ -990,4 +1043,8 @@ def _record(row: _Row) -> RunRecord:
             row.memory_cap,
         ),
         removed_after_retrieval=bool(row.removed_after_retrieval),
+        choice=(
+            None if row.choice is None else serialization.from_json(row.choice, RetrievalChoice)
+        ),
+        received=frozenset(map(PurePosixPath, json.loads(row.received))),
     )

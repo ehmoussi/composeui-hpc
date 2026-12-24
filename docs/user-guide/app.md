@@ -630,9 +630,10 @@ such as a web app with no tab, the runs are checked, and the ended ones wait for
   state is `removed`. Use it to hide what your app shows of the run's folder, such as its files.
   False doesn't prove that the folder is there: another computer can have removed it. Nor is a
   removal after the retrieval noted when the app stops just after it.
-- **The other end states say why nothing, or not everything, came:** `destination_missing` when
-  the input folder is gone, `partly_retrieved` when a move into place failed, `taken_over` when
-  another computer or app holds the run. Retrieve again, with `into=` for another folder:
+- **The other end states say why nothing, or not everything, came:** `destination_missing` when the
+  input folder, or the one of `into=`, is gone, `partly_retrieved` when a move into place failed,
+  `taken_over` when another computer or app holds the run. Retrieve again, with `into=` for another
+  folder:
 
 <!-- not run -->
 ```python
@@ -640,8 +641,11 @@ with refusals_shown():
     job = jobs.retrieve(record.attempt, files, into=other_folder)  # None while one goes on
 ```
 
-`into=` serves this retrieval only: the run's record keeps its input folder. A study whose
-folder moved: see [A study that moved](app-sessions.md#a-study-that-moved).
+The files come into a folder of the run's own there, named after the attempt, as in a study:
+`record.choice.into`. `into=` serves this retrieval only: the run's record keeps its input folder.
+When the app stops during the retrieval, the next Open goes on with the same files, in the same
+place. If `other_folder` is gone by then, the state is `destination_missing`. A study whose folder
+moved: see [A study that moved](app-sessions.md#a-study-that-moved).
 
 `can_retrieve(record)` says whether a run can be retrieved now. It accepts a run that has ended,
 whose transfer state is `sent`, `waiting_for_choice`, `retrieved`, `partly_retrieved`, `failed`
@@ -698,6 +702,8 @@ solver's diagnostic or updating a history:
 
 <!-- not run -->
 ```python
+from pathlib import Path
+
 from composeui_hpc.app import RunRecord
 
 
@@ -705,7 +711,8 @@ def transfer_ended(record: RunRecord) -> None:
     if record.run.id not in model.study.runs.ids():
         return  # a run of another study, or one that the study never added
     if record.transfer is hpc.TransferState.retrieved:
-        read_diagnostic(jobs.results_folder(record))
+        into = None if record.choice is None else record.choice.into  # another folder
+        read_diagnostic(Path(into or jobs.results_folder(record)))
 
 
 jobs = RunJobs(main_view, model.runs.records, CHECKS, add_to_study, transfer_ended=transfer_ended)
@@ -757,8 +764,8 @@ with refusals_shown():
 - **A run that waits for its cores has no log yet.** The stream waits for it.
 - **A run folder that is gone,** such as one removed after its retrieval, holds no more log.
   The rest of the log then comes from its retrieved copy, `results/<run ID>/log`, and the stream
-  ends. Without that copy, the job reports `LogGone` and ends, without an error. A run
-  retrieved into another folder with `into=` has no copy that the stream finds. After
+  ends. Without that copy, the job reports `LogGone` and ends, without an error. For a
+  run retrieved into another folder with `into=`, the stream looks there first. After
   `jobs.relocate`, the stream looks in the new folder: open the log again.
 - **A stream that fails 3 times in a row with nothing new,** while the machine answers and the
   run goes on, fails with its errors. The run goes on.

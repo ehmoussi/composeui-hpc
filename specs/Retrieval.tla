@@ -25,6 +25,9 @@
 (* state in one step, where the code has two: `StopTaking`, then           *)
 (* `Relocate`, give what an app that stops between them leaves.            *)
 (*                                                                         *)
+(* Two runs in the folder that the user chose don't mix: each has its own  *)
+(* folder there, as in a study. So one run is enough.                      *)
+(*                                                                         *)
 (* Left out: the runs that go on, but for their copies; the retries of a   *)
 (* dropped connection, which are the retrieval that fails, then starts     *)
 (* again; the removal and the abandon by the user, which Records.tla has;  *)
@@ -40,6 +43,7 @@ CONSTANTS
     OneComputer,    \* the apps share a computer
     LooksAtDisk,    \* the retrieval and the removal look for the files in place
     ClaimsTakeover, \* a takeover and a new input folder wait for the other sessions
+    KeepsChoice,    \* the record notes what the user chose to retrieve
     NamesApp        \* a takeover writes its app in `taken_over`, not its computer alone
 
 Computer(a) == IF OneComputer THEN "laptop" ELSE a
@@ -51,7 +55,8 @@ VARIABLES
     holder,    \* the computer that holds the run, and its app, or `Every`
     retrieved, \* the machine's `retrieved` file: the files that each computer retrieved
     here,      \* the files of the run in each folder of each computer
-    record,    \* each app's transfer state and input folder of the run
+    record,    \* each app's transfer state and input folder of the run, and what the user chose at
+               \* the last retrieval, or nothing: the files, and another folder or none
     job,       \* the retrieval of each app, which holds the claim of the run
     copying,   \* the folder where each app copies files, or nothing: the claim of its copies
     taking,    \* the folder for the run that an app takes over, or nothing: it holds both claims
@@ -69,12 +74,14 @@ Steps == {"none", "listing", "receiving", "received", "ending", "removing",
 NoJob == [step |-> "none", files |-> {}, folder |-> CHOOSE d \in Folders : TRUE,
           into |-> CHOOSE d \in Folders : TRUE]
 
+Choices == [files : SUBSET Files, into : SUBSET Folders]
+
 TypeOK ==
     /\ there \in BOOLEAN
     /\ holder \in [computer : Computers, app : Apps \cup {Every}]
     /\ retrieved \in [Computers -> SUBSET Files]
     /\ here \in [Computers -> [Folders -> SUBSET Files]]
-    /\ record \in [Apps -> [transfer : Transfers, folder : Folders]]
+    /\ record \in [Apps -> [transfer : Transfers, folder : Folders, choice : SUBSET Choices]]
     /\ job \in [Apps -> [step : Steps, files : SUBSET Files, folder : Folders, into : Folders]]
     /\ copying \in [Apps -> SUBSET Folders]
     /\ taking \in [Apps -> SUBSET Folders]
@@ -86,7 +93,8 @@ Init ==
     /\ \E a \in Apps, d \in Folders :
         /\ holder = [computer |-> Computer(a), app |-> Every]
         /\ record = [b \in Apps |->
-                        [transfer |-> IF b = a THEN "sent" ELSE "none", folder |-> d]]
+                        [transfer |-> IF b = a THEN "sent" ELSE "none", folder |-> d,
+                         choice |-> {}]]
     /\ retrieved = [c \in Computers |-> {}]
     /\ here = [c \in Computers |-> [d \in Folders |-> {}]]
     /\ job = [a \in Apps |-> NoJob]
@@ -97,6 +105,9 @@ Init ==
 -----------------------------------------------------------------------------
 Transfer(a) == record[a].transfer
 Folder(a) == record[a].folder
+Choice(a) == CHOOSE c \in record[a].choice : TRUE
+\* where the files come: the folder that the user chose, or the run's
+Destination(into, folder) == IF into = {} THEN folder ELSE CHOOSE d \in into : TRUE
 Write(a, t) == record' = [record EXCEPT ![a].transfer = t]
 Step(a, s) == job' = [job EXCEPT ![a].step = s]
 EndJob(a) == job' = [job EXCEPT ![a] = NoJob]
@@ -116,20 +127,24 @@ InPlace(a, d) ==
 -----------------------------------------------------------------------------
 \* the retrieval
 
-\* by itself: at the end of the run, or after a stop
+\* by itself: at the end of the run, or after a stop. A choice that the stop cut goes on
 Start(a) ==
     /\ Unclaimed(a) /\ Transfer(a) \in {"sent", "retrieving"}
     /\ job' = [job EXCEPT ![a] = [step |-> "listing", files |-> {}, folder |-> Folder(a),
-                                  into |-> Folder(a)]]
+                                  into |-> IF KeepsChoice /\ record[a].choice # {}
+                                           THEN Destination(Choice(a).into, Folder(a))
+                                           ELSE Folder(a)]]
     /\ UNCHANGED <<there, holder, retrieved, here, record, copying, taking, bad>>
 
-\* the user's choice of files, into the run's folder or another
-Choose(a, files, d) ==
+\* the user's choice of files, into the run's folder or another. The record notes it: a
+\* retrieval that a stop cuts goes on with it
+Choose(a, files, into) ==
     /\ Unclaimed(a)
     /\ Transfer(a) \in {"sent", "waiting_for_choice", "retrieved", "partly_retrieved", "failed"}
     /\ job' = [job EXCEPT ![a] = [step |-> "receiving", files |-> files, folder |-> Folder(a),
-                                  into |-> d]]
-    /\ Write(a, "retrieving")
+                                  into |-> Destination(into, Folder(a))]]
+    /\ record' = [record EXCEPT ![a].transfer = "retrieving",
+                                ![a].choice = {[files |-> files, into |-> into]}]
     /\ UNCHANGED <<there, holder, retrieved, here, copying, taking, bad>>
 
 Fails(a) ==
@@ -138,16 +153,17 @@ Fails(a) ==
     /\ EndJob(a)
     /\ UNCHANGED <<there, holder, retrieved, here, copying, taking, bad>>
 
-\* big results wait for the user's choice
+\* big results wait for the user's choice, but for those that they chose already
 List(a, big) ==
-    LET missing == Files \ InPlace(a, job[a].folder)
+    LET chosen == KeepsChoice /\ record[a].choice # {}
+        missing == IF chosen THEN Choice(a).files ELSE Files \ InPlace(a, job[a].into)
     IN  /\ job[a].step = "listing" /\ there /\ Holds(a)
         /\ IF missing = {} THEN Step(a, "ending") /\ UNCHANGED record
-           ELSE IF big THEN EndJob(a) /\ Write(a, "waiting_for_choice")
+           ELSE IF big /\ ~chosen THEN EndJob(a) /\ Write(a, "waiting_for_choice")
            ELSE /\ job' = [job EXCEPT ![a].step = "receiving", ![a].files = missing]
                 /\ Write(a, "retrieving")
         \* the run shows as retrieved without a byte received
-        /\ Goes(missing = {} /\ ~(Files \subseteq here[Computer(a)][Folder(a)]), "untrue")
+        /\ Goes(missing = {} /\ ~(Files \subseteq here[Computer(a)][job[a].into]), "untrue")
         /\ UNCHANGED <<there, holder, retrieved, here, copying, taking>>
 
 \* a file that another program holds open can stay out: the run is partly retrieved
@@ -209,7 +225,8 @@ TakeOver(a, d) ==
 RecordTaken(a) ==
     /\ taking[a] # {}
     /\ record' = [record EXCEPT ![a] = [transfer |-> "sent",
-                                        folder |-> CHOOSE d \in taking[a] : TRUE]]
+                                        folder |-> CHOOSE d \in taking[a] : TRUE,
+                                        choice |-> {}]]
     /\ taking' = [taking EXCEPT ![a] = {}]
     /\ UNCHANGED <<there, holder, retrieved, here, job, copying, bad>>
 
@@ -245,7 +262,8 @@ NextWithoutCopies ==
     \/ \E a \in Apps :
         \/ Start(a) \/ Fails(a) \/ Note(a) \/ End(a) \/ Remove(a) \/ RecordRemoved(a)
         \/ Stop(a)
-        \/ \E files \in (SUBSET Files) \ {{}}, d \in Folders : Choose(a, files, d)
+        \/ \E files \in (SUBSET Files) \ {{}}, into \in {{}} \cup {{d} : d \in Folders} :
+            Choose(a, files, into)
         \/ \E big \in BOOLEAN : List(a, big)
         \/ \E files \in (SUBSET Files) \ {{}} : Receive(a, files)
         \/ RecordTaken(a) \/ StopTaking(a)
@@ -265,6 +283,12 @@ FilesInTheStudy == "elsewhere" \notin bad
 
 \* a run that shows as retrieved with nothing to receive has its files in its folder
 NothingToReceiveIsTrue == "untrue" \notin bad
+
+\* the files that the user chose come where they chose, also after a stop
+ChoiceKept ==
+    \A a \in Apps : job[a].step = "receiving" /\ record[a].choice # {} =>
+        /\ job[a].files = Choice(a).files
+        /\ job[a].into = Destination(Choice(a).into, job[a].folder)
 
 \* an app never removes the run that another one took over
 TakenIsKept == "taken" \notin bad

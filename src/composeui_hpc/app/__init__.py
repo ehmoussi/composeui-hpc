@@ -32,6 +32,7 @@ from composeui_hpc.app.jobs import (
 )
 from composeui_hpc.app.records import (
     AttemptTakenError,
+    RetrievalChoice,
     RunIdTakenError,
     RunRecord,
     RunRecords,
@@ -50,6 +51,7 @@ __all__ = [
     "NotReachable",
     "Reach",
     "Reachable",
+    "RetrievalChoice",
     "RunChecks",
     "RunIdTakenError",
     "RunJobs",

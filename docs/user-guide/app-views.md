@@ -490,7 +490,7 @@ class App:
 - **"Retrieve into" holds `into`:** give it `jobs.results_folder(record)`.
 - **"Retrieve" refuses nothing ticked, an empty folder, and a run that `can_retrieve` no longer
   accepts.** It emits `retrieve_clicked` with the run's attempt, the files, and the folder:
-  `None` when the user kept `into`.
+  `None` when the user kept `into`. In another folder, the run gets a folder of its own.
 
 | Web | Qt | Textual |
 | --- | --- | --- |
@@ -500,9 +500,9 @@ class App:
 
 - **`RemoteFiles.read(record, provider, copies, folder=...)` shows the run's files on its machine,**
   with "Yes" for those that your computer retrieved. Give it `jobs.copies(run_id)`, and
-  `jobs.results_folder(record)` as `folder`: a file deleted from that folder since then, or whose
-  size there isn't the machine's, no longer shows "Yes". Tick it and click "Retrieve" to replace it.
-  Without `folder`, it still shows "Yes". `clear()` shows no run.
+  `jobs.results_folder(record)` as `folder`: a file that is no longer whole there, nor in the folder
+  that the user chose for the last retrieval, no longer shows "Yes". Tick it and click "Retrieve" to
+  replace it. Without `folder`, it still shows "Yes". `clear()` shows no run.
 - **"Fetch a copy" acts on a run that goes on, "Retrieve" on an ended run,** both on the files
   ticked. The ticks stay when the same run is read again.
 - **"Refresh" emits `files_wanted` with the run's ID:** read the run again.
@@ -513,7 +513,7 @@ class App:
 - **`RemoteFiles` has two removals, and both ask first.** "Remove copies" deletes the copies from
   your computer, also while the run goes on.
 - **"Remove from the machine…" deletes the folder of an ended run from its machine,** with every
-  file, ticked or not. Its question counts the files that aren't whole in the run's results folder:
+  file, ticked or not. Its question counts the files that aren't whole where they were retrieved:
   they are lost, unless you have them elsewhere. What your computer retrieved stays.
 
 The files of an ended run, two of them not retrieved yet:

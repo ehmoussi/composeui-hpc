@@ -21,6 +21,7 @@ from unittest import mock
 
 import attrs
 from bookings_traces import DEADLINE_S, UNTIL_END, own_home
+from composeui.core.jobs import JobCanceledError
 from records_traces import Computer, transfer_name
 
 from composeui_hpc.runner.model import (
@@ -100,13 +101,19 @@ class RetrievalTrace:
         """Return the folder of the run's results in the study."""
         return self.home / study / "results" / self.run_id
 
-    def _record(self, app: Computer) -> dict[str, str]:
+    def _record(self, app: Computer) -> dict[str, Any]:
         try:
             record = app.records.get(self.run_id)
         except KeyError:
-            return {"transfer": "none", "folder": STUDIES[0]}
+            return {"transfer": "none", "folder": STUDIES[0], "choice": []}
         folder = Path(record.run.request.input_folder).name
-        return {"transfer": transfer_name(record), "folder": folder}
+        choice = []
+        if record.choice is not None:
+            # the results folder of a study, as `results` gives it
+            chosen = record.choice.into
+            into = [] if chosen is None else [Path(chosen).parents[1].name]
+            choice = [{"files": [str(name) for name in record.choice.files], "into": into}]
+        return {"transfer": transfer_name(record), "folder": folder, "choice": choice}
 
     def _read_folder(self) -> bool:
         """Read who holds the run, and what was retrieved; return whether the folder is there."""
@@ -295,6 +302,42 @@ def _refused_to_the_other_session(trace: RetrievalTrace) -> None:
     trace.expect("cleared")
 
 
+def _cut_into_another_folder(trace: RetrievalTrace) -> None:
+    """Stop the app as the files come into a folder that the user chose: they come there later."""
+    trace.set_machine(remove_after_retrieval=True, retrieve_choose_mb=0)
+    trace.check()
+    record = trace.app.records.get(trace.run_id)
+    files = trace.app.provider.results(record.ref).files
+    into = trace.results("second").parent  # the run has its own folder there
+    into.mkdir()
+
+    entered, release = threading.Event(), threading.Event()
+
+    def cut(*_args: Any, **_options: Any) -> None:  # noqa: ANN401 (retrieve's own)
+        entered.set()
+        if not release.wait(DEADLINE_S):
+            msg = "the held retrieval was never released"
+            raise TimeoutError(msg)
+        raise JobCanceledError
+
+    with mock.patch.object(PlainProvider, "retrieve", cut):
+        job = trace.app.jobs.retrieve(record.attempt, files, into)
+        try:
+            if job is None or not entered.wait(DEADLINE_S):
+                msg = "the retrieval never began"
+                raise TimeoutError(msg)
+        finally:
+            release.set()
+        trace.app.outcome(job)
+        trace.expect("retrieving")
+    trace.app.jobs.follow([trace.run_id])  # as Open does
+    trace.end()
+    trace.expect("cleared")
+    if trace.results("first").exists():
+        msg = "the files came into the study, not into the folder that the user chose"
+        raise RuntimeError(msg)
+
+
 def write_retrievals(
     folder: Path,
     lives: Sequence[Callable[[RetrievalTrace], None]],
@@ -327,5 +370,6 @@ def record(folder: Path) -> list[Path]:
         _deleted_then_taken_over,
         _chosen_across_two_folders,
         _refused_to_the_other_session,
+        _cut_into_another_folder,
     )
     return write_retrievals(folder, lives)
