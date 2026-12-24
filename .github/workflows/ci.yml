@@ -199,24 +199,45 @@ jobs:
   # the check of this workflow that main's ruleset requires, with `commits` of pull-request.yml:
   # a matrix gives its jobs names that change with the matrix, such as `check (3.9)`, so this
   # job stands for all of them. It runs even when a job it needs failed or was canceled, and
-  # then fails
+  # then fails, unless GitHub found no Mac for the job macos
   required:
     name: Required checks
     if: always()
     needs: [check, sshd-ubuntu, typecheck, specs, old-tarfile, windows, macos, docs]
     runs-on: ubuntu-latest
+    permissions:
+      actions: read  # whether a Mac took the job macos
     steps:
       - name: Verify the required jobs passed
         env:
           RESULTS: ${{ toJSON(needs) }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           python3 - <<'PY'
           import json
           import os
           import sys
+          import urllib.request
+
+          def found_no_mac() -> bool:
+              """Return whether GitHub canceled the job macos before any Mac took it."""
+              url = (
+                  "{GITHUB_API_URL}/repos/{GITHUB_REPOSITORY}/actions/runs/{GITHUB_RUN_ID}"
+                  "/attempts/{GITHUB_RUN_ATTEMPT}/jobs?per_page=100"
+              ).format_map(os.environ)
+              headers = {"Authorization": f"Bearer {os.environ['GH_TOKEN']}"}
+              with urllib.request.urlopen(
+                  urllib.request.Request(url, headers=headers), timeout=30
+              ) as answer:
+                  jobs = [job for job in json.load(answer)["jobs"] if job["name"] == "macos"]
+              return bool(jobs) and not any(job["runner_id"] or job["steps"] for job in jobs)
 
           results = json.loads(os.environ["RESULTS"])
           failed = {job: r["result"] for job, r in results.items() if r["result"] != "success"}
+          # canceled on a Mac, such as past its time limit, the job can hide a test that failed
+          if failed.get("macos") == "cancelled" and found_no_mac():
+              del failed["macos"]
+              print("::warning::GitHub found no Mac: the macOS tests did not run.")
           if failed:
               print(json.dumps(results, indent=2))
               sys.exit(f"Required checks did not pass: {failed}")
