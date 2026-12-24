@@ -444,9 +444,9 @@ class RunRecordTable(SqliteTable):
         """Return the attempts on ``machine`` that wait for their cores, in their launch order.
 
         The attempts moved ahead come first, the last moved first, then the others in the order
-        recorded here. ``RunJobs`` launches them in this order: a smaller run may still pass one
-        that doesn't fit. The line is this computer's: a run of another computer, or one that
-        this app sent just now, can take the cores first. A place is not a promise.
+        recorded here. The checks launch them in this order: a smaller run may still pass one
+        that doesn't fit, except the last one moved: its cores are kept for it. The line is this
+        app's: a run of another computer or app can take the cores first. A place is not a promise.
         """
         rows = self.fetch(
             _Row,
@@ -470,6 +470,8 @@ class RunRecordTable(SqliteTable):
 
     def move_ahead(self, attempt: Attempt) -> bool:
         """Move the attempt to the front of its machine's line; return whether it waits there.
+
+        The app keeps the cores that it may use for it, no longer for one moved before.
 
         Nothing is written for an attempt that doesn't wait for its cores, read in the same
         statement: one that a launch or the user changed meanwhile stays as it is.
@@ -781,6 +783,22 @@ def note_launch(records: RunRecordTable, attempt: Attempt, reason: Optional[str]
                 reason,
             ),
         )
+
+
+def started_next(records: RunRecordTable, machine: str) -> Optional[RunRecord]:
+    """Return the run that the user started next on ``machine``, while it waits for its cores.
+
+    It is the last one moved ahead, and the app keeps its cores for it: ``None`` once a check has
+    read that it started, or when this computer lets it go. The cores aren't kept for one moved
+    before it: so the user frees them by starting another run next.
+    """
+    rows = records.fetch(
+        _Row,
+        f"{_SELECT} WHERE runs.machine = ? AND attempts.ahead IS NOT NULL"
+        " ORDER BY attempts.ahead DESC LIMIT 1",
+        (machine,),
+    )
+    return next((record for record in map(_record, rows) if waits_for_cores(record)), None)
 
 
 def waits_for_cores(record: RunRecord) -> bool:

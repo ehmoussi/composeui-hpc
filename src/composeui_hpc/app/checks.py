@@ -14,7 +14,7 @@ import attrs
 from composeui.core.services import Service, ServiceContext, service
 from composeui.core.sqlitemodel import DatabaseModel, shared
 
-from composeui_hpc.app.records import RunRecords, let_go, note_launch
+from composeui_hpc.app.records import RunRecords, let_go, note_launch, started_next
 from composeui_hpc.runner.bookings import BookingError, StartedAlreadyError, cores_wanted
 from composeui_hpc.runner.machines import MachinesError, transport_for
 from composeui_hpc.runner.model import Attempt, ConnectionState, ExecutionState, TransferState
@@ -303,14 +303,19 @@ class RunChecks:
         # the line is read again once the states are written: a run moved ahead during the read
         # keeps its place. The first error that isn't a wait fails the round, after the
         # launches. A run that the user abandoned since the read stays as it is
+        ahead = started_next(records, machine)
+        kept_for = None if ahead is None else ahead.attempt.name
+        line = [
+            record.attempt
+            for record in records.waiting(machine)
+            if record.attempt.name in waits and _follows(records, record)
+        ]
         refusal = _launch_line(
             lambda attempt: self._launch_waiting(records, provider, attempt),
-            [
-                record.attempt
-                for record in records.waiting(machine)
-                if record.attempt.name in waits and _follows(records, record)
-            ],
+            # a click between the two reads counts from the next round
+            sorted(line, key=lambda attempt: attempt.name != kept_for),
             lambda attempt: note_launch(records, attempt, None),
+            kept_for,
         )
         return Round(going_on=len(going_on), refusal=refusal)
 
@@ -412,6 +417,7 @@ def _launch_line(
     launch: Callable[[Attempt], Union[WaitingForCoresError, ProviderError, BookingError, None]],
     line: Sequence[Attempt],
     skip: Callable[[Attempt], None],
+    kept_for: Optional[str],
 ) -> Optional[Exception]:
     """Launch the waiting runs in the line's order; return the first error that isn't a wait.
 
@@ -421,6 +427,11 @@ def _launch_line(
     then, among those that it may use, less those of the runs launched since, and it is booked
     among them only: cores freed later go to the run ahead, at the next round. A run that can't
     start for another reason doesn't stop the others from being tried.
+
+    ``kept_for`` names the attempt that the user started next (``started_next``), the first of the
+    line, or is ``None``: once it waits, those behind it take none of the cores that it may use.
+    Else small runs could pass a big one for ever, as the cores that it takes are never all free at
+    once.
     """
     room: Optional[set[int]] = None  # the cores that the runs behind a waiting one may take
     errors: list[Exception] = []
@@ -442,7 +453,10 @@ def _launch_line(
                 attrs.evolve(attempt, request=attrs.evolve(attempt.request, resources=room_only))
             )
         if isinstance(error, WaitingForCoresError):
-            room = set(error.free) if room is None else room.intersection(error.free)
+            left = set(error.free)
+            if attempt.name == kept_for:
+                left = set() if allowed is None else left.difference(allowed)
+            room = left if room is None else room.intersection(left)
         elif error is not None:
             errors.append(error)
         elif room is not None and usable is not None:

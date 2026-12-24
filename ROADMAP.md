@@ -727,9 +727,18 @@ overlapping, across all their apps and computers:
     that were free when the run ahead was refused, among those that it may use: a run that ends
     during the check frees its cores for the run ahead, at the next check. The queue shows how
     long each run has waited.
+  - So a big run can wait as long as small ones come: its cores are never all free at once. The
+    app doesn't keep cores for it by itself: beside a run of ten days, nearly all the machine could
+    stay idle for as long, without a word.
   - "Start next" moves a waiting run to the front. The app's records keep the order: the last
     run moved comes first, then the others moved, then the rest as they were made. The order
-    holds after Open, and is this computer's only.
+    holds after Open, and is this app's only.
+  - The cores that the last run moved may use are kept for it while it waits: no other run of the
+    app takes one, nor does a run just sent, which waits for the next check. They are no longer kept
+    once a check has read that it started, or once the user starts another run next: this is how to
+    let small runs pass again. Nor are they while it can't start for another reason than its cores,
+    such as a full disk. A check or a launch under way at the click goes on with what it read: a few
+    runs can still pass then.
   - Between two apps, the first to find free cores gets them.
   - A run bigger than all the machine's cores is refused at Run.
   - The run folder says it waits: it is `sent`, without a `launched` file, or with that of a start
