@@ -45,6 +45,8 @@ release until version 1.0.
   until the send has ended. A run that was sent or launched just before the app stopped is followed
   again, and no longer shows as failed. At Open, a send that the app's stop cut no longer shows as
   failed while another app locks its folder: the next Open ends it.
+- **A removed run no longer shows as going on.** When you removed a run before the app read that it
+  had ended, the app checked it for ever, and its machine couldn't be removed.
 - **A run no longer computes when the machine's disk is full as it starts.** `run.sh` started the
   command even when it couldn't write its `pid`. The app said that the run didn't start, or that the
   machine stopped, and another run could take its cores. The command now never starts, and the run

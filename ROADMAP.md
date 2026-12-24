@@ -253,7 +253,8 @@ machine. `RunRecords` doesn't record it yet.
   the results; this computer doesn't, and it is no failure. The execution state stays the last one
   read here, such as `running`, and the run no longer holds its machine here.
 - `removed`: the user removed the run folder from the machine, from the Machines screen or the
-  run's files. Nothing is left to retrieve.
+  run's files. Nothing is left to retrieve or to check: the run no longer holds its machine, also
+  when its last execution state read here still says that it goes on.
 - A run folder removed after its retrieval (section 11) leaves the transfer `retrieved`: the
   results are here, which is what an app asks. The record notes the removal apart.
 - `abandoned`: the user stopped following the run, such as one whose machine no longer answers.
@@ -1201,6 +1202,7 @@ command that started in another folder than on a server.
 | A state older than the one stored | Dropped |
 | Retrieving failed | Transfer `failed`, retried alone; the execution state stays `completed` |
 | The app stopped while retrieving | On Open, the run is listed again, and the files not retrieved yet come |
+| The user removes an ended run whose end no check read | The end that the Machines screen read is recorded, if it had read it. The run is `removed`, and nothing checks it any more |
 | The user removes the run folder while it is retrieved | The transfer stays `removed`: the retrieval's end never writes over it |
 | The run folder is gone before its retrieval | Transfer `failed`, with the reason; its log says that no copy of it is left, without an error |
 | The app stops between the removal of a retrieved run's folder and its record | The run stays `retrieved`, its removal not noted. A view that reads its files finds the folder gone, and says so without an error |

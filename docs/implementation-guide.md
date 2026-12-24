@@ -1377,7 +1377,7 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   reads.
 - `RunJobs.cancel(run_id)` (done): a job that calls `provider.cancel`, then reads the run's state
   and records it. One cancel per run at a time: a second returns `None`. `can_cancel(record)`
-  refuses an ended run, an abandoned one, and one taken over.
+  refuses an ended run, an abandoned one, one taken over, and one removed.
 - A run that another computer holds (done): the check, or the refused cancel, writes `taken_over`.
   So does a send whose removal is refused: one that failed, that the user canceled, or that the
   app's stop cut. `provider.send` raises its own error, not the holder's: `RunJobs` calls
@@ -1390,8 +1390,9 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   machine, after its launch. When the holder has the folder's lock, such as for a retrieval, the
   removal is refused as busy: `RunJobs` then reads the holder without the lock. The cancel, the send
   and the retry call `transfer_ended`; the check can't (see the service above). `let_go(transfer)`
-  in `app/records.py` names the two states, `taken_over` and `abandoned`, that end the checks, the
-  launches and the cancels of a run whose last execution state still says that it goes on.
+  in `app/records.py` names the three states, `taken_over`, `abandoned` and `removed`, that end
+  the checks, the launches and the cancels of a run whose last execution state still says that it
+  goes on.
 - Pitfall: a check can read the old holder, then write after this app took the run back. Nothing
   would read the run again. The app's `RunChecks` (`app/checks.py`) counts the takeovers that
   the jobs of its sessions start and end: a holder read across one of them, or during the
@@ -1591,6 +1592,8 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
 - `RunJobs.remove(runs)` and `RunJobs.take_over(run, folder, add_to_study=...)`. A removed run
   gets the transfer state `removed`, which holds no machine, and the execution state that the stored
   run was read with.
+- Pitfall: a removed run whose end no check read still says that it goes on. `let_go` and
+  `holds_machine` answer from `removed` alone, or its machine would be checked for ever.
 - `RunRecordTable.followed(machine)` (done): the attempts that the user can act on from this
   computer, for `MachinesScreen.show`. "Take over" is enabled for a run that this computer holds and
   that isn't among them.

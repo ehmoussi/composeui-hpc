@@ -2252,6 +2252,53 @@ def _stored(app: App) -> dict[str, StoredRun]:
     return {run.attempt.run_id: run for run in app.jobs.provider("server").stored_runs().runs}
 
 
+def test_a_run_removed_before_a_check_reads_its_end_is_over(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its folder is gone: nothing checks it any more, and its machine can change."""
+    run_id = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(run_id, ExecutionState.running)
+    going_on = _stored(app)[run_id]
+    observe = PlainProvider.observe
+    _no_check_reads(app, monkeypatch)
+    (app.folder(run_id) / GATE).touch()
+    app.wait((app.folder(run_id) / "exit_code").exists)
+
+    assert app.outcome(app.jobs.remove([going_on])) is None
+
+    monkeypatch.setattr(PlainProvider, "observe", observe)
+    app.wait_unchecked("server")
+    record = app.records.get(run_id)
+    assert record.transfer is TransferState.removed
+    assert record.execution is not None
+    assert record.execution.execution is ExecutionState.running  # the last one read
+    assert app.records.holding("server") == ()
+    assert not can_cancel(record)
+
+
+def test_a_removed_run_keeps_the_end_that_the_machines_screen_read(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No check had read it: the run shows how it ended, and can be tried again."""
+    run_id = app.run("--wait-for", f"../{GATE}", "--exit-code", "3")
+    app.wait_for(run_id, ExecutionState.running)
+    going_on, ref = _stored(app)[run_id], app.records.get(run_id).ref
+    provider = app.jobs.provider("server")
+    observe = PlainProvider.observe
+    _no_check_reads(app, monkeypatch)
+    (app.folder(run_id) / GATE).touch()
+    app.wait((app.folder(run_id) / "exit_code").exists)
+    ended = attrs.evolve(going_on, state=observe(provider, [ref])[ref].state)
+
+    assert app.outcome(app.jobs.remove([ended])) is None
+
+    record = app.records.get(run_id)
+    assert record.transfer is TransferState.removed
+    assert record.execution is not None
+    assert record.execution.execution is ExecutionState.failed
+    assert can_retry(record)
+
+
 def test_a_removed_run_leaves_the_machine_and_no_longer_holds_it(app: App) -> None:
     """Its folder is gone, its record says ``removed``, and the machine can change again."""
     run_id = app.run("--steps", "1")
@@ -2701,6 +2748,28 @@ def test_the_cancel_of_a_send_leaves_a_run_that_another_session_took_back(
     assert "cancel it once more" in str(error)
     assert app.records.get(app.study[0]).transfer is TransferState.sent
     assert app.folder(app.study[0]).is_dir()
+
+
+def test_the_cancel_of_a_send_ends_quietly_once_another_session_removed_the_run(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run is gone: there is nothing left to cancel once more."""
+    _takes_back_then_drops(app, monkeypatch, removes=True)
+    remove = PlainProvider.remove
+    clicks: list[RunRef] = []
+
+    def canceled_first(provider: PlainProvider, ref: RunRef) -> None:
+        if not clicks:
+            clicks.append(ref)
+            app.jobs.cancel(app.study[0])
+        remove(provider, ref)
+
+    monkeypatch.setattr(PlainProvider, "remove", canceled_first)
+
+    assert app.outcome(app.jobs.run(request())) == app.study[0]
+
+    assert len(clicks) == 1
+    assert app.records.get(app.study[0]).transfer is TransferState.removed
 
 
 def test_a_cancel_during_the_bytes_leaves_the_folder_that_another_session_took_back(

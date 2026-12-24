@@ -564,8 +564,8 @@ def show_machines(self) -> None:
 ```
 
 - **`RunRecordTable.holding(name)` returns the IDs of the machine's runs that hold it:** those
-  that go on, wait, or aren't completely retrieved. A run that the user abandoned, or that
-  another computer took over, doesn't hold it. `holds_machine(record)` tells it for one record.
+  that go on, wait, or aren't completely retrieved. A run that the user abandoned or removed, or
+  that another computer took over, doesn't hold it. `holds_machine(record)` tells it for one record.
 - **`RunRecordTable.retrieved(name)` returns the names of the machine's attempts whose results
   are retrieved:** their folders' names, `Attempt.name`, such as `<run ID>` or `<run ID>.2`.
 - **`RunRecordTable.cannot_start_yet(name)` returns why the machine's waiting attempts can't start

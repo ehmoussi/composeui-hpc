@@ -371,7 +371,7 @@ class RunRecordTable(SqliteTable):
         """Return the attempts on ``machine`` whose execution goes on, for its checking job.
 
         An attempt is there once a provider has read its state, and until that state has ended,
-        the user abandons it, or another computer takes it over.
+        the user abandons or removes it, or another computer takes it over.
         """
         records = self._on(machine)
         return tuple(
@@ -437,7 +437,7 @@ class RunRecordTable(SqliteTable):
                 WHERE run_id = ? AND number = ? AND EXISTS (
                     SELECT 1 FROM states
                     WHERE states.run_id = attempts.run_id AND states.number = attempts.number
-                    AND states.execution = ? AND states.transfer NOT IN (?, ?)
+                    AND states.execution = ? AND states.transfer NOT IN (?, ?, ?)
                 )
                 """,
                 (
@@ -446,6 +446,7 @@ class RunRecordTable(SqliteTable):
                     ExecutionState.waiting_for_cores.value,
                     TransferState.abandoned.value,
                     TransferState.taken_over.value,
+                    TransferState.removed.value,
                 ),
             )
             return moved.rowcount == 1
@@ -666,10 +667,14 @@ def _relocated(request: str, input_folder: LocalPath) -> str:
 def let_go(transfer: TransferState) -> bool:
     """Return whether this computer no longer follows a run in ``transfer``, whatever its state.
 
-    The user abandoned the run, or another computer took it over. Its execution state stays the
-    last one read here, which can still say that it goes on.
+    The user abandoned the run, or removed its folder, or another computer took it over. Its
+    execution state stays the last one read here, which can still say that it goes on.
     """
-    if transfer is TransferState.abandoned or transfer is TransferState.taken_over:
+    if (
+        transfer is TransferState.abandoned
+        or transfer is TransferState.taken_over
+        or transfer is TransferState.removed
+    ):
         return True
     if (
         transfer is TransferState.waiting_to_send
@@ -683,7 +688,6 @@ def let_go(transfer: TransferState) -> bool:
         or transfer is TransferState.partly_retrieved
         or transfer is TransferState.failed
         or transfer is TransferState.destination_missing
-        or transfer is TransferState.removed  # its folder is gone: the check reads so
     ):
         return False
     assert_never(transfer)
@@ -694,12 +698,13 @@ def note_launch(records: RunRecordTable, attempt: Attempt, reason: Optional[str]
 
     Nothing is written once the records say that the attempt no longer waits, read in the same
     statement: one that another session canceled, or read running, meanwhile stays as it is. So
-    does one that the user abandoned, or that another computer took over: it isn't tried again.
+    does one that the user abandoned or removed, or that another computer took over: it isn't
+    tried again.
     """
     with records.connection() as db:
         db.execute(
             "UPDATE states SET reason = ? WHERE run_id = ? AND number = ? AND execution = ?"
-            " AND transfer NOT IN (?, ?) AND reason IS NOT ?",
+            " AND transfer NOT IN (?, ?, ?) AND reason IS NOT ?",
             (
                 reason,
                 attempt.run_id,
@@ -707,6 +712,7 @@ def note_launch(records: RunRecordTable, attempt: Attempt, reason: Optional[str]
                 ExecutionState.waiting_for_cores.value,
                 TransferState.abandoned.value,
                 TransferState.taken_over.value,
+                TransferState.removed.value,
                 reason,
             ),
         )
@@ -715,8 +721,8 @@ def note_launch(records: RunRecordTable, attempt: Attempt, reason: Optional[str]
 def waits_for_cores(record: RunRecord) -> bool:
     """Return whether the attempt of ``record`` waits for its app to launch it on its cores.
 
-    An attempt that the user abandoned, or that another computer took over, doesn't: its app no
-    longer launches it. The same rule is in ``RunRecordTable.move_ahead``'s statement.
+    An attempt that this computer let go (``let_go``) doesn't: its app no longer launches it.
+    The same rule is in ``RunRecordTable.move_ahead``'s statement.
     """
     # one branch per state, so that mypy refuses a new state without its answer
     if record.execution is None or let_go(record.transfer):
@@ -751,7 +757,11 @@ def holds_machine(record: RunRecord) -> bool:
     """
     transfer = record.transfer
     # as let_go says: named here, so that mypy leaves them out below
-    if transfer is TransferState.abandoned or transfer is TransferState.taken_over:
+    if (
+        transfer is TransferState.abandoned
+        or transfer is TransferState.taken_over
+        or transfer is TransferState.removed
+    ):
         return False
     execution = record.execution
     if execution is not None and not execution.execution.ended:
@@ -770,11 +780,7 @@ def holds_machine(record: RunRecord) -> bool:
     if transfer is TransferState.failed:
         # a failed retrieval leaves the results there; a failed send started nothing
         return execution is not None
-    if (
-        transfer is TransferState.retrieved
-        or transfer is TransferState.removed
-        or transfer is TransferState.send_canceled
-    ):
+    if transfer is TransferState.retrieved or transfer is TransferState.send_canceled:
         return False
     assert_never(transfer)
 
