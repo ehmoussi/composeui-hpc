@@ -122,7 +122,7 @@ class App:
         main_view.machines.take_over_clicked.connect(self.take_over)
 
     def take_over(self, run: hpc.StoredRun) -> None:
-        """Take over a run that another computer holds, and add it to the study."""
+        """Take over a run of the Machines screen, and add it to the study."""
         with self.refusals_shown():
             try:
                 # the results come back into <CASE_FOLDER>/results/<run ID>/
@@ -140,8 +140,10 @@ does it read the run's state, and retrieve the run once it has ended.
   your app keeps of a run: it ends before anything is retrieved, and before `transfer_ended` is
   called.
 - **When `add_to_study` raises, the job fails and nothing is retrieved.** Your computer holds the
-  run then, so the screen no longer enables "Take over" for it: call `jobs.take_over` again with
-  the same run.
+  run then. Take it over again. "Take over" stays enabled for it when the screen has the records'
+  `followed`, as in [Manage the machines](app-views.md#manage-the-machines). When the
+  records still follow the run, such as before a check read the other computer's takeover, the
+  button is disabled: call `jobs.take_over` again with the same run.
 - **`jobs.take_over` raises `DestinationMissingError`** when the folder doesn't exist. It raises
   `RequestRefusedError` while the app sends, retrieves, copies or takes over the run. The other
   computer then still holds the run.

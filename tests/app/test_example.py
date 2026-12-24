@@ -12,6 +12,7 @@ import json
 import shlex
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Callable
 
@@ -309,6 +310,32 @@ def test_a_run_taken_over_brings_its_results_into_the_case_s_folder(
     app.wait(lambda: app.record(run_id).run.request.input_folder == str(here))
     app.wait(lambda: provider.results(app.record(run_id).ref).holder == provider.computer)
     assert app.app.jobs.results_folder(app.record(run_id)) == here / "results" / run_id
+
+
+def test_a_run_held_here_that_no_record_follows_can_be_taken_over(
+    open_app: Callable[[], Example], home: Path, machine: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Such as after an app that stopped during a takeover: the screen gets the runs followed."""
+    app = open_app()
+    _results_wait_for_a_choice(home, machine, monkeypatch)  # the run stays on the machine
+    run_id = app.run(machine, steps=1)
+    app.wait_for_transfer(run_id, TransferState.waiting_for_choice)
+    screen = app.app.machines_screen
+    app.app.show_machines()
+    screen.machines.selected_ids = [machine]
+    screen.machines.selection_changed.emit([machine])
+    app.wait(lambda: not screen.reading.is_running)
+    take_over = screen.stored_buttons.take_over
+
+    screen.stored.selected_ids = [run_id]
+    screen.stored.selection_changed.emit([run_id])
+    assert not take_over.is_enabled
+    app.app.model.runs.records.set_transfer(
+        app.record(run_id).attempt, TransferState.taken_over, datetime.now(timezone.utc)
+    )
+    app.app.show_machines()
+
+    assert take_over.is_enabled
 
 
 def test_a_retry_refused_is_shown_and_forgotten(

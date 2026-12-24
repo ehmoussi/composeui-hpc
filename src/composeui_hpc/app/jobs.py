@@ -123,6 +123,8 @@ _NOT_SENDING = other_than(TransferState.waiting_to_send, TransferState.sending)
 
 #: how many new run IDs a start draws when the one it drew is recorded already
 _NEW_IDS = 3
+#: seconds between the tries to claim an attempt whose send may be cut
+_CLAIM_WAITS_S = (0.05, 0.2)
 #: seconds before a log stream that stopped starts again; each try in a row waits twice as
 #: long as the one before, up to ``LOG_RETRY_MAX_S``
 LOG_RETRY_DELAY_S = 1.0
@@ -2137,13 +2139,26 @@ class RunJobs:
         A send that another session or app holds the claim of goes on: it stays as it is.
         """
         for record in interrupted:
-            claim = self._records.claim(record.attempt)
+            claim = self._claim_cut_send(record.attempt)
             if claim is None:
                 continue
             try:
                 self._end_claimed_cut(record)
             finally:
                 claim.release()
+
+    def _claim_cut_send(self, attempt: Attempt) -> Optional[FileClaim]:
+        """Claim an attempt whose send may be cut, or return ``None`` while a send holds it.
+
+        A Machines screen takes the claim for an instant, to know whether the send goes on
+        (``RunRecordTable.followed``): it is tried again. A send holds it for longer.
+        """
+        for wait in _CLAIM_WAITS_S:
+            claim = self._records.claim(attempt)
+            if claim is not None:
+                return claim
+            time.sleep(wait)
+        return self._records.claim(attempt)
 
     def _end_claimed_cut(self, record: RunRecord) -> None:
         """Mark failed a run whose send was cut, and remove its folder, once its claim is taken.

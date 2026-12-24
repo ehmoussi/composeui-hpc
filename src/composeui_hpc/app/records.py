@@ -6,6 +6,7 @@ the same run twice. The run folder on the machine stays the authority: the recor
 
 from __future__ import annotations
 
+import threading
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Callable, ClassVar, Optional
@@ -126,6 +127,9 @@ class _Row:
 
 
 # each attempt of each run, with its states
+#: held while a session of this process takes a claim for an instant, to look (``followed``)
+_LOOKING = threading.Lock()
+
 _SELECT = """
 SELECT runs.id, runs.computer, runs.request,
        attempts.number, attempts.request AS attempt_request, attempts.folder,
@@ -479,6 +483,43 @@ class RunRecordTable(SqliteTable):
             if record.transfer is TransferState.retrieved
         )
 
+    def followed(self, machine: str) -> tuple[str, ...]:
+        """Return the names of the attempts on ``machine`` that these records follow, in order.
+
+        A session or app of this computer sends them, they go on, or have their results on the
+        machine, or the user abandoned them and can follow them again. An attempt taken over by
+        another computer or removed isn't there, nor one whose send failed or was canceled, nor
+        one sent whose state was never read, nor one whose send the app's stop cut, which only
+        Open ends, if the study has the run. When this computer holds one of these on the machine,
+        such as after an app that stopped as it took the run over, ``MachinesScreen`` lets the
+        user take it over again. An attempt's name is that of its folder, ``Attempt.name``.
+        """
+        return tuple(
+            record.attempt.name
+            for record in self._on(machine)
+            if _followed(record) and not self._send_cut(record)
+        )
+
+    def _send_cut(self, record: RunRecord) -> bool:
+        """Return whether nobody carries on the attempt's send: its claim is free.
+
+        So is it for an attempt that a retry has just forgotten.
+        """
+        if record.transfer not in (TransferState.waiting_to_send, TransferState.sending):
+            return False
+        with _LOOKING:  # or another session that looks too would pass for the send
+            claim = self.claim(record.attempt)
+            if claim is None:
+                return False
+            try:
+                # read again, once claimed: a send that has just ended wrote its last state
+                now = self.attempt(record.run.id, record.attempt.number)
+            except KeyError:
+                return True
+            finally:
+                claim.release()
+        return now.transfer is record.transfer
+
     def holding(self, machine: str) -> tuple[str, ...]:
         """Return the IDs of the runs that hold ``machine`` as it is, in the order recorded here.
 
@@ -767,6 +808,34 @@ def removed_from_machine(record: RunRecord) -> bool:
         or transfer is TransferState.abandoned
     ):
         return False
+    assert_never(transfer)
+
+
+def _followed(record: RunRecord) -> bool:
+    """Return whether the user can act on the run of ``record`` from here, or its app does."""
+    if removed_from_machine(record):
+        return False
+    transfer = record.transfer
+    if transfer is TransferState.failed or transfer is TransferState.send_canceled:
+        return record.execution is not None  # a send that ended so started nothing from here
+    if transfer is TransferState.sent:
+        # without a state, a takeover or a launch was cut: only Open goes on with it, if the
+        # study has the run
+        return record.execution is not None
+    if transfer is TransferState.taken_over or transfer is TransferState.removed:
+        return False
+    if (
+        transfer is TransferState.waiting_to_send
+        or transfer is TransferState.sending
+        or transfer is TransferState.waiting_for_choice
+        or transfer is TransferState.waiting_to_retrieve
+        or transfer is TransferState.retrieving
+        or transfer is TransferState.retrieved
+        or transfer is TransferState.partly_retrieved
+        or transfer is TransferState.destination_missing
+        or transfer is TransferState.abandoned
+    ):
+        return True
     assert_never(transfer)
 
 

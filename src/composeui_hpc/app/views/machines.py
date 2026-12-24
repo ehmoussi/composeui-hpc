@@ -972,6 +972,10 @@ class MachinesScreen(VerticalView):
     _retrieved: dict[str, frozenset[str]] = attrs.field(
         factory=dict, init=False, repr=False, eq=False, metadata={OMIT: True}
     )
+    #: the names of the attempts that this computer follows, by machine
+    _followed: dict[str, frozenset[str]] = attrs.field(
+        factory=dict, init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
     #: why each attempt that waits can't start yet, by its name, by machine
     _cannot_start_yet: dict[str, dict[str, Optional[str]]] = attrs.field(
         factory=dict, init=False, repr=False, eq=False, metadata={OMIT: True}
@@ -1063,6 +1067,7 @@ class MachinesScreen(VerticalView):
         retrieved: Optional[Mapping[str, Sequence[str]]] = None,
         *,
         cannot_start_yet: Optional[Mapping[str, Mapping[str, Optional[str]]]] = None,
+        followed: Optional[Mapping[str, Sequence[str]]] = None,
     ) -> None:
         """Show ``machines``, with the runs that hold each one, and the attempts retrieved.
 
@@ -1070,7 +1075,10 @@ class MachinesScreen(VerticalView):
         removed, and its name, address and workspace can't change. "Remove all retrieved"
         removes the attempts that ``retrieved`` names (``RunRecordTable.retrieved``). A run
         stored there that ``cannot_start_yet`` names shows its reason
-        (``RunRecordTable.cannot_start_yet``). The others show the reason of their folder.
+        (``RunRecordTable.cannot_start_yet``). The others show the reason of their folder. A run
+        that this computer holds can be taken over too when ``followed`` doesn't name it
+        (``RunRecordTable.followed``), such as after an app that stopped as it took the run over.
+        Without ``followed``, only the runs of other computers can.
         """
         reasons = {name: dict(runs) for name, runs in (cannot_start_yet or {}).items()}
         changed = reasons != self._cannot_start_yet
@@ -1078,6 +1086,7 @@ class MachinesScreen(VerticalView):
         self._machines = {machine.name: machine for machine in machines}
         self._holding = {name: tuple(runs) for name, runs in (holding or {}).items() if runs}
         self._retrieved = {name: frozenset(runs) for name, runs in (retrieved or {}).items()}
+        self._followed = {name: frozenset(runs) for name, runs in (followed or {}).items()}
         self._show_machines()
         self._machine_selected()
         if changed:
@@ -1306,13 +1315,23 @@ class MachinesScreen(VerticalView):
         """Return whether this computer can remove ``run``: it holds it, and the run has ended."""
         return run.holder == self._computer and (run.state is None or run.state.execution.ended)
 
+    def _takeable(self, run: StoredRun) -> bool:
+        """Return whether ``run`` can be taken over.
+
+        Another computer holds it, or no record of this app follows it.
+        """
+        if run.holder != self._computer:
+            return True
+        followed = self._followed.get(self._stored_machine or "")
+        return followed is not None and run.attempt.name not in followed
+
     def _update_stored_buttons(self) -> None:
         selected = self.stored.selected_ids
         runs = self.selected_runs
         readable = bool(runs) and len(runs) == len(selected)
         self.stored_buttons.remove.is_enabled = readable and all(map(self._removable, runs))
         self.stored_buttons.take_over.is_enabled = (
-            readable and len(runs) == 1 and runs[0].holder != self._computer
+            readable and len(runs) == 1 and self._takeable(runs[0])
         )
         self.stored_buttons.remove_retrieved.is_enabled = bool(self._retrieved_runs())
 
@@ -1355,9 +1374,5 @@ class MachinesScreen(VerticalView):
 
     def _take_over(self) -> None:
         runs = self.selected_runs
-        if (
-            len(runs) == 1
-            and len(self.stored.selected_ids) == 1
-            and runs[0].holder != self._computer
-        ):
+        if len(runs) == 1 and len(self.stored.selected_ids) == 1 and self._takeable(runs[0]):
             self.take_over_clicked.emit(runs[0])

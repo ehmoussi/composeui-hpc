@@ -86,6 +86,7 @@ class MachinesApp:
             {m.name: self.records.holding(m.name) for m in machines},
             {m.name: self.records.retrieved(m.name) for m in machines},
             cannot_start_yet={m.name: self.records.cannot_start_yet(m.name) for m in machines},
+            followed={m.name: self.records.followed(m.name) for m in machines},
         )
 
     def wait(self, until: Callable[[], bool]) -> None:
@@ -144,6 +145,7 @@ class MachinesApp:
 
     def _then_read(self, job: Job[Any, None]) -> None:
         """Read the runs again once ``job`` is over; show why it failed, if it did."""
+        job.finished.connect(lambda _: self.show())  # as an app that follows the records' changes
         job.finished.connect(lambda _result: self.screen.refresh())
         job.failed.connect(self._failed)
 

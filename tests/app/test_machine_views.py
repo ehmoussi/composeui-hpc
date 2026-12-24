@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Callable, Optional, Union
 
 import attrs
 import pytest
+from composeui.core.jobs import JobCanceledError
 from composeui.core.view import (
     FormInputView,
     FormTextAreaView,
@@ -1025,6 +1026,7 @@ def test_the_actions_on_the_runs_follow_who_holds_them(
     theirs = desktop.run("--steps", "1")
     desktop.wait_for(theirs, ExecutionState.completed)
     (Path(server.workspace.as_posix()) / "unreadable").mkdir()
+    machines_app.show()
     _stored(machines_app)
     screen = machines_app.screen
     buttons = screen.stored_buttons
@@ -1043,6 +1045,10 @@ def test_the_actions_on_the_runs_follow_who_holds_them(
         f"{ended},{theirs}": (False, False),
         "": (False, False),
     }
+    # an app that doesn't say which runs it follows
+    screen.show(machines_app.machines())
+    _select_runs(screen, ended)
+    assert (buttons.remove.is_enabled, buttons.take_over.is_enabled) == (True, False)
     for folders in (none, [going_on]):
         _select_runs(screen, *folders)
         for click in (buttons.remove.clicked, buttons.take_over.clicked):
@@ -1458,3 +1464,35 @@ def test_the_machine_s_dialog_shows_in_the_app_s_language(
     )
     _fill(screen, name="local")  # the dialog writes its refusal at its next check
     assert "- Each environment needs a name." in editor.log_view.log_message
+
+
+def test_a_run_held_here_that_no_record_follows_can_be_taken_over_again(
+    machines_app: MachinesApp,
+    other_records: RunRecordTable,
+    server: Machine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The app stopped just after the machine made it the holder: nothing says so here."""
+    desktop = App(other_records, server, computer="desktop")
+    run_id = desktop.run("--steps", "1")
+    desktop.wait_for(run_id, ExecutionState.completed)
+    _stored(machines_app)
+    screen = machines_app.screen
+    _select_runs(screen, run_id)
+
+    def stops(*_args: object) -> None:
+        raise JobCanceledError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(machines_app.records, "add", stops)  # the first write after the takeover
+        screen.stored_buttons.take_over.clicked.emit()
+        machines_app.wait(lambda: screen.selected_runs[0].holder == "laptop")
+    assert machines_app.study == []
+
+    assert screen.stored_buttons.take_over.is_enabled
+    screen.stored_buttons.take_over.clicked.emit()
+
+    machines_app.wait(lambda: machines_app.study == [run_id])
+    machines_app.wait(lambda: run_id in machines_app.records.followed("server"))
+    machines_app.show()
+    assert not screen.stored_buttons.take_over.is_enabled

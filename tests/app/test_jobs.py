@@ -3910,6 +3910,42 @@ def test_a_takeover_is_recorded_at_once_for_the_other_apps(
     assert (record.attempt.number, record.transfer) == (2, TransferState.sent)
 
 
+def test_a_cut_send_of_no_study_leaves_its_machine_once_taken_over(app: App) -> None:
+    """No Open ends it: the user takes the run over, cancels it, then removes it."""
+    _record(app, "cut", TransferState.sending)
+    assert app.records.holding("server") == ("cut",)
+    assert app.case is not None
+
+    app.outcome(app.jobs.take_over(_stored(app)["cut"], app.case))
+    canceling = app.jobs.cancel("cut")
+    assert canceling is not None
+    app.outcome(canceling)
+    app.outcome(app.jobs.remove([_stored(app)["cut"]]))
+
+    assert app.records.get("cut").transfer is TransferState.removed
+    assert not app.folder("cut").exists()
+    assert app.records.holding("server") == ()
+
+
+def test_open_ends_a_cut_send_whose_claim_a_machines_screen_holds_for_an_instant(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The screen only looks whether the send goes on: Open tries the claim again."""
+    _record(app, "cut", TransferState.sending)
+    claim = RunRecordTable.claim
+    tries: list[Attempt] = []
+
+    def held_once(records: RunRecordTable, attempt: Attempt) -> FileClaim | None:
+        tries.append(attempt)
+        return None if len(tries) == 1 else claim(records, attempt)
+
+    monkeypatch.setattr(RunRecordTable, "claim", held_once)
+
+    app.jobs.follow(["cut"])
+
+    app.wait_for_transfer("cut", TransferState.failed)
+
+
 def test_open_ends_the_cut_sends_beside_an_attempt_that_a_retry_forgets(
     app: App, monkeypatch: pytest.MonkeyPatch
 ) -> None:

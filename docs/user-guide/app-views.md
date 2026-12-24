@@ -557,7 +557,10 @@ def show_machines(self) -> None:
     holding = {m.name: records.holding(m.name) for m in machines}
     retrieved = {m.name: records.retrieved(m.name) for m in machines}
     cannot_start_yet = {m.name: records.cannot_start_yet(m.name) for m in machines}
-    self.main_view.machines.show(machines, holding, retrieved, cannot_start_yet=cannot_start_yet)
+    followed = {m.name: records.followed(m.name) for m in machines}
+    self.main_view.machines.show(
+        machines, holding, retrieved, cannot_start_yet=cannot_start_yet, followed=followed
+    )
 ```
 
 - **`RunRecordTable.holding(name)` returns the IDs of the machine's runs that hold it:** those
@@ -568,6 +571,18 @@ def show_machines(self) -> None:
 - **`RunRecordTable.cannot_start_yet(name)` returns why the machine's waiting attempts can't start
   yet,** by their names: `None` for one that only waits for its cores. The screen shows it
   for these runs, and the reason that the run folder keeps for those of another computer.
+- **`RunRecordTable.followed(name)` returns the names of the machine's attempts that your computer
+  follows.** Some runs that your computer holds aren't among them, and "Take over" is enabled for
+  these runs too:
+  - A run whose takeover stopped halfway: the app stopped just after the machine made your computer
+    the holder, before it recorded the run.
+  - A run whose send the app's stop cut. Only Open ends such a send, and a study that you never
+    saved is never opened again.
+  - A run whose send failed or was canceled, when the machine didn't answer and its folder stayed.
+  - A run of another app on your computer.
+
+  Without `followed`, it is enabled only for the runs
+  that another computer holds.
 
 The Machines screen, with the runs stored on the machine selected:
 
@@ -748,9 +763,11 @@ cancels the read.
 - **A run that the machine refuses stays,** such as one taken over since the read. The job fails
   with the first refusal, after it removes the others. The record of each removed run gets the
   transfer state `removed`.
-- **"Take over" acts on one run that another computer holds.** Connect `take_over_clicked` to a
-  function that gives the run a folder: see
-  [Take a run over](app-sessions.md#take-a-run-over).
+- **"Take over" acts on one run that another computer holds,** or that yours holds without following
+  it (`followed`). Connect `take_over_clicked` to a function that gives the run a folder: see
+  [Take a run over](app-sessions.md#take-a-run-over). A run of another app on your computer, whose
+  workspace is the same, is in the second case: the user must leave it to that app, or both would
+  retrieve it.
 - **"Remove all retrieved" acts on the runs shown that your computer can remove and whose
   results it retrieved.** It asks first, then emits `remove_runs_clicked` with them.
 - **Read the runs again with `screen.refresh()` once a job ends,** as `then_refresh` does.
