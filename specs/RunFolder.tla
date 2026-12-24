@@ -41,7 +41,8 @@
 (* Left out: the retrievals and the copies, a folder that another version  *)
 (* wrote, what run.sh and a cancel write to say how the run ended, and the *)
 (* send tried again, which makes a new folder with the same name once the  *)
-(* first one is gone.                                                      *)
+(* first one is gone, unless the run was canceled or removed: Records.tla  *)
+(* has it.                                                                 *)
 (***************************************************************************)
 
 CONSTANTS

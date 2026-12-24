@@ -64,7 +64,7 @@ $(EVERYSTATE):
 specs: $(EVERYSTATE)
 	@echo "$(EVERYSTATE_SHA256)  $(EVERYSTATE_DIR).tar.gz" | sha256sum -c \
 		|| { echo "Delete specs/vendor/ to download it again"; exit 1; }
-	uv run --locked python specs/check_specs.py everystate $(EVERYSTATE)
+	uv run --locked --extra ui python specs/check_specs.py everystate $(EVERYSTATE)
 
 # git's hooks of .githooks/ in this clone: a commit's branch and message follow AGENTS.md
 .PHONY: hooks

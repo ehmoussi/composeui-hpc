@@ -1341,8 +1341,11 @@ from the first version:
   within 5 minutes of its last booking, or never does, once no launch waits for it. `RunFolder.tla`
   holds the run folder, from its send to its removal (sections 10 and 11): only the computer that
   holds a run removes it, a run that goes on keeps its folder, a send that fails removes no results,
-  and a canceled run never computes. The spec of a later provider, such as SLURM's, can come before
-  its code. Runs of the real code are checked against each spec.
+  and a canceled run never computes. `Records.tla` holds what the apps of two computers record of a
+  run, and what they decide from it (sections 6 and 13): a send that fails removes no results, and
+  the user can always act on a run that their computer holds. `Retries.tla` adds the next attempt:
+  two attempts of a run never compute at once. The spec of a later provider, such as SLURM's, can
+  come before its code. Runs of the real code are checked against each spec.
 - **A SLURM in a container** runs the SLURM provider's contract tests. It doesn't replace a test
   on a real cluster: accounting, file systems and policies differ between sites.
 - **The cases found so far**, each a test:

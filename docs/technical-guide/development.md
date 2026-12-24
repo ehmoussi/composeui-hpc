@@ -95,11 +95,12 @@ and branches.
 
 ### The TLA+ specs
 
-A model checker finds an order of events that no test tries. `specs/` holds TLA+ specs: models of
-a protocol that several machines share through files. `specs/Bookings.tla` models the core bookings
+A model checker finds an order of events that no test tries. `specs/` holds TLA+ specs: models of a
+protocol that several machines share through files. `specs/Bookings.tla` models the core bookings
 and the start of a run. `specs/RunFolder.tla` models a run folder from its send to its removal, with
-the takeovers and the cancels. The first comment of each says what it leaves out and what it
-assumes.
+the takeovers and the cancels. `specs/Records.tla` models what the apps of two computers record of a
+run, and what they decide from it. `specs/Retries.tla` takes the same steps with a second attempt.
+The first comment of each says what it leaves out and what it assumes.
 
 - **`make specs` checks each spec in every state that it can reach,** with everystate, a TLA+ model
   checker without Java. The spec's `.cfg` file names the properties to check.
@@ -107,8 +108,9 @@ assumes.
   `\* checked: N distinct states, depth D`. `make specs` fails on other numbers. Change the line
   with the spec: a checker that misses states would pass a broken spec.
 - **Then `make specs` compares the code with the spec.** `specs/bookings_traces.py` and
-  `specs/run_folder_traces.py` record runs of the real `PlainProvider`, in a `HOME` of their own,
-  and everystate checks that the spec allows each. A run that it refuses means that the spec no
+  `specs/run_folder_traces.py` record runs of the real `PlainProvider`, in a `HOME` of their own.
+  `specs/records_traces.py` and `specs/retries_traces.py` do so for the `RunJobs` of two computers.
+  Then everystate checks that the spec allows each. A run that it refuses means that the spec no
   longer describes the code.
 - **everystate is downloaded once** into `specs/vendor/`, which is not committed. Its version and
   the SHA-256 of its archives are in the `Makefile`: change them together.
