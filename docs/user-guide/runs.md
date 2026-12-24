@@ -195,6 +195,8 @@ ref = provider.start(again, inputs=inputs)
   the environment, the command and the inputs stay those of the run.
 - **The new attempt has a folder of its own,** `<run ID>.2` for the second one. The inputs are
   sent again. The earlier attempts stay as they are.
+- **The earlier attempt must have ended.** While it goes on, or can still start, `start` raises
+  `RunFolderError`: cancel it first.
 - **In a ComposeUI app,** Retry and "Run again on…" do this for you. "Run again on…" makes a
   new run from an old run's request, such as on another machine: see
   [Try a run again](app.md#try-a-run-again).
@@ -427,7 +429,7 @@ execution state:
 | `NotEnoughSpaceError` | `start` | The workspace has less free space than the inputs need, before the run folder is made |
 | `EarlierRunGoneError` | `start` | A run that `earlier_inputs` names is gone from the machine. It is a `RemoteCopyGoneError` |
 | `RunFolderExistsError` | `start` | A folder with this run ID exists: draw a new run ID and try again |
-| `RunFolderError` | `start` | The run folder couldn't be made |
+| `RunFolderError` | `start` | The run folder couldn't be made, or the machine refuses the attempt: it was canceled or removed, an earlier one goes on, or a later one is there. Or your computer slept for more than a day before the folder was made |
 | `InputChangedError` | `start` | An input changed or was removed since the file list was dated: it isn't sent |
 | `WaitingForCoresError` | `start`, `launch` | The run is sent, and its cores aren't free: launch it later |
 | `BookingError` | `start`, `launch`, `free_cores` | The bookings script failed, such as without `python3` or `flock`, or for a run that has started already |

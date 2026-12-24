@@ -870,6 +870,9 @@ nothing proves that the companion made it, so the companion never removes it.
   that its next try works.
   The app doesn't try a send again a day after it began, and a removal that leaves such a file
   deletes those older than 30 days: a send makes no folder that long after it began.
+- **Two attempts of a run never go on together.** The machine refuses to make an attempt's folder
+  while an earlier attempt goes on, or can still start, and once a later one is there. It reads the
+  folders beside it: the records of one computer don't say what another one tried.
 - **Sizes.** The size of each folder, also one that can't be read, and the workspace's total,
   with a warning past the machine's `workspace_warn_gb`. They are read in a command of their
   own, after the list: on a large workspace it can be slow or pass its timeout, 5 minutes,
@@ -1205,6 +1208,7 @@ command that started in another folder than on a server.
 | This computer takes a run back while a check reads it | The holder that the check read may be the one before: it is dropped, and the next check reads it again |
 | Another computer took the run over | Retrieving refused, "held by <computer>"; transfer `taken_over`. Take it over again to retrieve it here |
 | Another computer tried the run again first | The folder of the attempt exists: the retry is refused, and its record forgotten here. Take the other computer's attempt over to follow it |
+| Another computer goes on with an attempt that this computer's records don't have, or have as ended, at Retry | The machine refuses the new attempt: `failed`, "take it over to follow it" |
 | Two apps take over or retrieve one run at once | One at a time, under the run folder's lock; the last takeover holds the run. A retrieval in progress refuses a takeover |
 | The app stops during a takeover, once the run is recorded | The run is `sent`, not a cut send: its folder stays on the machine. Open follows it if the study has it; else take it over again |
 | `add_to_study` fails during a takeover | The job fails, and this computer holds the run. Nothing is retrieved until it is taken over again |

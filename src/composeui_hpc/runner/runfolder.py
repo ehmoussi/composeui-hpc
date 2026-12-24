@@ -20,7 +20,13 @@ from typing import TYPE_CHECKING, Optional
 
 import attrs
 
-from composeui_hpc.runner.model import WORKING_FOLDER, Attempt, EarlierInput, MemoryCap
+from composeui_hpc.runner.model import (
+    WORKING_FOLDER,
+    Attempt,
+    EarlierInput,
+    MemoryCap,
+    attempt_name,
+)
 from composeui_hpc.runner.serialization import FORMAT_VERSION, to_versioned_json
 
 if TYPE_CHECKING:
@@ -601,10 +607,26 @@ SEND_LIMIT = timedelta(days=1)
 # mkdir without -p fails when the folder exists: two runs with the same ID never share it.
 # NEVER_SENT is read once the folder is made: a removal leaves it before it frees the name, or
 # just after on a full disk without hard links.
-# $1: the run folder.
-_CREATE = f"""umask 077
+# Two attempts of a run never go on together: the one before has ended, or never starts, and none
+# comes after. The other attempts are read last, once this one has its request.json: of two made
+# at once, by two computers, one at least finds the other. A folder without request.json is what
+# a cut send left, or is being made: its maker then finds this one. $1: the run folder; $2: the
+# first attempt's; $3: this attempt's number.
+_CREATE = (
+    ALIVE
+    + f"""umask 077
 d=$1
 chpc_refuse() {{ rm -rf -- "$d"; echo "$1" >&2; exit {_EXIT_REFUSED}; }}
+chpc_over() {{
+  [ ! -e "$1/exit_code" ] || return 0
+  if pid=$(cat "$1/pid" 2>/dev/null); then
+    case $pid in ''|0|*[!0-9]*) return 0; esac
+    boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+    [ "$(cat "$1/boot_id" 2>/dev/null)" != "$boot" ] || ! chpc_alive "$1" "$pid"
+  else
+    [ -e "$1/cancel_requested" ]
+  fi
+}}
 if ! mkdir -- "$d"; then
   [ -e "$d" ] && exit {_EXIT_EXISTS}
   exit 1
@@ -612,7 +634,17 @@ fi
 [ ! -e "$(dirname -- "$d")/{NEVER_SENT}$(basename -- "$d")" ] ||
   chpc_refuse "The run was canceled or removed: it isn't sent again."
 mkdir -- "$d/run" && tar -x -f - -C "$d" || {{ rm -rf -- "$d"; exit 1; }}
+for other in "$2" "$2".*; do
+  [ "$other" != "$d" ] && [ -e "$other/request.json" ] || continue
+  if [ "$other" = "$2" ]; then n=1; else n=${{other##*.}}; fi
+  case $n in ''|*[!0-9]*) continue; esac
+  [ "$n" -lt "$3" ] ||
+    chpc_refuse "The attempt $n of the run is on the machine already: this one is out of date."
+  chpc_over "$other" ||
+    chpc_refuse "The attempt $n of the run goes on: take it over to follow it."
+done
 """
+)
 
 
 def create_run_folder(
@@ -630,9 +662,11 @@ def create_run_folder(
     app's files, by their path in ``run/``, as ``app_files`` checks them. The computer that starts
     the run holds it. The folder is readable by the account only. Raise ``RunFolderExistsError``
     when the folder exists, and ``RunFolderError`` when it can't be made; a folder half made is
-    removed. ``RunFolderError`` too for an attempt that a removal left never to send.
+    removed. ``RunFolderError`` too for an attempt that a removal left never to send, while an
+    earlier attempt of the run goes on, and when a later one is on the machine.
     """
-    folder = request_file.attempt.folder
+    attempt = request_file.attempt
+    folder = attempt.folder
     if not folder.is_absolute():
         msg = f"A run folder must be an absolute path: {folder}"
         raise ValueError(msg)
@@ -652,7 +686,12 @@ def create_run_folder(
         }
     )
     completed = transport.run(
-        ["sh", "-c", _CREATE, "sh", str(folder)], timeout=timeout, stdin=_tar(members)
+        [
+            *("sh", "-c", _CREATE, "sh", str(folder)),
+            *(str(folder.with_name(attempt_name(attempt.run_id, 1))), str(attempt.number)),
+        ],
+        timeout=timeout,
+        stdin=_tar(members),
     )
     if completed.returncode == _EXIT_EXISTS:
         msg = f"The run folder exists already: {folder}"

@@ -316,6 +316,15 @@ Done: `runner/runfolder.py`.
   the account only. The files come as a tar stream on standard input. It raises
   `RunFolderExistsError` when the folder exists, and `RunFolderError` when it can't be made, such as
   without a workspace.
+- The same command refuses an attempt that must not start (§10), with `RunFolderError`: the file
+  `.never-sent-<name>` is there, an earlier attempt goes on, or a later one is on the machine.
+  - Pitfall: two computers can make two attempts at once. Each makes its own folder first, with its
+    `request.json`, and reads the others last: one at least then finds the other.
+  - Pitfall: a folder without `request.json` can be what a cut send left. It would refuse every
+    later attempt, so it doesn't count.
+  - Pitfall: version 0.1.0 could leave the folder of a failed send, then make the next attempt. It
+    would refuse every later attempt too. So Retry first removes the folder of each earlier attempt
+    whose send ended without a launch, not only the last one's.
 - Writing `state=sent` and starting `run.sh` are step 5's (`PlainProvider.start`): with step 8,
   the inputs are sent between the creation and `sent`.
 

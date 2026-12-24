@@ -1504,6 +1504,12 @@ class RunJobs:
         provider = self._checks.held(self.provider(record.run.request.machine))
         attempt = provider.next_attempt(record.attempt, resources)
         self._check_start(job, provider, attempt.request)
+        for earlier in self._records.attempts(record.run.id)[:-1]:
+            if earlier.execution is None and _never_launched(earlier.transfer):
+                # one that Retry left there, before it removed them: the machine would refuse the
+                # new attempt while that one can start. One that it refuses to remove stays
+                with contextlib.suppress(ProviderError, UnreadableError):
+                    _remove_unless_taken(provider, earlier.ref)
         if record.execution is None:
             # without its request.json, no computer can take it over
             with contextlib.suppress(UnreadableError):

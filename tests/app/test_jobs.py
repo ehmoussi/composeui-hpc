@@ -3485,6 +3485,33 @@ def test_an_attempt_that_another_computer_started_first_is_forgotten_here(
     assert (theirs / "request.json").exists()
 
 
+@pytest.mark.parametrize("whole", [True, False])
+def test_a_retry_removes_the_folder_that_an_earlier_attempt_left(app: App, *, whole: bool) -> None:
+    """Version 0.1.0 left it there: the machine would refuse each new attempt beside it.
+
+    One that isn't ``whole`` stays, without its ``request.json``: no attempt is refused beside it.
+    """
+    run_id = app.run("--steps", "1", "--exit-code", "3")
+    app.wait_for_transfer(run_id, TransferState.retrieved)
+    provider = app.jobs.provider("server")
+    now = datetime.now(timezone.utc)
+    left = provider.next_attempt(app.records.get(run_id).attempt, Resources())
+    provider.send(left)  # its send failed as the machine stopped answering
+    if not whole:
+        (Path(left.folder.as_posix()) / "request.json").unlink()
+    app.records.add_attempt(left, now)
+    app.records.set_transfer(left, TransferState.failed, now)
+    third = provider.next_attempt(left, Resources())
+    app.records.add_attempt(third, now)
+    app.records.observe(third, RunState(ExecutionState.failed, now))
+    app.records.set_transfer(third, TransferState.retrieved, now)
+
+    _retried(app, run_id, Resources())
+
+    assert Path(left.folder.as_posix()).exists() is not whole
+    assert app.records.get(run_id).attempt.number == 4
+
+
 def test_an_earlier_attempt_is_retrieved_again_and_its_log_read_apart(app: App) -> None:
     """Its bytes don't show in the run's row: the row shows the last attempt."""
     run_id = app.run("--steps", "1", "--exit-code", "3")
