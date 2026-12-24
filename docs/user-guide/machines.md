@@ -46,7 +46,7 @@ The fields of a machine:
 | `compress` | Turn on `ssh -C` | `True` |
 | `send_confirm_mb` | Above this size, the app asks before it sends the inputs | `2048` |
 | `retrieve_choose_mb` | Above this size, the user chooses the results to retrieve | `2048` |
-| `remove_after_retrieval` | The app layer removes the run folder once everything is retrieved, unless the request has `keep_on_machine` | `True` |
+| `remove_after_retrieval` | The app layer removes the run folder once everything is retrieved and is still on your computer, unless the request has `keep_on_machine` | `True` |
 | `workspace_warn_gb` | Above this size, the Machines screen warns that the workspace is large | `100` |
 | `environments` | The solver installations of the machine | `()` |
 | `memory_cgroup` | A cgroup v2 folder that the machine's administrator gave the account, such as `/sys/fs/cgroup/runs`. Each run with a memory limit is capped in a cgroup of its own there. Without it, `systemd-run --user` caps the memory, where it works. See [Caps](how-runs-work.md#caps) | `None` |

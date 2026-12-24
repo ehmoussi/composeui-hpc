@@ -92,16 +92,17 @@ job = self.jobs.retrieve(record.attempt, files)  # into <new_folder>/results/<ru
   over from another computer gets its folder from `jobs.take_over` (see
   [Take a run over](#take-a-run-over)).
 - **`jobs.relocate` refuses a run that is being sent, retrieved, copied or taken over,** with
-  `RequestRefusedError`: wait for the end of the transfer.
-- **Once the transfer state shows that the transfer has ended,** such as `destination_missing`
-  or `failed`, the call is accepted, also while `transfer_ended` runs.
+  `RequestRefusedError`: wait for the end of the transfer. This is also true when another session
+  of the app retrieves, copies or takes over the run: its files would go to the old folder.
+- **Once the transfer state shows that the transfer has ended,** such as `destination_missing` or
+  `failed`, the call is accepted, also while `transfer_ended` runs. One exception: when another
+  session of the app retrieved the run, the call is refused until that session has also removed the
+  run's folder from the machine.
 - **`jobs.relocate` raises `DestinationMissingError`** when the new folder doesn't exist, and
   `KeyError` for a run that isn't recorded.
 - **When the study opens from its new place, call `jobs.relocate` before `jobs.follow`.**
   `follow` starts the retrievals at once, also one that the app's stop cut: they then go to the
   new folder.
-- **Another session of the app doesn't see the call.** A retrieval or a copy that goes on there
-  puts its files in the old folder.
 
 ## Take a run over
 
@@ -145,12 +146,14 @@ does it read the run's state, and retrieve the run once it has ended.
   records still follow the run, such as before a check read the other computer's takeover, the
   button is disabled: call `jobs.take_over` again with the same run.
 - **`jobs.take_over` raises `DestinationMissingError`** when the folder doesn't exist. It raises
-  `RequestRefusedError` while the app sends, retrieves, copies or takes over the run. The other
-  computer then still holds the run.
+  `RequestRefusedError` while the app sends, retrieves, copies or takes over the run, and while
+  another session of the app retrieves, copies or takes it over. The other computer then still holds
+  the run.
 - **A run that your computer recorded before keeps its record,** such as one that it started.
   The folder becomes the input folder of all its attempts, as with `jobs.relocate`. Its transfer
   state is `sent` again.
-- **No file moves,** and the files that your computer retrieved before don't come again.
+- **No file moves.** The files that your computer retrieved before into another folder come again,
+  into the new one. The run's folder stays on the machine until every file is there.
 
 **On the computer that lost the run.** Its checking task reads which computer holds each run. At its
 next read, a run that another computer took over gets the transfer state `taken_over`, before it
@@ -183,6 +186,9 @@ attempt holds the attempt's *claim* until the transfer's last state is written.
 
 - **A retrieval that removes the run's folder holds the claim** until the folder is removed from
   the machine.
+- **A takeover holds the claim too,** until the run is recorded with its new folder.
+- **A copy, or a removal of the copies, holds another claim:** a run can end, and be retrieved,
+  during its copy.
 - **A claim is a file in the folder `<records' file>-transfers`,** beside the records' file.
 - **The system releases the claim if that app crashes:** at once on Linux, maybe a little later
   on Windows. The transfer is then a cut one. A cut send ends at the next Open. A cut retrieval

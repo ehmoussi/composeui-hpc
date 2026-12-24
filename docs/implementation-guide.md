@@ -1408,7 +1408,12 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   records the attempt, a retrieval before it starts. Both release it once their last state is
   written. A retrieval that removes the run's folder keeps it until the removal ends, or another
   session would retrieve from a folder that goes. Open, the end of a cut send and the start of a
-  retrieval leave a claimed attempt alone (§13).
+  retrieval leave a claimed attempt alone (§13). `RunRecordTable.claim_copies(attempt)` is the claim
+  of its copies, apart: a run can end, and be retrieved, during its copy. `take_over` and `relocate`
+  take both claims of each attempt (`_FolderClaims`), so that no session holds the old folder.
+- Pitfall: a session that sends a run holds its claim too, and a takeover must stay possible then:
+  the sender can sleep. So `_FolderClaims` accepts a claim refused for a run that hasn't ended, and
+  tries it again once the machine has made this computer the holder.
 - Pitfall: a free claim doesn't prove a cut transfer. Its holder may have just written its last
   state: read the record again once claimed, also for a retrieval of the files that the user
   chose. The claim is held while the work goes on, never taken to test, released, then acted on.
@@ -1507,8 +1512,22 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   transaction: `results_folder` reads the run's, and a retry starts from the attempt's.
   `add_attempt` gives a later attempt the run's input folder: one taken over names the folder
   of the computer that made it. `RunJobs.take_over(run, folder)` records the run with `folder`.
+- Pitfall: the machine's `retrieved` file names a computer, not a folder. Its files can be deleted
+  since, or be in the folder of another study. So `missing_files` also looks at the results folder,
+  before each retrieval and in `RetrieveDialog`, and `whole_files` before the removal of the run's
+  folder and in `RemoteFiles`. `missing_files` looks for the file's name alone: an app or the user
+  can change `result.json`, and a retrieval would replace it. `whole_files` compares the size too: a
+  file that was cut has the name of a whole one, and keeping the run's folder loses nothing.
+- Pitfall: Windows and macOS ignore the case of a name. The results `Log` and `log` are one file
+  there, and both names are found. `whole_files` counts neither.
+- Pitfall: a file moved into place isn't on the disk yet. `sync_files` calls `os.fsync` on the files
+  and on their folders before the removal of the run's folder. `PlainProvider.retrieve` calls it
+  before it writes `retrieved`: else a power cut between the two leaves a cut file that counts as
+  retrieved. Windows refuses `os.fsync` on a file opened to be read, and on a folder. Some shared
+  file systems refuse it on a folder too, with `EINVAL` or `ENOTSUP`: only then is it no error.
 - Pitfall: a transfer's job keeps the record that it started with, and the stored state can
-  still be `sent` when it starts. So `RunJobs.relocate` reads its own jobs, under their locks.
+  still be `sent` when it starts. So `RunJobs.relocate` reads its own jobs, under their locks,
+  and takes the claims of the attempts, which another session holds as it uses the folder.
   It doesn't read the stored state: `retrieving` is also what the app's stop leaves, and `follow`
   would then retrieve into the old folder before the app can change it.
 - Pitfall: the results are in the input folder. Without this exclusion, each run sends the
@@ -1557,7 +1576,9 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   no toolkit shows (`Jobs.wait(until=...)`), locally and over the fake `ssh`. The app of the
   tests is in `tests/app/runs.py`, and its fixtures in `tests/app/conftest.py`.
   `tests/app/test_retrieval.py` owns the retrieval: the folders, the choice, each end state,
-  the retries, a cancel during a retry, Open, the queue, the copies.
+  the retries, a cancel during a retry, Open, the queue, the copies, and the last copy of the
+  results: files deleted here, a takeover into another folder, two sessions, the order of the
+  `fsync` and the removal.
 - Views: start with `RunTable` and `RunLog` (done, in `app/views/runs.py`), then
   `MachinesScreen` and `TestConnection`, then the dialogs. A view shows what the app gives it
   and tells the app with a signal: `RunTable.show(records)` and `cancel_clicked`,
@@ -1637,6 +1658,9 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   retrieved" on the Machines screen takes `RunRecordTable.retrieved`.
 - Pitfall: ComposeUI logs each job that fails. So the job that reads the files of `RemoteFiles`
   returns `None` for a folder gone, and the view shows it. `read_results` still raises.
+- Pitfall: a view that trusts the machine's `retrieved` file says "Yes" for a file deleted from this
+  computer, and its question before a removal promises that nothing is lost. So `RemoteFiles.read`
+  takes the run's results `folder`, and `RetrieveDialog` looks in `into`.
 - Tests: `tests/app/test_transfer_views.py` runs the dialogs and the files on the fake solver's
   runs; `tests/app/test_machine_views.py` owns "Remove all retrieved".
 - `MachineSelector`, `SubmissionPreview` (done, in `app/views/selector.py` and

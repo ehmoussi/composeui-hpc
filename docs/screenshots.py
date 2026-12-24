@@ -285,6 +285,7 @@ def make_study() -> Study:
     # a run removed from the machine after its retrieval, whose log's copy is gone too
     study.gone = driver.run(steps=1, step_time=0.1, exit_code=0)
     driver.transfer(study.gone, hpc.TransferState.retrieved)
+    driver.wait(lambda: driver.record(study.gone).removed_after_retrieval)
     (driver.app.jobs.results_folder(driver.record(study.gone)) / "log").unlink()
     _wait_for_choice(driver, study)
     study.going_on = driver.run(steps=3600, step_time=1.0)

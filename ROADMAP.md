@@ -881,7 +881,8 @@ nothing proves that the companion made it, so the companion never removes it.
   own, after the list: on a large workspace it can be slow or pass its timeout, 5 minutes,
   and the list must stay usable without them. Nothing is deleted without a click.
 - **The remote copy** is removed once everything is retrieved, if the machine says so. Otherwise
-  "Remove remote copy". It is always kept while something isn't retrieved.
+  "Remove remote copy". It is always kept while something isn't retrieved, or is no longer on this
+  computer.
 - A remote copy that is gone shows "The remote copy no longer exists (perhaps retrieved from
   another computer)", not an error.
 - **Web:** a "mine / all" switch. Any browser can act on any web run; a run started by another
@@ -987,7 +988,9 @@ the inputs. Their content depends on the attempt: its folder on the machine, its
 
 - When the run has ended, the app lists the remote files of `run/` with their sizes, in the
   same command as the holder and the `retrieved` file. The files that this computer retrieved
-  before are left out: the inputs, in `inputs/`, never come back.
+  before, and that are still in the run's results folder, are left out: `retrieved` says which
+  computer got a file, not where, nor whether the user deleted it since. The inputs, in `inputs/`,
+  never come back.
 - At or below the machine's `retrieve_choose_mb`, everything is retrieved. Above it, the run is
   `waiting_for_choice`, with a notification, and the user ticks the files to retrieve; the run's
   log and the app's always-retrieved files are ticked and locked. The others stay on the
@@ -997,19 +1000,23 @@ the inputs. Their content depends on the attempt: its folder on the machine, its
 - **A copy of a run that goes on:** "Fetch a copy" gets the files as they are now into
   `results/<run ID>/copies/<local time>/`. It isn't a retrieval: `retrieved` doesn't change. The
   copies stay until the user removes them, with "Remove copies", also while the run goes on. A
-  copy and a removal of the copies never overlap in one session.
+  copy and a removal of the copies never overlap on one computer: each holds the claim of the
+  attempt's copies, a file lock beside the one of its transfers (section 13).
 - **Destination gone:** if the app's folder was moved or deleted since the run started, nothing
   is retrieved automatically: "Retrieve into…" picks where. The remote copy is kept until then.
 - **A study moved:** "Retrieve into…" serves one retrieval only. `RunJobs.relocate` writes the
   study's new folder in the record of the run and of each of its attempts. Every later step then
-  starts from it: a retrieval, a copy, the retrieved log, a retry. It is refused while a job of
-  this session sends, retrieves or copies the run, because that job keeps the old folder. At
-  Open, it comes before `follow`, which starts the retrievals. No file moves, external
-  inputs keep their paths, and `request.json` on the machine stays as it was sent.
+  starts from it: a retrieval, a copy, the retrieved log, a retry. It is refused while a job of this
+  session sends, retrieves, copies or takes over the run, or while another session with the same
+  records retrieves, copies or takes it over, because that job keeps the old folder. At Open, it
+  comes before `follow`, which starts the retrievals. No file moves, external inputs keep their
+  paths, and `request.json` on the machine stays as it was sent.
 - **A run taken over:** `request.json` names the input folder of the computer that started the
   run. That path can be missing here, or hold another study. So `RunJobs.take_over` needs a
   folder of this computer, and records the run with it. Nothing of the run is retrieved until the
-  app's `add_to_study` has returned, even when the machine's checking task runs already.
+  app's `add_to_study` has returned, even when the machine's checking task runs already. The files
+  that this computer retrieved before into another folder come again, into the new one. A takeover
+  is refused in the cases that refuse `relocate`.
 - **Local space:** not enough refuses the retrieval, with "N GB needed, M GB free".
 - Written first into `.<run folder>.partial/`, such as `.<run-id>.2.partial/` for a second
   attempt, then moved into place, so a failed download never leaves a half-filled folder. A
@@ -1020,13 +1027,18 @@ the inputs. Their content depends on the attempt: its folder on the machine, its
 - **Unpacked with `tarfile`'s `filter="data"`**, plus our own checks: no absolute path, no `..`,
   no links pointing outside, names valid on the local OS (on Windows, `a:b.txt` is refused and
   listed).
-- The remote `retrieved` file records what was retrieved, and by which computer.
+- The remote `retrieved` file records what was retrieved, and by which computer, once the files are
+  on that computer's disk (`fsync`): a power cut never leaves a file recorded and incomplete.
 - A failure: 3 retries, then "Ended, results not retrieved", with the reason and "Retrieve
   again". The remote copy is kept.
-- **The remote copy is removed once every file came to this computer,** when the machine's
-  `remove_after_retrieval` says so. The record notes it, and the transfer stays `retrieved`. A
-  partial choice keeps the copy; "Remove all retrieved" on the Machines screen removes the
-  retrieved runs' folders later.
+- **The remote copy is removed once every file came to this computer, and is still there,** when the
+  machine's `remove_after_retrieval` says so. Each file is in the run's results folder, or in the
+  folder of this retrieval, with its size on the machine. Two results that are one file here keep
+  the remote copy, such as `Log` and `log` on Windows. The app first asks the system to put the
+  files on the disk (`fsync`), so that a power cut just after the removal keeps them; a disk that
+  refuses keeps the remote copy. The record notes it, and the transfer stays `retrieved`. A partial
+  choice keeps the copy. "Remove all retrieved" on the Machines screen removes the retrieved runs'
+  folders later: it asks first, and says that the results no longer whole here are then lost.
 - **The app's work after a transfer:** once an attempt's transfer ends as `retrieved`,
   `partly_retrieved`, `failed`, `send_canceled`, `destination_missing` or `taken_over`, `RunJobs`
   calls the app's
@@ -1202,11 +1214,13 @@ command that started in another folder than on a server.
 | Cancel after the time limit, while `timeout` ends the command | Ignored by `run.sh`: the run is `timeout` |
 | A state older than the one stored | Dropped |
 | Retrieving failed | Transfer `failed`, retried alone; the execution state stays `completed` |
-| The app stopped while retrieving | On Open, the run is listed again, and the files not retrieved yet come |
+| The app stopped while retrieving | On Open, the run is listed again, and the files not retrieved yet come. Those of a retrieval into another folder ("Retrieve into…") come again, into the run's results folder: its record doesn't name that other folder |
 | The user removes an ended run whose end no check read | The end that the Machines screen read is recorded, if it had read it. The run is `removed`, and nothing checks it any more |
 | The user removes the run folder while it is retrieved | The transfer stays `removed`: the retrieval's end never writes over it |
 | The run folder is gone before its retrieval | Transfer `failed`, with the reason; its log says that no copy of it is left, without an error |
 | The app stops between the removal of a retrieved run's folder and its record | The run stays `retrieved`, its removal not noted. A view that reads its files finds the folder gone, and says so without an error |
+| The user deleted retrieved files, or takes the run over into another folder | `retrieved` names the files, but the app looks at its disk too: the missing files come again, and the remote copy stays until they are here |
+| A session takes the run over, or gives it a new input folder, while another session with the same records retrieves or copies it | Refused with the reason: the files would go to the old folder, and the remote copy could then be removed |
 | The destination folder is gone | Transfer `destination_missing`; "Retrieve into…", or `RunJobs.relocate` to the study's new folder, then retrieve again |
 | The app crashed | The local record and the run folders are on disk; Open finds the runs again |
 | A run from a newer app | "Started by a newer version", left alone; it can't be taken over |

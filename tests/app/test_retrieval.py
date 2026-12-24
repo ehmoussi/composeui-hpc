@@ -22,10 +22,17 @@ from composeui.core.view import MainView
 
 from composeui_hpc.app import RunJobs, RunRecordTable, can_retrieve, removed_from_machine
 from composeui_hpc.app import jobs as jobs_module
-from composeui_hpc.runner.model import ExecutionState, LocalPath, Resources, TransferState
+from composeui_hpc.runner.model import (
+    ExecutionState,
+    LocalPath,
+    Resources,
+    RunState,
+    TransferState,
+)
 from composeui_hpc.runner.providers import PlainProvider, RequestRefusedError
-from composeui_hpc.runner.transfers import DestinationMissingError, build_file_list
+from composeui_hpc.runner.transfers import DestinationMissingError, build_file_list, sync_files
 from tests.app.runs import DEADLINE_S, GATE, App, close_records, request, run_checks
+from tests.conftest import posix_only
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Sequence
@@ -1108,3 +1115,407 @@ def test_a_retrieval_that_open_drops_calls_the_app_when_it_ends(
 
     app.wait(lambda: bool(app.ended))
     assert app.ended == [(run_id, TransferState.retrieved)]
+
+
+def _new_folder(tmp_path: Path, name: str) -> Path:
+    folder = tmp_path / name
+    folder.mkdir()
+    return folder
+
+
+def _take_over(app: App, run_id: str, folder: Path) -> object:
+    """Take the run over into ``folder``, as the Machines screen does; return the outcome."""
+    (stored,) = (
+        run for run in app.jobs.provider("server").stored_runs().runs if run.attempt.name == run_id
+    )
+    return app.outcome(app.jobs.take_over(stored, folder))
+
+
+def _names(folder: Path) -> list[str]:
+    return sorted(path.name for path in folder.iterdir())
+
+
+@pytest.mark.parametrize("deleted", [False, True], ids=["another folder", "deleted"])
+def test_a_run_taken_over_brings_its_files_into_the_folder_given_before_its_removal(
+    app: App, tmp_path: Path, *, deleted: bool
+) -> None:
+    """The computer retrieved every file before, into another folder, or deleted them since.
+
+    The machine's ``retrieved`` file still names them all: it alone doesn't let the folder go.
+    """
+    run_id = _ended(app)
+    app.main_view.jobs.wait(DEADLINE_S)
+    folder = app.folder(run_id)
+    app.machine = attrs.evolve(app.machine, remove_after_retrieval=True)
+    here = _case(app) if deleted else _new_folder(tmp_path, "here")
+    if deleted:
+        shutil.rmtree(here / "results")
+
+    assert _take_over(app, run_id, here) == run_id
+
+    app.wait(lambda: not folder.exists())
+    assert _names(here / "results" / run_id) == ["log", "result.json"]
+
+
+def test_a_run_folder_stays_while_a_file_of_the_run_isn_t_on_this_computer(
+    app: App, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The log came into a folder deleted since; the rest comes into the study's new one.
+
+    The run is ``retrieved``, as the user chose the files, but the machine has the last log.
+    """
+    run_id = _ended(app, choose=True)
+    app.machine = attrs.evolve(app.machine, remove_after_retrieval=True)
+    log, result = _results(app, run_id).files
+    _outcome(app, app.jobs.retrieve(app.records.get(run_id).attempt, [log]))
+    app.jobs.relocate(run_id, _new_folder(tmp_path, "here"))
+    shutil.rmtree(_case(app))
+
+    with caplog.at_level(logging.INFO):
+        _outcome(app, app.jobs.retrieve(app.records.get(run_id).attempt, [result]))
+
+    record = app.records.get(run_id)
+    assert record.transfer is TransferState.retrieved
+    assert not removed_from_machine(record)
+    assert "is kept: some of its files aren't whole on this computer" in caplog.text
+    assert (app.folder(run_id) / "run" / "log").is_file()
+
+    _outcome(app, app.jobs.retrieve(record.attempt, [log], tmp_path / "here"))
+
+    assert (tmp_path / "here" / "log").is_file()
+    assert not app.folder(run_id).exists()  # a file in the folder of this retrieval counts
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_the_results_are_on_the_disk_before_their_last_other_copy_goes(
+    app: App,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    *,
+    refused: bool,
+) -> None:
+    """A power cut keeps them then. A disk that refuses keeps the run folder on the machine."""
+    run_id = _ended(app, choose=True)
+    app.machine = attrs.evolve(app.machine, remove_after_retrieval=True)
+    steps: list[str] = []
+    roots: set[Path] = set()
+    remove = PlainProvider.remove
+
+    def synced(files: Sequence[tuple[Path, Path]]) -> None:
+        steps.extend(sorted(path.name for path, _ in files))
+        roots.update(root for _, root in files)
+        if refused:
+            msg = "Input/output error"
+            raise OSError(msg)
+        sync_files(files)
+
+    def removed(provider: PlainProvider, ref: RunRef) -> None:
+        steps.append("removed")
+        remove(provider, ref)
+
+    monkeypatch.setattr(jobs_module, "sync_files", synced)
+    monkeypatch.setattr(PlainProvider, "remove", removed)
+
+    files = _results(app, run_id).files
+    _outcome(app, app.jobs.retrieve(app.records.get(run_id).attempt, files))
+
+    assert steps == ["log", "result.json", *([] if refused else ["removed"])]
+    assert roots == {_case(app)}  # the retrieval made the folders between
+    assert app.records.get(run_id).transfer is TransferState.retrieved
+    assert app.folder(run_id).exists() is refused
+    assert ("is kept: Input/output error" in caplog.text) is refused
+
+
+def test_a_run_folder_stays_when_another_file_has_a_result_s_name_here(
+    app: App, tmp_path: Path
+) -> None:
+    """The computer retrieved the run, and the study's new folder has a copy that was cut.
+
+    The size tells it. The file here stays as it is too: the user can have changed it.
+    """
+    run_id = _ended(app)
+    app.main_view.jobs.wait(DEADLINE_S)
+    app.machine = attrs.evolve(app.machine, remove_after_retrieval=True)
+    here = _new_folder(tmp_path, "here")
+    shutil.copytree(_case(app) / "results", here / "results")
+    log = here / "results" / run_id / "log"
+    log.write_text("cut")
+
+    assert _take_over(app, run_id, here) == run_id
+
+    app.main_view.jobs.wait(DEADLINE_S)
+    assert app.records.get(run_id).transfer is TransferState.retrieved
+    assert (app.folder(run_id) / "run" / "log").is_file()
+    assert log.read_text() == "cut"
+
+
+@posix_only
+@pytest.mark.parametrize("one", [True, False], ids=["one file", "two files"])
+def test_two_results_that_are_one_file_here_keep_the_run_folder(app: App, *, one: bool) -> None:
+    """On Windows and macOS, ``Log`` and ``log`` are one file: the machine alone has both.
+
+    A hard link plays such a system here. Two files let the folder go.
+    """
+    run_id = _ended(app, choose=True)
+    log = app.folder(run_id) / "run" / "log"
+    log.with_name("Log").write_bytes(log.read_bytes())
+    files = _results(app, run_id).files
+    attempt = app.records.get(run_id).attempt
+    _outcome(app, app.jobs.retrieve(attempt, files[:-1]))
+    app.machine = attrs.evolve(app.machine, remove_after_retrieval=True)
+    here = app.jobs.results_folder(app.records.get(run_id))
+    if one:
+        (here / "Log").unlink()
+        os.link(here / "log", here / "Log")  # hardlink_to needs Python 3.10
+
+    _outcome(app, app.jobs.retrieve(attempt, files[-1:]))
+
+    assert app.records.get(run_id).transfer is TransferState.retrieved
+    assert app.folder(run_id).exists() is one
+
+
+@pytest.mark.parametrize("held", ["retrieve", "remove"])
+def test_a_run_that_another_session_retrieves_keeps_its_folder_until_the_end(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held: str
+) -> None:
+    """Its files would go to the old folder, and the machine's copy would then be removed."""
+    run_id = _ended(app, choose=True)
+    app.machine = attrs.evolve(app.machine, remove_after_retrieval=True)
+    other = App(app.records, app.machine, case=app.case, checks=app.checks)
+    here = _new_folder(tmp_path, "here")
+    files = _results(app, run_id).files
+    (stored,) = other.jobs.provider("server").stored_runs().runs
+    with _held(monkeypatch, held) as entered:
+        job = app.jobs.retrieve(app.records.get(run_id).attempt, files)
+        assert entered.wait(DEADLINE_S)
+        with pytest.raises(RequestRefusedError, match="can't change while"):
+            other.jobs.relocate(run_id, here)
+        with pytest.raises(RequestRefusedError, match="can't change while"):
+            other.jobs.take_over(stored, here)
+        assert app.records.get(run_id).run.request.input_folder == str(_case(app))
+    _outcome(app, job)
+
+    assert _names(_case(app) / "results" / run_id) == ["log", "result.json"]
+    app.wait(lambda: removed_from_machine(app.records.get(run_id)))
+    app.main_view.jobs.wait(DEADLINE_S)
+    other.jobs.relocate(run_id, here)  # nothing holds the folder any more
+    assert app.records.get(run_id).run.request.input_folder == str(here)
+
+
+def test_a_run_whose_files_another_session_copies_keeps_its_folder_until_the_end(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The copy goes to the study's folder. No other copy, nor their removal, starts meanwhile."""
+    run_id = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(run_id, ExecutionState.running)
+    app.wait((app.folder(run_id) / "run" / "log").exists)
+    other = App(app.records, app.machine, case=app.case, checks=app.checks)
+    here = _new_folder(tmp_path, "here")
+    files = _results(app, run_id).files
+    (stored,) = other.jobs.provider("server").stored_runs().runs
+    with _held(monkeypatch, "copy") as entered:
+        copy = app.jobs.copy(run_id, files)
+        assert entered.wait(DEADLINE_S)
+        with pytest.raises(RequestRefusedError, match="can't change while"):
+            other.jobs.relocate(run_id, here)
+        with pytest.raises(RequestRefusedError, match="can't change while"):
+            other.jobs.take_over(stored, here)
+        with pytest.raises(RequestRefusedError, match="can't be removed while"):
+            other.jobs.remove_copies(run_id)
+        assert other.jobs.copy(run_id, files) is None
+    _outcome(app, copy)
+
+    assert len(app.jobs.copies(run_id)) == 1
+    other.jobs.relocate(run_id, here)
+    assert app.records.get(run_id).run.request.input_folder == str(here)
+
+
+def test_no_other_session_uses_the_folder_of_a_run_during_its_takeover(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The takeover gives the run another folder: files would go to the old one."""
+    ended = _ended(app, choose=True)
+    files = _results(app, ended).files
+    going_on = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(going_on, ExecutionState.running)
+    other = App(app.records, app.machine, case=app.case, checks=app.checks)
+    here = _new_folder(tmp_path, "here")
+    stored = {run.attempt.run_id: run for run in app.jobs.provider("server").stored_runs().runs}
+    with _held(monkeypatch, "take_over"):
+        jobs = [app.jobs.take_over(stored[run_id], here) for run_id in (ended, going_on)]
+        assert other.jobs.retrieve(app.records.get(ended).attempt, files) is None
+        assert other.jobs.copy(going_on, files) is None
+        with pytest.raises(RequestRefusedError, match="can't be removed while"):
+            other.jobs.remove_copies(going_on)
+        with pytest.raises(RequestRefusedError, match="can't change while"):
+            other.jobs.relocate(ended, here)
+        with pytest.raises(RequestRefusedError, match="can't change while"):
+            other.jobs.take_over(stored[ended], here)
+        outcomes: list[object] = []
+        for job in jobs:
+            job.finished.connect(outcomes.append)
+            job.failed.connect(outcomes.append)
+    app.wait(lambda: len(outcomes) == len(jobs))
+    assert sorted(map(str, outcomes)) == sorted([ended, going_on])
+
+    other.jobs.relocate(going_on, _case(app))  # the takeover let it go
+    assert app.records.get(going_on).run.request.input_folder == str(_case(app))
+
+
+def test_a_takeover_fails_when_the_session_that_sent_the_run_retrieves_it_meanwhile(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run ends as the machine answers: its files go to the old folder, which stays the run's.
+
+    The session that sends a run holds its claim, which doesn't refuse a takeover by itself.
+    """
+    run_id = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(run_id, ExecutionState.running)
+    attempt = app.records.get(run_id).attempt
+    app.main_view.jobs.wait(DEADLINE_S)
+    claim = app.records.claim(attempt)  # as the other session does
+    assert claim is not None
+    take_over = PlainProvider.take_over
+
+    def ended_meanwhile(provider: PlainProvider, ref: RunRef) -> Attempt:
+        taken = take_over(provider, ref)
+        app.records.observe(attempt, RunState(ExecutionState.completed, datetime.now(timezone.utc)))
+        return taken
+
+    monkeypatch.setattr(PlainProvider, "take_over", ended_meanwhile)
+    try:
+        error = _take_over(app, run_id, _new_folder(tmp_path, "here"))
+    finally:
+        claim.release()
+
+    assert isinstance(error, RequestRefusedError)
+    assert "can't change while" in str(error)
+    assert app.records.get(run_id).run.request.input_folder == str(_case(app))
+
+
+def test_a_run_whose_folder_is_being_removed_keeps_its_place_during_a_copy(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The copy began in another session before the run ended, and goes to the study's folder."""
+    run_id = _ended(app, choose=True)
+    app.machine = attrs.evolve(app.machine, remove_after_retrieval=True)
+    attempt = app.records.get(run_id).attempt
+    here = _new_folder(tmp_path, "here")
+    copying = app.records.claim_copies(attempt)
+    assert copying is not None
+    try:
+        with _held(monkeypatch, "remove") as entered:
+            job = app.jobs.retrieve(attempt, _results(app, run_id).files)
+            assert entered.wait(DEADLINE_S)
+            with pytest.raises(RequestRefusedError, match="can't change while"):
+                app.jobs.relocate(run_id, here)
+            copying.release()
+            app.jobs.relocate(run_id, here)
+        _outcome(app, job)
+    finally:
+        copying.release()
+
+    assert app.records.get(run_id).run.request.input_folder == str(here)
+
+
+def test_the_copies_follow_the_folder_that_another_session_gave_the_run(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It changed just before the claim: the copy, then the removal, use the new folder."""
+    run_id = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(run_id, ExecutionState.running)
+    app.wait((app.folder(run_id) / "run" / "log").exists)
+    files = _results(app, run_id).files
+    claim_copies = RunRecordTable.claim_copies
+    folders = [_new_folder(tmp_path, "first"), _new_folder(tmp_path, "second")]
+
+    def moved_meanwhile(records: RunRecordTable, attempt: Attempt) -> Optional[FileClaim]:
+        records.relocate(attempt.run_id, LocalPath(str(folders[0])))
+        return claim_copies(records, attempt)
+
+    monkeypatch.setattr(RunRecordTable, "claim_copies", moved_meanwhile)
+    _outcome(app, app.jobs.copy(run_id, files))
+    first, second = (folder / "results" / run_id / "copies" for folder in folders)
+    assert len(_names(first)) == 1
+
+    shutil.copytree(first, second)
+    folders.reverse()
+    _outcome(app, app.jobs.remove_copies(run_id))
+
+    assert not second.exists()
+    assert len(_names(first)) == 1
+
+
+def test_another_session_copies_nothing_while_the_copies_are_removed(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The removal would delete the folder that the new copy fills."""
+    run_id = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(run_id, ExecutionState.running)
+    app.wait((app.folder(run_id) / "run" / "log").exists)
+    files = _results(app, run_id).files
+    _outcome(app, app.jobs.copy(run_id, files))
+    other = App(app.records, app.machine, case=app.case, checks=app.checks)
+    entered, release = threading.Event(), threading.Event()
+    rmtree = shutil.rmtree
+
+    def held(path: Path) -> None:
+        entered.set()
+        assert release.wait(DEADLINE_S)
+        rmtree(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "rmtree", held)
+        removal = app.jobs.remove_copies(run_id)
+        try:
+            assert entered.wait(DEADLINE_S)
+            assert other.jobs.copy(run_id, files) is None
+        finally:
+            release.set()
+        _outcome(app, removal)
+
+    _outcome(other, other.jobs.copy(run_id, files))
+    assert len(app.jobs.copies(run_id)) == 1
+
+
+@pytest.mark.parametrize("action", ["copy", "remove_copies", "take_over"])
+def test_a_job_that_can_t_start_lets_the_run_go(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    """Else every session would refuse the run's folder until the app closes."""
+    run_id = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(run_id, ExecutionState.running)
+    app.main_view.jobs.wait(DEADLINE_S)
+    (stored,) = app.jobs.provider("server").stored_runs().runs
+    here = _new_folder(tmp_path, "here")
+    clicks: dict[str, Callable[[], object]] = {
+        "copy": lambda: app.jobs.copy(run_id, ()),
+        "remove_copies": lambda: app.jobs.remove_copies(run_id),
+        "take_over": lambda: app.jobs.take_over(stored, here),
+    }
+
+    def no_thread(*_args: object) -> None:
+        msg = "can't start new thread"
+        raise RuntimeError(msg)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(app.main_view.jobs), "start", no_thread)
+        with pytest.raises(RuntimeError, match="can't start new thread"):
+            clicks[action]()
+
+    app.jobs.relocate(run_id, here)
+    assert app.records.get(run_id).run.request.input_folder == str(here)
+
+
+@posix_only
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads anywhere")
+def test_a_result_in_a_folder_that_can_t_be_read_isn_t_known_to_be_there(tmp_path: Path) -> None:
+    """It is an answer, not an error, as ``Path.is_file`` gives before Python 3.14."""
+    folder = _new_folder(tmp_path, "results")
+    (folder / "log").touch()
+    assert jobs_module.in_place(folder, PurePosixPath("log"))
+    folder.chmod(0)
+    try:
+        assert not jobs_module.in_place(folder, PurePosixPath("log"))
+    finally:
+        folder.chmod(0o700)

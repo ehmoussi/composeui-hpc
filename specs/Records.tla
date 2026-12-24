@@ -319,6 +319,8 @@ CheckLaunches(c, a) ==
 \* the Machines screen allows it for a run that no record of this computer follows
 TakeOver(c, a) ==
     /\ run[a] \notin Gone /\ (holder[a].name # c \/ ~Followed(c, a)) /\ taking[c] = 0
+    \* another session that retrieves it holds its claim: Retrieval.tla
+    /\ job[c][a] \notin {"retrieving", "removing"}
     /\ holder' = [holder EXCEPT ![a].name = c, ![a].taken = TRUE]
     /\ taking' = [taking EXCEPT ![c] = a]
     /\ UNCHANGED <<run, record, job, lost>>

@@ -350,13 +350,26 @@ class RunRecordTable(SqliteTable):
         on this computer that reads the transfer going on leaves it alone. A transfer state that
         goes on with its claim free was cut, such as by a crash: the system released the claim.
         It is a file in the folder ``<records' file>-transfers``, removed as it is released.
-        Read the record again once the claim is taken: its holder may have just ended.
+        Read the record again once the claim is taken: its holder may have just ended. A takeover
+        holds it too, so that no session retrieves the attempt meanwhile.
         """
+        return self._claim(f"{attempt.name}.lock")
+
+    def claim_copies(self, attempt: Attempt) -> Optional[FileClaim]:
+        """Take the claim of the attempt's copies, or return ``None`` while another holds it.
+
+        A session that copies files of an attempt, or removes its copies, holds it until the end:
+        another one does neither, nor changes the run's input folder. It isn't ``claim``: the
+        run can end, and be retrieved, during its copy.
+        """
+        return self._claim(f"{attempt.name}.copies.lock")
+
+    def _claim(self, name: str) -> Optional[FileClaim]:
         with self.reading() as db:
-            _, _, name = db.execute("PRAGMA database_list").fetchone()
-        folder = Path(name).with_name(f"{Path(name).name}-transfers")
+            _, _, file = db.execute("PRAGMA database_list").fetchone()
+        folder = Path(file).with_name(f"{Path(file).name}-transfers")
         folder.mkdir(exist_ok=True)
-        return try_claim(folder / f"{attempt.name}.lock")
+        return try_claim(folder / name)
 
     def attempts(self, run_id: str) -> tuple[RunRecord, ...]:
         """Return the records of the run's attempts recorded here, by number.
