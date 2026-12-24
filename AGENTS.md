@@ -318,11 +318,16 @@ cases already known to matter are in `ROADMAP.md` §16.
   `RunFolder.tla` models a run folder from its send to its removal: `run.sh` in
   `runner/runfolder.py`, and `send`, `launch`, `cancel`, `take_over` and `remove` in
   `runner/providers/plain.py`.
+  `Records.tla` models what the apps of two computers record of a run: the send, Open, the check,
+  the takeover and the clicks of `app/jobs.py`, `app/checks.py`, and the rules of `app/records.py`.
+  It models the attempts that the machine refuses too: `_CREATE` in `runner/runfolder.py`, and the
+  `NEVER_SENT` file that `remove` leaves in `runner/providers/plain.py`.
+  `Retries.tla` takes the same steps with a second attempt.
   - The spec's `.cfg` records what checking it finds (`\* checked: N distinct states, depth D`).
     Change the line with the spec: a checker that misses states passes a broken spec.
-  - `specs/bookings_traces.py` and `specs/run_folder_traces.py` record runs of the real code, and
-    everystate checks that the spec allows each. When it refuses one, the spec no longer
-    describes the code: fix the spec or the code, not the trace.
+  - The `specs/*_traces.py` record runs of the real code, and everystate checks that the spec allows
+    each. When it refuses one, the spec no longer describes the code: fix the spec or the code, not
+    the trace.
 - **Provider contract tests** run the same tests on each provider: start, states, cancel, take
   over.
 - **Wait for the work, not for a time.** A test that reads what another process or thread does
