@@ -1376,22 +1376,24 @@ from the first version:
   and a test key. It runs the end-to-end tests: a real run, sequential, OpenMP and MPI, each
   process's cores checked; a run killed by `timeout`; one killed by the memory cap; `TMPDIR`
   honored; a run followed by a second app instance. Marked, so that they're skipped without it.
-- **The TLA+ specs** of `specs/` model a protocol that several machines share through files, where a
-  wrong order of events is rare and silent. A model checker tries every order. The first one,
-  `Bookings.tla`, holds the core bookings and the start of a run (section 9): two runs never share a
-  core, and a command never starts twice. It leaves out a `run.sh` slower than 5 minutes whose lock
-  the booking can't see (section 9). `RunFolder.tla`
-  holds the run folder, from its send to its removal (sections 10 and 11): only the computer that
-  holds a run removes it, a run that goes on keeps its folder, a send that fails removes no results,
-  and a canceled run never computes. `Records.tla` holds what the apps of two computers record of a
-  run, and what they decide from it (sections 6 and 13): a send that fails removes no results, and
-  the user can always act on a run that their computer holds. `Retries.tla` adds the next attempt:
-  two attempts of a run never compute at once. `Retrieval.tla` holds the retrieval of an ended run
-  by the sessions of an app, and `TwoApps.tla` by two apps of one computer (sections 10 and 11): the
-  last copy of a file never goes, the files of a run come into the folder of its study or where the
-  user chose, also after a stop, and a run that shows as retrieved without a byte received has its
-  files there. The spec of a later provider, such as SLURM's, can come before its code. Runs of the
-  real code are checked against each spec.
+- **The TLA+ specs** of `specs/` model a protocol that several machines, apps or sessions share,
+  where a wrong order of events is rare and silent. A model checker tries every order. The first
+  one, `Bookings.tla`, holds the core bookings and the start of a run (section 9): two runs never
+  share a core, and a command never starts twice. It leaves out a `run.sh` slower than 5 minutes
+  whose lock the booking can't see (section 9). `RunFolder.tla` holds the run folder, from its send
+  to its removal (sections 10 and 11): only the computer that holds a run removes it, a run that
+  goes on keeps its folder, a send that fails removes no results, and a canceled run never computes.
+  `Records.tla` holds what the apps of two computers record of a run, and what they decide from it
+  (sections 6 and 13): a send that fails removes no results, and the user can always act on a run
+  that their computer holds. `Retries.tla` adds the next attempt: two attempts of a run never
+  compute at once. `Retrieval.tla` holds the retrieval of an ended run by the sessions of an app,
+  and `TwoApps.tla` by two apps of one computer (sections 10 and 11): the last copy of a file never
+  goes, the files of a run come into the folder of its study or where the user chose, also after a
+  stop, and a run that shows as retrieved without a byte received has its files there. `Queue.tla`
+  holds the line of the runs that wait for their cores (section 9): the run started next starts in
+  the end, whatever the small runs that come, and none behind it passes it. The spec of a later
+  provider, such as SLURM's, can come before its code. Runs of the real code are checked against
+  each spec.
 - **A SLURM in a container** runs the SLURM provider's contract tests. It doesn't replace a test
   on a real cluster: accounting, file systems and policies differ between sites.
 - **The cases found so far**, each a test:

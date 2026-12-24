@@ -98,13 +98,15 @@ and branches.
 ### The TLA+ specs
 
 A model checker finds an order of events that no test tries. `specs/` holds TLA+ specs: models of a
-protocol that several machines share through files. `specs/Bookings.tla` models the core bookings
-and the start of a run. `specs/RunFolder.tla` models a run folder from its send to its removal, with
-the takeovers and the cancels. `specs/Records.tla` models what the apps of two computers record of a
-run, and what they decide from it. `specs/Retries.tla` takes the same steps with a second attempt.
-`specs/Retrieval.tla` models the files of an ended run, from its machine to the studies, and
-`specs/TwoApps.tla` takes the same steps with a second app on the computer. The first comment of
-each says what it leaves out and what it assumes.
+protocol that several machines, apps or sessions share. `specs/Bookings.tla` models the core
+bookings and the start of a run. `specs/RunFolder.tla` models a run folder from its send to its
+removal, with the takeovers and the cancels. `specs/Records.tla` models what the apps of two
+computers record of a run, and what they decide from it. `specs/Retries.tla` takes the same steps
+with a second attempt. `specs/Retrieval.tla` models the files of an ended run, from its machine to
+the studies, and `specs/TwoApps.tla` takes the same steps with a second app on the computer.
+`specs/Queue.tla` models the line of the runs that wait for their cores, and "Start next". It also
+checks that the run started next starts in the end, not only that nothing wrong happens. The first
+comment of each spec says what it leaves out and what it assumes.
 
 - **`make specs` checks each spec in every state that it can reach,** with everystate, a TLA+ model
   checker without Java. The spec's `.cfg` file names the properties to check.
@@ -114,9 +116,9 @@ each says what it leaves out and what it assumes.
 - **Then `make specs` compares the code with the spec.** `specs/bookings_traces.py` and
   `specs/run_folder_traces.py` record runs of the real `PlainProvider`, in a `HOME` of their own.
   `specs/records_traces.py` and `specs/retries_traces.py` do so for the `RunJobs` of two computers,
-  `specs/retrieval_traces.py` for the sessions of an app, and `specs/two_apps_traces.py` for two
-  apps. Then everystate checks that the spec allows each. A run that it refuses means that the spec
-  no longer describes the code.
+  `specs/retrieval_traces.py` for the sessions of an app, `specs/two_apps_traces.py` for two apps,
+  and `specs/queue_traces.py` for the line of an app. Then everystate checks that the spec allows
+  each. A run that it refuses means that the spec no longer describes the code.
 - **everystate is downloaded once** into `specs/vendor/`, which is not committed. Its version and
   the SHA-256 of its archives are in the `Makefile`: change them together.
 - **CI also checks the specs with TLC,** TLA+'s first model checker. It must find the same numbers.
