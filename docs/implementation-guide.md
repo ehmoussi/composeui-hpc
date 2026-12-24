@@ -1261,6 +1261,16 @@ Pitfalls:
   still write in the moved folder for a moment, because it works in the folder and not by its path.
   So `rm` is tried again, 10 times at most. A hidden folder left by a removal that failed is removed
   first. The listing of the stored runs leaves it out.
+- **A send can make a removed folder again.** The computer that sends the run sleeps between two
+  tries. Meanwhile, another one takes the run over, cancels it, and removes it: nothing is left to
+  tell the next try. So `remove` leaves `.never-sent-<name>` before it frees the name, or just
+  after on a full disk without hard links. A send that fails on its own leaves none: its next try
+  would be refused.
+  - Pitfall: these files would fill the workspace. A file's age says that it is of no use only if a
+    send can't outlast it. So `RunJobs` stops trying a send after `SEND_LIMIT`, a day of the wall
+    clock, as `time.monotonic` stops while the computer sleeps. `PlainProvider.send` makes no folder
+    after it either: the computer can sleep inside one try. `remove` deletes the files older than
+    `NEVER_SENT_DAYS`, 30 days.
 - **A `tar` that fails before its first byte is a `TransferError`; one that fails later is
   not always.** When a requested file is missing, `tar` still ends the archive: the check of
   the members fails first, with `UnsafeArchiveError`. Either way, nothing is written.

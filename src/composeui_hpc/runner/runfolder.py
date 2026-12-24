@@ -14,7 +14,7 @@ import re
 import shlex
 import tarfile
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Optional
 
@@ -166,6 +166,7 @@ EARLIER_CHECK = (
 )
 
 _EXIT_EXISTS = 3  # the exit code of the creation command when the folder exists
+_EXIT_REFUSED = 4  # and when the attempt must not be made: the reason is on standard error
 _UNIT_NAME = re.compile(r"[A-Za-z0-9_.-]+")
 # a systemd-run that waits on a user bus that doesn't answer must not hold the run back
 _MEMORY_PROBE_S = 10
@@ -238,7 +239,7 @@ class RetrievedFile:
 
 
 class RunFolderError(Exception):
-    """The run folder couldn't be made on the machine."""
+    """The run folder couldn't be made on the machine, or the attempt must not start there."""
 
 
 class RunFolderExistsError(RunFolderError):
@@ -576,13 +577,41 @@ def app_files(files: Mapping[str, bytes]) -> dict[PurePosixPath, bytes]:
     return checked
 
 
+NEVER_SENT = ".never-sent-"
+"""The start of the name of an empty file beside the run folders: an attempt never to send again.
+
+A removal leaves it for an attempt canceled or removed before its start.
+The computer that sends it may not know yet, such as one that sleeps between two tries of
+its send: it would compute the run again. On a full disk, it is the folder's ``run.sh`` instead.
+"""
+
+NEVER_SENT_DAYS = 30
+"""The days that a ``NEVER_SENT`` file stays: a later removal that leaves one removes the older.
+
+Much longer than a send can last before it makes its folder: see ``SEND_LIMIT``.
+"""
+
+SEND_LIMIT = timedelta(days=1)
+"""How long after its start a send can still make its run folder, such as on a computer that slept.
+
+``RunJobs`` doesn't try a send again after it either. The wall clock measures it:
+``time.monotonic`` stops while the computer sleeps.
+"""
+
 # mkdir without -p fails when the folder exists: two runs with the same ID never share it.
+# NEVER_SENT is read once the folder is made: a removal leaves it before it frees the name, or
+# just after on a full disk without hard links.
+# $1: the run folder.
 _CREATE = f"""umask 077
-if ! mkdir -- "$1"; then
-  [ -e "$1" ] && exit {_EXIT_EXISTS}
+d=$1
+chpc_refuse() {{ rm -rf -- "$d"; echo "$1" >&2; exit {_EXIT_REFUSED}; }}
+if ! mkdir -- "$d"; then
+  [ -e "$d" ] && exit {_EXIT_EXISTS}
   exit 1
 fi
-mkdir -- "$1/run" && tar -x -f - -C "$1" || {{ rm -rf -- "$1"; exit 1; }}
+[ ! -e "$(dirname -- "$d")/{NEVER_SENT}$(basename -- "$d")" ] ||
+  chpc_refuse "The run was canceled or removed: it isn't sent again."
+mkdir -- "$d/run" && tar -x -f - -C "$d" || {{ rm -rf -- "$d"; exit 1; }}
 """
 
 
@@ -601,7 +630,7 @@ def create_run_folder(
     app's files, by their path in ``run/``, as ``app_files`` checks them. The computer that starts
     the run holds it. The folder is readable by the account only. Raise ``RunFolderExistsError``
     when the folder exists, and ``RunFolderError`` when it can't be made; a folder half made is
-    removed.
+    removed. ``RunFolderError`` too for an attempt that a removal left never to send.
     """
     folder = request_file.attempt.folder
     if not folder.is_absolute():
@@ -628,8 +657,10 @@ def create_run_folder(
     if completed.returncode == _EXIT_EXISTS:
         msg = f"The run folder exists already: {folder}"
         raise RunFolderExistsError(msg)
+    error = completed.stderr.decode(errors="replace").strip()
+    if completed.returncode == _EXIT_REFUSED:
+        raise RunFolderError(error)
     if completed.returncode != 0:
-        error = completed.stderr.decode(errors="replace").strip()
         msg = f"The run folder {folder} couldn't be made: {error}"
         raise RunFolderError(msg)
 

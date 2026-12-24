@@ -70,13 +70,17 @@ from composeui_hpc.runner.runfolder import (
     EXIT_NO_RUN_FOLDER,
     FORMAT_CHOICE,
     FREES_LAUNCHED,
+    NEVER_SENT,
+    NEVER_SENT_DAYS,
     REQUEST_FORMAT,
+    SEND_LIMIT,
     START_DIED,
     SYNC,
     FolderState,
     RequestFile,
     Retrieval,
     RetrievedFile,
+    RunFolderError,
     app_files,
     create_run_folder,
     run_script,
@@ -453,6 +457,11 @@ printf '%s\\n' "$2" > "$d/holder.tmp" && mv -f "$d/holder.tmp" "$d/holder"
 # left by a removal that failed goes first.
 # The run's cgroup goes too, if run.sh was killed before it removed it: rmdir removes only an
 # empty one, and a process left in it keeps it.
+# An attempt that never wrote a pid leaves its NEVER_SENT file:
+# the computer that sends it can be between two tries, and would make it again. Its own failed
+# send leaves none, unless the run was canceled. The files older than NEVER_SENT_DAYS go: no send
+# lasts that long. A full disk can refuse a new file: the folder's run.sh takes its
+# name then, by a hard link, or once the folder is moved where the file system has none.
 # $1: the run folder; $2: this computer; $3: never-launched for the folder of a failed send,
 # which is kept once a computer has launched the run.
 _REMOVE = (
@@ -478,8 +487,19 @@ if [ ! -e "$d/exit_code" ]; then
   fi
 fi
 [ ! -f "$d/cgroup" ] || rmdir -- "$(cat "$d/cgroup")" 2>/dev/null || :
+m=
+if [ -e "$d/cancel_requested" ] || [ "$3" = any ]; then
+  if [ ! -e "$d/pid" ]; then
+    find "$(dirname -- "$d")/." -maxdepth 1 -type f -name '{NEVER_SENT}*' \
+      -mtime +{NEVER_SENT_DAYS} -exec rm -f -- {{}} + 2>/dev/null || :
+    m=$(dirname -- "$d")/{NEVER_SENT}$(basename -- "$d")
+    (: > "$m") 2>/dev/null ||
+      {{ ln -f -- "$d/run.sh" "$m" && touch -- "$m"; }} 2>/dev/null || :
+  fi
+fi
 t=$(dirname -- "$d")/.removing-$(basename -- "$d")
 {{ [ ! -e "$t" ] || rm -rf -- "$t"; }} && mv -- "$d" "$t" || exit 1
+[ -z "$m" ] || [ -e "$m" ] || {{ mv -f -- "$t/run.sh" "$m" && touch -- "$m"; }} 2>/dev/null || :
 n=1
 while [ "$n" -lt 10 ] && ! rm -rf -- "$t" 2>/dev/null; do n=$((n + 1)); sleep 0.2; done
 rm -rf -- "$t"
@@ -685,6 +705,8 @@ class PlainProvider:
         the space for the inputs and the copies of the inputs from earlier runs, before the run
         folder is made, and the errors of ``check_earlier`` for those inputs. Raise
         ``RunFolderExistsError`` when the folder exists: draw a new run ID and try again. Raise
+        ``RunFolderError`` when it can't be made, for an attempt canceled or removed since a first
+        try, and when the computer slept more than a day before the folder is made. Raise
         ``InputChangedError`` for an input that changed since ``FileList.dated``. Raise
         ``RequestRefusedError`` when the run takes more cores than the machine has, or allows
         cores that the machine hasn't. A send that fails removes the folder, so that a retry
@@ -694,6 +716,7 @@ class PlainProvider:
         checked = app_files(files or {})
         script = self.script(attempt)
         workspace = self.machine.workspace
+        began = self._clock()
         cores = self._make_workspace()
         if self.machine.kind.cores is ALL_CORES:
             self._check_cores(attempt.request, cores)
@@ -701,6 +724,9 @@ class PlainProvider:
         if inputs is not None or attempt.request.earlier_inputs:
             check_free_space(self.transport, workspace, needed, timeout=self.timeout)
         request_file = RequestFile(attempt=attempt, computer=self.computer)
+        if self._clock() - began > SEND_LIMIT:
+            msg = f"The send of the run {attempt.name} began more than a day ago: send it again."
+            raise RunFolderError(msg)
         create_run_folder(self.transport, request_file, script, timeout=self.timeout, files=checked)
         folder = attempt.folder
         try:
@@ -1047,7 +1073,8 @@ class PlainProvider:
         holds the run, ``ProviderError`` when the run goes on (cancel it first),
         ``UnreadableError`` when ``request.json`` is missing or not in this version's format,
         as nothing then proves that ComposeUI HPC made the folder, and ``RunBusyError`` when
-        the lock isn't free within ``timeout``. The folder is then kept.
+        the lock isn't free within ``timeout``. The folder is then kept. An attempt removed before
+        its start can't be sent again.
         """
         _remove(self, ref)
 

@@ -863,6 +863,13 @@ nothing proves that the companion made it, so the companion never removes it.
   companion's format. A run canceled before `run.sh` wrote its `pid` is removed at once.
   `run.sh` writes its `pid` under the same lock: either the removal finds `pid` and refuses, or
   `run.sh` finds the folder gone and starts nothing.
+- **A run canceled or removed is never sent again.** The computer that sends it can sleep between
+  two tries, and not know it. The removal of a run that never wrote its `pid`
+  leaves a hidden file, `.never-sent-<run folder's name>`, in the workspace.
+  The send that finds it is refused. A send that fails leaves none, unless the run was canceled, so
+  that its next try works.
+  The app doesn't try a send again a day after it began, and a removal that leaves such a file
+  deletes those older than 30 days: a send makes no folder that long after it began.
 - **Sizes.** The size of each folder, also one that can't be read, and the workspace's total,
   with a warning past the machine's `workspace_warn_gb`. They are read in a command of their
   own, after the list: on a large workspace it can be slow or pass its timeout, 5 minutes,
@@ -900,8 +907,9 @@ nothing proves that the companion made it, so the companion never removes it.
    `run/`, then `run.sh` and `request.json`.
 5. `state` becomes `sent`. The run then waits for its cores.
 
-- A dropped connection while sending: up to 3 retries from the start, with a growing delay, then
-  the run is `failed` with the reason, and the remote folder is removed.
+- A dropped connection while sending: up to 3 retries from the start, with a growing delay, and none
+  once the send began more than a day ago (§10), then the run is `failed` with the reason, and the
+  remote folder is removed.
 - A send can fail here once the machine has marked the run `sent`, such as when the computer slept
   before the answer. Another computer can have taken the run over, and launched it, since. So the
   removal checks `holder` under the run folder's lock, as any removal does (section 10), and keeps a
