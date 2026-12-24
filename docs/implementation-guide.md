@@ -990,8 +990,13 @@ Pitfalls:
   cores that no booking holds.
 - **A second booking of one run must start its 5 minutes again.** With the time of the first one, a
   run launched again after 4 min 58 s has 2 s to write its `pid`. If its command is stopped on the
-  machine meanwhile, or stops waiting for `pid`, the lock is free, and another run takes the cores
-  that it starts on.
+  machine meanwhile, or stops waiting for `pid`, the lock on the bookings is free. Where the lock on
+  `launched` can't be seen, another run then takes the cores that it starts on.
+- **A slow start must keep its cores.** Once no launch waits for it, a `run.sh` that takes more than
+  5 minutes to write its `pid`, such as on an overloaded machine, would find its cores given to
+  another run. So the script looks whether `run.sh` holds the lock on `launched`. A free lock
+  isn't enough: `run.sh` frees it once `pid` is written, so the script reads `pid` again. When the
+  lock can't be seen, such as that of a run launched by version 0.1.0, the 5 minutes decide alone.
 - **A start that failed must free its cores.** Its booking would last 5 minutes more: the run,
   behind a waiting one, would find its own cores taken and not be tried. The launch removes the
   run's `cores` file, and a booking without `pid` nor `cores` is stale. A full disk refuses a new
@@ -1078,28 +1083,30 @@ folder. Twenty bookings at once on sixteen cores never share one. A booking wait
 holds the lock, and doesn't wait for another booking whose script is half sent. A command killed
 keeps the lock until its script ends, and a run starts after its connection has ended. Each kind of
 stale booking is freed, and each kind of live one is kept. A run booked again keeps its cores, and
-has 5 minutes from then to write its `pid`. A Hypothesis property checks the queue, and another
-checks that the script reads and writes core lists as `runner/cores.py` does. A run with allowed
-cores books them while lower cores are free, and waits while they are booked and others are free.
-`ALL_CORES` books among the affinity's cores, and a run bigger than the machine, or than its allowed
-cores there, is refused. A count leaves out the cores of a live booking, counts those of a stale
-one, and writes nothing; a count that can't be read is a `BookingError`. So is a booking with a
-damaged `bookings.json`, or on a full disk.
-`tests/contract/test_provider.py` books every run, with `ALL_CORES`. It runs a run on its core while
-the next one waits as `waiting_for_cores`, keeps the core of a run whose start is slower than the 5
-minutes of its booking, frees that of a run whose start failed, shows a run booked and never
-launched as `waiting_for_cores` and starts it on its cores, refuses a second launch, refuses a run
-bigger than all the cores, or with allowed cores off the machine, before its folder is made, runs a
-run on its allowed cores, counts the cores and the free ones while a run holds one, and removes a
-folder that can't be marked `sent`. A run whose launch can't lock `launched` waits, without its
-cores. A launch waits for a reader of this lock. A launch killed as it makes `launched` leaves a run
-that waits. The start is on the disk also with an old `sync`. A start goes on where a hard link
-hides its lock. A start whose `launched` names another machine, or comes from an older version
-meanwhile, is left alone. A run removed as it starts says so. A launch that can't lock the bookings
-says why in the run folder. Why a launch failed is read on every computer until the next launch, and
-is cut to its size. `tests/app/test_jobs.py` checks the line with allowed cores: a run behind starts
-on its own free core, and doesn't take a core freed during the round of the run ahead. A run that
-can't start behind a waiting one is tried at each round.
+has 5 minutes from then to write its `pid`. After them, a start that holds the lock on `launched`
+keeps its cores, and one that died frees them. A `pid` written while the script looks at the lock
+keeps them too, and a look that fails leaves the 5 minutes to decide. A Hypothesis property checks
+the queue, and another checks that the script reads and writes core lists as `runner/cores.py` does.
+A run with allowed cores books them while lower cores are free, and waits while they are booked and
+others are free. `ALL_CORES` books among the affinity's cores, and a run bigger than the machine, or
+than its allowed cores there, is refused. A count leaves out the cores of a live booking, counts
+those of a stale one, and writes nothing; a count that can't be read is a `BookingError`. So is a
+booking with a damaged `bookings.json`, or on a full disk. `tests/contract/test_provider.py` books
+every run, with `ALL_CORES`. It runs a run on its core while the next one waits as
+`waiting_for_cores`, keeps the core of a run whose start is slower than the 5 minutes of its
+booking, frees that of a run whose start failed, shows a run booked and never launched as
+`waiting_for_cores` and starts it on its cores, refuses a second launch, refuses a run bigger than
+all the cores, or with allowed cores off the machine, before its folder is made, runs a run on its
+allowed cores, counts the cores and the free ones while a run holds one, and removes a folder that
+can't be marked `sent`. A run whose launch can't lock `launched` waits, without its cores. A launch
+waits for a reader of this lock. A launch killed as it makes `launched` leaves a run that waits. The
+start is on the disk also with an old `sync`. A start goes on where a hard link hides its lock. A
+start whose `launched` names another machine, or comes from an older version meanwhile, is left
+alone. A run removed as it starts says so. A launch that can't lock the bookings says why in the run
+folder. Why a launch failed is read on every computer until the next launch, and is cut to its size.
+`tests/app/test_jobs.py` checks the line with allowed cores: a run behind starts on its own free
+core, and doesn't take a core freed during the round of the run ahead. A run that can't start behind
+a waiting one is tried at each round.
 
 ### Step 10: the `sshd` image (§16)
 

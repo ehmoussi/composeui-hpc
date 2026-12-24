@@ -19,10 +19,14 @@
 (* A booking without `pid` is stale 5 minutes after its run was last       *)
 (* booked: a run booked again starts them again. The spec takes no time    *)
 (* but this one: `FiveMinutes` can come at any moment, such as while a     *)
-(* computer sleeps. One case is left out, an assumption that nothing in    *)
-(* the code guarantees: a run.sh that has started, and that no command     *)
-(* waits for any more, writes its `pid` before its booking is 5 minutes    *)
-(* old, or never does.                                                     *)
+(* computer sleeps. A run.sh can be slower, with no command that waits for *)
+(* it any more: it holds a lock on `launched` until its `pid` is written,  *)
+(* and its booking stays (`SeesStarts`). Before, only the time counted:    *)
+(* with `SeesStarts` FALSE, two runs share the core.                       *)
+(*                                                                         *)
+(* One case is left out: a run.sh slower than the 5 minutes whose lock the *)
+(* booking doesn't see. Version 0.1.0 launched it or makes the booking, or *)
+(* it is on another node of a cluster, which doesn't show its locks.       *)
 (*                                                                         *)
 (* A run.sh can fail to write its `pid`, such as on a full disk. It then   *)
 (* removes `launched` and ends, without starting its command: the run can  *)
@@ -44,7 +48,8 @@ CONSTANTS
     Runs,
     Computers,
     OneCommand,  \* one command books and starts, under the lock
-    PidFirst     \* run.sh starts its command only once its `pid` is written
+    PidFirst,    \* run.sh starts its command only once its `pid` is written
+    SeesStarts   \* the booking of a run.sh that is starting stays, however slow it is
 
 NoRun == "none"
 Free == "free"
@@ -84,7 +89,8 @@ Init ==
 \* `is_stale` of bookings_remote.py
 Stale(r) ==
     \/ phase[r] = "ended"
-    \/ booking[r] = "old" /\ phase[r] # "running"
+    \/ /\ booking[r] = "old" /\ phase[r] # "running"
+       /\ ~(SeesStarts /\ phase[r] = "launched")
 
 \* the bookings, once the script has freed the stale ones
 Kept == [r \in Runs |-> IF Stale(r) THEN "none" ELSE booking[r]]
@@ -118,8 +124,6 @@ Start(c) ==
 \* run.sh writes `pid`, whether a command waits for it or not
 WritePid(r) ==
     /\ phase[r] = "launched"
-    \* the assumption: see the top
-    /\ booking[r] = "fresh" \/ \E c \in Computers : command[c] = r
     /\ phase' = [phase EXCEPT ![r] = "running"]
     /\ starts' = [starts EXCEPT ![r] = @ + 1]
     /\ UNCHANGED <<booking, command, lock>>

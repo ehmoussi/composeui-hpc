@@ -663,7 +663,12 @@ overlapping, across all their apps and computers:
   - its `pid` is unreadable, from another boot, or no longer its `run.sh` and its session holds
     no process;
   - it has no `pid`, and no `cores` file: its launch saw that `run.sh` can't start, and removed it;
-  - it has no `pid` 5 minutes after its last booking: its launch was stopped, or stopped waiting.
+  - it has no `pid` 5 minutes after its last booking, and no `run.sh` is seen starting: its launch
+    was stopped before it started `run.sh`, or `run.sh` died. A `run.sh` that is only slow holds the
+    lock on `launched`, and keeps its cores. The 5 minutes decide alone where this lock isn't seen:
+    for a run that version 0.1.0 launched, for a booking that a computer with version 0.1.0 makes,
+    and on a cluster whose nodes don't see each other's locks. A start that died there would else
+    hold its cores for ever.
 - A run booked again, such as by a retry after a drop, keeps the cores of its booking: its
   `run.sh` may already read them. The 5 minutes start again: another run can't take the cores while
   the new launch starts.
@@ -1365,8 +1370,8 @@ from the first version:
 - **The TLA+ specs** of `specs/` model a protocol that several machines share through files, where a
   wrong order of events is rare and silent. A model checker tries every order. The first one,
   `Bookings.tla`, holds the core bookings and the start of a run (section 9): two runs never share a
-  core, and a command never starts twice. It assumes that a `run.sh` that started writes its `pid`
-  within 5 minutes of its last booking, or never does, once no launch waits for it. `RunFolder.tla`
+  core, and a command never starts twice. It leaves out a `run.sh` slower than 5 minutes whose lock
+  the booking can't see (section 9). `RunFolder.tla`
   holds the run folder, from its send to its removal (sections 10 and 11): only the computer that
   holds a run removes it, a run that goes on keeps its folder, a send that fails removes no results,
   and a canceled run never computes. `Records.tla` holds what the apps of two computers record of a

@@ -30,14 +30,18 @@ import time
 from pathlib import Path
 from typing import AbstractSet, Any, Dict, List, Optional, Sequence
 
+if sys.platform != "win32":  # the companion reads this module's constants there too
+    import fcntl
+
 FORMAT_VERSION = 1
 LAUNCH_GRACE_S = 300
-"""How long a booking waits for its ``run.sh`` to write ``pid`` before it is stale.
+"""How long a booking waits for its ``run.sh`` to write ``pid`` before it can be stale.
 
-It counts from the run's last launch: a run booked again keeps its booking, with a new time.
+After it, the booking stays while ``run.sh`` holds its lock on ``launched``: it is starting. It
+counts from the run's last launch: a run booked again keeps its booking, with a new time.
 
-The lock is held from the booking until ``pid`` is written: only a launch that stopped waiting, or
-a command stopped on the machine, leaves a booking that waits for its ``pid``.
+The lock on the bookings is held from the booking until ``pid`` is written: only a launch that
+stopped waiting, or a command stopped on the machine, leaves a booking that waits for its ``pid``.
 """
 
 EXIT_NEWER = 3  # the bookings were written by a newer companion
@@ -113,6 +117,24 @@ def _alive(folder: Path, pid: int) -> bool:
         return False
 
 
+def _is_starting(folder: Path) -> bool:
+    """Return whether a ``run.sh`` that has no ``pid`` yet is seen alive.
+
+    It holds the lock that its launch took on ``launched``, and the kernel frees it when it dies. A
+    lock that can't be seen says no: version 0.1.0 takes none, and another node of a cluster may
+    not show it. A start that died there would else keep its cores for ever.
+    """
+    try:
+        with (folder / "launched").open() as launched:
+            # shared, as the look of START_DIED: two looks at once don't take each other for a start
+            fcntl.flock(launched, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
 def is_stale(booking: Dict[str, Any], boot: Optional[str], now: float) -> bool:
     """Return whether ``booking``'s run has ended: its cores are free again."""
     folder = Path(booking["folder"])
@@ -120,8 +142,12 @@ def is_stale(booking: Dict[str, Any], boot: Optional[str], now: float) -> bool:
         return True
     pid = _read(folder / "pid")
     if pid is None:  # run.sh hasn't started: it may still, unless its launch removed the cores
-        return not (folder / "cores").exists() or now - float(booking["booked_at"]) > LAUNCH_GRACE_S
-    if not pid.isdigit() or int(pid) == 0:
+        if not (folder / "cores").exists():
+            return True
+        if now - float(booking["booked_at"]) <= LAUNCH_GRACE_S or _is_starting(folder):
+            return False
+        pid = _read(folder / "pid")  # run.sh frees the lock once it has written it
+    if pid is None or not pid.isdigit() or int(pid) == 0:
         return True
     if _read(folder / "boot_id") != boot:  # the machine restarted since
         return True

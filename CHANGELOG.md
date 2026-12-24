@@ -104,6 +104,10 @@ release until version 1.0.
   version 0.1.0 has sent keep their old `run.sh`, and still show "Starting".
 - **A run launched again keeps its cores while it starts.** Its 5 minutes to start count from that
   launch, not from the first one: another run can't take its cores as it starts.
+- **A run slow to start keeps its cores.** After 5 minutes, such as on an overloaded machine,
+  another run could take them, and the two ran on the same cores. Update ComposeUI HPC on each of
+  your computers: the problem remains for the runs that version 0.1.0 starts, and when it starts
+  another run.
 - **A damaged `bookings.json` on a machine says what to do.** The error of a launch, or of a count
   of the free cores, was a Python traceback. It now names the file, and says when to remove it.
 

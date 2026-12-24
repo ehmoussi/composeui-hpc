@@ -212,6 +212,9 @@ def _slow_start(trace: _Trace) -> None:
             waiting = pool.submit(trace.launch_in_vain, "B")
             # held until B waits for the bookings' lock, or has ended without it
             wait_until(lambda: waiting.done() or _waits_for(trace.bookings_lock))
+            if waiting.done():
+                msg = "B didn't wait for the start of A"
+                raise RuntimeError(msg)
         starting.result(DEADLINE_S)
         waiting.result(DEADLINE_S)
     trace.log()
@@ -279,19 +282,43 @@ def _ended_before_its_start(trace: _Trace) -> None:
     trace.end("A")
 
 
-def _died_before_its_start(trace: _Trace) -> None:
-    """Kill the run.sh of A once no launch waits for it: A waits, and starts at its next launch."""
-    timeout, trace.provider.timeout = trace.provider.timeout, 2
-    with (trace.folder("A") / "lock").open("a") as lock:  # run.sh writes pid under it
+@contextlib.contextmanager
+def _start_left_alone(trace: _Trace, run: str) -> Iterator[None]:
+    """Hold `run` before its `pid`, once its launch has stopped waiting for it."""
+    with (trace.folder(run) / "lock").open("a") as lock:  # run.sh writes pid under it
         fcntl.flock(lock, fcntl.LOCK_EX)
+        timeout, trace.provider.timeout = trace.provider.timeout, 2
         try:
-            trace.provider.launch(trace.attempts["A"])
+            trace.provider.launch(trace.attempts[run])
         except ProviderError as error:
             if "hasn't started yet" not in str(error):
                 raise
+        else:
+            msg = f"{run} started, and it was held"
+            raise RuntimeError(msg)
+        finally:
+            trace.provider.timeout = timeout
         trace.log()
+        yield
+
+
+def _slower_than_its_launch(trace: _Trace) -> None:
+    """Hold the start of A past its 5 minutes, and no launch waits for it: A keeps the core."""
+    with _start_left_alone(trace, "A"):
+        trace.five_minutes()
+        trace.launch_in_vain("B")
+        trace.log()
+    wait_until((trace.folder("A") / "pid").exists)
+    trace.log()
+    trace.end("A")
+    trace.launch("B")
+    trace.end("B")
+
+
+def _died_before_its_start(trace: _Trace) -> None:
+    """Kill the run.sh of A once no launch waits for it: A waits, and starts at its next launch."""
+    with _start_left_alone(trace, "A"):
         kill_starting(trace.folder("A"))
-    trace.provider.timeout = timeout
     trace.log()
     trace.launch_in_vain("B")
     trace.launch("A")
@@ -346,6 +373,7 @@ def record(folder: Path) -> list[Path]:
         _slow_start,
         _refused_pid,
         _ended_before_its_start,
+        _slower_than_its_launch,
         _died_before_its_start,
     ):
         name = steps.__name__.strip("_")

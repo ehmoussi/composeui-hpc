@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import errno
 import json
 import os
 import shutil
@@ -526,6 +527,79 @@ def test_a_run_booked_again_has_the_whole_grace_to_start(
     _age_the_bookings(home, 120)
 
     assert _book(transport, other, 1, (0,)) == NoFreeCores(())
+
+
+@pytest.mark.parametrize(
+    ("launched", "lock", "kept"),
+    [
+        (os.uname().nodename, fcntl.LOCK_EX, True),
+        (os.uname().nodename, fcntl.LOCK_SH, False),
+        (os.uname().nodename, None, False),
+        ("another-node", None, False),
+        ("", None, False),
+    ],
+    ids=["alive", "died, looked at", "died", "unseen on another node", "version 0.1.0"],
+)
+def test_a_start_past_the_grace_keeps_its_cores_while_it_is_seen_alive(  # noqa: PLR0913 (fixtures)
+    transport: Transport,
+    home: Path,
+    tmp_path: Path,
+    *,
+    launched: str,
+    lock: Optional[int],
+    kept: bool,
+) -> None:
+    """No launch waits for its ``pid`` any more, and it can still come: run.sh holds the lock.
+
+    A check that looks at the lock shares it: it is no start. Where no lock is seen, the time
+    decides alone.
+    """
+    run, other = _run_folder(tmp_path, "run"), _run_folder(tmp_path, "other")
+    _book(transport, run, 1, (0,))
+    _age_the_bookings(home, bookings_remote.LAUNCH_GRACE_S + 60)
+    (run / "launched").write_text(launched)
+
+    with (run / "launched").open() as file:
+        if lock is not None:
+            fcntl.flock(file, lock)
+        answer = _book(transport, other, 1, (0,))
+
+    assert answer == (NoFreeCores(()) if kept else Booked((0,), (0,)))
+
+
+def test_a_start_whose_lock_can_t_be_read_has_the_grace_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It says nothing of the start: one that died would hold its cores for ever."""
+    folder = _run_folder(tmp_path, "run")
+    (folder / "cores").write_text("0\n")
+    (folder / "launched").touch()
+
+    def no_locks(_file: object, _operation: int) -> None:
+        raise OSError(errno.ENOLCK, os.strerror(errno.ENOLCK))
+
+    monkeypatch.setattr(fcntl, "flock", no_locks)
+    grace = bookings_remote.LAUNCH_GRACE_S
+
+    assert not bookings_remote.is_stale({"folder": str(folder), "booked_at": 0}, BOOT_ID, grace)
+    assert bookings_remote.is_stale({"folder": str(folder), "booked_at": 0}, BOOT_ID, grace + 1)
+
+
+def test_a_pid_written_during_the_look_keeps_the_cores(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, start_run: Callable[[Path, str], None]
+) -> None:
+    """run.sh writes ``pid``, then frees the lock: a free lock doesn't say yet that it died."""
+    folder = _run_folder(tmp_path, "run")
+    (folder / "cores").write_text("0\n")
+    (folder / "launched").touch()
+
+    def started_meanwhile(_file: object, _operation: int) -> None:
+        start_run(folder, "sleep 600\n")
+
+    monkeypatch.setattr(fcntl, "flock", started_meanwhile)
+    now = bookings_remote.LAUNCH_GRACE_S + 1
+
+    assert not bookings_remote.is_stale({"folder": str(folder), "booked_at": 0}, BOOT_ID, now)
 
 
 def _age_the_bookings(home: Path, seconds: float) -> None:
