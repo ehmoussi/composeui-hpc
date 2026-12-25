@@ -444,7 +444,8 @@ hpc.earlier_path(attempt, base)  # <run folder>/earlier/<earlier folder's name>/
   `jobs.retry` call it before they record the run or the attempt. It walks the folder within
   the provider's `timeout`: a folder of very many files can pass it.
 - **`run.sh` checks again before it copies.** An earlier run removed after the send makes the run
-  `failed`, with the exit code `91` and the reason in the log. The command never starts.
+  `failed`, with the exit code `91` and the reason in the log. So does one removed during the copy,
+  or just after it. The command never starts.
 - **A path inside another path of the same earlier run is refused:** it would be copied twice.
   The same path given twice is copied once.
 - **The earlier run must still be on the machine.** The app layer removes a run folder once

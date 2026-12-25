@@ -1006,8 +1006,9 @@ the inputs. Their content depends on the attempt: its folder on the machine, its
     (`exit_code`, or its session gone); no part of the path is a link, and no link in it is
     absolute or leads out of it, or the copy would share the earlier run's files.
   - **No lock on the earlier folder:** a retrieval holds it for its whole tar stream, and a copy
-    only reads. A removal during the copy makes `cp` fail, and the run with it. The holder isn't
-    needed: any computer of the account can read the folder.
+    only reads. A removal during the copy fails the run: it moves the folder first, and `run.sh`
+    looks after the copy whether the folder is still there. `cp` alone can miss it. The holder
+    isn't needed: any computer of the account can read the folder.
   - **The earlier run must still be on the machine.** `RunRequest.keep_on_machine` keeps a run
     folder that `remove_after_retrieval` would remove. A big file left out of the choice of
     files keeps it too. Later, patterns of files left on the machine, the mirror of
@@ -1277,7 +1278,7 @@ command that started in another folder than on a server.
 | The connection drops during a takeover or a retrieval | The lock goes with the session. `holder` names one computer, whole; nothing is retrieved; try again |
 | Another app removes the run folder just before a takeover, a retrieval or a removal | The remote copy is gone: a takeover or a retrieval says so, a removal does nothing |
 | An input from an earlier run is gone, still runs, or holds a link out of it, at Run | Run refused before it is recorded, with the reason: `EarlierRunGoneError` for a folder gone, so that the app can send the file as an external input instead |
-| An earlier run is removed between the send and the copy, such as while the run waits for its cores | `run.sh` checks again before it copies: `failed`, exit code `91`, the reason in the log; the command never starts |
+| An earlier run is removed between the send and the copy, such as while the run waits for its cores | `run.sh` checks again before it copies: `failed`, exit code `91`, the reason in the log; the command never starts. So does a removal during the copy, or just after it, also when `cp` says that it succeeded |
 | Cancel during the copy of an input from an earlier run | The copy runs in the background, as the command does: it ends, and the run is `canceled` |
 
 ## 14. Views

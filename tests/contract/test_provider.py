@@ -3626,6 +3626,53 @@ def test_an_earlier_run_removed_after_the_send_fails_the_run_at_its_start(
     assert not (_folder(ref) / "run" / "started").exists()
 
 
+def test_an_earlier_run_removed_during_the_copy_fails_the_run(
+    provider: PlainProvider, on_path: Callable[[str, str], None], tmp_path: Path
+) -> None:
+    """``cp`` can list a folder just emptied, and succeed: the command never starts on that."""
+    earlier = _earlier_run(provider)
+    copying, removed = tmp_path / "copying", tmp_path / "removed"
+    # it copies nothing, and says that it succeeded
+    on_path(
+        "cp",
+        f": > {shlex.quote(str(copying))}\n"
+        f"while [ ! -e {shlex.quote(str(removed))} ]; do sleep 0.02; done\n",
+    )
+    ref = provider.start(
+        _continuing(provider, ": > started", EarlierInput(earlier.folder, PurePosixPath("base")))
+    )
+    try:
+        _wait_for_file(copying)
+        provider.remove(earlier)
+    finally:
+        removed.touch()
+
+    state = _wait_for_state(provider, ref, ExecutionState.failed, ExecutionState.completed)
+
+    assert state.reason == "An input from an earlier run couldn't be copied: see the log."
+    log = (_folder(ref) / "run" / "log").read_text(encoding="utf-8")
+    assert "The earlier run run-1 was removed during the copy." in log
+    assert not (_folder(ref) / "run" / "started").exists()
+
+
+def test_a_copy_that_fails_fails_the_run(
+    provider: PlainProvider, on_path: Callable[[str, str], None]
+) -> None:
+    """The earlier run is still there, and ``cp`` stops, such as on a full disk."""
+    earlier = _earlier_run(provider)
+    on_path("cp", "echo 'cp: No space left on device' >&2\nexit 1\n")
+    ref = provider.start(
+        _continuing(provider, ": > started", EarlierInput(earlier.folder, PurePosixPath("base")))
+    )
+
+    state = _wait_for_state(provider, ref, ExecutionState.failed, ExecutionState.completed)
+
+    assert state.reason == "An input from an earlier run couldn't be copied: see the log."
+    log = (_folder(ref) / "run" / "log").read_text(encoding="utf-8")
+    assert "cp: No space left on device" in log
+    assert not (_folder(ref) / "run" / "started").exists()
+
+
 def test_a_cancel_during_the_copy_ends_it_and_the_command_never_starts(
     provider: PlainProvider, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

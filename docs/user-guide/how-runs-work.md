@@ -116,8 +116,9 @@ The files of the run folder come in this order, each written by one part of Comp
 4. Writes `running` to `state`.
 5. Copies the inputs from earlier runs into `earlier/`, one at a time, each in the background
    so that a cancel ends it. A copy that fails ends the run with the exit code `91`
-   (`EXIT_EARLIER_INPUT`), its reason in the log; a cancel ends it with `143`. The cores are
-   booked during the copies, and the time limit doesn't count them.
+   (`EXIT_EARLIER_INPUT`), its reason in the log, as does an earlier run removed during its copy;
+   a cancel ends it with `143`. The cores are booked during the copies, and the time limit doesn't
+   count them.
 6. Runs the environment's setup lines, as given. Their `set -e` and their `IFS` end with them. A
    line that calls `exit`, or that fails under its own `set -e`, ends the run with the exit code
    `92` (`EXIT_SETUP`), its reason in the log: the command never starts. A line that sets an `EXIT`

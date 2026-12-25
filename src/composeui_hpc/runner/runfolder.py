@@ -640,7 +640,11 @@ def _copy_lines(attempt: Attempt) -> list[str]:
         '  [ -z "$chpc_cancel" ] || kill -TERM "$chpc_child" 2>/dev/null',
         "  chpc_wait",
         "  chpc_child=",
-        '  return "$chpc_code"',
+        '  [ "$chpc_code" -eq 0 ] || return "$chpc_code"',
+        # A removal moves the folder first: still there, nothing went during the copy. cp alone
+        # can't tell: a folder emptied just before cp lists it is copied empty, without an error.
+        '  [ -d "$1" ] || {',
+        '    echo "The earlier run $chpc_n was removed during the copy." >&2; return 1; }',
         "}",
         "chpc_copied() {",
         (
