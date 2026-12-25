@@ -1540,8 +1540,8 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   the jobs of its sessions start and end: a holder read across one of them, or during the
   takeover of this run, is dropped. It doesn't see the takeover of another window of the app. So
   `taken_over` reads the holder again once it has written: when this computer holds the run, the
-  run is `sent` again. When the machine doesn't answer that second read, the run stays
-  `taken_over`: take it over again then.
+  run is `sent` again. When the machine doesn't answer that second read, or has moved or been
+  removed meanwhile, the run stays `taken_over`: take it over again then.
 - The transfers of another session or app on this computer (done): the records are shared, but
   `_sending` and `_retrieving` are one `RunJobs`'s. `RunRecordTable.claim(attempt)` takes the
   attempt's claim, a `flock` (`msvcrt.locking` on Windows) on a file of the folder
@@ -1762,6 +1762,12 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
 - The rule of edits is `check_change(old, new, runs)` (runner) with `RunRecordTable.holding`
   (app). The dialog locks the fields, and the app checks again in `update_machines`: a run can
   start while the dialog is open.
+- Pitfall: a job reads the machine, asks it for a few seconds, and only then records the run. An
+  edit in between sees no run, and passes. The run would be sent to the old address and looked for
+  at the new one. So each job that reads the machine before it writes such a record calls
+  `refuse_changed` (`app/checks.py`) just after the write, never before: the edit reads the records
+  under the file's lock, and the job reads the file under it. When it refuses, the job puts the
+  records back as they were (`withdraw` and `put_back` in `app/records.py`).
 - `RunJobs.remove(runs)` and `RunJobs.take_over(run, folder, add_to_study=...)`. A removed run
   gets the transfer state `removed`, which holds no machine, and the execution state that the stored
   run was read with.

@@ -72,6 +72,9 @@ reads the folders of the run's abandoned attempts first:
   session or app of your computer still sends the run. For a run whose state was never read, it
   also fails while another app locks the run folder, such as for a retrieval. Follow the run again
   once that has ended.
+- **It fails too when the machine moves meanwhile:** its name, address, workspace or kind changes,
+  or it is removed. The attempts that the job would follow stay `abandoned`. Follow the run again
+  once the machine has its old settings back.
 
 ## A study that moved
 
@@ -149,6 +152,9 @@ does it read the run's state, and retrieve the run once it has ended.
   `RequestRefusedError` while the app sends, retrieves, copies or takes over the run, and while
   another session of the app retrieves, copies or takes it over. The other computer then still holds
   the run.
+- **The job fails with `RequestRefusedError` when the machine moves meanwhile:** its name, address,
+  workspace or kind changes, or it is removed. The records are as before, but your computer holds
+  the run. Take it over again once the machine has its old settings back.
 - **A run that your computer recorded before keeps its record,** such as one that it started.
   The folder becomes the input folder of all its attempts, as with `jobs.relocate`. Its transfer
   state is `sent` again.

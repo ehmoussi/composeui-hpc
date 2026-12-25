@@ -73,6 +73,8 @@ release until version 1.0.
 - **Two apps on your computer no longer retrieve the same run.** When one took over a run of the
   other, both still followed it, and its results could go to the first one alone. The first app now
   shows the run as taken over, and the second one gets the files. Update ComposeUI HPC in both apps.
+- **A run that another computer holds no longer shows as failed when its retrieval here fails.** It
+  stays shown as taken over, and its machine can be changed.
 - **A run canceled or removed on another computer no longer starts again.** A computer that slept
   between two tries of its send sent the run again, and computed it. The machine now refuses the
   send of a run removed there, and the run shows as failed, with the reason. The app also stops
@@ -95,6 +97,11 @@ release until version 1.0.
   until the send has ended. A run that was sent or launched just before the app stopped is followed
   again, and no longer shows as failed. At Open, a send that the app's stop cut no longer shows as
   failed while another app locks its folder: the next Open ends it.
+- **A run no longer gets lost when its machine is edited as it starts.** When you changed
+  the address of a machine during the few seconds of a run's checks, the run went to the old
+  address. The app then looked for it at the new one, and refused to change the address back. The
+  run is now refused, and nothing is sent. So it is when you change the machine's name, workspace or
+  kind, or remove it. Retry, "Take over" and "Follow again" are refused in the same way.
 - **A removed run no longer shows as going on.** When you removed a run before the app read that it
   had ended, the app checked it for ever, and its machine couldn't be removed.
 - **A run no longer computes when the machine's disk is full as it starts.** `run.sh` started the
