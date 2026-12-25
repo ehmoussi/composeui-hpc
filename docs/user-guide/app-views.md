@@ -706,6 +706,11 @@ class App:
 - **A run can start while the dialog is open:** check again with `check_change` in
   `update_machines`, as `save_machine` does. A `RefusedError` from `save_machine` keeps the
   dialog open, with its message.
+- **A machine can change while a run starts on it:** the job of `jobs.run` then fails with
+  `RequestRefusedError`, and nothing is sent. So do those of `jobs.retry`, `jobs.take_over` and
+  `jobs.follow_again`. This covers the name, address, workspace and kind, and the removal of the
+  machine. For a run or a retry, the user tries again. For a takeover or "Follow again", the user
+  first gives the machine its old settings back: the run is there.
 - **"Remove" asks first.** `machine_removed` gives the machine's name. A refusal that your app
   shows with `screen.show_error` appears above the machines.
 - **The runs of a removed machine stay in the run table.** A machine whose runs are all

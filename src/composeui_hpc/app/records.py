@@ -760,6 +760,61 @@ def let_go(transfer: TransferState) -> bool:
     assert_never(transfer)
 
 
+def withdraw(records: RunRecordTable, attempt: Attempt, state: TransferState) -> None:
+    """Forget an attempt just recorded in ``state``, before anything of it is sent or retrieved.
+
+    Its run goes with it when it has no other attempt: nothing of the run stays. Nothing is
+    forgotten once its transfer state is another one: another session has written it since.
+    """
+    key = (attempt.run_id, attempt.number)
+    with records.connection() as db:
+        for table_name in ("events", "attempts"):
+            db.execute(
+                f"DELETE FROM {table_name} WHERE run_id = ? AND number = ? AND EXISTS"  # noqa: S608 (the tables' names are written here)
+                " (SELECT 1 FROM states WHERE run_id = ? AND number = ? AND transfer = ?)",
+                (*key, *key, state.value),
+            )
+        db.execute(
+            "DELETE FROM runs WHERE id = ? AND NOT EXISTS"
+            " (SELECT 1 FROM attempts WHERE run_id = runs.id)",
+            (attempt.run_id,),
+        )
+
+
+def put_back(
+    records: RunRecordTable, attempt: Attempt, before: Sequence[RunRecord], at: datetime
+) -> None:
+    """Undo the record of a takeover of ``attempt``: its run had the attempts ``before``.
+
+    A transfer state that another session has written since ``sent`` stays, such as ``removed``.
+    """
+    with records.connection() as db:
+        db.execute("BEGIN IMMEDIATE")  # another session reads the run before or after, whole
+        known = [record for record in before if record.attempt.number == attempt.number]
+        if not known:
+            withdraw(records, attempt, TransferState.sent)
+        for record in known:
+            db.execute(
+                "UPDATE attempts SET request = ?, folder = ? WHERE run_id = ? AND number = ?",
+                (
+                    serialization.to_json(record.attempt.request),
+                    str(record.attempt.folder),
+                    attempt.run_id,
+                    attempt.number,
+                ),
+            )
+            records.set_choice(attempt, record.choice)
+            records.set_transfer(
+                attempt,
+                record.transfer,
+                at,
+                reason=record.transfer_reason,
+                unless=tuple(state for state in TransferState if state is not TransferState.sent),
+            )
+        for record in before[:1]:
+            records.relocate(attempt.run_id, record.run.request.input_folder)
+
+
 def note_launch(records: RunRecordTable, attempt: Attempt, reason: Optional[str]) -> None:
     """Write why the last launch of a waiting attempt failed, or ``None`` when it didn't.
 

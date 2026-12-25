@@ -325,8 +325,10 @@ it. In its thread, the job does these steps:
 
 1. It checks the request, then runs `true` on the machine, a command that does nothing: it shows
    that the machine answers. A machine that doesn't answer refuses the run: nothing is recorded.
-2. It records the run, then calls `add_to_study` with its ID. `add_to_study` writes to a
-   ComposeUI database, never to a view.
+2. It records the run, and reads the machine's settings again. If its name, address, workspace or
+   kind changed since the job began, or it was removed, the job fails and the run isn't recorded.
+   Else the job calls `add_to_study` with the run's ID. `add_to_study` writes to a ComposeUI
+   database, never to a view.
 3. It waits for the machine's other sends, unless its inputs are under 5 MB. The run's transfer
    state is then `waiting_to_send`, and its reason says how many sends come before it. Then the
    job sends the inputs and the app's files.
@@ -509,8 +511,9 @@ if can_retry(record):
   its results. `records.get(run_id)` gives the last attempt, `records.attempts(run_id)` each
   one.
 - **`jobs.retry` starts a job and returns it,** as `jobs.run` does. It checks the request, runs
-  `true` on the machine, records the attempt, then sends and launches it. The send waits for the
-  machine's other sends only, also while the first attempt's results are retrieved.
+  `true` on the machine, records the attempt, then sends and launches it. It refuses a machine that
+  moved during the checks, as `jobs.run` does. The send waits for the machine's other sends only,
+  also while the first attempt's results are retrieved.
 - **Once a send's transfer state shows `failed` or `send_canceled`,** `jobs.retry` accepts the run
   again, also while `transfer_ended` runs. It first removes the folder that the send may have left
   on the machine. The job fails when that folder can't be removed, or when its run was launched, or

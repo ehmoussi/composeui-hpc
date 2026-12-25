@@ -31,6 +31,7 @@ from composeui.core.services import ServiceError
 from composeui.core.view import MainView
 
 from composeui_hpc.app import (
+    RetrievalChoice,
     RunChecks,
     RunJobs,
     RunRecordTable,
@@ -38,7 +39,7 @@ from composeui_hpc.app import (
 )
 from composeui_hpc.app import checks as checks_module
 from composeui_hpc.app import jobs as jobs_module
-from composeui_hpc.app.checks import Round
+from composeui_hpc.app.checks import Round, refuse_changed
 from composeui_hpc.app.jobs import (
     LogConnection,
     LogEvent,
@@ -51,6 +52,7 @@ from composeui_hpc.app.jobs import (
 )
 from composeui_hpc.app.records import note_launch, started_next
 from composeui_hpc.runner.bookings import BOOKINGS_FOLDER, BookingError
+from composeui_hpc.runner.machines import check_change
 from composeui_hpc.runner.model import (
     SSH,
     WSL,
@@ -117,6 +119,7 @@ if TYPE_CHECKING:
 
     from composeui_hpc.app import RunRecord
     from composeui_hpc.runner.locks import FileClaim
+    from composeui_hpc.runner.providers import RunResults
 
 
 ENDED = tuple(state for state in ExecutionState if state.ended)
@@ -5009,3 +5012,398 @@ def test_an_app_keeps_its_name_while_it_runs_when_its_records_move(
     assert checks.provider("server").app == name
     later = RunChecks(location, lambda: [machine], computer="laptop")
     assert later.provider("server").app != name
+
+
+def _workspace_moved(machine: Machine) -> Machine:
+    return attrs.evolve(machine, workspace=machine.workspace.with_name("elsewhere"))
+
+
+def _as_if_removed(machine: Machine) -> Machine:
+    return attrs.evolve(machine, name="renamed")
+
+
+def _edited_before(
+    monkeypatch: pytest.MonkeyPatch,
+    app: App,
+    write: str,
+    edit: Callable[[Machine], Machine] = _workspace_moved,
+) -> list[Machine]:
+    """Edit the app's machine once, just before the records' ``write`` that holds it.
+
+    The app allows it: no run holds the machine yet. For ``set_transfer``, it is the first one to
+    ``sent``. Return the machine as it was, once edited.
+    """
+    real = getattr(RunRecordTable, write)
+    edited: list[Machine] = []
+
+    def edit_first(records: RunRecordTable, *args: Any, **options: Any) -> None:  # noqa: ANN401 (the method's own)
+        if not edited and (write != "set_transfer" or args[1] is TransferState.sent):
+            old = app.machine
+            check_change(old, edit(old), records.holding(old.name))
+            edited.append(old)
+            app.machine = edit(old)
+        real(records, *args, **options)
+
+    monkeypatch.setattr(RunRecordTable, write, edit_first)
+    return edited
+
+
+def _transfers(app: App, attempt: Attempt) -> list[str]:
+    """Return the transfer states that the attempt had, in order."""
+    with app.records.reading() as db:
+        rows = db.execute(
+            "SELECT value FROM events WHERE run_id = ? AND number = ? AND kind = 'transfer'"
+            " ORDER BY id",
+            (attempt.run_id, attempt.number),
+        ).fetchall()
+    return [row[0] for row in rows]
+
+
+MOVED = "The machine server was changed or removed meanwhile. Check its settings, then try again."
+
+
+def _of_another_kind(machine: Machine) -> Machine:
+    return attrs.evolve(machine, kind=WSL(address="Ubuntu", cores=(0,)))
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [_workspace_moved, _of_another_kind, _as_if_removed],
+    ids=["moved", "another kind", "removed"],
+)
+def test_a_run_whose_machine_changes_as_it_starts_is_refused(
+    app: App, monkeypatch: pytest.MonkeyPatch, edit: Callable[[Machine], Machine]
+) -> None:
+    """Sent to the machine as it was, the app would lose it."""
+    edited = _edited_before(monkeypatch, app, "add", edit)
+
+    error = app.outcome(app.jobs.run(request()))
+
+    assert isinstance(error, RequestRefusedError)
+    assert str(error) == MOVED
+    assert app.study == []
+    assert app.ended == []
+    assert app.records.holding("server") == ()  # it can be edited back
+    with app.records.reading() as db:
+        assert db.execute("SELECT id FROM runs").fetchall() == []
+    (app.machine,) = edited
+    assert _workspace(app) == []
+    app.wait_for(app.run("--steps", "1"), ExecutionState.completed)
+
+
+def test_a_run_starts_on_a_machine_whose_other_settings_change(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """They apply to the runs that start later: this one is still found."""
+    edited = _edited_before(
+        monkeypatch, app, "add", lambda old: attrs.evolve(old, send_confirm_mb=1)
+    )
+
+    app.wait_for(app.run("--steps", "1"), ExecutionState.completed)
+
+    assert len(edited) == 1
+
+
+def test_a_retry_whose_machine_changes_as_it_starts_is_refused(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The attempt before stays the run's last one, and can be tried again."""
+    run_id = app.run("--steps", "1", "--exit-code", "3")
+    before = app.wait_for_transfer(run_id, TransferState.retrieved)
+    app.wait(lambda: bool(app.ended))
+    edited = _edited_before(monkeypatch, app, "add_attempt")
+
+    error = app.outcome(app.jobs.retry(run_id, Resources(threads=1)))
+
+    assert str(error) == MOVED
+    assert app.records.get(run_id) == before
+    assert app.ended == [(run_id, TransferState.retrieved)]
+    (app.machine,) = edited
+    assert [folder.name for folder in _workspace(app)] == [run_id]
+    assert app.outcome(app.jobs.retry(run_id, Resources(threads=1))) == run_id
+    second = app.wait_for_transfer(run_id, TransferState.retrieved).attempt
+    assert second.number == 2
+    assert _transfers(app, second).count("waiting_to_send") == 1  # nothing of the refused one
+
+
+def test_a_takeover_whose_machine_changes_meanwhile_is_refused(
+    app: App, other_records: RunRecordTable, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing of the run is recorded here; once the machine is back, it is taken over again."""
+    run_id = _ended_elsewhere(app, other_records, tmp_path / "desktop")
+    here = tmp_path / "here"
+    here.mkdir()
+    stored = _stored(app)[run_id]
+    edited = _edited_before(monkeypatch, app, "add")
+
+    error = app.outcome(app.jobs.take_over(stored, here))
+
+    assert str(error) == MOVED
+    assert app.study == []
+    assert app.records.attempts(run_id) == ()
+    (app.machine,) = edited
+    assert app.outcome(app.jobs.take_over(_stored(app)[run_id], here)) == run_id
+    app.wait_for_transfer(run_id, TransferState.retrieved)
+
+
+@pytest.mark.parametrize("known", ["ended", "never read", "another request"])
+def test_a_run_taken_back_as_its_machine_changes_keeps_its_record(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, known: str
+) -> None:
+    """Its state, its input folder and its choice of files are those of before the takeover."""
+    now = datetime.now(timezone.utc)
+    if known == "never read":
+        run_id = _record(app, "whole", TransferState.sending).id
+        attempt = app.records.get(run_id).attempt
+    else:
+        run_id = app.run("--steps", "1", "--exit-code", "3")
+        attempt = app.wait_for_transfer(run_id, TransferState.retrieved).attempt
+    if known == "another request":
+        # asked here and never sent; another computer made the attempt with one thread
+        # and names the workspace by another path
+        link = tmp_path / "link"
+        link.symlink_to(app.machine.workspace)
+        laptop = app.jobs.provider("server")
+        linked = attrs.evolve(app.machine, workspace=PurePosixPath(link))
+        desktop = PlainProvider(linked, laptop.transport, computer="desktop")
+        made = desktop.next_attempt(attempt, Resources(threads=1))
+        attempt = laptop.next_attempt(attempt, Resources(threads=2))
+        app.records.add_attempt(attempt, now)
+        desktop.send(made)
+    _take_elsewhere(app, run_id)
+    app.records.set_transfer(attempt, TransferState.taken_over, now, reason="The desktop holds it.")
+    app.records.set_choice(attempt, RetrievalChoice((PurePosixPath("log"),), None))
+    before = app.records.attempts(run_id)
+    here = tmp_path / "here"
+    here.mkdir()
+    stored = _stored_attempt(app, attempt)
+    # an attempt recorded again holds the machine from then on, before it is ``sent``
+    write = "add_attempt" if known == "another request" else "set_transfer"
+    edited = _edited_before(monkeypatch, app, write)
+
+    error = app.outcome(app.jobs.take_over(stored, here))
+
+    assert str(error) == MOVED
+    assert app.records.attempts(run_id) == before
+    assert app.records.holding("server") == ()
+    (app.machine,) = edited
+    assert app.outcome(app.jobs.take_over(stored, here)) == run_id
+    assert app.records.get(run_id).run.request.input_folder == LocalPath(str(here))
+
+
+def _stored_attempt(app: App, attempt: Attempt) -> StoredRun:
+    """Return the run of ``attempt`` stored on the app's machine."""
+    (stored,) = (
+        run
+        for run in app.jobs.provider("server").stored_runs().runs
+        if run.ref.folder.name == attempt.folder.name
+    )
+    return stored
+
+
+def test_a_run_followed_again_as_its_machine_changes_stays_abandoned(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Found where the machine was, it would be checked where the machine is now."""
+    run_id = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(run_id, ExecutionState.running)
+    folder = app.folder(run_id)
+    app.jobs.abandon(run_id)
+    app.wait_unchecked("server")
+    edited = _edited_before(monkeypatch, app, "set_transfer")
+
+    error = app.outcome(app.jobs.follow_again(run_id))
+
+    assert str(error) == MOVED
+    assert app.records.get(run_id).transfer is TransferState.abandoned
+    (app.machine,) = edited
+    assert app.outcome(app.jobs.follow_again(run_id)) == run_id
+    (folder / GATE).touch()
+    app.wait_for_transfer(run_id, TransferState.retrieved)
+
+
+def _removed_once_read(monkeypatch: pytest.MonkeyPatch, app: App) -> None:
+    """Remove the app's machine from its list just after its folders are read."""
+    observe, old = PlainProvider.observe, app.machine
+
+    def then_removed(provider: PlainProvider, refs: Sequence[RunRef]) -> dict[RunRef, ObservedRun]:
+        found = observe(provider, refs)
+        check_change(old, None, app.records.holding("server"))
+        app.machine = _as_if_removed(old)
+        return found
+
+    monkeypatch.setattr(PlainProvider, "observe", then_removed)
+
+
+def test_a_launched_run_never_read_stays_abandoned_when_its_machine_changes(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The machine as it is now doesn't have the folder: it would pass for a failed send."""
+    run_id = "launched"
+    attempt = _attempt(app, run_id, "--steps", "1")
+    run = Run(id=run_id, request=attempt.request, computer="laptop")
+    app.records.add(run, attempt, datetime.now(timezone.utc))
+    app.jobs.provider("server").send(attempt)
+    app.jobs.provider("server").launch(attempt)
+    app.jobs.abandon(run_id)
+    before, old = app.records.get(run_id), app.machine
+
+    with monkeypatch.context() as patch:
+        _removed_once_read(patch, app)
+        error = app.outcome(app.jobs.follow_again(run_id))
+
+    assert str(error) == MOVED
+    assert app.records.get(run_id) == before
+    app.machine = old
+    assert app.outcome(app.jobs.follow_again(run_id)) == run_id
+    app.wait_for(run_id, ExecutionState.completed)
+
+
+def test_a_cut_send_ends_also_when_its_machine_changes(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its folder is removed from the machine as it was: nothing is left to follow."""
+    _record(app, "cut", TransferState.sending)
+    app.jobs.abandon("cut")
+    _removed_once_read(monkeypatch, app)
+
+    error = app.outcome(app.jobs.follow_again("cut"))
+
+    assert str(error) == MOVED
+    assert app.records.get("cut").transfer is TransferState.failed
+    assert _workspace(app) == []
+    assert app.ended == [("cut", TransferState.failed)]
+
+
+def test_an_attempt_held_elsewhere_stays_so_when_the_machine_changes(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the attempts that this computer would follow are abandoned again."""
+    run_id = app.run("--steps", "1", "--exit-code", "3")
+    first = app.wait_for_transfer(run_id, TransferState.retrieved).attempt
+    app.outcome(app.jobs.retry(run_id, Resources(threads=1)))
+    second = app.wait_for_transfer(run_id, TransferState.retrieved).attempt
+    app.wait(lambda: len(app.ended) == 2)
+    app.ended.clear()
+    _take_elsewhere(app, run_id)  # its last attempt
+    for attempt in (first, second):
+        app.records.set_transfer(attempt, TransferState.abandoned, datetime.now(timezone.utc))
+    _edited_before(monkeypatch, app, "set_transfer")
+
+    error = app.outcome(app.jobs.follow_again(run_id))
+
+    assert str(error) == MOVED
+    assert [record.transfer for record in app.records.attempts(run_id)] == [
+        TransferState.abandoned,
+        TransferState.taken_over,
+    ]
+    assert app.ended == [(second.name, TransferState.taken_over)]
+
+
+def test_a_run_read_back_here_as_its_machine_changes_stays_taken_over(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check read it held here again, by another window, on the machine as it was."""
+    run_id = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(run_id, ExecutionState.running)
+    folder = app.folder(run_id)
+    laptop = app.jobs.provider("server")
+    record = app.records.get(run_id)
+    observe = PlainProvider.observe
+    reads: list[None] = []
+
+    def taken_back_at_the_second(
+        provider: PlainProvider, refs: Sequence[RunRef]
+    ) -> dict[RunRef, ObservedRun]:
+        reads.append(None)
+        if len(reads) == 1:
+            _take_elsewhere(app, run_id)
+        elif len(reads) == 2:
+            laptop.take_over(record.ref)
+        return observe(provider, refs)
+
+    edited = _edited_before(monkeypatch, app, "set_transfer")
+    monkeypatch.setattr(PlainProvider, "observe", taken_back_at_the_second)
+    app.wait(lambda: bool(edited))
+    app.wait_unchecked("server")
+
+    assert _transfers(app, record.attempt)[-3:] == ["taken_over", "sent", "taken_over"]
+    assert "desktop" in (app.records.get(run_id).transfer_reason or "")
+    assert app.records.holding("server") == ()
+    (folder / GATE).touch()
+
+
+def test_a_failed_retrieval_leaves_a_run_that_another_computer_holds(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``failed``, the run would hold its machine again."""
+    reason = "The desktop holds it."
+
+    def taken_meanwhile(_provider: PlainProvider, ref: RunRef) -> RunResults:
+        (record,) = app.records.attempts(ref.folder.name)
+        app.records.set_transfer(
+            record.attempt, TransferState.taken_over, datetime.now(timezone.utc), reason=reason
+        )
+        raise RemoteCopyGoneError(ref)
+
+    monkeypatch.setattr(PlainProvider, "results", taken_meanwhile)
+
+    run_id = app.run("--steps", "1")
+    app.wait(lambda: bool(app.ended))
+
+    record = app.records.get(run_id)
+    assert (record.transfer, record.transfer_reason) == (TransferState.taken_over, reason)
+
+
+def test_a_run_whose_retrieval_fails_on_the_moved_machine_stays_abandoned(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session retrieves an ended run as soon as it is ``sent``, before the machine is read."""
+    run_id = app.run("--steps", "1", "--exit-code", "3")
+    attempt = app.wait_for_transfer(run_id, TransferState.retrieved).attempt
+    app.records.set_transfer(attempt, TransferState.abandoned, datetime.now(timezone.utc))
+    _edited_before(monkeypatch, app, "set_transfer", _of_another_kind)
+
+    def after_the_retrieval(checks: RunChecks, provider: PlainProvider) -> None:
+        deadline = time.monotonic() + DEADLINE_S
+        while app.records.get(run_id).transfer is not TransferState.failed:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        refuse_changed(checks, provider)
+
+    monkeypatch.setattr("composeui_hpc.app.jobs.refuse_changed", after_the_retrieval)
+
+    error = app.outcome(app.jobs.follow_again(run_id))
+
+    assert str(error) == MOVED
+    assert app.records.get(run_id).transfer is TransferState.abandoned
+    assert app.records.holding("server") == ()
+
+
+@pytest.mark.parametrize("click", ["open", "abandon"])
+def test_an_attempt_that_a_refused_takeover_forgets_stops_no_other_session(
+    app: App, monkeypatch: pytest.MonkeyPatch, click: str
+) -> None:
+    """Another session read the attempt ``sent`` just before."""
+    _record(app, "whole", TransferState.failed)
+    first = app.records.get("whole").attempt
+    taken = app.jobs.provider("server").next_attempt(first, Resources())
+    now = datetime.now(timezone.utc)
+    app.records.add_attempt(taken, now)
+    app.records.set_transfer(taken, TransferState.sent, now)
+    attempts = RunRecordTable.attempts
+
+    def forgotten_once_read(records: RunRecordTable, run_id: str) -> tuple[RunRecord, ...]:
+        found = attempts(records, run_id)
+        if len(found) == 2:
+            records.forget(taken)
+        return found
+
+    monkeypatch.setattr(RunRecordTable, "attempts", forgotten_once_read)
+
+    if click == "open":
+        app.jobs.follow(["whole"])
+    else:
+        app.jobs.abandon("whole")
+
+    assert app.records.get("whole").attempt == first

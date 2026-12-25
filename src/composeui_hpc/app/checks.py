@@ -16,7 +16,7 @@ from composeui.core.sqlitemodel import DatabaseModel, shared
 
 from composeui_hpc.app.records import RunRecords, let_go, note_launch, started_next
 from composeui_hpc.runner.bookings import BookingError, StartedAlreadyError, cores_wanted
-from composeui_hpc.runner.machines import MachinesError, transport_for
+from composeui_hpc.runner.machines import RUN_FIELDS, MachinesError, diff_machine, transport_for
 from composeui_hpc.runner.model import Attempt, ConnectionState, ExecutionState, TransferState
 from composeui_hpc.runner.providers.base import (
     ProviderError,
@@ -25,6 +25,7 @@ from composeui_hpc.runner.providers.base import (
     WaitingForCoresError,
 )
 from composeui_hpc.runner.providers.plain import PlainProvider
+from composeui_hpc.runner.serialization import UnreadableError
 from composeui_hpc.runner.transport.errors import TransportError
 from composeui_hpc.runner.transport.remotelog import HeldTransport
 
@@ -66,6 +67,41 @@ def taken_error(
     if observed.holder != computer or observed.other_app:
         return RunTakenOverError(ref, observed.holder, other_app=observed.other_app)
     return None
+
+
+def refuse_changed(checks: RunChecks, provider: PlainProvider) -> None:
+    """Raise ``RequestRefusedError`` if the machine of ``provider`` has moved, or is gone.
+
+    It has moved when a setting that it keeps while it has runs (``RUN_FIELDS``) changed. Call
+    it once the record of a run holds the machine (``holds_machine``), when ``provider`` was
+    read before: an edit made in between saw no run, and was allowed. One made later sees the
+    run, and is refused. The two exclude each other through the lock of the machines' file.
+    """
+    old = provider.machine
+    # not checks.provider: a kind that this version can't reach is a change too
+    now = next((machine for machine in checks.machines() if machine.name == old.name), None)
+    if now is None or diff_machine(old, now).intersection(RUN_FIELDS):
+        msg = (
+            f"The machine {old.name} was changed or removed meanwhile. Check its settings, then "
+            "try again."
+        )
+        raise RequestRefusedError(msg)
+
+
+def unfollow(
+    records: RunRecordTable,
+    attempt: Attempt,
+    state: TransferState,
+    at: datetime,
+    reason: Optional[str] = None,
+) -> None:
+    """Write ``state`` again over the ``sent`` that ``refuse_changed`` refused just after.
+
+    Or over ``failed``: a session that saw the ``sent`` of an ended run can have tried to
+    retrieve it from the machine as it is now.
+    """
+    unless = other_than(TransferState.sent, TransferState.failed)
+    records.set_transfer(attempt, state, at, reason=reason, unless=unless)
 
 
 @attrs.frozen
@@ -230,7 +266,7 @@ class RunChecks:
 
         The holder is then read again: another window of this app can have taken the run back
         since the first read. The run is ``sent`` again when this computer holds it, and stays
-        ``taken_over`` when the machine doesn't answer.
+        ``taken_over`` when the machine doesn't answer, or has moved or been removed since the read.
         """
         with self._takeovers_lock:
             if attempt.run_id in self._taking or self._takeovers != takeovers:
@@ -264,6 +300,10 @@ class RunChecks:
                 self.clock(),
                 unless=other_than(TransferState.taken_over),
             )
+            try:
+                refuse_changed(self, provider)
+            except (RequestRefusedError, MachinesError, UnreadableError, OSError):
+                unfollow(records, attempt, TransferState.taken_over, self.clock(), str(error))
 
     def read_states(
         self, records: RunRecordTable, machine: str, taken_over: Callable[[Attempt], None]

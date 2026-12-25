@@ -376,6 +376,10 @@ user may change three settings of it, and `machines.json` keeps them under `"loc
 - Removing a machine, or changing its name, address, workspace or kind, is refused while it has
   runs going, waiting, or not completely retrieved. The message lists them. The name is in the
   list because a run's request and its `RunRef` find their machine by name.
+- An edit can come while a run starts: the run holds the machine only once it is recorded, after the
+  checks. The app then reads the machine again. If one of these settings changed, or the machine is
+  gone, it refuses the run, and nothing of it stays. The same holds for Retry, "Take over", "Follow
+  again", and a check that reads that this computer holds a run again (section 13).
 - Everything else can change at any time, and applies to runs that haven't started yet.
 - **Export** writes a machine's shared settings: the address without the user name, environments
   with their setup, tmpdir, compression, limits. It leaves out the user name, workspace and cores.
@@ -1254,6 +1258,7 @@ command that started in another folder than on a server.
 | Another session or window of the app on this computer sends, launches or retrieves the run | Each transfer holds its attempt's claim, a file lock in the folder `<records' file>-transfers` beside the records' file, until its last state is written, and a retrieval until the folder that it removes is gone. Open and a check don't end, mark or retrieve a claimed attempt, and read the record again once they claim it. Open doesn't follow a run that another session sends: the session that sends it does, and this one at its next Open. The system releases the claim of an app that crashed, on Windows maybe a little later: its transfer is then a cut one. A cut send ends at the next Open; a cut retrieval goes on at the next Open or check |
 | Two sessions or windows of the app on this computer try one run again at once | The first claims the new attempt and sends it. The other's retry is refused, and nothing of it is recorded |
 | An input changes before its send | `failed`, with the file's name, and the remote folder removed: never sent in silence. Not tried again. The small files that the app holds (`FileList.holding`) are sent as they were at Run |
+| The machine's name, address, workspace or kind changes, or the machine is removed, while a job starts a run on it, tries one again, takes one over or follows an abandoned one again | Once the run is recorded, the job reads the machine again, and fails. The record of a new run or attempt is removed, and nothing is sent. A run taken over gets back the record that it had here, or has none. This computer holds it: once the machine has its old settings back, take it over again. The attempts that would be followed again stay `abandoned` |
 | Another study is opened while a run is started | A send that goes on isn't stopped, but a dropped connection then fails it without another try, or makes it `taken_over` when another computer holds the run. A run that waits for its turn is `failed`, with the reason, and Retry sends it. A run whose checks go on isn't recorded |
 | Cancel before the launch | The job that sends the run stops, removes the remote folder, and records `send_canceled`. A machine that doesn't answer: the reason says that the folder may remain. Refused for a run that another session sends |
 | Cancel during the launch | The same job cancels the run on its machine once the launch has answered. If the machine doesn't answer, the run is followed, and the user cancels again |
@@ -1292,7 +1297,7 @@ command that started in another folder than on a server.
 | The app crashed | The local record and the run folders are on disk; Open finds the runs again |
 | A run from a newer app | "Started by a newer version", left alone; it can't be taken over |
 | Another computer took the run over while it goes on | The next check, or a refused cancel, says so: transfer `taken_over`, and the run goes on for the other computer |
-| This computer takes a run back while a check reads it | The holder that the check read may be the one before. A takeover by this app: it is dropped, and the next check reads it again. A takeover by another window of this app, with the same records: the check reads the holder again after it writes `taken_over`, and the run is `sent` again. If the machine doesn't answer then, the run stays `taken_over`: take it over again |
+| This computer takes a run back while a check reads it | The holder that the check read may be the one before. A takeover by this app: it is dropped, and the next check reads it again. A takeover by another window of this app, with the same records: the check reads the holder again after it writes `taken_over`, and the run is `sent` again. If the machine doesn't answer then, or has moved or been removed meanwhile, the run stays `taken_over`: take it over again |
 | Another app of this computer took the run over | As another computer: the next check, the cancel or the retrieval says "Another app on this computer holds the run", transfer `taken_over` |
 | Another computer took the run over | Retrieving refused, "held by <computer>"; transfer `taken_over`. Take it over again to retrieve it here |
 | Another computer tried the run again first | The folder of the attempt exists: the retry is refused, and its record forgotten here. Take the other computer's attempt over to follow it |
@@ -1434,12 +1439,13 @@ from the first version:
   goes, the files of a run come into the folder of its study or where the user chose, also after a
   stop, and a run that shows as retrieved without a byte received has its files there. `Queue.tla`
   holds the line of the runs that wait for their cores (section 9): the run started next starts in
-  the end, whatever the small runs that come, and none behind it passes it. `RunEnd.tla` holds the
-  end of a run, by itself, at its time limit or by cancels, and the state that shows it (sections 9
-  and 13): a run that succeeded never shows `canceled`, and one that its time limit ended shows
-  `timeout`, also when `run.sh` is killed. In both cases, the command gets one `TERM`. The spec of a
-  later provider, such as SLURM's, can come before its code. Runs of the real code are checked
-  against each spec.
+  the end, whatever the small runs that come, and none behind it passes it. `MachineEdit.tla` holds
+  the edit of a machine while a run starts on it, is taken over or is followed again (section 7): a
+  run that this computer follows is where its machine is. `RunEnd.tla` holds the end of a run, by
+  itself, at its time limit or by cancels, and the state that shows it (sections 9 and 13): a run
+  that succeeded never shows `canceled`, and one that its time limit ended shows `timeout`, also
+  when `run.sh` is killed. In both cases, the command gets one `TERM`. The spec of a later provider,
+  such as SLURM's, can come before its code. Runs of the real code are checked against each spec.
 - **A SLURM in a container** runs the SLURM provider's contract tests. It doesn't replace a test
   on a real cluster: accounting, file systems and policies differ between sites.
 - **The cases found so far**, each a test:

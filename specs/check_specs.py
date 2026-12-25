@@ -30,6 +30,7 @@ SPECS = Path(__file__).resolve().parent
 #: `record(folder)` writes each run as a trace that `everystate conform` reads
 RECORDERS = {
     "Bookings": "bookings_traces",
+    "MachineEdit": "machine_edit_traces",
     "Queue": "queue_traces",
     "Records": "records_traces",
     "Retrieval": "retrieval_traces",

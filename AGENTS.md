@@ -333,6 +333,10 @@ cases already known to matter are in `ROADMAP.md` §16.
   `Queue.tla` models the line of the runs that wait for their cores: `read_states` and
   `_launch_line` in `app/checks.py`, `_launch` in `app/jobs.py`, and `move_ahead` and
   `started_next` in `app/records.py`.
+  `MachineEdit.tla` models the edit of a machine while a job makes a run hold it:
+  `refuse_changed` in `app/checks.py`, its callers there and in `app/jobs.py`, `withdraw` and
+  `put_back` in `app/records.py`, and `check_change`, `load_machines` and `update_machines` in
+  `runner/machines.py`.
   `RunEnd.tla` models the end of a run and the state that shows it: `run.sh` in
   `runner/runfolder.py`, `runner/watch_remote.py`, and `cancel`, `_STATES`, `_folder_state` and
   `_ended` in `runner/providers/plain.py`.
