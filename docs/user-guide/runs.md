@@ -78,6 +78,10 @@ request = hpc.RunRequest(
   - the inputs, in `../inputs/`;
   - the external inputs, in `../external/`, or `../external.2/` for the second of a name;
   - the inputs from earlier runs, in `../earlier/<earlier run folder's name>/`.
+- **The run ends with its command.** `run.sh` ends the processes that the command, or a setup line,
+  leaves in the background, as the run's cores go to the next one. They have 1 s to end alone, and
+  get `KILL` 5 s after the command's end, or 30 s after a time limit or a cancel. A command whose
+  background work matters must wait for it, such as with `wait` in a shell script.
 - **`Resources`** has `threads` (from 1), `ranks` (from 0, for a program without MPI),
   `memory_mb`, `time_limit_s` and `allowed_cores`. `None` sets no limit. See
   [Caps on time, memory and cores](#caps-on-time-memory-and-cores) and
@@ -379,7 +383,8 @@ provider.cancel(ref)
    `TERM` ends `canceled`, with the exit code that `run.sh` writes, such as `143`.
 3. After the provider's `cancel_grace`, 30 s by default, it sends `KILL` to what is left of
    `run.sh`'s session. When `run.sh` wrote no exit code, the cancel writes the files `canceled`,
-   `exit_code` (`137`) and `state`, and the run ends `canceled`.
+   `exit_code` (`137`) and `state`, and the run ends `canceled`. A command that had ended
+   first keeps its own exit code: the `KILL` only ended what it had left in the background.
 
 Set the grace with `hpc.PlainProvider(server, transport, cancel_grace=10)`. A cancel can take up
 to the provider's `timeout`, plus the grace, plus 10 s.

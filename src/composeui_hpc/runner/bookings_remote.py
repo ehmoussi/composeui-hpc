@@ -87,17 +87,23 @@ def format_cores(cores: Sequence[int]) -> str:
 
 def _read(path: Path) -> Optional[str]:
     try:
-        return path.read_text().strip()
+        # Linux can cut a program's name inside a character
+        return path.read_text(errors="replace").strip()
     except OSError:
         return None
 
 
-def _session_holds_a_process(session: int) -> bool:
+def _session_goes_on(session: int) -> bool:
     for process in Path("/proc").iterdir():
         if process.name.isdigit():
             stat = _read(process / "stat")
-            # the fields after the command's name, which is in parentheses: the session is 4th
-            if stat is not None and stat.rpartition(")")[2].split()[3:4] == [str(session)]:
+            # the fields after the command's name, which is in parentheses: the state is 1st, the
+            # session 4th. A zombie has ended: a container without an init may never reap it.
+            # One with several threads computes: only its main thread has ended (the 18th)
+            fields = [] if stat is None else stat.rpartition(")")[2].split()
+            if fields[3:4] == [str(session)] and (
+                fields[0] not in ("Z", "X") or int(fields[17]) > 1
+            ):
                 return True
     return False
 
@@ -107,7 +113,9 @@ def _alive(folder: Path, pid: int) -> bool:
     try:
         arguments = Path("/proc", str(pid), "cmdline").read_bytes().split(b"\0")
     except OSError:
-        return _session_holds_a_process(pid)
+        return _session_goes_on(pid)
+    if arguments == [b""]:  # a zombie: run.sh was killed, and not reaped
+        return _session_goes_on(pid)
     script = folder / "run.sh"
     if arguments[1:2] == [os.fsencode(str(script))]:
         return True

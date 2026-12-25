@@ -101,9 +101,10 @@ These are common answers, grouped by kind. Your table can need another one.
 
 - **The run folder is the authority** (ROADMAP §10). The local record is an index of it. Read the
   folder again before an action that the record alone would decide, such as a removal.
-- **Written last means done.** `exit_code` exists only when the command has ended: write it to a
-  temporary file, then rename it, so that a reader never sees half of it. A reader that finds
-  `exit_code` reads it before it decides; it never deletes it on read.
+- **Written last means done.** `exit_code` exists only when the command has ended, and `run.sh`
+  has ended what it left: it frees the cores. Write it to a temporary file, then rename it, so
+  that a reader never sees half of it. A reader that finds `exit_code` reads it before it
+  decides; it never deletes it on read.
 - **"Cancel asked" is not "has stopped".** `cancel_requested` is a request state. The run ends when
   `exit_code` appears or the process is gone. Until then, a check can still see it `running`.
 - **The end of a run and a cancel can cross.** The exit code, or the state that `sacct` gives,

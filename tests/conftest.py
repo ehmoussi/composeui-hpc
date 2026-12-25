@@ -110,6 +110,24 @@ def on_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str, s
     return put
 
 
+#: a program that goes on once its main thread has ended: Linux then shows it as a zombie, with more
+#: than one thread. Its name is cut inside a character. It ignores ``TERM``, writes the file of
+#: its argument, and ends by itself after a minute
+MAIN_THREAD_ENDED = """
+import ctypes, pathlib, signal, sys, threading, time
+def go_on():
+    me = pathlib.Path("/proc/self/stat")
+    while me.read_text(errors="replace").rpartition(")")[2].split()[0] != "Z":
+        time.sleep(0.01)
+    pathlib.Path(sys.argv[1]).touch()
+    time.sleep(60)
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+pathlib.Path("/proc/self/comm").write_bytes(b"abcdefghijklmn\\xc3")
+threading.Thread(target=go_on).start()
+ctypes.CDLL(None).pthread_exit(None)
+"""
+
+
 def kill_starting(folder: Path, signal: str = "KILL") -> None:
     """Kill the session of the ``run.sh`` of ``folder``, which has no ``pid`` yet, and wait."""
     found = subprocess.run(  # noqa: S603

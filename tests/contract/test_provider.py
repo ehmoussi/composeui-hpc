@@ -1921,6 +1921,59 @@ def test_a_run_whose_run_sh_alone_was_killed_runs_until_its_session_ends(
     assert not _session_alive(ref)
 
 
+def test_a_run_whose_run_sh_was_killed_and_not_reaped_runs_until_its_session_ends(
+    provider: PlainProvider,
+) -> None:
+    """In a container without an init, ``run.sh`` stays as a zombie: only its command counts."""
+    ref = _make_folder(provider, "--wait-for", f"../{GATE}")
+    # the test is its parent, and reaps it at the end only
+    process = subprocess.Popen(  # noqa: S603 (the test's own run.sh)
+        ["sh", str(_folder(ref) / "run.sh")],  # noqa: S607 (sh from PATH)
+        start_new_session=True,
+    )
+    try:
+        _wait_for_log(ref, "waiting for")
+        process.kill()
+        os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
+
+        assert provider.states([ref])[ref].execution is ExecutionState.running
+        assert b"waiting for" in _read_stream(
+            provider.follow_log(ref)
+        )  # it ends, and is read again
+        provider.cancel(ref)
+
+        assert provider.states([ref])[ref].execution is ExecutionState.canceled
+    finally:
+        subprocess.run(["pkill", "-KILL", "-s", str(process.pid)], check=False)  # noqa: S603, S607
+        process.wait()
+
+
+@pytest.mark.parametrize("by", ["cancel", "machine"])
+def test_a_run_killed_as_it_ends_what_its_command_left_keeps_its_exit_code(
+    provider: PlainProvider, by: str
+) -> None:
+    """The command has succeeded: the run is ``completed``, though ``run.sh`` was killed."""
+    stays = "trap '' TERM; while [ -e ../request.json ]; do sleep 0.05; done"
+    attempt = _attempt(provider)
+    command = Command("sh", ("-c", f"({stays}) & exit 0"))
+    request = attrs.evolve(attempt.request, command=command)
+    ref = provider.start(attrs.evolve(attempt, request=request))
+    _wait_for_file(_folder(ref) / "command_ended")
+
+    if by == "cancel":
+        provider.cancel(ref)  # its grace is shorter than the one that run.sh gives
+    else:
+        pid = (_folder(ref) / "pid").read_text().strip()
+        kill = ["pkill", "-KILL", "-s", pid]
+        # again until none is found: the command can start one meanwhile
+        while subprocess.run(kill, check=False).returncode == 0:  # noqa: S603
+            time.sleep(0.02)
+
+    state = provider.states([ref])[ref]
+    assert (state.execution, state.exit_code) == (ExecutionState.completed, 0)
+    assert not (_folder(ref) / "canceled").exists()
+
+
 def test_a_cancel_refuses_a_pid_file_without_a_process_id(provider: PlainProvider) -> None:
     """A damaged ``pid`` never reaches ``kill``: ``kill -TERM -1`` would end every process."""
     ref = _make_folder(provider)

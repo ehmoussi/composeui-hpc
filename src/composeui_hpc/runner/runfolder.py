@@ -1,10 +1,10 @@
 """The run folder on a plain machine: its ``request.json``, its wrapper ``run.sh``, its creation.
 
 The run folder is the authority on a run (ROADMAP §10). ``run.sh`` writes the files that the
-provider reads: ``boot_id``, ``pid``, ``state``, ``exit_code``, ``cancel_requested`` and
-``canceled``. ``holder`` names the computer that holds the run, ``taken_over`` the app that took it
-over, and ``retrieved`` what was retrieved, and by which computer. ``cannot_start`` says why the
-last launch failed.
+provider reads: ``boot_id``, ``pid``, ``state``, ``command_ended``, ``exit_code``,
+``cancel_requested``, ``canceled`` and ``out_of_memory``. ``holder`` names the computer that holds
+the run, ``taken_over`` the app that took it over, and ``retrieved`` what was retrieved, and by
+which computer. ``cannot_start`` says why the last launch failed.
 """
 
 from __future__ import annotations
@@ -73,6 +73,9 @@ It is the code of a command ended by ``TERM``, as when the cancel reaches the co
 EXIT_EARLIER_INPUT = 91
 """The exit code that ``run.sh`` writes when an input from an earlier run can't be copied."""
 
+EXIT_TIME_LIMIT = 124
+"""``timeout``'s exit code when the time limit is reached."""
+
 REQUEST_FORMAT = FORMAT_VERSION + 3
 """The newest format of ``request.json``.
 
@@ -87,21 +90,44 @@ EARLIER = PurePosixPath("earlier")
 # the formats of request.json that this version reads, as grep -E matches them: "1|2|3|4"
 FORMAT_CHOICE = "|".join(map(str, range(FORMAT_VERSION, REQUEST_FORMAT + 1)))
 
+# chpc_lives <pid>: whether the process goes on. A zombie has ended: its parent, or a container
+# without an init, may never reap it. The state follows the command's name, in parentheses. A
+# process whose main thread has ended is in state Z too, while its other threads compute: it has
+# more than one thread, the 18th field from the state.
+LIVES = r"""chpc_lives() {
+  chpc_stat=; { read -r chpc_stat < "/proc/$1/stat"; } 2>/dev/null
+  case ${chpc_stat##*) } in
+    ''|X*) return 1 ;;
+    Z*) set -- ${chpc_stat##*) }; [ "${18}" -gt 1 ] ;;
+  esac
+}
+"""
+
+# chpc_goes_on <session>: whether the session holds a process that goes on.
 # chpc_alive <folder> <pid>: whether the run's session goes on. A pid isn't an identity alone:
 # Linux gives a pid again only once no session holds it as its ID. So the process <pid>, if
 # any, must be the folder's run.sh; without it, the session is the run's if it holds a process,
 # as when run.sh alone was killed. Another computer can name the same folder by another path,
 # such as through a link: the files are compared too. The caller checks boot_id and that pid is a
 # number first.
-ALIVE = r"""chpc_alive() {
-  if [ -e "/proc/$2" ]; then
+ALIVE = (
+    LIVES
+    + r"""chpc_goes_on() {
+  for chpc_s in $(pgrep -s "$1"); do
+    if chpc_lives "$chpc_s"; then return 0; fi
+  done
+  return 1
+}
+chpc_alive() {
+  if chpc_lives "$2"; then
     chpc_script=$(tr '\0' '\n' < "/proc/$2/cmdline" 2>/dev/null | sed -n 2p)
     [ "$chpc_script" = "$1/run.sh" ] || [ "$chpc_script" -ef "$1/run.sh" ]
   else
-    pgrep -s "$2" >/dev/null
+    chpc_goes_on "$2"
   fi
 }
 """
+)
 
 # chpc_start_died <folder>: whether the run's start died before the command, so that the run can be
 # launched again. The launch holds a lock on launched, which run.sh inherits and closes with its
@@ -172,6 +198,46 @@ EARLIER_CHECK = (
       "${{chpc_out#"$chpc_e/run/"}}" >&2
     return 1; }}
 }}
+"""
+)
+
+# chpc_end_left <tenths> <group>: end what the command and the setup lines left in run.sh's
+# session, which would compute beside the next run once exit_code has freed the cores. They have 1
+# s to end alone, as a tee that writes its last lines does, then get TERM, and KILL <tenths> after
+# the command's end. After a time limit or a cancel, that is as long as timeout gives the command
+# itself: a solver under a shell, which ends at once, saves its results meanwhile. The waits count
+# tenths of a second. A process that KILL can't end, such as on a file system that doesn't answer,
+# holds the run back for 5 s more only. timeout has already sent TERM to its own group, <group>, or
+# to none when it is empty: a second one would break the save of a solver that has begun it.
+_END_LEFT = (
+    LIVES
+    + r"""chpc_left() {
+  chpc_pids=; chpc_count=0
+  for chpc_p in $(pgrep -s "$$"); do
+    if [ "$chpc_p" != "$$" ] && chpc_lives "$chpc_p"; then
+      chpc_pids="$chpc_pids $chpc_p"; chpc_count=$((chpc_count + 1))
+    fi
+  done
+  [ -n "$chpc_pids" ]
+}
+chpc_end_left() {
+  chpc_n=0
+  while chpc_left && [ "$chpc_n" -lt 10 ]; do chpc_n=$((chpc_n + 1)); sleep 0.1; done
+  [ -n "$chpc_pids" ] || return 0
+  [ "$chpc_count" -eq 1 ] && chpc_what="1 process" || chpc_what="$chpc_count processes"
+  echo "The run left $chpc_what in the background: ended with it, to free its cores."
+  for chpc_p in $chpc_pids; do
+    chpc_lives "$chpc_p" || continue
+    chpc_group=${chpc_stat##*) }; chpc_group=${chpc_group#* * }; chpc_group=${chpc_group%% *}
+    [ "$chpc_group" = "$2" ] || kill -TERM "$chpc_p" 2>/dev/null || :
+  done
+  while chpc_left && [ "$chpc_n" -lt "$1" ]; do chpc_n=$((chpc_n + 1)); sleep 0.1; done
+  while [ -n "$chpc_pids" ] && [ "$chpc_n" -lt $(($1 + 50)) ]; do
+    kill -KILL $chpc_pids 2>/dev/null || :
+    chpc_n=$((chpc_n + 1)); sleep 0.1; chpc_left || :
+  done
+  return 0
+}
 """
 )
 
@@ -269,7 +335,8 @@ def run_script(
     ``timeout`` for a time limit, a memory cap for a memory limit where one works, and
     ``taskset`` for the cores of the folder's ``cores`` file. The memory cap is a cgroup of the
     attempt's own under ``memory_cgroup``, else ``systemd-run --user``. The environment's setup
-    lines are trusted (ROADMAP §15) and run as given.
+    lines are trusted (ROADMAP §15) and run as given. The processes that the command leaves in
+    the background are ended before ``exit_code`` is written, which frees the cores.
     """
     attempt = request_file.attempt
     folder = attempt.folder
@@ -281,6 +348,7 @@ def run_script(
     caps: list[str] = []
     limit_at: list[str] = []
     memory: list[str] = []
+    verdict: list[str] = []
     cleanup: list[str] = []
     if resources.time_limit_s is not None:
         caps.append(f"timeout --kill-after={KILL_AFTER_S} {resources.time_limit_s}")
@@ -298,13 +366,17 @@ def run_script(
                 raise ValueError(msg)
             # The cgroup goes once the command has ended. The kernel frees the processes of a
             # run killed for memory or canceled a moment after wait returns: rmdir fails until
-            # then, so it is tried again, for a bounded time. A process left in it keeps it.
+            # then, so it is tried again, for a bounded time. A process that
+            # chpc_end_left didn't end, such as one with its own session, keeps it.
             # The kernel counts its kills in the cgroup's memory.events, read before the cgroup
             # goes: out_of_memory is written before exit_code, as canceled is.
+            verdict += [
+                '  [ -z "$chpc_cgroup" ] ||',
+                "    ! grep -qE '^oom_kill [1-9]' \"$chpc_cgroup/memory.events\" 2>/dev/null ||",
+                "    chpc_put out_of_memory 1",
+            ]
             cleanup += [
                 '  if [ -n "$chpc_cgroup" ]; then',
-                "    grep -qE '^oom_kill [1-9]' \"$chpc_cgroup/memory.events\" 2>/dev/null \\",
-                "      && chpc_put out_of_memory 1",
                 "    chpc_n=0",
                 '    until rmdir "$chpc_cgroup" 2>/dev/null || [ ! -d "$chpc_cgroup" ] \\',
                 f'        || [ "$chpc_n" -ge {_CGROUP_TRIES} ]; do',
@@ -332,12 +404,28 @@ def run_script(
             'chpc_put() { echo "$2" > "$chpc_dir/$1.tmp" && '
             'mv -f "$chpc_dir/$1.tmp" "$chpc_dir/$1"; }'
         ),
+        *_END_LEFT.splitlines(),
         # canceled says that the cancel reached the run before its command ended: a cancel
         # that comes later leaves the exit code alone (chpc_on_signal decides). It is written
         # before exit_code, so that a reader that finds exit_code finds it too.
+        # command_ended comes before the wait for what the command left: when run.sh is killed
+        # meanwhile, the cancel and a reader still find the command's own code.
+        "chpc_at_limit() {",
+        '  [ -n "$chpc_limit_at" ] && [ "$(cut -d. -f1 /proc/uptime)" -ge "$chpc_limit_at" ]',
+        "}",
         "chpc_finish() {",
-        *cleanup,
+        *verdict,
         '  [ -z "$chpc_cancel" ] || chpc_put canceled 1',
+        '  chpc_put command_ended "$1"',
+        (
+            f'  if [ -n "$chpc_cancel" ] || {{ [ "$1" -eq {EXIT_TIME_LIMIT} ] && '
+            "chpc_at_limit; }; then"
+        ),
+        f'    chpc_end_left {10 * KILL_AFTER_S} "$chpc_child"',
+        "  else",
+        '    chpc_end_left 50 ""',
+        "  fi",
+        *cleanup,
         f'  chpc_put exit_code "$1"; chpc_put state {FolderState.ended.value}',
         "}",
         *SYNC.splitlines(),
@@ -361,10 +449,7 @@ def run_script(
         '  touch "$chpc_dir/cancel_requested"',
         '  [ -z "$chpc_ended" ] || return 0',
         '  if [ -z "$chpc_child" ]; then chpc_cancel=1',
-        (
-            '  elif [ -n "$chpc_limit_at" ] && '
-            '[ "$(cut -d. -f1 /proc/uptime)" -ge "$chpc_limit_at" ]; then :'
-        ),
+        ("  elif chpc_at_limit; then :"),
         '  elif kill -TERM "$chpc_child" 2>/dev/null; then chpc_cancel=1',
         "  fi",
         "}",
@@ -412,6 +497,9 @@ def run_script(
         "",
         "# the environment's setup lines, as given (trusted)",
         *environment.setup,
+        # what they set for themselves would change the lines below: a set -e ends run.sh at a
+        # command that fails, before its exit_code, and an IFS makes one word of several pids
+        "set +eu; unset IFS",
         "",
         (
             f"export OMP_NUM_THREADS={resources.threads} TMPDIR={shlex.quote(str(tmpdir))} "

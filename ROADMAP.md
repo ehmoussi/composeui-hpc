@@ -573,6 +573,14 @@ port. The companion writes a wrapper, `run.sh`, for each run:
 - Write the output to the run's log, then the exit code to `exit_code`, and `state`. `sh` runs
   no `EXIT` trap when a signal kills it, so `run.sh` traps `TERM`, `INT` and `HUP`, forwards
   `TERM` to the command, and writes `exit_code` itself, also after a cancel.
+- Once the command has ended, `run.sh` ends the processes that it or a setup line left in the run's
+  session, before it writes `exit_code`, which frees the cores: they would compute beside the next
+  run. They have 1 s to end alone, then get `TERM`, and `KILL` 5 s after the command's end: 30 s
+  after a time limit or a cancel, as a solver under a shell can still save its results. A line in
+  the log gives their number. One that `KILL` can't end, such as on a file system that doesn't
+  answer, is left 5 s later. One that made a session of its own (`setsid`) isn't seen.
+- `run.sh` first writes the command's exit code to `command_ended`, which frees nothing. When
+  `run.sh` is killed as it ends these processes, the run keeps this code.
 
 It starts detached, so that it doesn't depend on the connection. The start waits until `run.sh`
 has written its `pid`: from then on, a cancel reaches it.
@@ -582,10 +590,10 @@ ssh <target> "setsid nohup sh <dir>/run.sh </dev/null >/dev/null 2>&1 &
               <wait until <dir>/pid exists>"
 ```
 
-- **The end:** the run has ended when `exit_code` exists. The session gone without `exit_code`
-  is `machine_stopped`, or `canceled` after a cancel. A `pid` alone is not the run: the process
-  `pid` must be the folder's `run.sh`, by any path of the folder, or be gone with processes left in
-  its session.
+- **The end:** the run has ended when `exit_code` exists. The session gone without `exit_code` is
+  the end that `command_ended` gives, else `machine_stopped`, or `canceled` after a cancel. A `pid`
+  alone is not the run: the process `pid` must be the folder's `run.sh`, by any path of the folder,
+  or be gone with processes left in its session.
 - **Cancel:** `cancel_requested`, then `TERM` to `run.sh`, which forwards it to the command.
   After a grace, `KILL` to what is left of `run.sh`'s session. A run that has ended, or whose
   session is gone, is left as it is. Killing the local `ssh` alone doesn't stop the remote run.
@@ -629,9 +637,8 @@ ssh <target> "setsid nohup sh <dir>/run.sh </dev/null >/dev/null 2>&1 &
     run killed for memory, or canceled, a moment after the command's end: `run.sh` tries
     `rmdir` again, 0.1 s apart, for 3 s at most. It writes the cgroup's path to the folder's
     `cgroup` file: the removal of the run folder removes a cgroup that `run.sh` couldn't, as
-    after a `KILL` of `run.sh`. A process left in the cgroup keeps it, until a removal after
-    its end, or the machine's reboot. So does a process that a cancel's `TERM` doesn't reach,
-    such as a solver under a shell, until the cancel's `KILL`.
+    after a `KILL` of `run.sh`. A process that `run.sh` didn't end, such as one with a session of
+    its own, keeps the cgroup until a removal after its end, or the machine's reboot.
   - **`systemd-run --user --scope -p MemoryMax= -p MemorySwapMax=0`.** `run.sh` first runs
     `true` under it with the run's properties, bounded by `timeout`, and uses it only if that
     works.
@@ -829,7 +836,9 @@ app follow an older app's runs.
                   or by the cancel after KILL
   out_of_memory   the kernel killed the run for its memory limit: written by run.sh, from
                   its cgroup's memory.events
-  exit_code       written by run.sh when the command ends, or 137 by the cancel after KILL
+  command_ended   the command's exit code, written by run.sh before it ends what is left
+  exit_code       written by run.sh once what the command left has ended too, or by the cancel
+                  after KILL: the code of command_ended, else 137
   state           sent | running | ended: ended by run.sh, or by the cancel after KILL
   taken_over      <computer>/<app>, the last that took the run over; empty for an app without a name
   retrieved       which files have been retrieved, by which computer and when; a format version
@@ -1232,11 +1241,12 @@ command that started in another folder than on a server.
 | The machine of a running run leaves the list of machines, or can't be reached from this computer | Connection `lost`, the execution state stays; the checking job reads the run again once the machine is back |
 | The machine never comes back | The user abandons the run: transfer `abandoned`, the last execution state stays, and the machine is free to remove. A check that reads the machine after the abandon doesn't check, launch or retrieve it, also after Open, and it can't be canceled. Refused while the session's `RunJobs` sends or retrieves it; another session's send or retrieval leaves it abandoned. "Follow again" is refused while another session sends the run. It reads every folder first: a folder gone, for a run whose state was read, or a machine that doesn't answer leaves the run abandoned, and a cut send ends as Open ends it, unless the run was sent whole, launched or taken over: it is then `sent` |
 | The log stream fails while the machine answers and the run goes on | 3 tries in a row with nothing new, then the stream stops, with its errors; the run goes on |
-| The process is gone without `exit_code` | `machine_stopped`: "the machine stopped during the run" |
+| The process is gone without `exit_code` or `command_ended` | `machine_stopped`: "the machine stopped during the run" |
 | `sbatch` gave no answer | `unknown`. Look for the job by its name and the run's folder before any retry. Not found: the user decides |
 | A job ID used again by the cluster | A `RunRef` matches only with its submission time too |
 | `sacct` not set up on the cluster | The end state is `unknown`, said so in the view, never `failed` |
 | Out of memory, timeout | Their own states, with the native reason |
+| The command ends and leaves processes, such as a solver's in the background | `run.sh` ends them, then writes `exit_code`: the run goes on until then, about 10 s at most, or 35 s after a time limit or a cancel, and keeps its cores. The exit code is the command's, also when `run.sh` is killed meanwhile |
 | Cancel at the end of the run | The exit code, or the state `sacct` gives, wins |
 | Cancel after the time limit, while `timeout` ends the command | Ignored by `run.sh`: the run is `timeout` |
 | A state older than the one stored | Dropped |
