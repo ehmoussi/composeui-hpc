@@ -33,6 +33,7 @@ from composeui_hpc.app.records import (
     RetrievedBefore,
     RunIdTakenError,
     RunRecord,
+    changed_after,
     holds_machine,
     let_go,
     note_before,
@@ -1066,7 +1067,7 @@ class RunJobs:
         self._clock = checks.clock
         # the attempts that a job of this process sends or launches now, by name: Open leaves
         # them alone, and their machine's check goes on for them. A thread that takes two locks
-        # takes this one first
+        # takes this one first. One that writes under a lock enters ``changed_after`` before it
         self._sending: dict[str, _Send] = {}
         # the runs whose next attempt a job of this process starts now: one job each at a time
         self._retrying: set[str] = set()
@@ -1102,8 +1103,7 @@ class RunJobs:
         self._run_files = run_files
         # the runs that ended are retrieved once the records change, such as when the service
         # reads their end, and at each look: one that another session left, as it closed, is
-        # retrieved from here. A change is read in a job: a write can emit it under this
-        # object's locks
+        # retrieved from here. A change is read in a job: it doesn't hold up the main thread
         self._looking = main_view.jobs.task(self._ended_records, every=checks.every)
         self._looking.finished.connect(self._retrieve_records)
         # the ends of the jobs of this process that can leave an ended run to retrieve. An Open
@@ -1247,7 +1247,7 @@ class RunJobs:
         self._records.get(run_id)
         _check_input_folder(run_id, folder)
         claims = _FolderClaims()
-        with self._sending_lock, self._transfers_lock:
+        with changed_after(self._records), self._sending_lock, self._transfers_lock:
             self._check_folder_free(run_id)
             try:
                 # one whose folder this session removes gets no more file. That folder stays, if a
@@ -1341,7 +1341,7 @@ class RunJobs:
             msg = f"The run {run_id} can't be abandoned: it no longer holds its machine."
             raise RequestRefusedError(msg)
         names = {record.attempt.name for record in attempts}
-        with self._sending_lock, self._transfers_lock:
+        with changed_after(self._records), self._sending_lock, self._transfers_lock:
             if names & (set(self._sending) | set(self._retrieving)):
                 msg = (
                     f"The run {run_id} can't be abandoned while it is sent or retrieved: "
@@ -1769,7 +1769,7 @@ class RunJobs:
         except BaseException as error:
             ended: Optional[_EndedCall] = None
             # in one step, as _let_go does: the state allows a takeover at once
-            with self._sending_lock, self._ended_turns:
+            with changed_after(self._records), self._sending_lock, self._ended_turns:
                 self._retrying.discard(run_id)
                 if record is not None and isinstance(error, RunTakenOverError):
                     self._records.set_transfer(
@@ -1991,7 +1991,7 @@ class RunJobs:
         not ``ask``, for an attempt that isn't this send's. Once only.
         """
         # under the turns' lock too: a call that ends meanwhile sees this one's turn taken
-        with self._sending_lock, self._ended_turns:
+        with changed_after(self._records), self._sending_lock, self._ended_turns:
             if send.let_go:
                 return
             write()
@@ -2848,7 +2848,7 @@ class RunJobs:
         """
         name = retrieval.attempt.name
         # under the turns' lock too: a call that ends meanwhile sees this one's turn taken
-        with self._transfers_lock, self._ended_turns:
+        with changed_after(self._records), self._transfers_lock, self._ended_turns:
             # a job writes one last state, while its mark is still its own
             if self._retrieving.get(name) is retrieval:  # pragma: no branch
                 if _is_failure(state) and retrieval.before is not None:

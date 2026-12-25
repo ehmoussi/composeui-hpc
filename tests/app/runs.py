@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import weakref
+from concurrent.futures import Future
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional, Union
 
@@ -37,6 +38,7 @@ if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
 
     from composeui.core.jobs import Job
+    from composeui.core.renderer import Renderer
     from composeui.core.services import Service
 
     from composeui_hpc.app import RunRecord, RunRecordTable
@@ -133,9 +135,11 @@ def end_jobs(main_view: MainView) -> None:
     A canceled job goes on until it next looks whether it was canceled, such as at the end of an
     ``ssh`` command: it could still book cores, launch a run, or read the machine's folder.
     """
-    # a change of the records that the wait hands over can start a look again: cancel it
     deadline = time.monotonic() + DEADLINE_S
-    while True:
+    # ``Jobs.wait`` refuses a main view with a renderer, such as a test's web page: its jobs'
+    # threads take the results. Without one, a change of the records that the wait hands over can
+    # start a look again: cancel it each time
+    while main_view.renderer is None:
         main_view.jobs.cancel()
         try:
             main_view.jobs.wait(_STOP_TURN_S)
@@ -143,9 +147,32 @@ def end_jobs(main_view: MainView) -> None:
         except TimeoutError:
             if time.monotonic() > deadline:
                 raise
-    while main_view.jobs.has_workers:
+    renderer = main_view.renderer
+    while True:
+        if renderer is not None:  # as a request, under the page's lock: a job can end meanwhile
+            # in a thread: a job stuck under that lock would hold this one for ever
+            canceled: Future[None] = Future()
+            threading.Thread(
+                target=_cancel_on_the_page, args=(renderer, main_view, canceled), daemon=True
+            ).start()
+            # raises what the cancel raised, or ``TimeoutError`` when a job never lets the page go
+            canceled.result(max(0.0, deadline - time.monotonic()))
+        if not main_view.jobs.has_workers:
+            break
         assert time.monotonic() < deadline, "a job's thread didn't end"
         time.sleep(0.01)
+
+
+def _cancel_on_the_page(
+    renderer: Renderer[Any, Any], main_view: MainView, canceled: Future[None]
+) -> None:
+    """Cancel the jobs of ``main_view`` as a request does, and give ``canceled`` the outcome."""
+    try:
+        renderer.call_on_main_thread(main_view.jobs.cancel)
+    except Exception as error:  # noqa: BLE001 (the test's thread raises it)
+        canceled.set_exception(error)
+    else:
+        canceled.set_result(None)
 
 
 def close_records(records: RunRecordTable) -> None:

@@ -76,6 +76,12 @@ release until version 1.0.
   during a takeover, a cancel or "Follow again", when the connection dropped during a retrieval just
   after you opened a study, and when you closed the page that took the run over while another page
   of the app was open.
+- **A page of the web app no longer freezes as a run's state changes.** As a retrieval ended,
+  the page could block until the app restarted: when you clicked on "Retrieve…", and also without a
+  click, when the app looked for other ended runs at that moment. So could a click on "Take over" as
+  a cancel found that another computer held the run, and opening a study as a send failed.
+  With every toolkit, an app that called `RunJobs` from the `changed` signal of its records could
+  freeze during `relocate` or `abandon`.
 - **Two apps on your computer no longer retrieve the same run.** When one took over a run of the
   other, both still followed it, and its results could go to the first one alone. The first app now
   shows the run as taken over, and the second one gets the files. Update ComposeUI HPC in both apps.
