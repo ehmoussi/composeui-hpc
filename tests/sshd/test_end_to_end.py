@@ -8,6 +8,7 @@ fake ``ssh``.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sys
 import time
@@ -280,6 +281,24 @@ def test_a_run_past_its_memory_cap_is_killed(provider: PlainProvider, tmp_path: 
         137,
         MemoryCap.systemd,
     )
+
+
+def test_the_memory_cap_leaves_the_command_s_arguments_as_they_are(
+    provider: PlainProvider, tmp_path: Path
+) -> None:
+    """From systemd 258, ``systemd-run`` replaces ``${x}`` and ``$$`` unless told not to."""
+    assert isinstance(provider.transport, SSHTransport)
+    if _try_the_memory_cap(provider.transport).returncode != 0:  # the test of the cap says why
+        skip("systemd-run --user doesn't cap memory on the machine: the run goes without it")
+    command = Command("sh", ("-c", 'x=kept; echo "[${x}] [$$]"'))
+    # a run ID of its own: a run killed for its memory leaves its systemd unit, named after its ID
+    attempt = _attempt(provider, command, Resources(memory_mb=64), run_id="run-arguments")
+    ref = _start(provider, attempt, tmp_path / "case")
+
+    state = _wait_for_state(provider, ref, ExecutionState.completed)
+
+    assert state.memory_cap is MemoryCap.systemd
+    assert re.search(r"^\[kept\] \[\d+\]$", _log(provider, ref), re.MULTILINE)
 
 
 def test_a_run_with_a_memory_limit_is_uncapped_in_cgroup_v1(

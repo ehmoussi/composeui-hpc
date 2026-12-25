@@ -156,6 +156,9 @@ release until version 1.0.
   cgroup v1. `systemd-run --user` succeeds there without setting the limit. `RunState.memory_cap` is
   now `uncapped`, and Test connection warns, with what the machine's administrator can do.
   A run that version 0.1.0 sent keeps the problem.
+- **A solver with a memory limit gets its arguments unchanged on a machine with systemd 258 or
+  later,** such as Ubuntu 26.04. `systemd-run` replaced `$$` and variables such as `${x}` in them.
+  A run that version 0.1.0 sent keeps the problem.
 
 ## [0.1.0] - 2026-12-23
 
