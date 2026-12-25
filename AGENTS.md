@@ -315,6 +315,8 @@ cases already known to matter are in `ROADMAP.md` §16.
 - **TLA+ specs:** when you change code that a spec of `specs/` models, change the spec in the same
   commit and run `make specs`. `Bookings.tla` models the core bookings and the start of a run:
   `runner/bookings.py`, `runner/bookings_remote.py`, and `launch` in `runner/providers/plain.py`.
+  It models how a run's end frees its cores too: `chpc_finish` of `run.sh` in
+  `runner/runfolder.py`, and `cancel` and `remove` in `runner/providers/plain.py`.
   `RunFolder.tla` models a run folder from its send to its removal: `run.sh` in
   `runner/runfolder.py`, and `send`, `launch`, `cancel`, `take_over` and `remove` in
   `runner/providers/plain.py`.

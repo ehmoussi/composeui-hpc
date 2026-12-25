@@ -1,4 +1,4 @@
-"""Record launches of the real `PlainProvider` as traces of `Bookings.tla`.
+"""Record launches and ends of runs of the real `PlainProvider` as traces of `Bookings.tla`.
 
 Each trace starts two runs, A and B, on one core of this computer, with a `HOME` of its own: the
 bookings of the user's own runs are never read. After each step, it reads the run folders and
@@ -48,6 +48,14 @@ _RUNS = ("A", "B")
 #: the command of each run: it goes on until the file `end` is in its run folder, or the folder is
 #: gone, as when a trace failed and left a run that no cancel reaches
 UNTIL_END = "while [ -e ../request.json ] && [ ! -e ../end ]; do sleep 0.05; done"
+#: the command, once the file `leaves` is in its folder, leaves a process that ignores TERM. The
+#: files `command` and `left` hold the pids of the two
+_COMMAND = f"""echo $$ > ../command.tmp; mv ../command.tmp ../command
+if [ -e ../leaves ]; then
+  (trap '' TERM; while [ -e ../request.json ]; do sleep 0.05; done) &
+  echo $! > ../left.tmp; mv ../left.tmp ../left
+fi
+{UNTIL_END}"""
 
 
 class _Trace:
@@ -76,7 +84,7 @@ class _Trace:
         request = RunRequest(
             machine="machine",
             environment="any",
-            command=Command("sh", ("-c", UNTIL_END)),
+            command=Command("sh", ("-c", _COMMAND)),
             input_folder=LocalPath(str(home)),
         )
         self.attempts = {
@@ -93,13 +101,28 @@ class _Trace:
     def folder(self, run: str) -> Path:
         return Path(self.attempts[run].folder)
 
+    def ref(self, run: str) -> RunRef:
+        return RunRef("machine", self.attempts[run].folder)
+
     def _phase(self, run: str) -> str:
         """Return the run's phase, from the last file written to the first."""
         folder = self.folder(run)
+        if not folder.exists():
+            return "removed"
         if (folder / "exit_code").exists():
             return "ended"
         if (folder / "pid").exists():
-            return "running"
+            return self._started_phase(run)
+        return self._phase_before_pid(folder)
+
+    def _started_phase(self, run: str) -> str:
+        """Return the phase of a run whose `pid` is written, and not its `exit_code`."""
+        if not goes_on(self.folder(run) / "pid"):
+            return "orphan" if self._computes(run) else "stopped"
+        return "running" if goes_on(self.folder(run) / "command") else "left"
+
+    @staticmethod
+    def _phase_before_pid(folder: Path) -> str:
         if not (folder / "launched").exists():
             return "sent"
         if not (folder / "launched").stat().st_size:
@@ -110,6 +133,10 @@ class _Trace:
             except BlockingIOError:
                 return "launched"
         return "lost"  # its run.sh, which would hold the lock, died
+
+    def _computes(self, run: str) -> bool:
+        """Return whether a process of the run's command goes on."""
+        return any(goes_on(self.folder(run) / name) for name in ("command", "left"))
 
     def wait_for_the_lock(self, run: str) -> None:
         """Wait until the launch holds the lock of `launched`: before, the start looks dead."""
@@ -126,15 +153,18 @@ class _Trace:
         booking = dict.fromkeys(_RUNS, "none")
         for each in self._bookings():
             folder = Path(each["folder"])
-            if not (folder / "cores").exists() and not (folder / "pid").exists():
+            failed = not (folder / "cores").exists() and not (folder / "pid").exists()
+            if failed and folder.exists():
                 continue  # a start that failed: the next booking frees it, as the spec says at once
             old = time.time() - each["booked_at"] > LAUNCH_GRACE_S
             booking[Path(each["folder"]).name] = "old" if old else "fresh"
         phase = {run: self._phase(run) for run in _RUNS}
-        self.lines.append({"state": {"phase": phase, "booking": booking}})
+        computes = {run: self._computes(run) for run in _RUNS}
+        self.lines.append({"state": {"phase": phase, "booking": booking, "computes": computes}})
 
     def launch(self, run: str) -> None:
         self.provider.launch(self.attempts[run])
+        wait_until((self.folder(run) / "command").exists)
         self.log()
 
     def launch_in_vain(self, run: str) -> None:
@@ -167,17 +197,35 @@ class _Trace:
 
     def end(self, run: str) -> None:
         (self.folder(run) / "end").touch()
-        ref = RunRef("machine", self.attempts[run].folder)
-        self.provider.wait(ref, poll=0.05, timeout=DEADLINE_S)
+        self.provider.wait(self.ref(run), poll=0.05, timeout=DEADLINE_S)
         # run.sh's last write: the trace's folder can be removed after it
         state = self.folder(run) / "state"
         wait_until(lambda: state.read_text().strip() == "ended")
         self.log()
 
+    def cancel(self, run: str) -> None:
+        self.provider.cancel(self.ref(run))
+        self.log()
+
+    def remove(self, run: str) -> None:
+        self.provider.remove(self.ref(run))
+        self.log()
+
+    def kill(self, run: str, *, whole: bool) -> None:
+        """Kill the run's run.sh, or its whole session, and wait for its end."""
+        pid = (self.folder(run) / "pid").read_text().strip()
+        kill = ["pkill", "-KILL", "-s", pid] if whole else ["kill", "-KILL", pid]
+        subprocess.run(kill, check=True)  # noqa: S603 (the trace's own run)
+        if whole:  # again until none is found: the command can start one meanwhile
+            wait_until(lambda: subprocess.run(kill, check=False).returncode == 1)  # noqa: S603
+        else:
+            wait_until(lambda: not goes_on(self.folder(run) / "pid"))
+        self.log()
+
     def stop(self) -> None:
         """End what a failed trace left."""
-        for attempt in self.attempts.values():
-            self.provider.cancel(RunRef("machine", attempt.folder))
+        for run in _RUNS:
+            self.provider.cancel(self.ref(run))
 
 
 def _one_after_the_other(trace: _Trace) -> None:
@@ -217,6 +265,7 @@ def _slow_start(trace: _Trace) -> None:
                 raise RuntimeError(msg)
         starting.result(DEADLINE_S)
         waiting.result(DEADLINE_S)
+    wait_until((trace.folder("A") / "command").exists)
     trace.log()
     trace.end("A")
     trace.launch("B")
@@ -282,6 +331,38 @@ def _ended_before_its_start(trace: _Trace) -> None:
     trace.end("A")
 
 
+def _leaves_a_process(trace: _Trace) -> None:
+    """End the command of A, which leaves a process: B takes the core once it has ended too."""
+    (trace.folder("A") / "leaves").touch()
+    trace.launch("A")
+    wait_until((trace.folder("A") / "left").exists)
+    (trace.folder("A") / "end").touch()
+    wait_until(lambda: not goes_on(trace.folder("A") / "command"))
+    trace.log()  # run.sh gives it 5 s: `left`, unless the computer is very slow
+    trace.end("A")
+    trace.launch("B")
+    trace.end("B")
+
+
+def _run_sh_killed(trace: _Trace) -> None:
+    """Kill the run.sh of A alone: its command keeps the core until a cancel ends it."""
+    trace.launch("A")
+    trace.kill("A", whole=False)
+    trace.launch_in_vain("B")
+    trace.cancel("A")
+    trace.launch("B")
+    trace.end("B")
+
+
+def _killed_then_removed(trace: _Trace) -> None:
+    """Kill all of A, as the machine does: B takes the core of a run whose folder is gone."""
+    trace.launch("A")
+    trace.kill("A", whole=True)
+    trace.remove("A")
+    trace.launch("B")
+    trace.end("B")
+
+
 @contextlib.contextmanager
 def _start_left_alone(trace: _Trace, run: str) -> Iterator[None]:
     """Hold `run` before its `pid`, once its launch has stopped waiting for it."""
@@ -308,7 +389,7 @@ def _slower_than_its_launch(trace: _Trace) -> None:
         trace.five_minutes()
         trace.launch_in_vain("B")
         trace.log()
-    wait_until((trace.folder("A") / "pid").exists)
+    wait_until((trace.folder("A") / "command").exists)
     trace.log()
     trace.end("A")
     trace.launch("B")
@@ -334,6 +415,15 @@ def kill_starting(folder: Path) -> None:
     pkill = ["pkill", "-KILL", "-s", found.stdout.split()[0]]
     # its flock, a child, goes too: it holds the launch's lock as well
     wait_until(lambda: subprocess.run(pkill, check=False).returncode != 0)  # noqa: S603
+
+
+def goes_on(file: Path) -> bool:
+    """Return whether the process whose pid is in `file` goes on. A zombie has ended."""
+    try:
+        stat = Path("/proc", file.read_text().strip(), "stat").read_text()
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+    return stat.rpartition(")")[2].split()[0] not in {"Z", "X"}
 
 
 def _waits_for(lock: Path) -> bool:
@@ -375,6 +465,9 @@ def record(folder: Path) -> list[Path]:
         _ended_before_its_start,
         _slower_than_its_launch,
         _died_before_its_start,
+        _leaves_a_process,
+        _run_sh_killed,
+        _killed_then_removed,
     ):
         name = steps.__name__.strip("_")
         with own_home(folder / name) as home:
