@@ -68,8 +68,8 @@ and your program. Every later call reads these files again: the run folder is th
 the run, not your program. [How runs work](how-runs-work.md) shows the folder and the script.
 
 **What the machine needs.** Linux, `sh`, and these tools: `tar`, `taskset`, `timeout`,
-`setsid`, `nohup`, `flock`, `tail`, `pgrep`, `pkill` and `python3`. To cap a run's memory,
-also a cgroup that the administrator gives the account (`memory_cgroup`), or
+`setsid`, `nohup`, `flock`, `tail`, `pgrep`, `pkill` and `python3` (3.6 or newer). To cap a run's
+memory, also a cgroup that the administrator gives the account (`memory_cgroup`), or
 `systemd-run --user`. Nothing is installed there: no service, no daemon, no open port.
 [Test connection](test-connection.md) checks each tool.
 
@@ -85,9 +85,9 @@ also a cgroup that the administrator gives the account (`memory_cgroup`), or
 
 - **`computer`** names your computer in `request.json` and in the bookings. By default,
   `platform.node()`.
-- **`timeout`** bounds each command, and the wait for `run.sh` to start (30 s by default). A
-  launch can take three times as long, and `free_cores` twice: they can wait for the start of
-  another run. Only `stored_sizes` has a timeout of its own.
+- **`timeout`** bounds each command of the provider, and the wait for `run.sh` to start (30 s by
+  default). A launch can take three times as long, and `free_cores` twice: they can wait for the
+  start of another run. Only `stored_sizes` has a timeout of its own.
 - **`cancel_grace`** is the time between `TERM` and `KILL` in a cancel (30 s by default).
 - **`clock`** gives the time of each observation and of each new run ID. By default, the UTC
   time now. A test gives a fixed time.

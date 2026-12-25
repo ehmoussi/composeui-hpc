@@ -132,9 +132,10 @@ class _Stop(Exception):  # noqa: N818 (a signal between the steps, not an error)
         self.result = result
 
 
-# One line per fact, key=value. $1: the workspace; $2: the tmpdir; then the tools. tail and
-# timeout are tried with the options that the run needs, not by vendor: GNU's and uutils' have
-# them, BusyBox's don't. tail follows a process that has ended: it ends at once. The cores
+# One line per fact, key=value. $1: the workspace; $2: the tmpdir; then the tools. tail is tried
+# with the options that the run needs, not by vendor: GNU's and uutils' have them, BusyBox's
+# doesn't. tail follows a process that has ended: it ends at once. python3 runs the bookings and
+# watch.py. The cores
 # allowed are those that the booking reads (sched_getaffinity): a container or a cgroup can
 # give the account fewer than are online. taskset's text is translated: some languages have no
 # ": " before the list.
@@ -145,7 +146,7 @@ for t do command -v "$t" >/dev/null 2>&1 || missing="$missing $t"; done
 echo "missing=${missing# }"
 sleep 0 & gone=$!; wait "$gone"
 tail -c +1 -F --pid="$gone" -- /dev/null >/dev/null 2>&1 && echo follow_tail=1
-timeout --kill-after=1 5 true >/dev/null 2>&1 && echo kill_after=1
+python3 -I -S -c 'import sys; sys.exit(sys.version_info < (3, 6))' >/dev/null 2>&1 && echo python=1
 echo "online=$(cat /sys/devices/system/cpu/online 2>/dev/null)"
 echo "allowed=$(LC_ALL=C taskset -cp "$$" 2>/dev/null | sed 's/.*: //')"
 umask 077
@@ -459,8 +460,8 @@ def _check_system(machine: Machine, facts: dict[str, str]) -> CheckSucceeded:
     missing = [Message(tool) for tool in facts.get("missing", "").split()]
     if facts.get("follow_tail") != "1" and "tail" not in missing:
         missing.append(Message("tail (with -F and --pid)"))
-    if facts.get("kill_after") != "1" and "timeout" not in missing:
-        missing.append(Message("timeout (with --kill-after)"))
+    if facts.get("python") != "1" and "python3" not in missing:
+        missing.append(Message("python3 (3.6 or newer)"))
     if missing:
         raise _Stop(
             CheckFailed(

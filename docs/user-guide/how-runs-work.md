@@ -29,6 +29,7 @@ and a newer app can follow an older app's runs.
   earlier/          the copies of the inputs from earlier runs, if any
   run/              the command's working folder, and its log run/log
   run.sh            the wrapper that runs the command under its caps
+  watch.py          the script that runs the command, holds its time limit, and passes a cancel on
   holder            the computer that holds the run
   cannot_start      why the last launch failed, for every computer; blanks when it didn't
   request.json      the attempt, the computer that started it, a format version
@@ -40,11 +41,14 @@ and a newer app can follow an older app's runs.
                     run.sh has ended without its pid
   boot_id           the machine's boot when run.sh started, written before pid
   pid               run.sh's process, the leader of the run's session
+  watch_pid         watch.py's process, which gets a cancel's TERM
   cancel_requested  written by a cancel, or by run.sh when it gets TERM, INT or HUP
                     once its pid is written
   canceled          the cancel reached the run before its command ended
+  time_limit_reached  the time limit ended the command
   out_of_memory     the kernel killed the run for its memory limit, in its cgroup
-  command_ended     the command's exit code, written before run.sh ends what the command left
+  command_ended     the command's exit code, or 124 after the time limit, written before
+                    run.sh ends what the command left
   exit_code         written by run.sh when it ends, or by a cancel that had to kill run.sh
   state             sent by the provider once the inputs are sent; running, then ended, by
                     run.sh, or ended by a cancel that had to kill it
@@ -73,8 +77,8 @@ The files of the run folder come in this order, each written by one part of Comp
 
 1. **The send makes the run folder.** The provider makes the workspace if it is missing. Then, in
    one command, it makes the folder with `lock`, `holder`, `cannot_start`, `request.json`, `run.sh`,
-   and the app's files in `run/`. It sends the inputs into `inputs/` and `external/`, then writes
-   `sent` to `state`.
+   `watch.py`, and the app's files in `run/`. It sends the inputs into `inputs/` and `external/`,
+   then writes `sent` to `state`.
 2. **The booking chooses the cores.** Under `flock`, the booking script writes the run's
    `cores`. When too few cores are free, the run waits, `sent` without `launched`.
 3. **The launch starts `run.sh`,** in the same command as the booking, under the same lock. It
@@ -82,9 +86,9 @@ The files of the run folder come in this order, each written by one part of Comp
    waits for its `pid`. When `run.sh` ends without one, such as without `setsid`, it removes
    `launched` and `cores`: the run waits, and holds no core.
 4. **`run.sh` runs the command.** It writes `boot_id`, `pid`, `running` to `state`, and, with a
-   memory limit, `memory_cap`. Once the command ends, it writes `out_of_memory` or
-   `canceled` if they apply, then `command_ended`. Once the processes that the command left have
-   ended too, it writes `exit_code`, then `ended` to `state`.
+   memory limit, `memory_cap`. Once the command ends, `watch.py` writes `out_of_memory`, `canceled`
+   or `time_limit_reached` if they apply, then `command_ended`. Once the processes that the command
+   left have ended too, `run.sh` writes `exit_code`, then `ended` to `state`.
    [What `run.sh` does](#what-runsh-does) gives each step.
 5. **A cancel of a run that hasn't ended** writes `cancel_requested`. If it has to kill
    `run.sh`, it writes `canceled`, `exit_code` `137` and `ended` itself. When the command had ended
@@ -104,8 +108,8 @@ The files of the run folder come in this order, each written by one part of Comp
 
 1. Sets `umask 077`, and traps `TERM`, `INT` and `HUP`. Before `pid` is written, the trap ends
    `run.sh` without a mark: the run waits again. After that, it writes `cancel_requested`. Until the
-   command starts, it keeps the command from starting. While the command runs, it sends `TERM` to
-   the command. After the time limit, it leaves the run to `timeout`.
+   command starts, it keeps the command from starting. While the command runs, it passes `TERM` on
+   to `watch.py`, which ends the command.
 2. Takes the run folder's `lock`, and writes `boot_id`, then `pid`. If a removal took the folder
    away meanwhile, it ends there, with the exit code `90`, and starts nothing. If it can't write one
    of the two files, such as on a full disk, it removes `launched` and ends with the exit code `1`:
@@ -130,10 +134,14 @@ The files of the run folder come in this order, each written by one part of Comp
    `systemd-run --user` with the run's properties, for 10 s at most, and writes `systemd` if it
    works. Otherwise, it writes `uncapped`. A line in the log says each way that doesn't work.
 9. Ends with the exit code `143` if a cancel came before this point: the command never starts.
-10. Starts the command under its caps, and waits for it.
-11. In the run's cgroup, writes `out_of_memory` if `memory.events` counts a kill for memory. Writes
-    `canceled` if the cancel reached the run before the command ended, then the command's exit code
-    to `command_ended`.
+10. Starts `watch.py` with the machine's `python3`, and waits for it. `watch.py` starts the command
+    under its caps. The first of a cancel and the time limit sends `TERM` to the command, and
+    decides how the run ends. The command gets no second `TERM`. 30 s after the time limit, it gets
+    `KILL`.
+11. Once the command has ended, `watch.py` writes `out_of_memory` if the `memory.events` of the
+    run's cgroup counts a kill for memory. It writes `canceled` if the cancel reached the run before
+    the command ended, or `time_limit_reached` when the time limit ended it. Then it writes the
+    command's exit code to `command_ended`, or `124` after the time limit.
 12. Ends the processes that the command, or a setup line, left in the background: another run can
     take the cores next. They have 1 s to end alone, then get `TERM`, and `KILL` 5 s after the
     command's end. After a time limit or a cancel, they get `KILL` 30 s after it instead: a solver
@@ -153,15 +161,20 @@ started.
 The command runs under these caps, when the request sets them:
 
 ```text
-timeout --kill-after=30 <time limit> \
-  systemd-run --user --scope --quiet --unit=chpc-<run-id>-<attempt> \
-    -p MemoryMax=<memory>M -p MemorySwapMax=0 -- \
+systemd-run --user --scope --quiet --unit=chpc-<run-id>-<attempt> \
+  -p MemoryMax=<memory>M -p MemorySwapMax=0 -- \
   taskset -c "$(cat "$chpc_dir/cores")" \
   <command>
 ```
 
 `$chpc_dir` is the run folder, in `run.sh`'s own variables.
 
+- **`watch.py` holds the time limit.** The time that the machine is suspended doesn't count. It goes
+  on when `run.sh` is killed alone: it still ends the command at the limit or by a cancel, and
+  writes how it ended.
+- **`watch.py` needs Python 3.6 or newer.** It runs on the `python3` of the machine's account, not
+  on the one that a setup line puts on `PATH`. The setup lines' `LD_LIBRARY_PATH`, `LD_PRELOAD` and
+  `PYTHONHOME` reach the command, not `watch.py`.
 - **A machine's `memory_cgroup` comes first,** if it holds `cgroup.procs`, as a cgroup does. The
   command runs in `<memory_cgroup>/chpc-<run-id>-<attempt>`, in place of `systemd-run`. That cgroup
   has the run's `memory.max`, a `memory.swap.max` of `0`, and `memory.oom.group`: the whole run ends
@@ -241,11 +254,11 @@ matches gives the state. Once `run.sh`'s session is gone, `command_ended` counts
 | `exit_code` `0` | `completed` |
 | `exit_code`, with `out_of_memory` | `out_of_memory`, "The run went past its memory limit." |
 | `exit_code`, with `canceled` | `canceled` |
-| `exit_code` `124` | `timeout`, "The run reached its time limit." |
+| `exit_code` `124`, with `time_limit_reached` | `timeout`, "The run reached its time limit.", also when the command needed `KILL`. A folder of version 0.1.0, without `watch.py`, needs no `time_limit_reached` |
 | `exit_code` `90` | `failed`, "The run's working folder run/ was missing at the start." |
 | `exit_code` `91` | `failed`, "An input from an earlier run couldn't be copied: see the log." |
 | `exit_code` `92` | `failed`, "The environment's setup lines ended the run: see the log." |
-| `exit_code` `137` | `failed`, "The command was killed (signal KILL)." The time limit's `KILL`, 30 s after its `TERM`, or, under `systemd-run`, the memory cap |
+| `exit_code` `137` | `failed`, "The command was killed (signal KILL)." Under `systemd-run`, the memory cap, among others |
 | another `exit_code` | `failed`, "The command ended with exit code N." |
 | `pid`, and `run.sh`'s session goes on | `running` |
 | no `pid`, with `cancel_requested` | `canceled` |

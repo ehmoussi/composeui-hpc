@@ -11,6 +11,7 @@ import functools
 import json
 import logging
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -1666,9 +1667,14 @@ _NO_PROCESS = "99999999"  # past the largest pid Linux gives, 2**22
     ("files", "execution", "exit_code"),
     [
         ({"exit_code": "0", "canceled": ""}, ExecutionState.completed, 0),
-        # uutils' timeout gives 124 for a cancel too; run.sh ignores a cancel after the limit
+        # version 0.1.0 could write 124 for a cancel too; watch.py ignores a cancel after the limit
         ({"exit_code": "124", "canceled": ""}, ExecutionState.canceled, 124),
-        ({"exit_code": "124", "cancel_requested": ""}, ExecutionState.timeout, 124),
+        (
+            {"exit_code": "124", "time_limit_reached": "", "cancel_requested": ""},
+            ExecutionState.timeout,
+            124,
+        ),
+        ({"exit_code": "124"}, ExecutionState.failed, 124),
         (
             {"exit_code": "143", "cancel_requested": "", "canceled": ""},
             ExecutionState.canceled,
@@ -1693,6 +1699,7 @@ _NO_PROCESS = "99999999"  # past the largest pid Linux gives, 2**22
         "the exit code 0 wins over a cancel",
         "a cancel before the time limit wins over its code",
         "a cancel after the time limit",
+        "a command that ends with the time limit's code",
         "canceled",
         "a cancel after the command's end",
         "killed",
@@ -1725,6 +1732,15 @@ def test_the_run_folder_s_files_decide_the_state(
         assert state.reason is not None
     if execution is ExecutionState.out_of_memory:
         assert state.reason == "The run went past its memory limit."
+
+
+def test_a_run_of_version_0_1_0_past_its_time_limit_is_read(provider: PlainProvider) -> None:
+    """Its folder has neither ``watch.py`` nor ``time_limit_reached``: the code alone says it."""
+    ref = _make_folder(provider)
+    (_folder(ref) / "watch.py").unlink()
+    (_folder(ref) / "exit_code").write_text("124\n")
+
+    assert provider.states([ref])[ref].execution is ExecutionState.timeout
 
 
 def test_a_run_that_its_setup_ended_says_so(provider: PlainProvider) -> None:
@@ -1831,14 +1847,15 @@ def test_a_cancel_before_run_sh_starts_keeps_the_command_from_running(
     assert not (_folder(ref) / "run" / "result.json").exists()
 
 
-# touch: holds the touch of <folder>/<name> while <folder>/hold_<name> exists
-_HOLDING_TOUCH = """for target do :; done
-dir=$(dirname "$target"); name=$(basename "$target")
-if [ -e "$dir/hold_$name" ]; then
-  : > "$dir/holding_$name"
-  while [ -e "$dir/hold_$name" ]; do sleep 0.02; done
+# cat: once it has read, or missed, <folder>/pid, it waits while <folder>/hold_pid exists
+_CAT_HOLDING_PID = """for target do :; done
+/bin/cat "$@"; code=$?
+dir=$(dirname "$target")
+if [ "$(basename "$target")" = pid ] && [ -e "$dir/hold_pid" ]; then
+  : > "$dir/holding_pid"
+  while [ -e "$dir/hold_pid" ]; do sleep 0.02; done
 fi
-exec /bin/touch "$@"
+exit "$code"
 """
 
 
@@ -1852,13 +1869,13 @@ def test_a_cancel_that_crosses_run_sh_s_start_still_ends_the_run(
     """
     ref = _make_folder(provider, "--wait-for", f"../{GATE}")
     folder = _folder(ref)
-    on_path("touch", _HOLDING_TOUCH)
-    hold = folder / "hold_cancel_requested"
+    on_path("cat", _CAT_HOLDING_PID)
+    hold = folder / "hold_pid"
     hold.touch()
     with ThreadPoolExecutor(max_workers=1) as pool:
         try:
             canceling = pool.submit(provider.cancel, ref)
-            _wait_for_file(folder / "holding_cancel_requested")  # the cancel found no pid
+            _wait_for_file(folder / "holding_pid")  # the cancel found no pid
             # detached as start does: the machine's init reaps it, never left a zombie of the
             # test in its session, which the cancel would wait for
             detach = 'setsid sh "$1" </dev/null >/dev/null 2>&1 &'
@@ -1917,7 +1934,10 @@ def test_a_pid_taken_by_another_run_is_not_the_run(provider: PlainProvider) -> N
 def test_a_run_whose_run_sh_alone_was_killed_runs_until_its_session_ends(
     provider: PlainProvider,
 ) -> None:
-    """The command outlives ``run.sh`` in its session: it is ``running``, and a cancel ends it."""
+    """The command outlives ``run.sh`` in its session: it is ``running``, and a cancel ends it.
+
+    ``watch.py`` goes on: the command's own code is kept.
+    """
     ref = _start_held(provider)
     pid = int((_folder(ref) / "pid").read_text())
     os.kill(pid, signal.SIGKILL)
@@ -1927,9 +1947,135 @@ def test_a_run_whose_run_sh_alone_was_killed_runs_until_its_session_ends(
     provider.cancel(ref)
 
     assert provider.states([ref])[ref] == RunState(
-        ExecutionState.canceled, OBSERVED_AT, native="ended", exit_code=137, cores=_booked(ref)
+        ExecutionState.canceled, OBSERVED_AT, native="ended", exit_code=143, cores=_booked(ref)
     )
     assert not _session_alive(ref)
+
+
+@pytest.mark.parametrize("watched", [True, False], ids=["run.sh killed", "watch.py killed too"])
+def test_two_cancels_without_run_sh_send_one_term(
+    provider: PlainProvider, on_path: Callable[[str, str], None], tmp_path: Path, *, watched: bool
+) -> None:
+    """The cancels then look for ``watch.py``, else signal the session themselves.
+
+    A second ``TERM`` would break the save of a solver.
+    """
+    saves = (
+        "trap 'echo TERM >> ../terms' TERM; : > ../ready; "
+        "while [ ! -e ../go ] && [ -e ../request.json ]; do sleep 0.01; done; exit 5"
+    )
+    attempt = _attempt(provider)
+    request = attrs.evolve(attempt.request, command=Command("sh", ("-c", saves)))
+    ref = provider.start(attrs.evolve(attempt, request=request))
+    folder = _folder(ref)
+    _wait_for_file(folder / "ready")
+    pid = (folder / "pid").read_text().strip()
+    os.kill(int(pid), signal.SIGKILL)
+    if not watched:
+        subprocess.run(["pkill", "-KILL", "-s", pid, "-f", "watch.py"], check=True)  # noqa: S603, S607
+    provider.cancel_grace = DEADLINE_S  # no KILL before the second cancel
+    # each cancel notes itself once it has sent its TERM, or none, and waits
+    waiting = tmp_path / "waiting"
+    note = f'[ "$1" != 0.1 ] || echo "$PPID" >> {shlex.quote(str(waiting))}'
+    on_path("sleep", f'{note}\nexec /bin/sleep "$@"\n')
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(provider.cancel, ref)
+        _wait_for_file(folder / "terms")
+        second = pool.submit(provider.cancel, ref)
+        _wait_for_two(waiting)
+        (folder / "go").touch()
+        first.result(DEADLINE_S)
+        second.result(DEADLINE_S)
+
+    state = provider.states([ref])[ref]
+    assert (folder / "terms").read_text() == "TERM\n"
+    assert (state.execution, state.exit_code) == (ExecutionState.canceled, 5 if watched else 137)
+
+
+def test_a_cancel_without_run_sh_signals_watch_py_alone(
+    provider: PlainProvider, on_path: Callable[[str, str], None], tmp_path: Path
+) -> None:
+    """``watch.py`` passes ``TERM`` on: the command would get two.
+
+    Both are stopped as the cancel comes: a ``TERM`` waits where it was sent.
+    """
+    ref = _start_held(provider)
+    folder = _folder(ref)
+    _wait_for_file(folder / "watch_pid")
+    pid = (folder / "pid").read_text().strip()
+    watch = int((folder / "watch_pid").read_text())
+    pgrep = ["pgrep", "-P", str(watch)]
+    command = int(subprocess.run(pgrep, check=True, capture_output=True, text=True).stdout)  # noqa: S603
+    os.kill(int(pid), signal.SIGKILL)
+    waiting = tmp_path / "waiting"
+    on_path("sleep", f': > {shlex.quote(str(waiting))}\nexec /bin/sleep "$@"\n')
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        for process in (watch, command):
+            os.kill(process, signal.SIGSTOP)
+        try:
+            canceling = pool.submit(provider.cancel, ref)
+            _wait_for_file(waiting)  # the cancel has sent its TERM
+            signaled = [_holds_a_term(process) for process in (watch, command)]
+        finally:
+            for process in (watch, command):
+                os.kill(process, signal.SIGCONT)
+        canceling.result(DEADLINE_S)
+
+    assert signaled == [True, False]
+    assert provider.states([ref])[ref].execution is ExecutionState.canceled
+
+
+def _holds_a_term(pid: int) -> bool:
+    """Return whether a ``TERM`` waits for the process to take it."""
+    status = Path(f"/proc/{pid}/status").read_text()
+    pending = re.search(r"^ShdPnd:\s*(\w+)$", status, re.MULTILINE)
+    assert pending is not None
+    return bool(int(pending[1], 16) >> (signal.SIGTERM - 1) & 1)
+
+
+def test_two_cancels_can_end_the_run_together(
+    provider: PlainProvider, on_path: Callable[[str, str], None], tmp_path: Path
+) -> None:
+    """Both write the end in the place of ``run.sh``: neither fails."""
+    ref = _start_held(provider, "--ignore-term")
+    provider.cancel_grace = 0.1
+    # each cancel is held as it waits for the end, then as it writes it
+    for tool, held in (
+        ("sleep", '[ "$1" = 0.1 ]'),
+        ("mv", "case $2 in *.cancel*) ;; *) false;; esac"),
+    ):
+        notes, gate = (shlex.quote(str(tmp_path / f"{tool}.{end}")) for end in ("held", "go"))
+        wait = f"while [ ! -e {gate} ]; do /bin/sleep 0.02; done"
+        on_path(
+            tool,
+            f'if [ $# -gt 0 ] && {{ {held}; }}; then echo "$PPID" >> {notes}; {wait}; fi\n'
+            f'exec /bin/{tool} "$@"\n',
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        cancels = [pool.submit(provider.cancel, ref) for _ in range(2)]
+        try:
+            for tool in ("sleep", "mv"):
+                _wait_for_two(tmp_path / f"{tool}.held")
+                (tmp_path / f"{tool}.go").touch()
+        finally:
+            for tool in ("sleep", "mv"):
+                (tmp_path / f"{tool}.go").touch()
+        for cancel in cancels:
+            cancel.result(DEADLINE_S)
+
+    state = provider.states([ref])[ref]
+    assert (state.execution, state.exit_code) == (ExecutionState.canceled, 137)
+
+
+def _wait_for_two(notes: Path) -> None:
+    """Wait until two processes have noted themselves."""
+    deadline = time.monotonic() + DEADLINE_S
+    while not notes.exists() or len(set(notes.read_text().split())) < 2:
+        assert time.monotonic() < deadline, "the second cancel never came"
+        time.sleep(0.01)
 
 
 def test_a_run_whose_run_sh_was_killed_and_not_reaped_runs_until_its_session_ends(
@@ -2109,12 +2255,13 @@ def test_canceled_is_written_before_exit_code(
     on_path("mv", _HOLDING_MV)
     ref = _start_held(provider)
     folder = _folder(ref)
-    hold = folder / "hold_canceled"
+    hold = folder / "hold_exit_code"
     hold.touch()
     try:
         os.kill(int((folder / "pid").read_text()), signal.SIGTERM)
-        _wait_for_file(folder / "holding_canceled")
+        _wait_for_file(folder / "holding_exit_code")
 
+        assert (folder / "canceled").exists()
         assert provider.states([ref])[ref].execution is ExecutionState.running
     finally:
         hold.unlink()

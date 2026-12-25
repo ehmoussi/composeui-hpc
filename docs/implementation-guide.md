@@ -307,13 +307,16 @@ Done: `runner/runfolder.py`.
 - `FolderState`: the values of the `state` file, `sent`, `running` and `ended`. `state` holds
   one word: its format is the format of `request.json` (§10).
 - `run_script(request_file, environment, tmpdir, *, memory_cgroup=None) -> str`: the text of
-  `run.sh`, filled with `shlex.quote`d values. Each cap comes only with its resource: `timeout`
-  with `time_limit_s`, and with `memory_mb` a cgroup under `memory_cgroup`, else
+  `run.sh`, filled with `shlex.quote`d values. `watch.py` runs the command, with the
+  time limit or `-`. With `memory_mb` comes a cgroup under `memory_cgroup`, else
   `systemd-run --user`. `taskset` is always there: every run is booked. A provider that
   can't apply a cap refuses the request first, with `Resources.check`.
+- `runner/watch_remote.py` is the script `watch.py` of the folder: it runs the command, ends it at
+  its time limit or by a cancel, and writes how it ended. It is like the booking script of step 9:
+  Python 3.6 or newer, the standard library, ASCII.
 - `create_run_folder(transport, request_file, script, *, timeout)`: one command makes the folder,
-  its `run/`, an empty `lock`, `holder`, `cannot_start`, `request.json` and `run.sh`, readable by
-  the account only. The files come as a tar stream on standard input. It raises
+  its `run/`, an empty `lock`, `holder`, `cannot_start`, `request.json`, `run.sh` and `watch.py`,
+  readable by the account only. The files come as a tar stream on standard input. It raises
   `RunFolderExistsError` when the folder exists, and `RunFolderError` when it can't be made, such as
   without a workspace.
 - The same command refuses an attempt that must not start (§10), with `RunFolderError`: the file
@@ -360,9 +363,7 @@ chpc_end_left() {
   [ "$chpc_count" -eq 1 ] && chpc_what="1 process" || chpc_what="$chpc_count processes"
   echo "The run left $chpc_what in the background: ended with it, to free its cores."
   for chpc_p in $chpc_pids; do
-    chpc_lives "$chpc_p" || continue
-    chpc_group=${chpc_stat##*) }; chpc_group=${chpc_group#* * }; chpc_group=${chpc_group%% *}
-    [ "$chpc_group" = "$2" ] || kill -TERM "$chpc_p" 2>/dev/null || :
+    kill -TERM "$chpc_p" 2>/dev/null || :
   done
   while chpc_left && [ "$chpc_n" -lt "$1" ]; do chpc_n=$((chpc_n + 1)); sleep 0.1; done
   while [ -n "$chpc_pids" ] && [ "$chpc_n" -lt $(($1 + 50)) ]; do
@@ -371,16 +372,15 @@ chpc_end_left() {
   done
   return 0
 }
-chpc_at_limit() {
-  [ -n "$chpc_limit_at" ] && [ "$(cut -d. -f1 /proc/uptime)" -ge "$chpc_limit_at" ]
-}
 chpc_finish() {
-  [ -z "$chpc_cancel" ] || chpc_put canceled 1
-  chpc_put command_ended "$1"
-  if [ -n "$chpc_cancel" ] || { [ "$1" -eq 124 ] && chpc_at_limit; }; then
-    chpc_end_left 300 "$chpc_child"
+  if [ ! -e "$chpc_dir/command_ended" ]; then
+    [ -z "$chpc_cancel" ] || chpc_put canceled 1
+    chpc_put command_ended "$1"
+  fi
+  if [ -e "$chpc_dir/canceled" ] || [ "$1" -eq 124 ]; then
+    chpc_end_left 300
   else
-    chpc_end_left 50 ""
+    chpc_end_left 50
   fi
   chpc_put exit_code "$1"; chpc_put state ended
 }
@@ -398,15 +398,16 @@ chpc_sync() {
 chpc_cancel=
 chpc_child=
 chpc_ended=
-chpc_limit_at=
 chpc_on_signal() {
   [ -n "$chpc_child" ] || [ -e "$chpc_dir/pid" ] || exit 1
   touch "$chpc_dir/cancel_requested"
   [ -z "$chpc_ended" ] || return 0
-  if [ -z "$chpc_child" ]; then chpc_cancel=1
-  elif chpc_at_limit; then :
-  elif kill -TERM "$chpc_child" 2>/dev/null; then chpc_cancel=1
-  fi
+  chpc_cancel=1
+  [ -z "$chpc_child" ] || chpc_end_child
+}
+chpc_end_child() {
+  chpc_watch=$(cat "$chpc_dir/watch_pid" 2>/dev/null) &&
+    kill -TERM "$chpc_watch" 2>/dev/null || kill -TERM "$chpc_child" 2>/dev/null
 }
 trap chpc_on_signal TERM INT HUP
 chpc_wait() {
@@ -424,13 +425,16 @@ cd "$chpc_dir/run" || { chpc_finish 90; exit 90; }
 exec >> "$chpc_dir/run/log" 2>&1
 chpc_put state running
 
+chpc_python=$(command -v python3)
+chpc_libraries=${LD_LIBRARY_PATH-} chpc_preload=${LD_PRELOAD-}
 chpc_setup=1
 trap 'chpc_setup_ended "$?"' EXIT
 # the environment's setup lines, as given (trusted)
 module load openmpi/4.1
 set +eu; unset IFS; chpc_setup=
+trap chpc_on_signal TERM INT HUP
 
-export OMP_NUM_THREADS=4 TMPDIR=/tmp PATH=/opt/solver/18.1.0/bin:"$PATH"
+export OMP_NUM_THREADS=4 TMPDIR=/local/tmp PATH=/opt/solver/18.1.0/bin:"$PATH"
 export OMPI_MCA_hwloc_base_binding_policy=none HYDRA_BIND=none
 export PRTE_MCA_hwloc_default_binding_policy=none
 
@@ -448,26 +452,26 @@ fi
 if [ -n "$chpc_cancel" ] || [ -e "$chpc_dir/cancel_requested" ]; then
   chpc_cancel=1; chpc_finish 143; exit 143
 fi
-timeout --kill-after=30 3600 \
+LD_LIBRARY_PATH="$chpc_libraries" LD_PRELOAD="$chpc_preload" \
+  "$chpc_python" -I -S "$chpc_dir/watch.py" 3600 30 $$ \
+  "${LD_LIBRARY_PATH+LD_LIBRARY_PATH=$LD_LIBRARY_PATH}" \
+  "${LD_PRELOAD+LD_PRELOAD=$LD_PRELOAD}" \
   "$@" \
   taskset -c "$(cat "$chpc_dir/cores")" \
-  python3 solver.py case.json </dev/null &
+  python3 solver.py 'case one.json' </dev/null &
 chpc_child=$!
-chpc_limit_at=$(($(cut -d. -f1 /proc/uptime) + 3600))
-[ -z "$chpc_cancel" ] || kill -TERM "$chpc_child" 2>/dev/null
+[ -z "$chpc_cancel" ] || chpc_end_child
 chpc_wait
 chpc_ended=1
+! chpc_n=$(cat "$chpc_dir/command_ended" 2>/dev/null) || chpc_code=$chpc_n
 chpc_finish "$chpc_code"
 ```
 
 Why it looks like this:
 
-- **`timeout` puts itself in its own process group** (unless `--foreground`): GNU's and
-  uutils' both do. So
-  `kill -- -<pgid>` of `run.sh` doesn't reach the solver. That is why the command runs in the
-  background and `run.sh` forwards `TERM` to `timeout`, which passes it on to its child. Cancel
-  then sends `kill -TERM <pid of run.sh>`, and `pkill -KILL -s <sid>` after the grace period
-  (the session survives the `setpgid`).
+- **The command runs in the background,** and `run.sh` waits for it: a trap runs only between two
+  commands, so a command in the foreground would hold the cancel's `TERM` until its end. A cancel
+  sends `kill -TERM <pid of run.sh>`, and `pkill -KILL -s <sid>` after the grace period.
 - **`sh` runs no `EXIT` trap when a signal kills it.** That is why `chpc_finish` is called
   explicitly and `TERM` is trapped.
 - **A trap runs between two commands, not inside one.** A trap that runs after `cmd &` but
@@ -487,11 +491,11 @@ Why it looks like this:
   the session, before anything else of `chpc_finish`. It waits 1 s first: `bash` doesn't wait for a
   `> >(tee log)`, which `TERM` would cut before its last lines. Then `TERM`, and `KILL` 5 s after
   the command's end. After a time limit or a cancel, `KILL` comes 30 s after it: a shell ends at
-  once on `TERM`, and `timeout` with it, while its solver saves its results. `timeout` has sent
-  `TERM` to its whole group: its processes don't get a second one, which would break a save that
-  has begun.
+  once on `TERM` while its solver, which has had none, gets its own from `chpc_end_left` and saves
+  its results. The same holds when the shell itself needed `KILL`: a shell that traps `TERM` waits
+  for its solver first, which then hears of the end only here.
   - A cancel's `KILL`, or a reboot, can end `run.sh` meanwhile, and the command's code with it. So
-    `chpc_finish` writes the verdict first, with the code in `command_ended`, which frees nothing.
+    `watch.py` writes the verdict first, with the code in `command_ended`, which frees nothing.
     The cancel, and `states` once the session is gone, take the code from there. The kernel's kills
     are read before too: one of a process left behind isn't the command's.
   - The setup lines run in the same shell. With `set -e`, `run.sh` would end at the `wait` of a
@@ -514,17 +518,17 @@ Why it looks like this:
   removes `launched`, and the run waits to be launched again. It does so under the folder's lock,
   and only exits after it: the next launch can't meet a `run.sh` that goes on. A limit remains: a
   network disk can report a full quota only as the file closes, which the shell may not see.
-- **`run.sh` writes the verdict of a cancel: `canceled`.** `cancel_requested` says that a
-  cancel was asked; `canceled` says that it reached the run before the command ended. A cancel
-  that comes after the end leaves the exit code alone. `canceled` is written before
-  `exit_code`: a reader that finds `exit_code` finds it too. Only `run.sh` knows the order:
-  the cancel runs in another process, without a lock.
-- **The trap decides by the child, not by the time.** Before the child starts, a `TERM` marks
-  the cancel. While the child exists, even ended but not reaped, `kill -TERM` to it succeeds,
-  and the cancel reached the run. Once `wait` has reaped it, `kill` fails: the command ended
-  first, and `canceled` isn't written. After the reap, `chpc_ended=1` makes the trap stop
-  there, so a `TERM` during `chpc_finish` never sends `kill -TERM` to a pid that another
-  process may have taken.
+- **`watch.py` writes the verdict of a cancel: `canceled`.** `run.sh` writes it only when the
+  command never started, or when `watch.py` was killed. `cancel_requested` says that a cancel was
+  asked; `canceled` says that it reached the run before the command ended. A cancel that comes after
+  the end leaves the exit code alone. `canceled` is written before `exit_code`: a reader that finds
+  `exit_code` finds it too. Only `watch.py` knows the order: the cancel runs in another process,
+  without a lock.
+- **The trap decides nothing.** It writes `cancel_requested`, and passes `TERM` on to `watch.py`. In
+  `dash`, a signal that comes during a trap replaces the exit status of the command that the trap
+  runs: a decision on this status goes wrong. After the reap, `chpc_ended=1` makes the trap stop
+  there, so a `TERM` during `chpc_finish` never sends `kill -TERM` to a pid that another process may
+  have taken.
 - **A cancel that finds no `pid`** can't signal `run.sh`: it only writes `cancel_requested`.
   `run.sh` reads that file before the command starts, after it has written `pid`. So a cancel
   either finds `pid` and sends `TERM`, or comes before and is read by `run.sh`.
@@ -544,23 +548,42 @@ Why it looks like this:
 - **`boot_id`**: after a reboot, the old `pid` may belong to another process. "Alive" needs
   the same `boot_id` first (step 5). Otherwise, without `exit_code`, the state is
   `machine_stopped`.
-- **`timeout`'s exit code doesn't tell a cancel from the time limit.** GNU `timeout` gives the
-  command's code for a `TERM` that it forwards, often `143`. uutils' `timeout`, the default of
-  Ubuntu from 25.10, gives `124` with `--kill-after`, the code of the time limit. It also sends
-  `KILL` at once on a second signal after the limit. So `run.sh` times the limit itself:
-  `chpc_limit_at` is the limit in seconds since the boot (`/proc/uptime`), read after the fork.
-  `timeout` starts its clock later, never earlier. From `chpc_limit_at` on, `timeout` has sent
-  its `TERM`: `run.sh` ignores a cancel, forwards nothing, and doesn't write `canceled`. Before,
-  the cancel is forwarded, and `canceled` is written. The cancel's own `KILL` after its grace
-  still ends a command that ignores `TERM`.
-- **Telling the exit codes apart** (step 5 reads them): `0` means completed, even with
-  `canceled`. Any other code with `canceled` means canceled: `124` or `143` after `TERM`, `137`
-  after the cancel's `KILL`. Without `canceled`, `124` means timeout. `137` without it means
-  `systemd-run` killed the run for memory, or timeout's `KILL`. Check this on the `sshd` image
-  (step 10). In the run's own cgroup, `chpc_finish` reads `oom_kill` in `memory.events` before
-  the `rmdir`, and writes `out_of_memory` before `exit_code`: any code but `0` with it means
-  `out_of_memory`. Under `systemd-run`, the same would need
-  `systemctl --user show -p Result chpc-<id>.scope` before the scope goes away: not done.
+- **`watch.py` alone ends the command.** `timeout` held the limit first, and `run.sh` had to guess
+  whether the limit had come before a cancel. The exit code doesn't tell: GNU `timeout` gives the
+  command's code for a `TERM` that it forwards, and uutils', the default of Ubuntu from 25.10, gives
+  `124`. A timer in the shell needs a decision in a trap (see above), and `bash`'s `wait` can hang
+  when a signal crosses the child's end.
+  - **It blocks its signals, and takes them with `sigtimedwait`,** one at a time. It first looks
+    whether the command has ended (`waitpid`): a command that ended first keeps its own end.
+  - **The first of a cancel and the limit sends `TERM`,** once: a second one would break the save of
+    a solver. The limit's `KILL` comes also after a cancel. A `TERM` that isn't the app's cancel has
+    no `KILL` after it: a command that ignores it would pass its limit.
+  - **It reads `cancel_requested` once its signals are blocked.** A `TERM` that comes before ends
+    the child of `run.sh`, or is lost: `dash` keeps the trap of `run.sh` in a child that hasn't
+    started its program. `run.sh` writes the file before it sends `TERM`.
+  - **The command has a process group of its own.** A `kill 0` in a shell script would else reach
+    `run.sh`, as a cancel.
+  - **When `run.sh` was killed,** it ends what the command left itself. `run.sh` gives it its pid.
+  - **It tries its marks again for 5 s,** `canceled`, `time_limit_reached` and `out_of_memory`: a
+    full disk refuses them, and the end of the command can free it.
+- **The setup lines can break Python.** An environment often has a `python3` of its own, and sets
+  `LD_LIBRARY_PATH`, `LD_PRELOAD` or `PYTHONHOME`. `run.sh` finds `python3` before these lines,
+  starts it with the first two as they were then, and with `-I -S`: no `PYTHON*` variable, no
+  package of the environment. The command gets the environment of the setup lines. From 3.7, Python
+  sets `LC_CTYPE` in its own environment in the locale `C`: the command's comes from
+  `/proc/self/environ`, which lacks it.
+- **`python3` can be a script** that starts Python as its child, and would get the signals in its
+  place. `watch.py` writes its own pid in `watch_pid`, and a cancel sends `TERM` there.
+- **The trap is set again after the setup lines,** which can set or remove one of their own.
+- **Telling the exit codes apart** (step 5 reads them): `0` means completed, even with `canceled`.
+  Any other code with `canceled` means canceled: often `143` after `TERM`, `137` after a `KILL`.
+  With `time_limit_reached`, `124` means timeout, else the command gave it itself. A folder of
+  version 0.1.0 has no `watch.py`: `124` alone means timeout. `137` without it can mean that
+  `systemd-run` killed the run for memory. Check this on the `sshd` image (step 10). In the run's
+  own cgroup, `watch.py` reads `oom_kill` in `memory.events` before the `rmdir`, and writes
+  `out_of_memory` before `exit_code`: any code but `0` with it means `out_of_memory`. Under
+  `systemd-run`, the same would need `systemctl --user show -p Result chpc-<id>.scope` before the
+  scope goes away: not done.
 - **`run.sh` tries `systemd-run --user` itself** (§9), at the launch, rather than rely on a Test
   connection of the past. Without the try, a run with a memory limit would fail at once on a machine
   without a user session of systemd. The try gives the run's properties: a `systemd-run` that
@@ -592,7 +615,7 @@ Step 5 starts `run.sh` with `setsid nohup sh "$dir/run.sh" </dev/null >/dev/null
 
 Tests: `tests/test_runfolder.py` checks a snapshot of `run.sh` with each cap, and the quoting. It
 runs `run.sh` with `sh` on Linux: the command's exit code, `pid` and `boot_id`, a `TERM` that
-reaches the command under `timeout`, a cancel during the setup lines, `run/` missing, a `boot_id` or
+reaches the command, a cancel during the setup lines, `run/` missing, a `boot_id` or
 a `pid` that a link to `/dev/full` refuses, where the command never starts, and a run with a memory
 limit where `systemd-run` fails: it ends with `0`, and `memory_cap` says `uncapped`. A `systemd-run`
 that doesn't answer is given up at its bound, cut to 1 s, and a cancel during the try never starts
@@ -605,7 +628,13 @@ on the fake `ssh`: the modes, an existing folder left unchanged, a missing works
 half made removed. It reads a hand-written `request.json`. No process that the command left goes on
 once `exit_code` is written: after its own end, the time limit, a cancel, and setup lines that set
 `IFS` or `set -e`. One that ends alone gets no signal, and one that no signal ends doesn't hold the
-run for ever.
+run for ever. The command notes each `TERM`: one for two cancels, and for a cancel before or after
+the time limit. A setup line puts a clock that the test
+moves before `watch.py`'s own code: no test waits for a time limit. A cancel that comes before
+`watch.py` runs its program isn't lost: the command never starts. The time limit's `KILL` gives
+`124`, or `canceled` after a cancel. The limit and the command's code hold once `run.sh` was killed.
+A `watch.py` that is killed leaves no command. The setup lines' own `python3`, `PYTHONHOME` and
+`LD_LIBRARY_PATH` reach the command alone. `watch.py` is ASCII, and parses as Python 3.6.
 
 ### Step 5: the plain-machine provider (§9)
 
@@ -644,7 +673,9 @@ Done: `runner/providers/`, and the fake solver `examples/solver.py`.
     most `cancel_grace`. Then `KILL` to the session, and `canceled` and `exit_code` 137 written in
     `run.sh`'s place, or only the code of `command_ended` when it exists. It returns once the run
     has ended. Without a `pid`, it writes `cancel_requested`, reads `pid` again, and returns at
-    once if there is still none. When `run.sh` alone is gone, `TERM` goes to its session.
+    once if there is still none. When `run.sh` alone is gone, `TERM` goes to `watch.py`. Without
+    it either, or in a folder of version 0.1.0, the cancel that made `cancel_requested` sends it to
+    the session: `set -C` tells which one, also when two cancels cross.
   - `follow_log(ref, offset)`: `tail -c +<N+1> -F --pid=<watcher> <dir>/run/log`, whose watcher
     ends with `run.sh`, or without `-F` once `exit_code` exists, when `boot_id` is of another boot,
     or when `run.sh` is gone.
@@ -659,8 +690,8 @@ The states that the run folder's files give. The first row that matches gives th
 | --- | --- |
 | `exit_code` 0 | `completed`, also with `canceled`: the command ended on its own |
 | `exit_code` other, with `out_of_memory` | `out_of_memory`: the kernel killed the run's cgroup for its memory limit, also during a cancel or past the time limit |
-| `exit_code` other, with `canceled` | `canceled`: uutils' `timeout` gives 124 for a cancel too |
-| `exit_code` 124 | `timeout` |
+| `exit_code` other, with `canceled` | `canceled`, also with 124, which the `run.sh` of version 0.1.0 can write for a cancel |
+| `exit_code` 124, with `time_limit_reached` or without `watch.py` | `timeout` |
 | `exit_code` 90, 91, 92, 137 or other | `failed`, with a reason |
 | No `exit_code`, process gone, `command_ended` | as the rows above, with its code |
 | No `exit_code`, process alive | `running` |
@@ -724,8 +755,8 @@ Pitfalls:
   on. A process whose main thread alone has ended is in state `Z` too, with more than one thread:
   it goes on. `tail --pid` takes a zombie for a live process: `follow_log` gives it a process of
   its own shell, which reaps it, and which ends once `run.sh` has.
-- **`137` without a cancel,** under `systemd-run`, is the memory cap or the time limit's `KILL`:
-  the code alone doesn't tell which, so the run is `failed`. In a cgroup of `memory_cgroup`,
+- **`137` without a cancel,** under `systemd-run`, is the memory cap, or a `KILL` from outside: the
+  code alone doesn't tell which, so the run is `failed`. In a cgroup of `memory_cgroup`,
   `out_of_memory` tells them apart.
 
 Tests: `tests/contract/test_provider.py` takes a `provider` fixture, local and over the fake `ssh`,
@@ -835,12 +866,11 @@ Done: `runner/check.py` and `runner/hooks.py`.
   2. `login`: `true` through the transport. A refused login runs again with `ssh -v`
      (`SSHTransport(verbose=True)`), which tells a locked key.
   3. `system`, `cores`, `workspace` and `tmpdir` read the output of one remote command, which
-     prints `key=value` lines: the system, the missing tools from `TOOLS`, whether `tail` and
-     `timeout` take the run's options (`tail -c +1 -F --pid` of a process that has ended,
-     `timeout --kill-after`),
-     `/sys/devices/system/cpu/online`, the cores that the account may use (`taskset -cp $$`),
-     and for each folder whether it can be made and written to,
-     its free space and its mode. It makes the workspace, mode 700.
+     prints `key=value` lines: the system, the missing tools from `TOOLS`, whether `tail` takes the
+     run's options (`tail -c +1 -F --pid` of a process that has ended), whether `python3` is 3.6 or
+     newer, `/sys/devices/system/cpu/online`, the cores that the account may use
+     (`taskset -cp $$`), and for each folder whether it can be made and written to, its free space
+     and its mode. It makes the workspace, mode 700.
   4. `environment`, for each environment: its setup lines, a check that its folder exists, then
      the app's version probe, with the environment's `bin` first on `PATH`. The app's checks
      that name the environment run after it. When the probe fails, they run first: the first
@@ -873,8 +903,7 @@ Pitfalls:
 - **Check a tool by its options, not by its vendor.** Ubuntu installs uutils' coreutils from
   25.10, not GNU's: a check of "GNU" in `tail --version` refused these machines. The probe runs
   `tail -c +1 -F --pid=<pid> -- /dev/null` for a process that has ended, so that `tail` ends at
-  once, and `timeout --kill-after=1 5 true`. GNU's and uutils' pass; BusyBox's lack `--pid`
-  and `--kill-after`.
+  once. GNU's and uutils' pass; BusyBox's lacks `--pid`.
 - **The help takes its values from `ssh`'s own words** where they are exact: the key's path
   from "Permissions … for '<key>' are too open", and the host from "Host key for <host> has
   changed", such as `[127.0.0.1]:2222` for a port other than 22.
@@ -901,15 +930,15 @@ Pitfalls:
   follow `OMP_NUM_THREADS` too. A core list is still checked against the cores online: a core
   of the list that the affinity leaves out passes the check, though the run can't use it.
 
-Tests: `tests/test_check.py` runs each step on the local machine and over the fake `ssh`. A
-fake tool first on `PATH` plays a machine that isn't fit: another system, a `tail` without
-`--pid` or a `timeout` without `--kill-after` (as BusyBox's), cores that can't be read, no `sh`, no `systemd-run`, no free space or mode. A copy of
-`PATH` without one program plays a missing tool. `FAKE_SSH_FAIL` plays each failed login, with
-the Linux and the Windows samples (`FAKE_SSH_SYSTEM=windows`), and `hang` a login that doesn't
-answer. Other tests cover the cores, the workspace, the environments, the app's checks, and a
-command past its timeout. Those of `run_check_command` cover its text, its codes, and a stream in
-ASCII that must hold each step before the next one starts. `tests/test_transport.py` checks the
-127 of a missing program on both transports.
+Tests: `tests/test_check.py` runs each step on the local machine and over the fake `ssh`. A fake
+tool first on `PATH` plays a machine that isn't fit: another system, a `tail` without `--pid` (as
+BusyBox's), an old `python3`, cores that can't be read, no `sh`, no `systemd-run`, no free space or
+mode. A copy of `PATH` without one program plays a missing tool. `FAKE_SSH_FAIL` plays each failed
+login, with the Linux and the Windows samples (`FAKE_SSH_SYSTEM=windows`), and `hang` a login that
+doesn't answer. Other tests cover the cores, the workspace, the environments, the app's checks, and
+a command past its timeout. Those of `run_check_command` cover its text, its codes, and a stream in
+ASCII that must hold each step before the next one starts. `tests/test_transport.py` checks the 127
+of a missing program on both transports.
 
 ### Step 8: sending and retrieving (§11)
 

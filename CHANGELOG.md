@@ -34,6 +34,10 @@ release until version 1.0.
   `remove_runs_clicked`: connect it to the new `RunJobs.remove_retrieved`, or the button does
   nothing.
 
+- **At its time limit, only the first process of a run's command gets `TERM`.** The processes that
+  it started got it too. They now get theirs once the first one has ended. A shell script that traps
+  `TERM` must pass it on to its solver, or the solver can be killed before it saves its results.
+
 ### Fixed
 
 - **"Start next" keeps the cores for the run: smaller runs no longer pass it.** The run came first
@@ -120,15 +124,33 @@ release until version 1.0.
   init.** When `run.sh` was killed there, another run could take the cores while the command went
   on. The log's stream now ends with the run there too. The problem remains when version 0.1.0
   starts another run.
-- **A run launched again keeps its cores while it starts.** Its 5 minutes to start count from that
-  launch, not from the first one: another run can't take its cores as it starts.
-- **A run slow to start keeps its cores.** After 5 minutes, such as on an overloaded machine,
-  another run could take them, and the two ran on the same cores. Update ComposeUI HPC on each of
-  your computers: the problem remains for the runs that version 0.1.0 starts, and when it starts
-  another run.
+- **A run slow to start keeps its cores, also when it is launched again.** 5 minutes after its first
+  launch, such as on an overloaded machine, another run could take them, and the two ran on the same
+  cores. Update ComposeUI HPC on each of your computers: the problem remains for the runs that
+  version 0.1.0 starts, and when it starts another run.
 - **A run no longer starts on a part of an earlier run's files.** When the earlier run was removed
   during the copy, `cp` could miss it. The run now fails, with the exit code `91` and the reason in
   its log. The problem remains for the runs that version 0.1.0 sends.
+- **A second cancel no longer breaks the results that the solver saves.** A cancel stops the solver,
+  which can take a few seconds to save its results. A second cancel meanwhile, such as from another
+  computer that took the run over, cut this save. A run that version 0.1.0 sent keeps the problem.
+- **A run stopped by its time limit shows "Time limit reached", also when a cancel comes after it.**
+  It could show as canceled, when a cancel came just after the limit on a busy machine. It showed as
+  failed, with the exit code `137`, when the solver had to be killed 30 s after the limit: the code
+  is now `124`. A run that version 0.1.0 sent keeps the problem.
+- **A solver that ends with the exit code `124` shows as failed.** It showed "Time limit reached",
+  also without a time limit. A run that version 0.1.0 sent keeps the problem.
+- **A run whose `run.sh` is killed on the machine keeps its result.** It showed as stopped with the
+  machine, even when its solver went on and ended well. A run that version 0.1.0 sent keeps the
+  problem.
+- **A solver's script that sends a signal to its own process group (`kill 0`) no longer cancels the
+  run.** It did in a run without a time limit. A run that version 0.1.0 sent keeps the problem.
+- **A cancel just as the solver starts is no longer lost.** On Debian and Ubuntu, the solver could
+  go on for 30 s before the cancel killed it. A run that version 0.1.0 sent keeps the problem.
+- **Test connection accepts a machine whose `timeout` has no `--kill-after` option.** Runs no longer
+  use this option. The machine still needs `timeout`.
+- **Test connection refuses a machine whose `python3` is older than 3.6.** It passed, then each run
+  failed at its start.
 - **A damaged `bookings.json` on a machine says what to do.** The error of a launch, or of a count
   of the free cores, was a Python traceback. It now names the file, and says when to remove it.
 

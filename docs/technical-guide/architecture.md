@@ -21,6 +21,7 @@ planned.
 | `runner.transfers` | File lists, free space, safe unpacking, the transfer queue (§11) |
 | `runner.bookings` | Core bookings under `flock`, the queue of waiting runs (§9) |
 | `runner.bookings_remote` | The booking script, run by the machine's `python3` |
+| `runner.watch_remote` | `watch.py` of the run folder, run by the machine's `python3`: it runs the command, and ends it at its time limit or by a cancel |
 | `runner.locks` | Locks on files of this computer, which a crash releases: `machines.json`, the claims of the transfers |
 | `runner.check` | Test connection and its help (§8) |
 | `runner.hooks` | The app's version probe and checks (§3) |
@@ -38,6 +39,8 @@ planned.
   It uses the standard library only, no syntax newer than 3.6, and ASCII only. ComposeUI HPC
   sends it on the standard input of a command. The command reads it whole, takes the bookings'
   lock with `flock`, then runs it with `python3 -c`.
+- **`runner.watch_remote` runs on the machine too,** under the same limits. Each run folder holds
+  its copy, `watch.py`, sent with `run.sh`: a run keeps the version that sent it.
 - **Nothing solver-specific in the library.** A solver enters only through the three hooks: the
   command, the version probe, the extra checks (§3).
 - **The providers and the checks use the `Transport` protocol**, never a transport class. So the

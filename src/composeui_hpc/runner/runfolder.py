@@ -2,9 +2,10 @@
 
 The run folder is the authority on a run (ROADMAP §10). ``run.sh`` writes the files that the
 provider reads: ``boot_id``, ``pid``, ``state``, ``command_ended``, ``exit_code``,
-``cancel_requested``, ``canceled`` and ``out_of_memory``. ``holder`` names the computer that holds
-the run, ``taken_over`` the app that took it over, and ``retrieved`` what was retrieved, and by
-which computer. ``cannot_start`` says why the last launch failed.
+``cancel_requested``, ``canceled``, ``time_limit_reached`` and ``out_of_memory``. ``holder`` names
+the computer that holds the run, ``taken_over`` the app that took it over, and ``retrieved`` what
+was retrieved, and by which computer. ``cannot_start`` says why the last launch failed.
+``watch.py`` runs the command (``watch_remote``), and writes its pid in ``watch_pid``.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import shlex
 import tarfile
 import time
 from datetime import datetime, timedelta
+from importlib import resources
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Optional
 
@@ -77,7 +79,7 @@ EXIT_SETUP = 92
 """The exit code that ``run.sh`` writes when a setup line of the environment ends it."""
 
 EXIT_TIME_LIMIT = 124
-"""``timeout``'s exit code when the time limit is reached."""
+"""The exit code of a run that its time limit ended, whatever the command's: ``timeout``'s."""
 
 REQUEST_FORMAT = FORMAT_VERSION + 3
 """The newest format of ``request.json``.
@@ -204,14 +206,13 @@ EARLIER_CHECK = (
 """
 )
 
-# chpc_end_left <tenths> <group>: end what the command and the setup lines left in run.sh's
-# session, which would compute beside the next run once exit_code has freed the cores. They have 1
-# s to end alone, as a tee that writes its last lines does, then get TERM, and KILL <tenths> after
-# the command's end. After a time limit or a cancel, that is as long as timeout gives the command
-# itself: a solver under a shell, which ends at once, saves its results meanwhile. The waits count
-# tenths of a second. A process that KILL can't end, such as on a file system that doesn't answer,
-# holds the run back for 5 s more only. timeout has already sent TERM to its own group, <group>, or
-# to none when it is empty: a second one would break the save of a solver that has begun it.
+# chpc_end_left <tenths>: end what the command and the setup lines left in run.sh's session, which
+# would compute beside the next run once exit_code has freed the cores. They have 1 s to end alone,
+# as a tee that writes its last lines does, then get TERM, and KILL <tenths> after the command's
+# end. After a time limit or a cancel, that is as long as the command itself has: a solver under a
+# shell, which ends at once, saves its results meanwhile. The waits count tenths of a second. A
+# process that KILL can't end, such as on a file system that doesn't answer, holds the run back for
+# 5 s more only.
 _END_LEFT = (
     LIVES
     + r"""chpc_left() {
@@ -230,9 +231,7 @@ chpc_end_left() {
   [ "$chpc_count" -eq 1 ] && chpc_what="1 process" || chpc_what="$chpc_count processes"
   echo "The run left $chpc_what in the background: ended with it, to free its cores."
   for chpc_p in $chpc_pids; do
-    chpc_lives "$chpc_p" || continue
-    chpc_group=${chpc_stat##*) }; chpc_group=${chpc_group#* * }; chpc_group=${chpc_group%% *}
-    [ "$chpc_group" = "$2" ] || kill -TERM "$chpc_p" 2>/dev/null || :
+    kill -TERM "$chpc_p" 2>/dev/null || :
   done
   while chpc_left && [ "$chpc_n" -lt "$1" ]; do chpc_n=$((chpc_n + 1)); sleep 0.1; done
   while [ -n "$chpc_pids" ] && [ "$chpc_n" -lt $(($1 + 50)) ]; do
@@ -257,6 +256,11 @@ _SETUP_ENDED = (
 """
     f"  chpc_finish {EXIT_SETUP}\n}}\n"
 )
+
+WATCH = "watch.py"
+"""The script of the run folder that runs the command, and ends it (``watch_remote``)."""
+
+_WATCH_SCRIPT = (resources.files("composeui_hpc.runner") / "watch_remote.py").read_bytes()
 
 _EXIT_EXISTS = 3  # the exit code of the creation command when the folder exists
 _EXIT_REFUSED = 4  # and when the attempt must not be made: the reason is on standard error
@@ -349,9 +353,9 @@ def run_script(
     """Return the text of ``run.sh``, the wrapper that runs the attempt's command under its caps.
 
     The command runs in the folder's ``run/``, with its output in ``run/log``, under
-    ``timeout`` for a time limit, a memory cap for a memory limit where one works, and
-    ``taskset`` for the cores of the folder's ``cores`` file. The memory cap is a cgroup of the
-    attempt's own under ``memory_cgroup``, else ``systemd-run --user``. The environment's setup
+    a memory cap for a memory limit where one works, and ``taskset`` for the cores of the
+    folder's ``cores`` file. ``watch.py`` ends it at its time limit. The memory cap is a cgroup of
+    the attempt's own under ``memory_cgroup``, else ``systemd-run --user``. The environment's setup
     lines are trusted (ROADMAP §15) and run as given. The processes that the command leaves in
     the background are ended before ``exit_code`` is written, which frees the cores.
     """
@@ -360,19 +364,21 @@ def run_script(
     if not folder.is_absolute():
         msg = f"A run folder must be an absolute path: {folder}"
         raise ValueError(msg)
-    resources = attempt.request.resources
+    limits = attempt.request.resources
     command = attempt.request.command
-    caps: list[str] = []
-    limit_at: list[str] = []
+    limit = "-" if limits.time_limit_s is None else limits.time_limit_s
+    caps = [
+        # the environment's Python isn't the machine's, nor are its libraries: watch.py starts with
+        # those found before the setup lines, and gives the command its own back. -I and -S: no
+        # variable or package of the environment changes it
+        'LD_LIBRARY_PATH="$chpc_libraries" LD_PRELOAD="$chpc_preload"',
+        f'"$chpc_python" -I -S "$chpc_dir/{WATCH}" {limit} {KILL_AFTER_S} $$',
+        '"${LD_LIBRARY_PATH+LD_LIBRARY_PATH=$LD_LIBRARY_PATH}"',
+        '"${LD_PRELOAD+LD_PRELOAD=$LD_PRELOAD}"',
+    ]
     memory: list[str] = []
-    verdict: list[str] = []
     cleanup: list[str] = []
-    if resources.time_limit_s is not None:
-        caps.append(f"timeout --kill-after={KILL_AFTER_S} {resources.time_limit_s}")
-        limit_at.append(
-            f"chpc_limit_at=$(($(cut -d. -f1 /proc/uptime) + {resources.time_limit_s}))"
-        )
-    if resources.memory_mb is not None:
+    if limits.memory_mb is not None:
         unit = f"chpc-{attempt.run_id}-{attempt.number}"
         if not _UNIT_NAME.fullmatch(unit):
             msg = f"A run ID must hold letters, digits, '_', '.' and '-' only: {attempt.run_id}"
@@ -385,13 +391,6 @@ def run_script(
             # run killed for memory or canceled a moment after wait returns: rmdir fails until
             # then, so it is tried again, for a bounded time. A process that
             # chpc_end_left didn't end, such as one with its own session, keeps it.
-            # The kernel counts its kills in the cgroup's memory.events, read before the cgroup
-            # goes: out_of_memory is written before exit_code, as canceled is.
-            verdict += [
-                '  [ -z "$chpc_cgroup" ] ||',
-                "    ! grep -qE '^oom_kill [1-9]' \"$chpc_cgroup/memory.events\" 2>/dev/null ||",
-                "    chpc_put out_of_memory 1",
-            ]
             cleanup += [
                 '  if [ -n "$chpc_cgroup" ]; then',
                 "    chpc_n=0",
@@ -401,8 +400,8 @@ def run_script(
                 "    done",
                 "  fi",
             ]
-            memory = _cgroup_lines(memory_cgroup / unit, resources.memory_mb)
-        memory += _memory_lines(unit, resources.memory_mb, indent="  " if cleanup else "")
+            memory = _cgroup_lines(memory_cgroup / unit, limits.memory_mb)
+        memory += _memory_lines(unit, limits.memory_mb, indent="  " if cleanup else "")
         if cleanup:
             memory.append("fi")
         # the cap's words, or none where no memory cap works
@@ -422,25 +421,19 @@ def run_script(
             'mv -f "$chpc_dir/$1.tmp" "$chpc_dir/$1"; }'
         ),
         *_END_LEFT.splitlines(),
-        # canceled says that the cancel reached the run before its command ended: a cancel
-        # that comes later leaves the exit code alone (chpc_on_signal decides). It is written
-        # before exit_code, so that a reader that finds exit_code finds it too.
         # command_ended comes before the wait for what the command left: when run.sh is killed
-        # meanwhile, the cancel and a reader still find the command's own code.
-        "chpc_at_limit() {",
-        '  [ -n "$chpc_limit_at" ] && [ "$(cut -d. -f1 /proc/uptime)" -ge "$chpc_limit_at" ]',
-        "}",
+        # meanwhile, the cancel and a reader still find the command's own code. watch.py wrote it,
+        # after canceled, unless the command never started, watch.py was killed, or the disk is
+        # full.
         "chpc_finish() {",
-        *verdict,
-        '  [ -z "$chpc_cancel" ] || chpc_put canceled 1',
-        '  chpc_put command_ended "$1"',
-        (
-            f'  if [ -n "$chpc_cancel" ] || {{ [ "$1" -eq {EXIT_TIME_LIMIT} ] && '
-            "chpc_at_limit; }; then"
-        ),
-        f'    chpc_end_left {10 * KILL_AFTER_S} "$chpc_child"',
+        '  if [ ! -e "$chpc_dir/command_ended" ]; then',
+        '    [ -z "$chpc_cancel" ] || chpc_put canceled 1',
+        '    chpc_put command_ended "$1"',
+        "  fi",
+        f'  if [ -e "$chpc_dir/canceled" ] || [ "$1" -eq {EXIT_TIME_LIMIT} ]; then',
+        f"    chpc_end_left {10 * KILL_AFTER_S}",
         "  else",
-        '    chpc_end_left 50 ""',
+        "    chpc_end_left 50",
         "  fi",
         *cleanup,
         f'  chpc_put exit_code "$1"; chpc_put state {FolderState.ended.value}',
@@ -448,28 +441,27 @@ def run_script(
         *_SETUP_ENDED.splitlines(),
         *SYNC.splitlines(),
         # sh runs no EXIT trap when a signal kills it: the signal is trapped, and the handler
-        # marks the cancel, so that the command never starts after it. Once the command is
-        # reaped, the signal came after its end: the handler leaves the verdict alone, and never
-        # signals the child's pid, which another process may have taken. kill fails on a reaped
-        # child: a signal between the reap and chpc_ended=1 comes after the end too.
-        # From chpc_limit_at on, timeout has sent its TERM: it ends the command, and a cancel
-        # is ignored. timeout's codes can't tell: uutils' gives 124 for a TERM it forwards
-        # too, and KILLs at once on a second signal. chpc_limit_at is in seconds since the
-        # boot, read after the fork: timeout starts its clock later, never earlier.
+        # marks the cancel, so that the command never starts after it, then passes TERM on to
+        # watch.py, which decides. A handler decides nothing: in dash, a signal that comes as one
+        # runs changes the result of its commands. Once the child is reaped, the handler never
+        # signals its pid, which another process may have taken.
         "chpc_cancel=",
         "chpc_child=",
         "chpc_ended=",
-        "chpc_limit_at=",
         # Before pid, a signal is no cancel, which only marks the run: it comes from the machine,
         # such as at its shutdown. run.sh ends without a mark, and the run waits again.
         "chpc_on_signal() {",
         '  [ -n "$chpc_child" ] || [ -e "$chpc_dir/pid" ] || exit 1',
         '  touch "$chpc_dir/cancel_requested"',
         '  [ -z "$chpc_ended" ] || return 0',
-        '  if [ -z "$chpc_child" ]; then chpc_cancel=1',
-        ("  elif chpc_at_limit; then :"),
-        '  elif kill -TERM "$chpc_child" 2>/dev/null; then chpc_cancel=1',
-        "  fi",
+        "  chpc_cancel=1",
+        '  [ -z "$chpc_child" ] || chpc_end_child',
+        "}",
+        # python3 can be a script that starts Python as its child, and would end alone. Without
+        # watch_pid, watch.py finds cancel_requested as it starts
+        "chpc_end_child() {",
+        '  chpc_watch=$(cat "$chpc_dir/watch_pid" 2>/dev/null) &&',
+        '    kill -TERM "$chpc_watch" 2>/dev/null || kill -TERM "$chpc_child" 2>/dev/null',
         "}",
         "trap chpc_on_signal TERM INT HUP",
         # A trapped signal interrupts wait, which then gives the signal's code: wait again until
@@ -513,6 +505,8 @@ def run_script(
         f"chpc_put state {FolderState.running.value}",
         *_copy_lines(attempt),
         "",
+        "chpc_python=$(command -v python3)",
+        "chpc_libraries=${LD_LIBRARY_PATH-} chpc_preload=${LD_PRELOAD-}",
         # a flag, not a trap taken back after them: the setup lines can have set their own
         "chpc_setup=1",
         "trap 'chpc_setup_ended \"$?\"' EXIT",
@@ -521,9 +515,11 @@ def run_script(
         # what they set for themselves would change the lines below: a set -e ends run.sh at a
         # command that fails, before its exit_code, and an IFS makes one word of several pids
         "set +eu; unset IFS; chpc_setup=",
+        # the setup lines can have set their own, or none
+        "trap chpc_on_signal TERM INT HUP",
         "",
         (
-            f"export OMP_NUM_THREADS={resources.threads} TMPDIR={shlex.quote(str(tmpdir))} "
+            f"export OMP_NUM_THREADS={limits.threads} TMPDIR={shlex.quote(str(tmpdir))} "
             f'PATH={bin_folder}:"$PATH"'
         ),
         # The MPI libraries' own binding would move the ranks off the run's cores. Open MPI 5
@@ -539,14 +535,15 @@ def run_script(
             f"exit {EXIT_CANCELED_BEFORE_START}"
         ),
         "fi",
-        # timeout, GNU's or uutils', puts itself in a process group of its own: the command runs
-        # in the background, and the trap forwards TERM to it.
+        # In the background, so that the trap runs meanwhile. A cancel that came before the child
+        # has a pid is passed on here: watch.py may have looked for cancel_requested before.
         " \\\n  ".join(caps) + " </dev/null &",
         "chpc_child=$!",
-        *limit_at,
-        '[ -z "$chpc_cancel" ] || kill -TERM "$chpc_child" 2>/dev/null',
+        '[ -z "$chpc_cancel" ] || chpc_end_child',
         "chpc_wait",
         "chpc_ended=1",
+        # without the file, watch.py was killed, or the disk is full: its own code says the most
+        '! chpc_n=$(cat "$chpc_dir/command_ended" 2>/dev/null) || chpc_code=$chpc_n',
         'chpc_finish "$chpc_code"',
     ]
     return "\n".join(lines) + "\n"
@@ -772,11 +769,11 @@ def create_run_folder(
     timeout: float,
     files: Optional[Mapping[PurePosixPath, bytes]] = None,
 ) -> None:
-    """Make the attempt's run folder, with ``run/``, ``holder``, ``request.json`` and ``run.sh``.
+    """Make the attempt's run folder, with ``request.json``, ``run.sh`` and ``watch.py``.
 
-    The folder has its ``lock`` too, empty, which a takeover and a removal take, and a blank
-    ``cannot_start``, which a launch that fails fills. ``files`` are the
-    app's files, by their path in ``run/``, as ``app_files`` checks them. The computer that starts
+    The folder has ``run/`` and ``holder`` too, its ``lock``, empty, which a takeover and a removal
+    take, and a blank ``cannot_start``, which a launch that fails fills. ``files`` are the app's
+    files, by their path in ``run/``, as ``app_files`` checks them. The computer that starts
     the run holds it. The folder is readable by the account only. Raise ``RunFolderExistsError``
     when the folder exists, and ``RunFolderError`` when it can't be made; a folder half made is
     removed. ``RunFolderError`` too for an attempt that a removal left never to send, while an
@@ -799,6 +796,7 @@ def create_run_folder(
             "request.json": (
                 to_versioned_json(request_file, request_format(request_file)) + "\n"
             ).encode(),
+            WATCH: _WATCH_SCRIPT,
             "run.sh": script.encode(),
         }
     )

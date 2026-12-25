@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import io
 import json
 import os
@@ -19,7 +20,7 @@ from typing import TYPE_CHECKING, Optional
 import attrs
 import pytest
 
-from composeui_hpc.runner import runfolder
+from composeui_hpc.runner import runfolder, watch_remote
 from composeui_hpc.runner.model import (
     Attempt,
     Command,
@@ -116,9 +117,7 @@ chpc_end_left() {{
   [ "$chpc_count" -eq 1 ] && chpc_what="1 process" || chpc_what="$chpc_count processes"
   echo "The run left $chpc_what in the background: ended with it, to free its cores."
   for chpc_p in $chpc_pids; do
-    chpc_lives "$chpc_p" || continue
-    chpc_group=${{chpc_stat##*) }}; chpc_group=${{chpc_group#* * }}; chpc_group=${{chpc_group%% *}}
-    [ "$chpc_group" = "$2" ] || kill -TERM "$chpc_p" 2>/dev/null || :
+    kill -TERM "$chpc_p" 2>/dev/null || :
   done
   while chpc_left && [ "$chpc_n" -lt "$1" ]; do chpc_n=$((chpc_n + 1)); sleep 0.1; done
   while [ -n "$chpc_pids" ] && [ "$chpc_n" -lt $(($1 + 50)) ]; do
@@ -127,16 +126,15 @@ chpc_end_left() {{
   done
   return 0
 }}
-chpc_at_limit() {{
-  [ -n "$chpc_limit_at" ] && [ "$(cut -d. -f1 /proc/uptime)" -ge "$chpc_limit_at" ]
-}}
 chpc_finish() {{
-  [ -z "$chpc_cancel" ] || chpc_put canceled 1
-  chpc_put command_ended "$1"
-  if [ -n "$chpc_cancel" ] || {{ [ "$1" -eq 124 ] && chpc_at_limit; }}; then
-    chpc_end_left 300 "$chpc_child"
+  if [ ! -e "$chpc_dir/command_ended" ]; then
+    [ -z "$chpc_cancel" ] || chpc_put canceled 1
+    chpc_put command_ended "$1"
+  fi
+  if [ -e "$chpc_dir/canceled" ] || [ "$1" -eq 124 ]; then
+    chpc_end_left 300
   else
-    chpc_end_left 50 ""
+    chpc_end_left 50
   fi
   chpc_put exit_code "$1"; chpc_put state ended
 }}
@@ -154,15 +152,16 @@ chpc_sync() {{
 chpc_cancel=
 chpc_child=
 chpc_ended=
-chpc_limit_at=
 chpc_on_signal() {{
   [ -n "$chpc_child" ] || [ -e "$chpc_dir/pid" ] || exit 1
   touch "$chpc_dir/cancel_requested"
   [ -z "$chpc_ended" ] || return 0
-  if [ -z "$chpc_child" ]; then chpc_cancel=1
-  elif chpc_at_limit; then :
-  elif kill -TERM "$chpc_child" 2>/dev/null; then chpc_cancel=1
-  fi
+  chpc_cancel=1
+  [ -z "$chpc_child" ] || chpc_end_child
+}}
+chpc_end_child() {{
+  chpc_watch=$(cat "$chpc_dir/watch_pid" 2>/dev/null) &&
+    kill -TERM "$chpc_watch" 2>/dev/null || kill -TERM "$chpc_child" 2>/dev/null
 }}
 trap chpc_on_signal TERM INT HUP
 chpc_wait() {{
@@ -180,11 +179,14 @@ cd "$chpc_dir/run" || {{ chpc_finish 90; exit 90; }}
 exec >> "$chpc_dir/run/log" 2>&1
 chpc_put state running
 
+chpc_python=$(command -v python3)
+chpc_libraries=${{LD_LIBRARY_PATH-}} chpc_preload=${{LD_PRELOAD-}}
 chpc_setup=1
 trap 'chpc_setup_ended "$?"' EXIT
 # the environment's setup lines, as given (trusted)
 module load openmpi/4.1
 set +eu; unset IFS; chpc_setup=
+trap chpc_on_signal TERM INT HUP
 
 export OMP_NUM_THREADS=4 TMPDIR=/local/tmp PATH=/opt/solver/18.1.0/bin:"$PATH"
 export OMPI_MCA_hwloc_base_binding_policy=none HYDRA_BIND=none
@@ -204,30 +206,33 @@ fi
 if [ -n "$chpc_cancel" ] || [ -e "$chpc_dir/cancel_requested" ]; then
   chpc_cancel=1; chpc_finish 143; exit 143
 fi
-timeout --kill-after=30 3600 \\
+LD_LIBRARY_PATH="$chpc_libraries" LD_PRELOAD="$chpc_preload" \\
+  "$chpc_python" -I -S "$chpc_dir/watch.py" 3600 30 $$ \\
+  "${{LD_LIBRARY_PATH+LD_LIBRARY_PATH=$LD_LIBRARY_PATH}}" \\
+  "${{LD_PRELOAD+LD_PRELOAD=$LD_PRELOAD}}" \\
   "$@" \\
   taskset -c "$(cat "$chpc_dir/cores")" \\
   python3 solver.py 'case one.json' </dev/null &
 chpc_child=$!
-chpc_limit_at=$(($(cut -d. -f1 /proc/uptime) + 3600))
-[ -z "$chpc_cancel" ] || kill -TERM "$chpc_child" 2>/dev/null
+[ -z "$chpc_cancel" ] || chpc_end_child
 chpc_wait
 chpc_ended=1
+! chpc_n=$(cat "$chpc_dir/command_ended" 2>/dev/null) || chpc_code=$chpc_n
 chpc_finish "$chpc_code"
 """
     )
 
 
 def test_run_sh_without_limits_runs_the_command_on_its_cores_alone() -> None:
-    """No time limit or memory limit: no ``timeout`` or ``systemd-run``, only ``taskset``."""
+    """No memory limit: no ``systemd-run``, only ``taskset``."""
     script = run_script(_request_file(FOLDER, SOLVER), DEV, TMPDIR)
 
     assert (
         'taskset -c "$(cat "$chpc_dir/cores")" \\\n'
         "  python3 solver.py 'case one.json' </dev/null &\n"
     ) in script
-    for cap in ("timeout", "systemd-run"):
-        assert cap not in script
+    assert 'watch.py" - 30 $$' in script
+    assert "systemd-run" not in script
 
 
 def test_run_sh_quotes_the_paths() -> None:
@@ -420,7 +425,7 @@ def test_the_run_folder_holds_its_files_for_the_account_only(
 
     create_run_folder(transport, request_file, "#!/bin/sh\n", timeout=30)
 
-    names = ["cannot_start", "holder", "lock", "request.json", "run", "run.sh"]
+    names = ["cannot_start", "holder", "lock", "request.json", "run", "run.sh", "watch.py"]
     assert sorted(p.name for p in folder.iterdir()) == names
     assert from_versioned_json((folder / "request.json").read_text(), RequestFile) == request_file
     assert (folder / "holder").read_text() == f"{request_file.computer}\n"
@@ -517,7 +522,7 @@ def test_a_run_folder_half_made_is_removed(
 # ---------------------------------------------------------------------------------------------
 # run.sh as it runs: the files it writes, its exit code, a cancel
 
-linux_only = pytest.mark.skipif(sys.platform != "linux", reason="run.sh needs timeout and /proc")
+linux_only = pytest.mark.skipif(sys.platform != "linux", reason="run.sh needs /proc")
 
 _DEADLINE_S = 30
 
@@ -598,7 +603,7 @@ def runs(tmp_path: Path) -> Iterator[_Runs]:
     runs = _Runs(tmp_path)
     yield runs
     for run in runs.started:
-        # The session outlives run.sh: timeout and the command are in it too.
+        # The session outlives run.sh: watch.py and the command are in it too.
         subprocess.run(["pkill", "-KILL", "-s", str(run.process.pid)], check=False)  # noqa: S603, S607
         run.process.wait(timeout=_DEADLINE_S)
 
@@ -685,7 +690,7 @@ def test_a_kill_for_memory_in_the_run_s_cgroup_is_recorded(
     kills: int,
     out_of_memory: bool,  # noqa: FBT001 (pytest parameter)
 ) -> None:
-    """``run.sh`` reads the kernel's count of kills in ``memory.events`` before the cgroup goes.
+    """``watch.py`` reads the kernel's count of kills in ``memory.events`` before the cgroup goes.
 
     The command plays the kernel: it writes the count, then ends by ``KILL``.
     """
@@ -895,39 +900,454 @@ def test_a_cancel_during_the_try_of_systemd_run_never_starts_the_command(
     assert not (run.folder / "run" / "ran").exists()
 
 
-@linux_only
-def test_a_cancel_reaches_the_command_under_timeout(runs: _Runs) -> None:
-    """``TERM`` to ``run.sh`` ends the command, though ``timeout`` has its own process group."""
-    command = Command("sh", ("-c", "touch started; exec sleep 600"))
-    run = runs.make_and_start(command, Resources(time_limit_s=600))
-    _wait_for(run.folder / "run" / "started", run.folder)
+# a command that saves its results on TERM until the test lets it end, with 0
+_SAVES = (
+    "trap 'echo TERM >> ../terms' TERM; : > ../ready; "
+    "while [ ! -e ../go ] && [ -e ../request.json ]; do sleep 0.01; done"
+)
 
+
+def _before_watch(code: str) -> str:
+    """Return a setup line that puts Python code before ``watch.py``'s own."""
+    return (
+        f"printf %s {shlex.quote(code)} | cat - ../watch.py > ../held.py; mv ../held.py ../watch.py"
+    )
+
+
+# watch.py reads the time in the file ``clock``, which the test moves on itself: the order of the
+# events never depends on the speed of the computer. ``due_in`` holds the time that it last found
+# left until its limit or its KILL, and ``sleeps_at`` the time that it last read before a sleep
+_HOLDS_CLOCK = _before_watch("""import signal, time
+_seen = [0.0]
+def _now():
+    try:
+        with open("../clock") as clock:
+            _seen[0] = float(clock.read())
+    except OSError:
+        pass
+    return _seen[0]
+def _note(name, number):
+    with open("../" + name, "w") as file:
+        file.write(str(number))
+def _wait(signals, left, wait=signal.sigtimedwait):
+    _note("due_in", left)
+    return wait(signals, min(left, 0.01))
+def _sleep(seconds, sleep=time.sleep):
+    _note("sleeps_at", _seen[0])
+    sleep(seconds)
+time.monotonic, signal.sigtimedwait, time.sleep = _now, _wait, _sleep
+""")
+_LIMIT_S = 3600
+
+
+# a command whose pid is in ``left``
+_LEFT_ALONE = "echo $$ > ../left.tmp; mv ../left.tmp ../left; exec sleep 600"
+
+
+def _set_clock(run: _StartedRun, seconds: int) -> None:
+    (run.folder / "clock.new").write_text(str(seconds))
+    (run.folder / "clock.new").replace(run.folder / "clock")
+
+
+def _wait_for_text(run: _StartedRun, name: str, text: str) -> None:
+    _wait_for(run.folder / name, run.folder)
+    deadline = time.monotonic() + _DEADLINE_S
+    while (read := run.read(name)) != text:
+        assert time.monotonic() < deadline, f"{name} holds {read}, never {text}"
+        time.sleep(0.01)
+
+
+def _watch(run: _StartedRun) -> int:
+    """Return the pid of ``watch.py``, the only child of ``run.sh`` as the command runs."""
+    pgrep = ["pgrep", "-f", "-P", str(run.process.pid), "watch.py"]
+    return int(subprocess.run(pgrep, check=True, capture_output=True, text=True).stdout)  # noqa: S603
+
+
+def _handle_terms(run: _StartedRun) -> None:
+    """Send ``TERM`` twice to ``watch.py``: once it takes the second, it is done with the first."""
+    pid = _watch(run)
+    deadline = time.monotonic() + _DEADLINE_S
+    for _ in range(2):
+        os.kill(pid, signal.SIGTERM)
+        while _pending_terms(pid):
+            assert time.monotonic() < deadline, "watch.py never took its TERM"
+            time.sleep(0.01)
+
+
+def _pending_terms(pid: int) -> int:
+    """Return whether a ``TERM`` waits for the process to take it, as a bit."""
+    status = Path(f"/proc/{pid}/status").read_text()
+    masks = [line.split()[1] for line in status.splitlines() if line.startswith("ShdPnd")]
+    return int(masks[0], 16) >> (signal.SIGTERM - 1) & 1
+
+
+def _wait_for_no_process(run: _StartedRun) -> None:
+    """Wait until nothing is left in the run's session."""
+    pgrep = ["pgrep", "-s", str(run.process.pid)]
+    deadline = time.monotonic() + _DEADLINE_S
+    while True:
+        found = subprocess.run(pgrep, check=False, capture_output=True, text=True).stdout.split()  # noqa: S603
+        # a container without an init reaps no orphan
+        left = [pid for pid in found if _goes_on(int(pid))]
+        if not left:
+            return
+        assert time.monotonic() < deadline, f"the processes {left} go on"
+        time.sleep(0.05)
+
+
+def _ask_to_cancel(run: _StartedRun) -> None:
+    """Signal ``run.sh``, and wait until it marks the cancel: it handles it from there."""
+    asked = run.folder / "cancel_requested"
+    asked.unlink(missing_ok=True)
     os.kill(run.process.pid, signal.SIGTERM)
+    _wait_for(asked, run.folder)
+
+
+@linux_only
+def test_a_second_cancel_sends_no_term_to_the_command(runs: _Runs) -> None:
+    """It would break the save that the first one started."""
+    run = runs.make_and_start(Command("sh", ("-c", f"{_SAVES}; exit 5")))
+    _wait_for(run.folder / "ready", run.folder)
+
+    _ask_to_cancel(run)
+    _wait_for(run.folder / "terms", run.folder)
+    _handle_terms(run)
+    (run.folder / "go").touch()
     run.wait_for_end()
 
-    # GNU timeout gives the command's code; uutils' gives 124, as for its time limit
-    assert run.read("exit_code") in {"143\n", "124\n"}
-    assert run.read("state") == "ended\n"
-    assert (run.folder / "cancel_requested").exists()
+    assert run.read("terms") == "TERM\n"
+    assert run.read("exit_code") == "5\n"
     assert (run.folder / "canceled").exists()
 
 
 @linux_only
-def test_a_cancel_after_the_time_limit_leaves_the_run_to_timeout(runs: _Runs) -> None:
-    """Past the limit, ``timeout`` has sent ``TERM``: ``run.sh`` forwards no second one."""
-    # the command notes each TERM, and ends only when the test lets it
-    script = 'trap "echo TERM >> ../terms" TERM; while [ ! -e ../go ]; do sleep 0.01; done'
-    run = runs.make_and_start(Command("sh", ("-c", script)), Resources(time_limit_s=1))
+@pytest.mark.parametrize("lost", [False, True], ids=["", "its TERM lost"])
+@pytest.mark.parametrize("held", ["cat", "watch.py"])
+def test_a_cancel_just_before_the_command_starts_isn_t_lost(
+    runs: _Runs, held: str, *, lost: bool
+) -> None:
+    """The child of ``run.sh`` runs ``watch.py`` a moment later, and dash can lose a ``TERM`` there.
+
+    ``cat`` reads the cores in that child: held, it isn't ``watch.py`` yet.
+    """
+    lose = 'kill() { [ "$1" = -TERM ] || command kill "$@"; }' if lost else ":"
+    wait = ": > ../starting; while [ ! -e ../release ]; do sleep 0.01; done"
+    setup = {
+        "cat": f'cat() {{ {wait}; command cat "$@"; }}',
+        "watch.py": _before_watch(
+            'import os, time\nopen("../starting", "w").close()\n'
+            'while not os.path.exists("../release"): time.sleep(0.01)\n'
+        ),
+    }
+    run = runs.make_and_start(Command("sh", ("-c", ": > ../started")), setup=(setup[held], lose))
+    _wait_for(run.folder / "starting", run.folder)
+
+    _ask_to_cancel(run)
+    (run.folder / "release").touch()
+    run.wait_for_end()
+
+    assert run.read("exit_code") == "143\n"
+    assert (run.folder / "canceled").exists()
+    assert not (run.folder / "started").exists()
+
+
+@linux_only
+def test_a_cancel_after_the_time_limit_changes_nothing(runs: _Runs) -> None:
+    """The limit has ended the command, whatever its code: no second ``TERM``, no cancel."""
+    run = runs.make_and_start(
+        Command("sh", ("-c", _SAVES)), Resources(time_limit_s=_LIMIT_S), setup=(_HOLDS_CLOCK,)
+    )
+    _wait_for(run.folder / "ready", run.folder)
+    _set_clock(run, _LIMIT_S)
     _wait_for(run.folder / "terms", run.folder)
 
-    os.kill(run.process.pid, signal.SIGTERM)
-    _wait_for(run.folder / "cancel_requested", run.folder)
+    _ask_to_cancel(run)
+    _handle_terms(run)
     (run.folder / "go").touch()
     run.wait_for_end()
 
     assert run.read("terms") == "TERM\n"
     assert run.read("exit_code") == "124\n"
     assert not (run.folder / "canceled").exists()
+
+
+@linux_only
+@pytest.mark.parametrize(("canceled", "code"), [(False, "124\n"), (True, "137\n")])
+def test_a_command_that_ignores_term_is_killed_after_the_time_limit(
+    runs: _Runs, *, canceled: bool, code: str
+) -> None:
+    """After the grace, also when a cancel came first, whose own ``KILL`` may never come.
+
+    The limit then sends no second ``TERM``.
+    """
+    run = runs.make_and_start(
+        Command("sh", ("-c", _SAVES)), Resources(time_limit_s=_LIMIT_S), setup=(_HOLDS_CLOCK,)
+    )
+    _wait_for(run.folder / "ready", run.folder)
+    if canceled:
+        _ask_to_cancel(run)
+        _wait_for(run.folder / "terms", run.folder)
+
+    _set_clock(run, _LIMIT_S)
+    _wait_for_text(run, "due_in", f"{runfolder.KILL_AFTER_S:.1f}")  # it is done with the limit
+    _wait_for(run.folder / "terms", run.folder)
+    _set_clock(run, _LIMIT_S + runfolder.KILL_AFTER_S)
+    run.wait_for_end()
+
+    assert run.read("terms") == "TERM\n"
+    assert run.read("exit_code") == code
+    assert (run.folder / "canceled").exists() is canceled
+
+
+@linux_only
+@pytest.mark.parametrize("ends", ["exit", ":"], ids=["ends on TERM", "ignores TERM"])
+def test_the_time_limit_holds_once_run_sh_is_killed(runs: _Runs, ends: str) -> None:
+    """``watch.py`` goes on: it ends the shell, then the solver that the shell leaves."""
+    solver = (
+        f"(trap 'echo saved >> ../saved; {ends}' TERM; : > ../ready; while :; do sleep 0.01; done)"
+    )
+    run = runs.make_and_start(
+        Command("sh", ("-c", f"{solver} & wait")),
+        Resources(time_limit_s=_LIMIT_S),
+        setup=(_HOLDS_CLOCK,),
+    )
+    _wait_for(run.folder / "ready", run.folder)
+
+    run.process.kill()
+    run.process.wait(timeout=_DEADLINE_S)
+    _set_clock(run, _LIMIT_S)
+    _wait_for_text(run, "sleeps_at", f"{_LIMIT_S:.1f}")  # the solver has 1 s to end alone
+    _set_clock(run, _LIMIT_S + 1)
+    if ends == ":":
+        _wait_for_text(run, "sleeps_at", f"{_LIMIT_S + 1:.1f}")
+        _wait_for(run.folder / "saved", run.folder)
+        _set_clock(run, _LIMIT_S + runfolder.KILL_AFTER_S)
+    _wait_for_no_process(run)
+
+    assert run.read("saved") == "saved\n"
+    assert run.read("command_ended") == "124\n"
+
+
+@linux_only
+def test_a_command_that_ends_once_run_sh_is_killed_keeps_its_code(runs: _Runs) -> None:
+    """The run would show as stopped with the machine, and its results as lost."""
+    run = runs.make_and_start(Command("sh", ("-c", f"{_SAVES}; exit 3")))
+    _wait_for(run.folder / "ready", run.folder)
+
+    run.process.kill()
+    run.process.wait(timeout=_DEADLINE_S)
+    (run.folder / "go").touch()
+    _wait_for_no_process(run)
+
+    assert run.read("command_ended") == "3\n"
+
+
+@linux_only
+def test_a_command_that_signals_its_own_group_isn_t_canceled(runs: _Runs) -> None:
+    """``kill 0`` in a shell script ends its helpers: neither ``run.sh`` nor ``watch.py``."""
+    script = "sleep 600 & trap '' TERM; kill -TERM 0; exit 3"
+    run = runs.make_and_start(Command("sh", ("-c", script)))
+
+    run.wait_for_end()
+
+    assert run.read("exit_code") == "3\n"
+    assert not (run.folder / "cancel_requested").exists()
+
+
+@linux_only
+def test_the_environment_s_python_doesn_t_run_watch_py(runs: _Runs) -> None:
+    """The solver's own can't start there, nor with its libraries: the command alone has them."""
+    setup = (
+        "mkdir ../bin; printf '#!/bin/sh\\nexit 1\\n' > ../bin/python3; chmod +x ../bin/python3",
+        'export PATH="$PWD/../bin:$PATH" PYTHONHOME=/none LD_LIBRARY_PATH=/solver/lib LANG=C',
+        "export LD_PRELOAD=/solver/preload.so",
+        "unset LC_ALL LC_CTYPE",  # Python then sets LC_CTYPE in its own environment
+        _before_watch(
+            'import os\nwith open("../own", "w") as own:\n'
+            '    own.write(os.environ["LD_LIBRARY_PATH"] + " " + os.environ["LD_PRELOAD"])\n'
+        ),
+    )
+    seen = "$LD_LIBRARY_PATH $LD_PRELOAD $PYTHONHOME ${LC_CTYPE-no LC_CTYPE}"
+    script = f'echo "{seen}" > ../seen; ! python3'
+    run = runs.make_and_start(Command("sh", ("-c", script)), setup=setup)
+
+    run.wait_for_end()
+
+    assert run.read("exit_code") == "0\n"
+    assert run.read("seen") == "/solver/lib /solver/preload.so /none no LC_CTYPE\n"
+    machine = (os.environ.get("LD_LIBRARY_PATH", ""), os.environ.get("LD_PRELOAD", ""))
+    assert run.read("own") == " ".join(machine)
+
+
+# a python3 that is a script, and its Python its child
+_SCRIPT = f'{shutil.which("python3")} "$@"\n'
+
+
+@linux_only
+def test_a_python3_that_is_a_script_runs_watch_py(
+    runs: _Runs, on_path: Callable[[str, str], None]
+) -> None:
+    """``watch.py`` isn't the child of ``run.sh`` then: neither takes the other for ended."""
+    on_path("python3", _SCRIPT)
+    run = runs.make_and_start(Command("sh", ("-c", "exit 3")))
+
+    run.wait_for_end()
+
+    assert run.read("exit_code") == "3\n"
+    assert run.read("state") == "ended\n"
+    assert not (run.folder / "cancel_requested").exists()
+
+
+@linux_only
+@pytest.mark.parametrize(
+    "script", [_SCRIPT, f"exec {_SCRIPT}"], ids=["Python is its child", "it becomes Python"]
+)
+def test_a_cancel_passes_a_python3_that_is_a_script(
+    runs: _Runs, on_path: Callable[[str, str], None], script: str
+) -> None:
+    """The script would take the ``TERM``, and end without ``watch.py``."""
+    on_path("python3", script)
+    run = runs.make_and_start(Command("sh", ("-c", f"{_SAVES}; exit 5")))
+    _wait_for(run.folder / "ready", run.folder)
+
+    _ask_to_cancel(run)
+    _wait_for(run.folder / "terms", run.folder)
+    (run.folder / "go").touch()
+    run.wait_for_end()
+
+    assert run.read("exit_code") == "5\n"
+    assert run.read("terms") == "TERM\n"
+    assert (run.folder / "canceled").exists()
+
+
+@linux_only
+def test_a_cancel_reaches_a_command_whose_setup_changed_the_trap(runs: _Runs) -> None:
+    """An environment's lines can set a trap of their own, and take it back."""
+    run = runs.make_and_start(Command("sh", ("-c", f"{_SAVES}; exit 5")), setup=("trap - TERM",))
+    _wait_for(run.folder / "ready", run.folder)
+
+    _ask_to_cancel(run)
+    _wait_for(run.folder / "terms", run.folder)
+    (run.folder / "go").touch()
+    run.wait_for_end()
+
+    assert run.read("exit_code") == "5\n"
+    assert (run.folder / "canceled").exists()
+
+
+@linux_only
+def test_a_disk_full_at_the_time_limit_keeps_its_mark(runs: _Runs) -> None:
+    """The solver's end can free the disk: without the mark, the run would show as failed."""
+    run = runs.make_and_start(
+        Command("sh", ("-c", _SAVES)), Resources(time_limit_s=_LIMIT_S), setup=(_HOLDS_CLOCK,)
+    )
+    _wait_for(run.folder / "ready", run.folder)
+    refused = run.folder / "time_limit_reached.tmp"
+    refused.mkdir()
+    _set_clock(run, _LIMIT_S)
+    _wait_for(run.folder / "terms", run.folder)
+    (run.folder / "go").touch()
+    _wait_for(run.folder / "sleeps_at", run.folder)
+
+    refused.rmdir()
+    run.wait_for_end()
+
+    assert run.read("exit_code") == "124\n"
+    assert (run.folder / "time_limit_reached").exists()
+
+
+@linux_only
+def test_a_run_whose_watch_py_is_killed_ends_its_command(runs: _Runs) -> None:
+    """Its cores would be freed while the command computes."""
+    run = runs.make_and_start(Command("sh", ("-c", _LEFT_ALONE)))
+    _wait_for(run.folder / "left", run.folder)
+
+    os.kill(_watch(run), signal.SIGKILL)
+    run.wait_for_end()
+
+    assert run.read("exit_code") == "137\n"
+    assert not _left_goes_on(run)
+
+
+@linux_only
+def test_a_command_that_ended_before_a_cancel_keeps_its_end(runs: _Runs) -> None:
+    """``watch.py`` gets both at once: it looks for the command's end first."""
+    script = f"echo $$ > ../left.tmp; mv ../left.tmp ../left; {_SAVES}; exit 3"
+    run = runs.make_and_start(Command("sh", ("-c", script)))
+    _wait_for(run.folder / "ready", run.folder)
+    watch = _watch(run)
+
+    os.kill(watch, signal.SIGSTOP)
+    try:
+        (run.folder / "go").touch()
+        deadline = time.monotonic() + _DEADLINE_S
+        while _left_goes_on(run):
+            assert time.monotonic() < deadline, "the command never ended"
+            time.sleep(0.01)
+        os.kill(watch, signal.SIGTERM)
+    finally:
+        os.kill(watch, signal.SIGCONT)
+    run.wait_for_end()
+
+    assert run.read("exit_code") == "3\n"
+    assert not (run.folder / "canceled").exists()
+
+
+@linux_only
+def test_the_command_starts_with_no_signal_of_watch_py(runs: _Runs) -> None:
+    """Python ignores ``PIPE`` and ``XFSZ``, and ``watch.py`` blocks ``TERM``: not the solver.
+
+    No shell in between: some unblock the signals themselves.
+    """
+    run = runs.make_and_start(Command("grep", ("-E", "^Sig(Blk|Ign)", "/proc/self/status")))
+
+    run.wait_for_end()
+
+    masks = {
+        name: int(mask, 16)
+        for name, mask in (line.split() for line in run.read("run/log").splitlines())
+    }
+    assert masks["SigBlk:"] == 0
+    for number in (signal.SIGTERM, signal.SIGCHLD, signal.SIGPIPE, signal.SIGXFSZ):
+        assert not masks["SigIgn:"] >> (number - 1) & 1
+
+
+@linux_only
+def test_a_full_disk_keeps_the_command_s_code(runs: _Runs) -> None:
+    """``command_ended`` is refused: ``run.sh`` takes the code of ``watch.py``."""
+    folder = runs.make(Command("sh", ("-c", "exit 3")))
+    (folder / "command_ended.tmp").symlink_to("/dev/full")
+    run = runs.start(folder)
+
+    run.wait_for_end()
+
+    assert not (folder / "command_ended").exists()
+    assert run.read("exit_code") == "3\n"
+
+
+@linux_only
+def test_a_command_that_isn_t_there_says_so(runs: _Runs) -> None:
+    """The run fails, with the name in the log: the code is the one of ``taskset``.
+
+    A time limit that the system's clock can't hold is no error.
+    """
+    run = runs.make_and_start(Command("no-such-solver"), Resources(time_limit_s=10**12))
+
+    run.wait_for_end()
+
+    assert run.read("exit_code") != "0\n"
+    assert "no-such-solver" in run.read("run/log")
+
+
+def test_watch_py_runs_on_python_3_6() -> None:
+    """RHEL 8's python3 is 3.6: no syntax newer than it, no annotations from __future__."""
+    source = Path(watch_remote.__file__).read_text(encoding="ascii")
+
+    tree = ast.parse(source, feature_version=(3, 6))
+
+    assert not any(
+        isinstance(node, ast.ImportFrom) and node.module == "__future__" for node in tree.body
+    )
 
 
 @linux_only
@@ -939,9 +1359,10 @@ def test_a_command_that_ends_while_run_sh_handles_a_cancel_keeps_its_code(runs: 
         'touch() { command touch "$@"; : > ../go; '
         'while kill -0 "$chpc_child" 2>/dev/null; do sleep 0.01; done; }'
     )
-    command = Command("sh", ("-c", "while [ ! -e ../go ]; do sleep 0.01; done; exit 3"))
-    run = runs.make_and_start(command, setup=(waiting, ending))
+    script = ": > ../ready; while [ ! -e ../go ]; do sleep 0.01; done; exit 3"
+    run = runs.make_and_start(Command("sh", ("-c", script)), setup=(waiting, ending))
     _wait_for(run.folder / "waiting", run.folder)
+    _wait_for(run.folder / "ready", run.folder)
 
     os.kill(run.process.pid, signal.SIGTERM)
     run.wait_for_end()
@@ -1049,7 +1470,7 @@ def test_a_process_whose_main_thread_has_ended_doesn_t_go_on_after_the_run(runs:
 @linux_only
 @pytest.mark.parametrize("end", ["time limit", "cancel", "cancel before the limit"])
 def test_a_solver_under_a_shell_has_time_to_save_its_results(runs: _Runs, end: str) -> None:
-    """The shell ends at once on ``TERM``: ``run.sh`` waits for the solver as ``timeout`` would.
+    """The shell ends at once on ``TERM``: ``run.sh`` waits for the solver, as for a command.
 
     One ``TERM`` alone reaches the solver: a second one would break its save.
     """
@@ -1068,8 +1489,7 @@ def test_a_solver_under_a_shell_has_time_to_save_its_results(runs: _Runs, end: s
 
     assert run.read("saved") == "saved\n"
     assert run.read("terms") == "TERM\n"
-    # uutils' timeout gives 124 for a cancel too: canceled tells the two ends apart
-    assert run.read("exit_code") in ({"124\n"} if end == "time limit" else {"124\n", "143\n"})
+    assert run.read("exit_code") == ("124\n" if end == "time limit" else "143\n")
     assert (run.folder / "canceled").exists() is (end != "time limit")
     assert not (run.folder / "never").exists()
 

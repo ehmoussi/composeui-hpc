@@ -77,6 +77,7 @@ src/composeui_hpc/
     transport/     # ssh, local, error kinds, remote.log (built); later wsl
     providers/     # the protocol, plain machine (built); slurm, later psij and submitit
     runfolder.py   # run.sh, request.json, the folder's creation (built)
+    watch_remote.py  # watch.py of the run folder, run by the machine's python3 (built)
     transfers.py   # file lists, tar streams and their checks, the queue (built)
     bookings.py    # cores under flock, the queue of waiting runs (built)
     bookings_remote.py  # the booking script, run by the machine's python3 (built)

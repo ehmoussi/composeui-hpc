@@ -82,6 +82,21 @@ request = hpc.RunRequest(
   leaves in the background, as the run's cores go to the next one. They have 1 s to end alone, and
   get `KILL` 5 s after the command's end, or 30 s after a time limit or a cancel. A command whose
   background work matters must wait for it, such as with `wait` in a shell script.
+- **`TERM` goes to the command's first process.** The processes that it started get theirs once it
+  has ended. A shell script that traps `TERM` must pass it on to its solver, then wait until the
+  solver has ended: `wait` returns as soon as `TERM` comes. If the script ends first, its solver
+  gets a second `TERM`, which can break its save.
+
+  ```sh
+  solver case.json & pid=$!
+  trap 'kill -TERM $pid' TERM
+  wait $pid; code=$?
+  while kill -0 $pid 2>/dev/null; do wait $pid; code=$?; done
+  # when the solver ends as TERM comes, only one more wait gives its code
+  wait $pid 2>/dev/null; last=$?; [ $last -eq 127 ] || code=$last
+  exit $code
+  ```
+
 - **`Resources`** has `threads` (from 1), `ranks` (from 0, for a program without MPI),
   `memory_mb`, `time_limit_s` and `allowed_cores`. `None` sets no limit. See
   [Caps on time, memory and cores](#caps-on-time-memory-and-cores) and
@@ -381,8 +396,10 @@ provider.cancel(ref)
 `cancel` blocks until the run has ended:
 
 1. It writes `cancel_requested`.
-2. It sends `TERM` to `run.sh`, which forwards it to the command. A command that ends on the
-   `TERM` ends `canceled`, with the exit code that `run.sh` writes, such as `143`.
+2. It sends `TERM` to `run.sh`, which passes it on to the command. A command that ends on the
+   `TERM` ends `canceled`, with its own exit code, such as `143`. One that still ends with `0` is
+   `completed`. The command gets one `TERM`, also when you cancel the run again while it saves its
+   results.
 3. After the provider's `cancel_grace`, 30 s by default, it sends `KILL` to what is left of
    `run.sh`'s session. When `run.sh` wrote no exit code, the cancel writes the files `canceled`,
    `exit_code` (`137`) and `state`, and the run ends `canceled`. A command that had ended
@@ -404,10 +421,12 @@ to the provider's `timeout`, plus the grace, plus 10 s.
 
 The command runs under these caps, when the request sets them:
 
-- **Time.** At `time_limit_s`, `timeout` sends `TERM`, then `KILL` 30 s later. A command that ends
-  on the `TERM` gives the exit code `124`, and the state `timeout`. A command that ignores the
-  `TERM` is killed: it gives the exit code `137`, and the state `failed`, not `timeout`. A cancel
-  after the time limit changes nothing: the run is still `timeout`.
+- **Time.** At `time_limit_s`, the command gets `TERM`, then `KILL` 30 s later. The run is then
+  `timeout`, with the exit code `124`, whatever the command's own code. A cancel that comes after
+  the limit changes nothing. When a cancel came before the limit, it decides the state: the command
+  gets no second `TERM`, but still gets `KILL` 30 s after the limit. With a `cancel_grace` shorter
+  than 30 s, a cancel after the limit can kill a command that still saves its results: the run is
+  then `canceled`.
 - **Memory.** A cgroup of the run's own, under the machine's `memory_cgroup`, or else
   `systemd-run --user --scope`, caps the whole run at `memory_mb`. Where neither works, the run
   goes on without a cap. Test connection warns before, and `RunState.memory_cap` says after the
@@ -418,9 +437,9 @@ The command runs under these caps, when the request sets them:
   change its own affinity: Linux doesn't hold it on the booked cores, nor on `allowed_cores`.
 
 A run killed for memory in a cgroup of its own, under the machine's `memory_cgroup`, is
-`out_of_memory`. Under `systemd-run`, the exit code `137` (`KILL`) doesn't tell the time limit's
-`KILL` from the memory cap: a run with this code is `failed`, with the reason "The command was
-killed (signal KILL).", not `out_of_memory`.
+`out_of_memory`. Under `systemd-run`, the exit code `137` (`KILL`) doesn't tell the memory cap from
+another `KILL`: a run with this code is `failed`, with the reason "The command was killed (signal
+KILL).", not `out_of_memory`.
 
 [Caps](how-runs-work.md#caps) shows the command line that applies them.
 

@@ -232,8 +232,9 @@ done
 
 # One line per run folder, in the order of the arguments, with its index first:
 #   <index> folder <state or -> <exit_code or -> <cancel_requested 0/1> <canceled 0/1>
-#     <out_of_memory 0/1> <pid 0/1> <alive 0/1> <launched 0/1> <cores or -> <memory_cap or ->
-#     <holder, empty when missing> <taken_over, the same> <why the last launch failed, or blanks>
+#     <out_of_memory 0/1> <time_limit_reached 0/1> <pid 0/1> <alive 0/1> <launched 0/1>
+#     <cores or -> <memory_cap or -> <holder, empty when missing>
+#     <taken_over, the same> <why the last launch failed, or blanks>
 #   <index> missing
 # "alive" is read before exit_code: run.sh writes exit_code before it ends, so a process
 # found gone has either written exit_code by then, or never will. command_ended then has the
@@ -264,15 +265,17 @@ for d do
     asked=0; [ -e "$d/cancel_requested" ] && asked=1
     canceled=0; [ -e "$d/canceled" ] && canceled=1
     oom=0; [ -e "$d/out_of_memory" ] && oom=1
+    # version 0.1.0, whose folders hold no watch.py, left the code 124 alone to say it
+    limited=1; [ -e "$d/watch.py" ] && [ ! -e "$d/time_limit_reached" ] && limited=0
     launched=0; [ -e "$d/launched" ] && ! chpc_start_died "$d" && launched=1
     cores=$(tr '\t\n' '  ' 2>/dev/null < "$d/cores") || cores=-
     memory=$(tr '\t\n' '  ' 2>/dev/null < "$d/memory_cap") || memory=-
     why=$(tr -s '\t\n ' '   ' 2>/dev/null < "$d/cannot_start")
     holder=$(tr '\t\n' '  ' 2>/dev/null < "$d/holder")
     taker=$(tr '\t\n' '  ' 2>/dev/null < "$d/taken_over")
-    printf '%s\tfolder\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$i" "$state" \
-      "$code" "$asked" "$canceled" "$oom" "$started" "$alive" "$launched" "$cores" "$memory" \
-      "$holder" "$taker" "$why"
+    printf '%s\tfolder\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$i" "$state" \
+      "$code" "$asked" "$canceled" "$oom" "$limited" "$started" "$alive" "$launched" "$cores" \
+      "$memory" "$holder" "$taker" "$why"
   else
     printf '%s\tmissing\n' "$i"
   fi
@@ -303,11 +306,13 @@ _OTHER_APP = """chpc_other_app() {
 """
 
 # A run that has ended, or whose session is gone, is left as it is. Otherwise mark the cancel,
-# then TERM run.sh, which forwards it to the command, and writes canceled if the cancel came
-# before the command's end; without run.sh, TERM goes to its session. Whatever is left in the
-# session after the grace gets KILL; canceled and exit_code are then written here, as run.sh
-# can't. A command that had ended keeps its own code: run.sh wrote it in command_ended, after
-# canceled, and was killed as it ended what the command left.
+# then TERM run.sh, which passes it on to watch.py: it alone sends TERM to the command, and writes
+# canceled if the cancel came before the command's end. Without run.sh, TERM goes to watch.py;
+# without watch.py either (killed too, or a folder of version 0.1.0), to the session, for the first
+# cancel only: a second TERM would break the save of a solver. Whatever is left in the session after
+# the grace gets KILL; canceled and exit_code are then written here, as run.sh can't. A command that
+# had ended keeps its own code, in command_ended. Two cancels can write at once: each has files of
+# its own to move.
 # Without a pid, run.sh hasn't trapped TERM yet: it reads cancel_requested before the
 # command starts. It may write pid and pass that read before the mark: pid is read again.
 # A run that another computer holds is refused first, before any mark. That check doesn't take
@@ -327,16 +332,26 @@ holder=$(cat "$d/holder" 2>/dev/null)
   {{ printf '%s\\n' "$holder" >&2; exit {_HELD_ELSEWHERE}; }}
 [ -z "$holder" ] || ! chpc_other_app "$d" "$4" "$5" || exit {_HELD_BY_APP}
 [ -e "$d/exit_code" ] && exit 0
+# first: it alone made the file, also when two cancels cross
+first=
+chpc_ask() {{
+  if (set -C; : > "$d/cancel_requested") 2>/dev/null; then first=1
+  else touch "$d/cancel_requested" || exit 1; fi
+}}
 if ! pid=$(cat "$d/pid" 2>/dev/null); then
-  touch "$d/cancel_requested" || exit 1
+  chpc_ask
   pid=$(cat "$d/pid" 2>/dev/null) || exit 0
 fi
 case $pid in ''|0|*[!0-9]*) echo "The pid file holds no process ID" >&2; exit 1;; esac
 boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
 [ "$(cat "$d/boot_id" 2>/dev/null)" = "$boot" ] || exit 0
 chpc_alive "$d" "$pid" || exit 0
-touch "$d/cancel_requested" || exit 1
-{{ chpc_lives "$pid" && kill -TERM "$pid" 2>/dev/null; }} || pkill -TERM -s "$pid" || exit 0
+chpc_ask
+if chpc_lives "$pid" && kill -TERM "$pid" 2>/dev/null; then :
+elif watch=$(cat "$d/watch_pid" 2>/dev/null) && chpc_lives "$watch" &&
+  pgrep -s "$pid" | grep -qx "$watch" && kill -TERM "$watch" 2>/dev/null; then :
+elif [ -n "$first" ]; then pkill -TERM -s "$pid" || exit 0
+fi
 wait_session() {{
   i=0
   while chpc_goes_on "$pid" && [ "$i" -lt "$1" ]; do sleep 0.1; i=$((i + 1)); done
@@ -347,9 +362,9 @@ wait_session "$3"
 [ -e "$d/exit_code" ] && exit 0
 code=$(cat "$d/command_ended" 2>/dev/null) || {{
   code={_EXIT_KILLED}
-  echo 1 > "$d/canceled.cancel" && mv -f "$d/canceled.cancel" "$d/canceled" || exit 1; }}
-echo "$code" > "$d/exit_code.cancel" && mv -f "$d/exit_code.cancel" "$d/exit_code" &&
-  echo {FolderState.ended.value} > "$d/state.cancel" && mv -f "$d/state.cancel" "$d/state"
+  echo 1 > "$d/canceled.cancel.$$" && mv -f "$d/canceled.cancel.$$" "$d/canceled" || exit 1; }}
+echo "$code" > "$d/exit_code.cancel.$$" && mv -f "$d/exit_code.cancel.$$" "$d/exit_code" &&
+  echo {FolderState.ended.value} > "$d/state.cancel.$$" && mv -f "$d/state.cancel.$$" "$d/state"
 """
 )
 
@@ -1422,7 +1437,7 @@ _LINE = re.compile(
     r"\t *(?P<state>-|" + "|".join(state.value for state in FolderState) + r") *"
     r"\t *(?P<exit_code>-|[0-9]+) *"
     r"\t(?P<cancel_requested>[01])\t(?P<canceled>[01])\t(?P<out_of_memory>[01])"
-    r"\t(?P<started>[01])\t(?P<alive>[01])"
+    r"\t(?P<time_limit_reached>[01])\t(?P<started>[01])\t(?P<alive>[01])"
     # any text: cores that can't be read don't hide the run's state
     r"\t(?P<launched>[01])\t(?P<cores>[^\t]*)\t(?P<memory_cap>[^\t]*)\t(?P<holder>[^\t]*)"
     r"\t(?P<taken_over>[^\t]*)"
@@ -1439,6 +1454,7 @@ class _FolderLine:
     cancel_requested: bool
     canceled: bool
     out_of_memory: bool
+    time_limit_reached: bool
     started: bool
     alive: bool
     launched: bool
@@ -1472,6 +1488,7 @@ def _parse_line(
         cancel_requested=match["cancel_requested"] == "1",
         canceled=match["canceled"] == "1",
         out_of_memory=match["out_of_memory"] == "1",
+        time_limit_reached=match["time_limit_reached"] == "1",
         started=match["started"] == "1",
         alive=match["alive"] == "1",
         launched=match["launched"] == "1",
@@ -1510,9 +1527,7 @@ def _cores(text: str) -> Optional[str]:
 def _folder_state(folder: _FolderLine, observed_at: datetime) -> RunState:
     """Return the execution state that a run folder's files say."""
     if folder.exit_code is not None:
-        execution, reason = _ended(
-            folder.exit_code, canceled=folder.canceled, out_of_memory=folder.out_of_memory
-        )
+        execution, reason = _ended(folder, folder.exit_code)
         return RunState(execution, observed_at, folder.native, reason, folder.exit_code)
     if folder.alive:
         return RunState(ExecutionState.running, observed_at, folder.native)
@@ -1550,29 +1565,28 @@ _FAILURES = {
     EXIT_NO_RUN_FOLDER: "The run's working folder run/ was missing at the start.",
     EXIT_EARLIER_INPUT: "An input from an earlier run couldn't be copied: see the log.",
     EXIT_SETUP: "The environment's setup lines ended the run: see the log.",
-    # under systemd-run, the memory cap or the time limit's KILL: the code alone doesn't tell
+    # under systemd-run, the memory cap, among others: the code alone doesn't tell
     _EXIT_KILLED: "The command was killed (signal KILL).",
 }
 
 
-def _ended(
-    code: int, *, canceled: bool, out_of_memory: bool
-) -> tuple[ExecutionState, Optional[str]]:
+def _ended(folder: _FolderLine, code: int) -> tuple[ExecutionState, Optional[str]]:
     """Return the state of a run that ended with ``code``.
 
     ``canceled`` says that the cancel reached the run before its command ended, and before its
     time limit. Even then, the exit code 0 wins: the command ended on its own. The time limit's
-    code ``124`` doesn't: uutils' ``timeout`` gives it for a cancel too. ``out_of_memory`` says
+    code ``124`` doesn't: version 0.1.0 could write it for a cancel too. Without
+    ``time_limit_reached``, it is the command's own. ``out_of_memory`` says
     that the kernel killed a process of the run's cgroup for its memory limit: the whole run
     then ends, and this wins over a cancel or a time limit that crossed it.
     """
     if code == 0:
         return ExecutionState.completed, None
-    if out_of_memory:
+    if folder.out_of_memory:
         return ExecutionState.out_of_memory, "The run went past its memory limit."
-    if canceled:
+    if folder.canceled:
         return ExecutionState.canceled, None
-    if code == EXIT_TIME_LIMIT:
+    if code == EXIT_TIME_LIMIT and folder.time_limit_reached:
         return ExecutionState.timeout, "The run reached its time limit."
     reason = _FAILURES.get(code, f"The command ended with exit code {code}.")
     return ExecutionState.failed, reason

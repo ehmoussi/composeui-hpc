@@ -227,10 +227,8 @@ def test_each_mpi_rank_runs_on_the_run_s_cores(provider: PlainProvider, tmp_path
     assert lines == [f"fake solver · 1 threads · 1 steps · cores {_cores(provider)}"] * 2
 
 
-def test_a_run_past_its_time_limit_is_ended_by_timeout(
-    provider: PlainProvider, tmp_path: Path
-) -> None:
-    """GNU ``timeout`` sends ``TERM``, and the run is ``timeout`` with exit code 124."""
+def test_a_run_past_its_time_limit_is_ended(provider: PlainProvider, tmp_path: Path) -> None:
+    """``watch.py`` sends ``TERM``, and the run is ``timeout`` with exit code 124."""
     attempt = _attempt(provider, _solver("--wait-for", f"../{GATE}"), Resources(time_limit_s=1))
     ref = _start(provider, attempt, tmp_path / "case")
 
