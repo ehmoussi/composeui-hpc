@@ -327,9 +327,9 @@ cases already known to matter are in `ROADMAP.md` §16.
   `NEVER_SENT` file that `remove` leaves in `runner/providers/plain.py`.
   `Retries.tla` takes the same steps with a second attempt.
   `Retrieval.tla` models the files of an ended run, from its machine to the studies: the retrieval,
-  the takeover, `relocate`, the copies and their claims in `app/jobs.py`, and `retrieve`,
-  `take_over` and `remove` in `runner/providers/plain.py`. `TwoApps.tla` takes the same steps with a
-  second app on the computer.
+  the takeover, `relocate`, the copies and their claims in `app/jobs.py`, `note_before` in
+  `app/records.py`, and `retrieve`, `take_over` and `remove` in `runner/providers/plain.py`.
+  `TwoApps.tla` takes the same steps with a second app on the computer.
   `Queue.tla` models the line of the runs that wait for their cores: `read_states` and
   `_launch_line` in `app/checks.py`, `_launch` in `app/jobs.py`, and `move_ahead` and
   `started_next` in `app/records.py`.

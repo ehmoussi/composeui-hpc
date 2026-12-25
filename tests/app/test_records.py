@@ -19,7 +19,13 @@ from composeui_hpc.app import (
     can_start_next,
     holds_machine,
 )
-from composeui_hpc.app.records import note_launch, started_next
+from composeui_hpc.app.records import (
+    RetrievedBefore,
+    note_before,
+    note_launch,
+    read_before,
+    started_next,
+)
 from composeui_hpc.runner import serialization
 from composeui_hpc.runner.model import (
     Attempt,
@@ -888,6 +894,10 @@ def test_records_of_version_1_give_their_states_to_each_run_s_first_attempt(
     choice = RetrievalChoice((PurePosixPath("log"),), LocalPath("/archive/r1"))
     records.set_choice(attempt, choice)
     assert records.get(run.id).choice == choice
+    assert read_before(records, attempt) is None
+    for before in (RetrievedBefore(None), RetrievedBefore(choice), None):
+        note_before(records, attempt, before)
+        assert read_before(records, attempt) == before
     assert record.received == frozenset()
     records.add_received(attempt, [PurePosixPath("log")])
     records.add_received(attempt, [PurePosixPath("out/a b")])

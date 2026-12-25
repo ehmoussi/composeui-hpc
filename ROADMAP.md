@@ -1282,14 +1282,15 @@ command that started in another folder than on a server.
 | `watch.py` is killed alone, and its command goes on | `run.sh` ends the command, and the run is `failed` with the exit code `137`, or `canceled` after a cancel. The command can then get a second `TERM` |
 | A state older than the one stored | Dropped |
 | Retrieving failed | Transfer `failed`, retried alone; the execution state stays `completed` |
-| The app stopped while retrieving | On Open, the run is listed again, and the files not retrieved yet come. A choice of the user goes on as it was made, whatever its size: the record keeps the files and the folder of "Retrieve into…" (`RunRecord.choice`). If that folder is gone, the transfer is `destination_missing`: nothing comes into a folder that the user didn't choose |
+| The retrieval of a run already `retrieved` fails, such as when its machine has a new address or its folder is gone | The run stays `retrieved`, with the reason, and with its choice of files of before if the new files aren't here, also when the app stopped during the retrieval. A notification says why. With `failed`, the run would hold its machine again, and its old address could not be set back |
+| The app stopped while retrieving | On Open, the run is listed again, and the files not retrieved yet come. A choice of the user goes on as it was made, whatever its size: the record keeps the files and the folder of "Retrieve into…" (`RunRecord.choice`). If that folder is gone, the transfer is `destination_missing`, unless the run was `retrieved` before (above): nothing comes into a folder that the user didn't choose |
 | The user removes an ended run whose end no check read | The end that the Machines screen read is recorded, if it had read it. The run is `removed`, and nothing checks it any more |
 | The user removes the run folder while it is retrieved | The transfer stays `removed`: the retrieval's end never writes over it |
 | The run folder is gone before its retrieval | Transfer `failed`, with the reason; its log says that no copy of it is left, without an error |
 | The app stops between the removal of a retrieved run's folder and its record | The run stays `retrieved`, its removal not noted. A view that reads its files finds the folder gone, and says so without an error |
 | The user deleted retrieved files, or takes the run over into another folder | `retrieved` names the files, but the app looks at its disk too: the missing files come again, and the remote copy stays until they are here |
 | A session takes the run over, or gives it a new input folder, while another session with the same records retrieves or copies it | Refused with the reason: the files would go to the old folder, and the remote copy could then be removed |
-| The destination folder is gone | Transfer `destination_missing`; "Retrieve into…", or `RunJobs.relocate` to the study's new folder, then retrieve again |
+| The destination folder is gone | Transfer `destination_missing`, unless the run was `retrieved` before; "Retrieve into…", or `RunJobs.relocate` to the study's new folder, then retrieve again |
 | The app crashed | The local record and the run folders are on disk; Open finds the runs again |
 | A run from a newer app | "Started by a newer version", left alone; it can't be taken over |
 | Another computer took the run over while it goes on | The next check, or a refused cancel, says so: transfer `taken_over`, and the run goes on for the other computer |

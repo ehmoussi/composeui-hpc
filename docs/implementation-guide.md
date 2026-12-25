@@ -1628,8 +1628,9 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
 - `RunRecord.choice` (done), a `RetrievalChoice`: the files that the user chose at the last
   retrieval, and the run's own folder in the one that they chose. A cut retrieval goes on with it
   (§13). `schema_version` 9 adds the column. It is written with `waiting_to_retrieve`, in one
-  transaction: a stop just after can't send the files elsewhere. A takeover forgets
-  it, and so does an abandon, unless a stop cut the retrieval.
+  transaction: a stop just after can't send the files elsewhere. A second retrieval that fails
+  without its files gives the choice before it back. A takeover forgets it, and so does an abandon,
+  unless a stop cut the retrieval.
 - `RunRecord.received` (done): each file that came whole to this computer. Pitfall: a machine whose
   disk is full doesn't note in `retrieved` a file that came. A removal looks for both.
 - `RunChecks(remote_log=...)` (done): the `remote.log` of each attempt (§11). `RunChecks.held`
@@ -1697,6 +1698,11 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
 - Pitfall: a retrieval can end after the user removed the run folder. Its `failed` would then
   write over `removed`. `set_transfer(..., unless=(removed,))` reads the stored state and
   writes in one transaction.
+- Pitfall: a run that was `retrieved` holds no machine, so its machine can move. Retrieved again, it
+  would end `failed`, and hold the machine at its new address. `_last` writes `retrieved` again
+  instead, with the reason, and with the choice of before unless the new files are here.
+  `note_before` keeps that choice for a retrieval that a stop of the app cuts: `schema_version` 10
+  adds its column.
 - Pitfall: a run folder removed after its retrieval holds no log, and its state reads `unknown`: the
   stream would try forever. `_FOLLOW` exits with `LOG_GONE`. The stream then reads the rest from
   `LogStream.retrieved`, the copy in the folder of `RunRecord.choice` or in `results_folder`, from

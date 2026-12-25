@@ -32,7 +32,7 @@
 (* compare. A new one was never sent. So are the runs that another app,    *)
 (* with other records, has on the machine: an edit doesn't see them. And   *)
 (* the second retrieval of a run already retrieved: it holds the machine   *)
-(* before it reads it, but the machine can have moved long before.         *)
+(* while it goes on, and lets it go when nothing comes (Retrieval.tla).    *)
 (***************************************************************************)
 EXTENDS Naturals
 

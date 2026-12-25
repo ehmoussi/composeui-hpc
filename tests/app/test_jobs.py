@@ -116,6 +116,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
 
     from composeui.core.jobs import Job
+    from composeui.core.view import LogType
 
     from composeui_hpc.app import RunRecord
     from composeui_hpc.runner.locks import FileClaim
@@ -5333,18 +5334,33 @@ def test_a_run_read_back_here_as_its_machine_changes_stays_taken_over(
     (folder / GATE).touch()
 
 
-def test_a_failed_retrieval_leaves_a_run_that_another_computer_holds(
-    app: App, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("end", ["run folder gone", "input folder gone", "choice to make"])
+def test_a_retrieval_without_files_leaves_a_run_that_another_computer_holds(
+    app: App, monkeypatch: pytest.MonkeyPatch, end: str
 ) -> None:
-    """``failed``, the run would hold its machine again."""
-    reason = "The desktop holds it."
+    """In another state, the run would hold its machine again."""
+    if end == "choice to make":
+        app.machine = attrs.evolve(app.machine, retrieve_choose_mb=0)
+    notices: list[str] = []
 
-    def taken_meanwhile(_provider: PlainProvider, ref: RunRef) -> RunResults:
+    def notify(text: str, _severity: LogType) -> None:
+        notices.append(text)
+
+    monkeypatch.setattr(app.main_view, "notify", notify)
+    reason = "The desktop holds it."
+    results = PlainProvider.results
+
+    def taken_meanwhile(provider: PlainProvider, ref: RunRef) -> RunResults:
         (record,) = app.records.attempts(ref.folder.name)
         app.records.set_transfer(
             record.attempt, TransferState.taken_over, datetime.now(timezone.utc), reason=reason
         )
-        raise RemoteCopyGoneError(ref)
+        if end == "run folder gone":
+            raise RemoteCopyGoneError(ref)
+        if end == "input folder gone":
+            assert app.case is not None
+            shutil.rmtree(app.case)
+        return results(provider, ref)
 
     monkeypatch.setattr(PlainProvider, "results", taken_meanwhile)
 
@@ -5353,6 +5369,8 @@ def test_a_failed_retrieval_leaves_a_run_that_another_computer_holds(
 
     record = app.records.get(run_id)
     assert (record.transfer, record.transfer_reason) == (TransferState.taken_over, reason)
+    app.main_view.jobs.wait(DEADLINE_S)  # each notification has come
+    assert not any("choose the files" in notice for notice in notices)
 
 
 def test_a_run_whose_retrieval_fails_on_the_moved_machine_stays_abandoned(

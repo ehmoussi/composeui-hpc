@@ -25,14 +25,21 @@
 (* state in one step, where the code has two: `StopTaking`, then           *)
 (* `Relocate`, give what an app that stops between them leaves.            *)
 (*                                                                         *)
+(* A run already retrieved stays so when a retrieval fails: `failed`, it   *)
+(* would hold its machine again (MachineEdit.tla). It keeps the new choice *)
+(* if the files are here, as when the machine can't note them. Else it gets*)
+(* its choice of before back, also after a `Stop`.                         *)
+(*                                                                         *)
 (* Two runs in the folder that the user chose don't mix: each has its own  *)
 (* folder there, as in a study. So one run is enough.                      *)
 (*                                                                         *)
 (* Left out: the runs that go on, but for their copies; the retries of a   *)
 (* dropped connection, which are the retrieval that fails, then starts     *)
 (* again; the removal and the abandon by the user, which Records.tla has;  *)
-(* the content of a file, so its size, which the removal compares; and     *)
-(* `fsync`, as a power cut isn't modeled.                                  *)
+(* the content of a file, so its size, which the removal compares; `fsync`,*)
+(* as a power cut isn't modeled; and that an app counts only the files that*)
+(* it received itself, not those of the computer's other app, when it looks*)
+(* whether those that the user chose are here.                             *)
 (***************************************************************************)
 EXTENDS FiniteSets
 
@@ -55,8 +62,10 @@ VARIABLES
     holder,    \* the computer that holds the run, and its app, or `Every`
     retrieved, \* the machine's `retrieved` file: the files that each computer retrieved
     here,      \* the files of the run in each folder of each computer
-    record,    \* each app's transfer state and input folder of the run, and what the user chose at
-               \* the last retrieval, or nothing: the files, and another folder or none
+    record,    \* each app's transfer state and input folder of the run, what the user chose at the
+               \* last retrieval, or nothing: the files, and another folder or none. During a
+               \* retrieval, `was` says whether the run was retrieved before, and `before` what
+               \* the user had chosen then
     job,       \* the retrieval of each app, which holds the claim of the run
     copying,   \* the folder where each app copies files, or nothing: the claim of its copies
     taking,    \* the folder for the run that an app takes over, or nothing: it holds both claims
@@ -81,7 +90,8 @@ TypeOK ==
     /\ holder \in [computer : Computers, app : Apps \cup {Every}]
     /\ retrieved \in [Computers -> SUBSET Files]
     /\ here \in [Computers -> [Folders -> SUBSET Files]]
-    /\ record \in [Apps -> [transfer : Transfers, folder : Folders, choice : SUBSET Choices]]
+    /\ record \in [Apps -> [transfer : Transfers, folder : Folders, choice : SUBSET Choices,
+                           was : BOOLEAN, before : SUBSET Choices]]
     /\ job \in [Apps -> [step : Steps, files : SUBSET Files, folder : Folders, into : Folders]]
     /\ copying \in [Apps -> SUBSET Folders]
     /\ taking \in [Apps -> SUBSET Folders]
@@ -94,7 +104,7 @@ Init ==
         /\ holder = [computer |-> Computer(a), app |-> Every]
         /\ record = [b \in Apps |->
                         [transfer |-> IF b = a THEN "sent" ELSE "none", folder |-> d,
-                         choice |-> {}]]
+                         choice |-> {}, was |-> FALSE, before |-> {}]]
     /\ retrieved = [c \in Computers |-> {}]
     /\ here = [c \in Computers |-> [d \in Folders |-> {}]]
     /\ job = [a \in Apps |-> NoJob]
@@ -108,7 +118,10 @@ Folder(a) == record[a].folder
 Choice(a) == CHOOSE c \in record[a].choice : TRUE
 \* where the files come: the folder that the user chose, or the run's
 Destination(into, folder) == IF into = {} THEN folder ELSE CHOOSE d \in into : TRUE
-Write(a, t) == record' = [record EXCEPT ![a].transfer = t]
+Write(a, t) == record' = [record EXCEPT
+    ![a].transfer = t,
+    ![a].was = IF t = "retrieving" THEN @ ELSE FALSE,
+    ![a].before = IF t = "retrieving" THEN @ ELSE {}]
 Step(a, s) == job' = [job EXCEPT ![a].step = s]
 EndJob(a) == job' = [job EXCEPT ![a] = NoJob]
 Goes(wrong, name) == bad' = IF wrong THEN bad \cup {name} ELSE bad
@@ -144,12 +157,36 @@ Choose(a, files, into) ==
     /\ job' = [job EXCEPT ![a] = [step |-> "receiving", files |-> files, folder |-> Folder(a),
                                   into |-> Destination(into, Folder(a))]]
     /\ record' = [record EXCEPT ![a].transfer = "retrieving",
-                                ![a].choice = {[files |-> files, into |-> into]}]
+                                ![a].choice = {[files |-> files, into |-> into]},
+                                ![a].was = Transfer(a) = "retrieved",
+                                ![a].before = IF Transfer(a) = "retrieved"
+                                               THEN record[a].choice ELSE {}]
     /\ UNCHANGED <<there, holder, retrieved, here, copying, taking, bad>>
 
-Fails(a) ==
-    /\ job[a].step \in {"listing", "receiving"}
-    /\ Write(a, IF there /\ ~Holds(a) THEN "taken_over" ELSE "failed")
+\* a run that was retrieved stays so. It keeps the new choice if its files are `in` their folder
+WriteFailure(a, in) ==
+    IF record[a].was
+    THEN record' = [record EXCEPT ![a] = [@ EXCEPT
+            !.transfer = "retrieved",
+            !.choice = IF record[a].choice # {} /\ Choice(a).files \subseteq in THEN @
+                       ELSE record[a].before,
+            !.was = FALSE, !.before = {}]]
+    ELSE Write(a, "failed")
+
+\* `some` files can be here, but not all
+Fails(a, some) ==
+    LET in == here[Computer(a)][job[a].into] \cup some
+    IN  /\ job[a].step \in {"listing", "receiving"}
+        /\ some # {} => there /\ Holds(a) /\ some \subseteq job[a].files /\ some # job[a].files
+        /\ IF there /\ ~Holds(a) THEN Write(a, "taken_over") ELSE WriteFailure(a, in)
+        /\ here' = [here EXCEPT ![Computer(a)][job[a].into] = in]
+        /\ EndJob(a)
+        /\ UNCHANGED <<there, holder, retrieved, copying, taking, bad>>
+
+\* every file came, but the machine can't note them, such as when it no longer answers
+FailsToNote(a) ==
+    /\ job[a].step = "received" /\ Transfer(a) = "retrieving"
+    /\ WriteFailure(a, here[Computer(a)][job[a].into])
     /\ EndJob(a)
     /\ UNCHANGED <<there, holder, retrieved, here, copying, taking, bad>>
 
@@ -226,7 +263,8 @@ RecordTaken(a) ==
     /\ taking[a] # {}
     /\ record' = [record EXCEPT ![a] = [transfer |-> "sent",
                                         folder |-> CHOOSE d \in taking[a] : TRUE,
-                                        choice |-> {}]]
+                                        choice |-> {}, was |-> FALSE,
+                                        before |-> {}]]
     /\ taking' = [taking EXCEPT ![a] = {}]
     /\ UNCHANGED <<there, holder, retrieved, here, job, copying, bad>>
 
@@ -260,10 +298,11 @@ Delete(c, d) ==
 -----------------------------------------------------------------------------
 NextWithoutCopies ==
     \/ \E a \in Apps :
-        \/ Start(a) \/ Fails(a) \/ Note(a) \/ End(a) \/ Remove(a) \/ RecordRemoved(a)
+        \/ Start(a) \/ FailsToNote(a) \/ Note(a) \/ End(a) \/ Remove(a) \/ RecordRemoved(a)
         \/ Stop(a)
         \/ \E files \in (SUBSET Files) \ {{}}, into \in {{}} \cup {{d} : d \in Folders} :
             Choose(a, files, into)
+        \/ \E some \in SUBSET Files : Fails(a, some)
         \/ \E big \in BOOLEAN : List(a, big)
         \/ \E files \in (SUBSET Files) \ {{}} : Receive(a, files)
         \/ RecordTaken(a) \/ StopTaking(a)

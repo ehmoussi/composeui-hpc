@@ -24,6 +24,7 @@ from bookings_traces import DEADLINE_S, UNTIL_END, own_home
 from composeui.core.jobs import JobCanceledError
 from records_traces import Computer, transfer_name
 
+from composeui_hpc.app.records import read_before
 from composeui_hpc.runner.model import (
     Command,
     Environment,
@@ -32,10 +33,12 @@ from composeui_hpc.runner.model import (
     Machine,
     RunRequest,
 )
-from composeui_hpc.runner.providers import PlainProvider, RequestRefusedError
+from composeui_hpc.runner.providers import PlainProvider, ProviderError, RequestRefusedError
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
+
+    from composeui_hpc.app import RetrievalChoice
 
 STUDIES = ("first", "second")
 #: the transfer states of a retrieval that goes on, or that has not begun
@@ -105,15 +108,18 @@ class RetrievalTrace:
         try:
             record = app.records.get(self.run_id)
         except KeyError:
-            return {"transfer": "none", "folder": STUDIES[0], "choice": []}
+            unknown = {"transfer": "none", "folder": STUDIES[0]}
+            return {**unknown, "choice": [], "was": False, "before": []}
         folder = Path(record.run.request.input_folder).name
-        choice = []
-        if record.choice is not None:
-            # the results folder of a study, as `results` gives it
-            chosen = record.choice.into
-            into = [] if chosen is None else [Path(chosen).parents[1].name]
-            choice = [{"files": [str(name) for name in record.choice.files], "into": into}]
-        return {"transfer": transfer_name(record), "folder": folder, "choice": choice}
+        transfer = transfer_name(record)
+        before = read_before(app.records, record.attempt) if transfer == "retrieving" else None
+        return {
+            "transfer": transfer,
+            "folder": folder,
+            "choice": _spec_choice(record.choice),
+            "was": before is not None,
+            "before": _spec_choice(None if before is None else before.choice),
+        }
 
     def _read_folder(self) -> bool:
         """Read who holds the run, and what was retrieved; return whether the folder is there."""
@@ -228,6 +234,15 @@ class RetrievalTrace:
             subprocess.run(["pkill", "-KILL", "-s", pid.read_text().strip()], check=False)  # noqa: S603, S607
 
 
+def _spec_choice(choice: Optional[RetrievalChoice]) -> list[dict[str, Any]]:
+    """Return what the user chose with the spec's names, or nothing."""
+    if choice is None:
+        return []
+    # the results folder of a study, as `results` gives it
+    into = [] if choice.into is None else [Path(choice.into).parents[1].name]
+    return [{"files": [str(name) for name in choice.files], "into": into}]
+
+
 def refused(click: Callable[[], object]) -> None:
     """Check that the app refuses a click: the spec would allow one that comes later."""
     try:
@@ -338,6 +353,27 @@ def _cut_into_another_folder(trace: RetrievalTrace) -> None:
         raise RuntimeError(msg)
 
 
+def _nothing_more_comes(trace: RetrievalTrace) -> None:
+    """Retrieve a file again when the machine refuses: the run stays retrieved, as it was."""
+    trace.set_machine(retrieve_choose_mb=0)
+    trace.check()
+    trace.choose(["log"])
+    trace.expect("retrieved")
+    with mock.patch.object(PlainProvider, "retrieve", side_effect=ProviderError("no answer")):
+        trace.choose(["result.json"])
+    trace.expect("retrieved")
+
+
+def _come_but_not_noted(trace: RetrievalTrace) -> None:
+    """Retrieve a file again when the machine can't note it: the run keeps that choice."""
+    trace.set_machine(retrieve_choose_mb=0)
+    trace.check()
+    trace.choose(["log"])
+    with mock.patch.object(PlainProvider, "_record", side_effect=ProviderError("no answer")):
+        trace.choose(["result.json"])
+    trace.expect("retrieved")
+
+
 def write_retrievals(
     folder: Path,
     lives: Sequence[Callable[[RetrievalTrace], None]],
@@ -371,5 +407,7 @@ def record(folder: Path) -> list[Path]:
         _chosen_across_two_folders,
         _refused_to_the_other_session,
         _cut_into_another_folder,
+        _nothing_more_comes,
+        _come_but_not_noted,
     )
     return write_retrievals(folder, lives)

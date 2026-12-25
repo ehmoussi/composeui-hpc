@@ -35,7 +35,7 @@ from composeui_hpc.runner.model import (
     RunState,
     TransferState,
 )
-from composeui_hpc.runner.providers import PlainProvider, RequestRefusedError
+from composeui_hpc.runner.providers import PlainProvider, ProviderError, RequestRefusedError
 from composeui_hpc.runner.transfers import DestinationMissingError, build_file_list, sync_files
 from tests.app.runs import DEADLINE_S, GATE, App, close_records, request, run_checks
 from tests.conftest import posix_only
@@ -44,6 +44,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Sequence
 
     from composeui.core.jobs import Job
+    from composeui.core.view import LogType
 
     from composeui_hpc.app import RunRecord
     from composeui_hpc.runner.locks import FileClaim
@@ -1747,3 +1748,178 @@ def test_a_result_in_a_folder_that_can_t_be_read_isn_t_known_to_be_there(tmp_pat
         assert not jobs_module.in_place(folder, PurePosixPath("log"))
     finally:
         folder.chmod(0o700)
+
+
+def _notices(app: App, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Return the list that gets the text of each notification of the app."""
+    texts: list[str] = []
+
+    def notify(text: str, _severity: LogType) -> None:
+        texts.append(text)
+
+    monkeypatch.setattr(app.main_view, "notify", notify)
+    return texts
+
+
+@pytest.mark.parametrize(
+    ("cause", "reason"),
+    [
+        ("machine gone", "The machine server is no longer in the list of machines."),
+        ("run gone", "no longer exists"),
+        ("folder gone", "nowhere"),
+    ],
+)
+def test_a_retrieved_run_stays_so_when_its_files_don_t_come_again(
+    app: App, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cause: str, reason: str
+) -> None:
+    """``failed``, it would hold its machine again, maybe at a new address."""
+    run_id = _ended(app)
+    before = app.wait_for_transfer(run_id, TransferState.retrieved)
+    files = _results(app, run_id).files
+    notices = _notices(app, monkeypatch)
+    into = tmp_path / "nowhere" if cause == "folder gone" else _new_folder(tmp_path, "chosen")
+    if cause == "machine gone":
+        app.machine = attrs.evolve(app.machine, name="other")
+    elif cause == "run gone":
+        shutil.rmtree(app.folder(run_id))
+
+    _outcome(app, app.jobs.retrieve(before.attempt, files, into))
+
+    record = app.records.get(run_id)
+    assert record.transfer_reason is not None
+    assert reason in record.transfer_reason
+    assert attrs.evolve(record, transfer_reason=None) == before  # its choice of files too
+    assert app.records.holding("server") == ()
+    app.wait(lambda: bool(notices))
+    assert notices == [
+        f"The files chosen of the run {run_id} didn't all come: {record.transfer_reason}"
+    ]
+
+
+@pytest.mark.parametrize("machine", ["ssh"], indirect=True)
+def test_a_retrieved_run_stays_so_when_its_machine_never_answers(
+    app: App, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Such as at the new address of a machine that moved."""
+    run_id = _ended(app)
+    before = app.wait_for_transfer(run_id, TransferState.retrieved)
+    files = _results(app, run_id).files
+    monkeypatch.setenv("FAKE_SSH_FAIL", "refused")
+
+    _outcome(app, app.jobs.retrieve(before.attempt, files, tmp_path))
+
+    record = app.records.get(run_id)
+    assert "refused" in (record.transfer_reason or "")
+    assert attrs.evolve(record, transfer_reason=None) == before
+    assert app.records.holding("server") == ()
+
+
+def test_a_retrieved_run_keeps_the_choice_whose_files_came_but_weren_t_noted(
+    app: App, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The machine refuses its last step: the files are where the user chose, and stay found."""
+    run_id = _ended(app)
+    record = app.wait_for_transfer(run_id, TransferState.retrieved)
+    files = _results(app, run_id).files
+    notices = _notices(app, monkeypatch)
+    retrieve = PlainProvider.retrieve
+
+    def not_noted(*args: Any, **options: Any) -> None:  # noqa: ANN401 (retrieve's own)
+        retrieve(*args, **options)
+        msg = "the machine's disk is full"
+        raise ProviderError(msg)
+
+    monkeypatch.setattr(PlainProvider, "retrieve", not_noted)
+
+    _outcome(app, app.jobs.retrieve(record.attempt, files, tmp_path))
+
+    record = app.records.get(run_id)
+    assert record.transfer is TransferState.retrieved
+    assert record.choice is not None
+    assert record.choice.into is not None
+    assert _names(Path(record.choice.into)) == ["log", "result.json"]
+    app.wait(lambda: bool(notices))
+    (notice,) = notices
+    assert f"the run {run_id} are on this computer" in notice
+    assert notice.endswith(": the machine's disk is full")
+
+
+def test_a_retrieved_run_gets_its_choice_back_after_a_stop_of_the_app(
+    app: App, tmp_path: Path
+) -> None:
+    """The next Open goes on with the choice that the stop cut, and finds no run to retrieve."""
+    run_id = _ended(app)
+    files = _results(app, run_id).files
+    attempt = app.wait_for_transfer(run_id, TransferState.retrieved).attempt
+    _outcome(app, app.jobs.retrieve(attempt, files, _new_folder(tmp_path, "first")))
+    before = app.records.get(run_id)
+    _cut_choice(app, run_id, files, _new_folder(tmp_path, "second"))
+    shutil.rmtree(app.folder(run_id))
+
+    app.jobs.follow([run_id])
+
+    record = app.wait_for_transfer(run_id, TransferState.retrieved)
+    assert "no longer exists" in (record.transfer_reason or "")
+    assert record.choice == before.choice
+    assert app.records.holding("server") == ()
+
+
+def test_a_retrieved_run_keeps_the_choice_whose_files_came_before_a_stop(
+    app: App, tmp_path: Path
+) -> None:
+    """The app stops once they are here, before the retrieval ends: the next Open finds them."""
+    run_id = _ended(app)
+    files = _results(app, run_id).files
+    attempt = app.wait_for_transfer(run_id, TransferState.retrieved).attempt
+    _outcome(app, app.jobs.retrieve(attempt, files, _new_folder(tmp_path, "chosen")))
+    choice = app.records.get(run_id).choice
+    _cut(app, run_id)
+    shutil.rmtree(app.folder(run_id))
+
+    app.jobs.follow([run_id])
+
+    record = app.wait_for_transfer(run_id, TransferState.retrieved)
+    assert "no longer exists" in (record.transfer_reason or "")
+    assert choice is not None
+    assert record.choice == choice
+
+
+def test_a_retrieved_run_abandoned_during_its_retrieval_keeps_the_new_choice(
+    app: App, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Another session abandoned it: followed again, its files come where the user chose."""
+    run_id = _ended(app)
+    files = _results(app, run_id).files
+    attempt = app.wait_for_transfer(run_id, TransferState.retrieved).attempt
+
+    def abandoned_meanwhile(*_args: Any, **_options: Any) -> None:  # noqa: ANN401 (retrieve's own)
+        app.records.set_transfer(attempt, TransferState.abandoned, datetime.now(timezone.utc))
+        msg = "no answer"
+        raise ProviderError(msg)
+
+    monkeypatch.setattr(PlainProvider, "retrieve", abandoned_meanwhile)
+
+    _outcome(app, app.jobs.retrieve(attempt, files, tmp_path))
+
+    record = app.records.get(run_id)
+    assert record.transfer is TransferState.abandoned
+    assert record.choice is not None
+    assert record.choice.into == LocalPath(str(tmp_path / run_id))
+
+
+def test_a_run_taken_over_after_its_retrieval_fails_as_a_new_one(app: App, tmp_path: Path) -> None:
+    """Its files never came into the folder given: a stop doesn't make it ``retrieved`` there."""
+    run_id = _ended(app)
+    files = _results(app, run_id).files
+    attempt = app.wait_for_transfer(run_id, TransferState.retrieved).attempt
+    _outcome(app, app.jobs.retrieve(attempt, files))  # notes that the run was retrieved
+    taken = _new_folder(tmp_path, "taken")
+    assert _take_over(app, run_id, taken) == run_id
+    app.wait((taken / "results" / run_id / "result.json").is_file)
+    app.main_view.jobs.wait(DEADLINE_S)
+    _cut(app, run_id)
+    shutil.rmtree(app.folder(run_id))
+
+    app.jobs.follow([run_id])
+
+    app.wait_for_transfer(run_id, TransferState.failed)
