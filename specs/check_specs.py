@@ -34,6 +34,7 @@ RECORDERS = {
     "Records": "records_traces",
     "Retrieval": "retrieval_traces",
     "Retries": "retries_traces",
+    "RunEnd": "run_end_traces",
     "RunFolder": "run_folder_traces",
     "TwoApps": "two_apps_traces",
 }
@@ -42,6 +43,10 @@ RECORDERS = {
 #: starts run.sh, and waits for its pid, before a recorder can read anything. A send that loses
 #: its answer ends, and removes its folder or keeps it
 HIDDEN_STEPS = 4
+
+#: the end of a run takes more: run.sh starts watch.py, which starts the command, before a recorder
+#: can read anything
+MORE_HIDDEN_STEPS = {"RunEnd": 6}
 
 #: the specs whose traces name each step: none is hidden
 NAMES_STEPS = {"Queue"}
@@ -97,7 +102,7 @@ def _conform(everystate: str, name: str, recorder: str) -> bool:
     with tempfile.TemporaryDirectory() as folder:
         traces: list[Path] = record(Path(folder))
         for trace in traces:
-            hidden = 0 if name in NAMES_STEPS else HIDDEN_STEPS
+            hidden = 0 if name in NAMES_STEPS else MORE_HIDDEN_STEPS.get(name, HIDDEN_STEPS)
             options = ["-hidden", str(hidden), "-trace", str(trace)]
             done = subprocess.run(  # noqa: S603 (everystate, given to the command)
                 [everystate, "conform", *options, str(SPECS / f"{name}.tla")],

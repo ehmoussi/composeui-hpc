@@ -1429,9 +1429,12 @@ from the first version:
   goes, the files of a run come into the folder of its study or where the user chose, also after a
   stop, and a run that shows as retrieved without a byte received has its files there. `Queue.tla`
   holds the line of the runs that wait for their cores (section 9): the run started next starts in
-  the end, whatever the small runs that come, and none behind it passes it. The spec of a later
-  provider, such as SLURM's, can come before its code. Runs of the real code are checked against
-  each spec.
+  the end, whatever the small runs that come, and none behind it passes it. `RunEnd.tla` holds the
+  end of a run, by itself, at its time limit or by cancels, and the state that shows it (sections 9
+  and 13): a run that succeeded never shows `canceled`, and one that its time limit ended shows
+  `timeout`, also when `run.sh` is killed. In both cases, the command gets one `TERM`. The spec of a
+  later provider, such as SLURM's, can come before its code. Runs of the real code are checked
+  against each spec.
 - **A SLURM in a container** runs the SLURM provider's contract tests. It doesn't replace a test
   on a real cluster: accounting, file systems and policies differ between sites.
 - **The cases found so far**, each a test:
