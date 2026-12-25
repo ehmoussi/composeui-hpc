@@ -86,7 +86,8 @@ machine, a transport, a scheduler or a run folder belongs in the companion.
 ### What the companion asks ComposeUI for
 
 These are generic too, so they are ComposeUI's, not the companion's. Code_Aster Studio raised them
-first, as requests #33 to #38 of its `composeui-requests.md`:
+first, as requests #33 to #38 of its `composeui-requests.md`, except the last one, which the
+companion's own locks need:
 
 | Need | Used by the companion for |
 | --- | --- |
@@ -97,6 +98,7 @@ first, as requests #33 to #38 of its `composeui-requests.md`:
 | Know when a list opens | Checking the machines when the selector opens |
 | An item shown but not selectable, with its reason | A machine that doesn't answer |
 | A step-by-step dialog | "Add a machine" (ComposeUI's "A wizard" item). Until it comes, one form dialog adds, edits and imports a machine |
+| Emit a table's `changed` later than its commit, in every session | A run's state written under a lock: `changed` must come once the lock is free, or a click can freeze the page. Until ComposeUI offers it, `changed_after` inserts a row and deletes it, once the lock is free, to emit `changed` |
 
 A task that waits without holding a thread, and tasks restarted on reopen, are ComposeUI's
 "Repeating jobs": a `Task` with `every`, `backoff` and `max_wait`. The companion's checking job

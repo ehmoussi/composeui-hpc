@@ -1527,9 +1527,16 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
 - Each `RunJobs` retrieves the runs that ended: a job reads `records.ended(machine)` at each
   `changed` of the records (`Task.start_latest`), and a repeating `Task` every `every` seconds,
   for a retrieval that a closed session left.
-- Pitfall: a write can emit `changed` at once, on the writing thread, under the locks of
-  `RunJobs`, such as `relocate`'s. A slot that takes these locks, such as `_start_retrieval`,
-  waits for ever. So the slot only starts a job, which reads the records.
+- Pitfall: a write emits `changed` as it commits. On the web, a job that emits waits for the lock of
+  the session, which a request holds while it handles a click. A click that waits for a lock that
+  the job holds, such as `retrieve` for `_transfers_lock`, then freezes the page for ever. It also
+  happens without a click: the end of another job holds the session's lock too, such as the look for
+  the ended runs, which takes `_transfers_lock` to retrieve them. On the main thread,
+  the slots run at once, with every toolkit: one that takes the lock of the write, such as
+  `relocate`'s, waits for ever. So a write under a lock of `RunJobs` or `RunChecks` is in a
+  `changed_after` (`app/records.py`), entered before the lock: `changed` comes once the lock is
+  free. The state is still written under the lock. To emit, `changed_after` inserts a row and
+  deletes it: ComposeUI has no other way to tell every session.
 - Pitfall: the service has no session's function: a run that it finds `taken_over` gets the call
   of `transfer_ended` at the next `follow` only.
 - Pitfall: `changed` stays in one process. Another app on this computer writes the same file
@@ -1768,6 +1775,10 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   the retries, a cancel during a retry, Open, the jobs that Open drops, the end of a takeover, the
   queue, the copies, and the last copy of the results: files deleted here, a takeover into another
   folder, two sessions, the order of the `fsync` and the removal.
+  `tests/app/test_page_locks.py` owns the locks: a click while a job writes a run's state, and an
+  action that the app calls from `changed`. It also owns what happens when `changed` fails: an
+  error of the app's slot, in a click and in a job, and a database that refuses the write that
+  emits.
 - Views: start with `RunTable` and `RunLog` (done, in `app/views/runs.py`), then
   `MachinesScreen` and `TestConnection`, then the dialogs. A view shows what the app gives it
   and tells the app with a signal: `RunTable.show(records)` and `cancel_clicked`,

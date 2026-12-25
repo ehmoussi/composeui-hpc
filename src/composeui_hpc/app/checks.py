@@ -14,7 +14,13 @@ import attrs
 from composeui.core.services import Service, ServiceContext, service
 from composeui.core.sqlitemodel import DatabaseModel, shared
 
-from composeui_hpc.app.records import RunRecords, let_go, note_launch, started_next
+from composeui_hpc.app.records import (
+    RunRecords,
+    changed_after,
+    let_go,
+    note_launch,
+    started_next,
+)
 from composeui_hpc.runner.bookings import BookingError, StartedAlreadyError, cores_wanted
 from composeui_hpc.runner.machines import RUN_FIELDS, MachinesError, diff_machine, transport_for
 from composeui_hpc.runner.model import Attempt, ConnectionState, ExecutionState, TransferState
@@ -262,8 +268,7 @@ class RunChecks:
 
         The takeover can be another session's: it keeps the run's claims until this end.
         """
-        # without the lock: a job writes under it (``taken_over``), and the write can wait for
-        # the main thread, which calls this
+        # one read of the dict, which needs no lock: the main thread waits for no job here
         events = self._taking.get(run_id)
         return None if events is None else events[0]
 
@@ -290,7 +295,7 @@ class RunChecks:
         since the first read. The run is ``sent`` again when this computer holds it, and stays
         ``taken_over`` when the machine doesn't answer, or has moved or been removed since the read.
         """
-        with self._takeovers_lock:
+        with changed_after(records), self._takeovers_lock:
             if attempt.run_id in self._taking or self._takeovers != takeovers:
                 return
             records.set_transfer(
@@ -313,7 +318,7 @@ class RunChecks:
             or taken_error(error.ref, observed, provider.computer) is not None
         ):
             return
-        with self._takeovers_lock:
+        with changed_after(records), self._takeovers_lock:
             if attempt.run_id in self._taking or self._takeovers != takeovers:
                 return  # a session of this app takes it back: its job records it
             records.set_transfer(

@@ -11,16 +11,20 @@ from typing import TYPE_CHECKING, Callable, Optional
 
 import attrs
 import pytest
+from composeui.core.services import service
+from composeui.core.sqlitemodel import DatabaseModel, shared
 
 from composeui_hpc.app import (
     AttemptTakenError,
     RetrievalChoice,
     RunIdTakenError,
+    RunRecords,
     can_start_next,
     holds_machine,
 )
 from composeui_hpc.app.records import (
     RetrievedBefore,
+    changed_after,
     note_before,
     note_launch,
     read_before,
@@ -39,10 +43,12 @@ from composeui_hpc.runner.model import (
     RunState,
     TransferState,
 )
-from tests.app.runs import DEADLINE_S, RECORDS_FILES
+from tests.app.runs import DEADLINE_S, RECORDS_FILES, run_service
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
+
+    from composeui.core.services import ServiceContext
 
     from composeui_hpc.app import RunRecordTable
     from composeui_hpc.runner.locks import FileClaim
@@ -70,6 +76,84 @@ def _count_changes(records: RunRecordTable) -> list[None]:
     changes: list[None] = []
     records.changed.connect(lambda: changes.append(None))
     return changes
+
+
+def test_the_writes_of_a_block_are_shown_once_at_its_end(records: RunRecordTable) -> None:
+    """A block emits once, at its end, and only if it wrote; one inside it emits nothing."""
+    run, attempt = _run("r1")
+    records.add(run, attempt, T0)
+    changes = _count_changes(records)
+
+    with changed_after(records):
+        records.set_transfer(attempt, TransferState.sending, T0)
+        with changed_after(records):
+            records.set_transfer(attempt, TransferState.sent, T0)
+        assert changes == []
+    assert len(changes) == 1
+
+    with changed_after(records):
+        records.set_transfer(attempt, TransferState.sent, T0)  # it is so already
+    assert len(changes) == 1
+
+    records.set_transfer(attempt, TransferState.retrieved, T0)
+    assert len(changes) == 2
+    assert [record.run.id for record in records.attempts("r1")] == ["r1"]
+
+
+def test_the_error_of_a_slot_comes_out_after_a_refused_write_of_its_own(
+    records: RunRecordTable,
+) -> None:
+    """The slot writes in a block too, whose emission the database refuses, then has a bug."""
+    run, attempt = _run("r1")
+    records.add(run, attempt, T0)
+
+    def slot() -> None:
+        with records.connection() as db:
+            db.execute("CREATE TEMP TRIGGER full BEFORE INSERT ON runs BEGIN SELECT json('{'); END")
+        with changed_after(records):
+            records.set_transfer(attempt, TransferState.sent, T0)
+        msg = "a bug"
+        raise ValueError(msg)
+
+    records.changed.connect(slot)
+    with pytest.raises(ValueError, match="a bug"), changed_after(records):
+        records.set_transfer(attempt, TransferState.sending, T0)
+
+    assert records.get("r1").transfer is TransferState.sent
+
+
+def test_the_writes_of_a_block_reach_the_service_of_the_app(records: RunRecordTable) -> None:
+    """The service follows the runs that a session writes in a block, as any other write."""
+    run, attempt = _run("r1")
+    records.add(run, attempt, T0)
+    seen: list[TransferState] = []
+    ready, sent = threading.Event(), threading.Event()
+
+    class Model(DatabaseModel):
+        runs = shared(RunRecords, location=RECORDS_FILES[records])
+
+    def follow(context: ServiceContext) -> Generator[None, None, None]:
+        model = Model()
+        try:
+            context.use_model(model)
+
+            def look() -> None:
+                seen.append(model.runs.records.get("r1").transfer)
+                if seen[-1] is TransferState.sent:
+                    sent.set()
+
+            model.runs.records.changed.connect(look)
+            ready.set()
+            yield
+        finally:
+            model.close()
+
+    run_service(service(follow))
+    assert ready.wait(DEADLINE_S)
+    with changed_after(records):
+        records.set_transfer(attempt, TransferState.sent, T0)
+
+    assert sent.wait(DEADLINE_S), seen
 
 
 def test_a_run_is_recorded_waiting_to_send_and_read_again_after_a_restart(

@@ -6,16 +6,19 @@ the same run twice. The run folder on the machine stays the authority: the recor
 
 from __future__ import annotations
 
+import contextlib
 import json
+import logging
 import threading
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Callable, ClassVar, Optional
 
 import attrs
+from composeui.core.jobs import current_job
 from composeui.core.model import RefusedError
 from composeui.core.sqlitemodel import SqliteDatabase, SqliteTable, table
-from typing_extensions import assert_never
+from typing_extensions import assert_never, override
 
 from composeui_hpc.runner import serialization
 from composeui_hpc.runner.locks import try_claim
@@ -49,6 +52,8 @@ __all__ = [
     "holds_machine",
     "removed_from_machine",
 ]
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class RunIdTakenError(RefusedError):
@@ -267,6 +272,15 @@ def _retrieved_before(db: sqlite3.Connection) -> None:
     db.execute("ALTER TABLE states ADD COLUMN retrieved_before TEXT")
 
 
+class _Late(threading.local):
+    """What this thread did in its ``changed_after``."""
+
+    #: whether it wrote in the block, or ``None`` outside one
+    written: Optional[bool] = None
+    #: whether its last commit reached the slots of ``changed``
+    emitted: bool = False
+
+
 class RunRecordTable(SqliteTable):
     """The runs, their attempts, the states of each attempt and the changes of these states."""
 
@@ -301,6 +315,36 @@ class RunRecordTable(SqliteTable):
     CREATE INDEX runs_machine ON runs (machine);
     """
     )
+
+    def __init__(self, database: SqliteDatabase) -> None:
+        """Make the table of ``database``."""
+        super().__init__(database)
+        #: what each thread did in its ``changed_after``
+        self._late = _Late()
+        # the first slot, before the app's: when it ran, an error comes from a slot of the app
+        self.changed.connect(self._note_emitted)
+
+    def _note_emitted(self) -> None:
+        """Note that the write is committed: ``changed`` comes after."""
+        self._late.emitted = True
+
+    @override
+    @contextlib.contextmanager
+    def connection(self) -> Iterator[sqlite3.Connection]:
+        """Give the database's connection for one transaction, as ``SqliteTable`` does.
+
+        In a ``changed_after``, its commit doesn't emit ``changed``: the block's end does. A
+        constraint that fails there raises ``sqlite3.IntegrityError``, not ``RefusedError``.
+        """
+        if self._late.written is None:
+            with super().connection() as db:
+                yield db
+            return
+        with self._database.connection() as db:
+            before = db.total_changes
+            yield db
+            if db.total_changes != before:
+                self._late.written = True
 
     def add(self, run: Run, attempt: Attempt, at: datetime) -> None:
         """Record a new run and its first attempt, before anything is sent.
@@ -772,6 +816,53 @@ def let_go(transfer: TransferState) -> bool:
     ):
         return False
     assert_never(transfer)
+
+
+@contextlib.contextmanager
+def changed_after(records: RunRecordTable) -> Iterator[None]:
+    """Emit ``changed`` at the block's end only, once, if this thread wrote in it.
+
+    Enter it before a lock that a write is made under, so that the lock is free by then. On the
+    web, a job that emits waits for the session's lock: a click that holds that one, and waits for
+    the job's lock, would wait for ever. A block in another one leaves the emission to it.
+    """
+    late = records._late  # noqa: SLF001 (this module's own)
+    if late.written is not None:
+        yield
+        return
+    late.written = False
+    try:
+        yield
+    finally:
+        written, late.written = late.written, None
+        if written:
+            _emit_changed(records)
+
+
+def _emit_changed(records: RunRecordTable) -> None:
+    """Emit ``changed`` here and in the other sessions, by a write that leaves nothing.
+
+    ComposeUI emits only for a commit that changed rows. When the database refuses this write, the
+    log says why: the change is recorded already, and the next one shows it. What a slot of the app
+    raises reaches the caller, such as a click, except in a job: the job goes on, and keeps its own
+    error if it has one. The log then says what the slot raised.
+    """
+    late = records._late  # noqa: SLF001 (this module's own)
+    # a slot can write in a block of its own: the outer value comes back at the end
+    outer, late.emitted = late.emitted, False
+    try:
+        with records.connection() as db:
+            db.execute(
+                "INSERT INTO runs (id, machine, computer, created_at, request)"
+                " VALUES ('', '', '', '', '')"
+            )
+            db.execute("DELETE FROM runs WHERE id = ''")
+    except Exception:
+        if late.emitted and current_job() is None:
+            raise
+        _LOGGER.exception("A change of the runs is recorded, but showing it failed")
+    finally:
+        late.emitted = outer
 
 
 def withdraw(records: RunRecordTable, attempt: Attempt, state: TransferState) -> None:
