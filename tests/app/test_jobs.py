@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import platform
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -43,6 +44,7 @@ from composeui_hpc.app.checks import Round, refuse_changed
 from composeui_hpc.app.jobs import (
     LogConnection,
     LogEvent,
+    LogGone,
     LogStream,
     LogText,
     can_cancel,
@@ -2312,12 +2314,25 @@ def test_the_log_stream_says_it_reconnects_and_goes_on(
     assert log.text == _log_file(app, run_id)
 
 
+@pytest.mark.parametrize(
+    ("arguments", "state"),
+    [
+        (("--wait-for", f"../{GATE}"), ExecutionState.running),
+        ((), ExecutionState.completed),
+    ],
+)
 def test_a_log_that_can_t_be_followed_fails_with_its_errors(
-    app: App, on_path: Callable[[str, str], None]
+    app: App,
+    on_path: Callable[[str, str], None],
+    arguments: tuple[str, ...],
+    state: ExecutionState,
 ) -> None:
-    """The run goes on, and the machine answers: the stream gives up after its tries."""
-    run_id = app.run("--wait-for", f"../{GATE}")
-    app.wait_for(run_id, ExecutionState.running)
+    """The machine answers: the stream gives up after its tries, and the run stays as it is.
+
+    The log of an ended run isn't shown as if it were empty.
+    """
+    run_id = app.run(*arguments)
+    app.wait_for(run_id, state)
     on_path("tail", "echo 'tail: broken' >&2; exit 1\n")
 
     log = Log(app, _quick(app.jobs.log(run_id)))
@@ -2326,7 +2341,178 @@ def test_a_log_that_can_t_be_followed_fails_with_its_errors(
     (error,) = log.outcome
     assert isinstance(error, ProviderError)
     assert "tail: broken" in str(error)
-    assert app.records.get(run_id).execution == app.wait_for(run_id, ExecutionState.running)
+    assert app.records.get(run_id).execution == app.wait_for(run_id, state)
+
+
+def _streams_first(monkeypatch: pytest.MonkeyPatch, *scripts: str) -> list[RunRef]:
+    """Make the first tries of a log stream run ``scripts``, a try each, then follow the log.
+
+    Return a list that grows by the run of each try that follows it.
+    """
+    left = list(scripts)
+    followed: list[RunRef] = []
+    follow_log = PlainProvider.follow_log
+
+    def follow(provider: PlainProvider, ref: RunRef, offset: int = 0) -> tuple[str, ...]:
+        if left:
+            return ("sh", "-c", left.pop(0))
+        followed.append(ref)
+        return follow_log(provider, ref, offset)
+
+    monkeypatch.setattr(PlainProvider, "follow_log", follow)
+    return followed
+
+
+def _log_start(app: App, run_id: str) -> str:
+    """Return a script that sends the first bytes of the run's log, then drops."""
+    return f"head -c 20 {shlex.quote(str(app.folder(run_id) / 'run' / 'log'))}; exit 255"
+
+
+def test_the_log_of_an_ended_run_comes_whole_after_two_drops_in_a_row(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second drop, once the state says ended, brings nothing: the rest is still asked for."""
+    run_id = app.run()
+    app.wait_for(run_id, ExecutionState.completed)
+    _streams_first(monkeypatch, _log_start(app, run_id), "exit 255")
+
+    log = Log(app, _quick(app.jobs.log(run_id)))
+    app.wait(lambda: bool(log.outcome))
+
+    assert log.outcome == [None]
+    assert log.text == _log_file(app, run_id)
+
+
+def test_new_text_ends_a_row_of_failures(app: App, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stream may fail as many times again, and its drop after the text isn't one of them."""
+    run_id = app.run()
+    app.wait_for(run_id, ExecutionState.completed)
+    failures = ["exit 255"] * (jobs_module.LOG_FAILURES - 1)
+    _streams_first(monkeypatch, *failures, _log_start(app, run_id), *failures)
+
+    log = Log(app, _quick(app.jobs.log(run_id)))
+    app.wait(lambda: bool(log.outcome))
+
+    assert log.outcome == [None]
+    assert log.text == _log_file(app, run_id)
+
+
+def test_the_log_of_an_ended_run_gives_up_after_its_tries(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each failure in a row counts, the first one after new text too."""
+    run_id = app.run()
+    app.wait_for(run_id, ExecutionState.completed)
+    failures = ["exit 255"] * jobs_module.LOG_FAILURES
+    followed = _streams_first(monkeypatch, _log_start(app, run_id), *failures)
+
+    log = Log(app, _quick(app.jobs.log(run_id)))
+    app.wait(lambda: bool(log.outcome))
+
+    (error,) = log.outcome
+    assert isinstance(error, ProviderError)
+    assert followed == []
+
+
+def test_a_waiting_run_s_log_outlives_failures_that_are_not_in_a_row(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run can wait all night: a try that reaches the machine ends the row of failures."""
+    app.machine = _with_cores(app.machine, (max(os.sched_getaffinity(0)),))
+    first = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(first, ExecutionState.running)
+    second = app.run()
+    app.wait_for(second, ExecutionState.waiting_for_cores)
+    monkeypatch.setattr(jobs_module, "LOG_RETRY_MAX_S", 0.05)
+    followed = _streams_first(monkeypatch, "exit 255", "exit 0", "exit 255", "exit 0", "exit 255")
+
+    log = Log(app, _quick(app.jobs.log(second)))
+    app.wait(lambda: bool(followed or log.outcome))
+    (app.folder(first) / GATE).touch()
+    app.wait(lambda: bool(log.outcome))
+
+    assert log.outcome == [None]
+    assert log.text == _log_file(app, second)
+
+
+def test_a_quiet_run_s_log_outlives_drops_hours_apart(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stream that lasted had reached the log: its drop is no failure, even with no new text."""
+    run_id = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(run_id, ExecutionState.running)
+    monkeypatch.setattr(jobs_module, "LOG_FOLLOWED_S", 0.0)  # each stream has lasted
+    followed = _streams_first(monkeypatch, *["exit 255"] * jobs_module.LOG_FAILURES)
+
+    log = Log(app, _quick(app.jobs.log(run_id)))
+    app.wait(lambda: bool(followed or log.outcome))
+    (app.folder(run_id) / GATE).touch()
+    app.wait(lambda: bool(log.outcome))
+
+    assert log.outcome == [None]
+    assert log.text == _log_file(app, run_id)
+
+
+@pytest.mark.parametrize("machine", ["ssh"], indirect=True)
+def test_failures_before_and_after_an_outage_are_not_in_a_row(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The machine stops answering between them, for a night perhaps."""
+    run_id = app.run()
+    app.wait_for(run_id, ExecutionState.completed)
+    tries: list[RunRef] = []
+    follow_log = PlainProvider.follow_log
+
+    def follow(provider: PlainProvider, ref: RunRef, offset: int = 0) -> tuple[str, ...]:
+        tries.append(ref)
+        if len(tries) == jobs_module.LOG_FAILURES:  # one more would be too many
+            monkeypatch.setenv("FAKE_SSH_FAIL", "refused")
+        elif len(tries) == jobs_module.LOG_FAILURES + 1:
+            monkeypatch.delenv("FAKE_SSH_FAIL")
+        elif len(tries) > jobs_module.LOG_FAILURES + 1:
+            return follow_log(provider, ref, offset)
+        return ("sh", "-c", "exit 255")
+
+    monkeypatch.setattr(PlainProvider, "follow_log", follow)
+    log = Log(app, _quick(app.jobs.log(run_id)))
+    app.wait(lambda: bool(log.outcome))
+
+    assert log.outcome == [None]
+    assert log.connections == [ConnectionState.reconnecting, ConnectionState.connected]
+    assert log.text == _log_file(app, run_id)
+
+
+@pytest.mark.parametrize("machine", ["ssh"], indirect=True)
+def test_a_log_found_gone_after_a_reconnection_says_so_last(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The view hides its notice at ``connected``: ``LogGone`` comes after it, and stays."""
+    run_id = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(run_id, ExecutionState.running)
+    stream = attrs.evolve(_quick(app.jobs.log(run_id)), retrieved=None)
+    monkeypatch.setenv("FAKE_SSH_FAIL", "refused")
+    removed = app.folder(run_id).with_name("removed")
+    follow_log = PlainProvider.follow_log
+
+    def follow(provider: PlainProvider, ref: RunRef, offset: int = 0) -> tuple[str, ...]:
+        if removed.exists():  # the machine answers again from this try, before any state read
+            monkeypatch.delenv("FAKE_SSH_FAIL", raising=False)
+        return follow_log(provider, ref, offset)
+
+    monkeypatch.setattr(PlainProvider, "follow_log", follow)
+    log = Log(app, stream)
+    app.wait(lambda: bool(log.events))
+    (app.folder(run_id) / GATE).touch()
+    _wait_for_file(app.folder(run_id) / "exit_code")
+    app.folder(run_id).rename(removed)
+    app.wait(lambda: bool(log.outcome))
+
+    assert log.outcome == [None]
+    assert log.events == [
+        LogConnection(ConnectionState.reconnecting),
+        LogConnection(ConnectionState.connected),
+        LogGone(stream.ref),
+    ]
 
 
 def test_the_log_of_a_waiting_run_comes_once_it_starts(

@@ -781,15 +781,17 @@ with refusals_shown():
 - **The text comes as it is written,** decoded from UTF-8, in `LogText` values.
 - **A stream that stops goes on from the byte it reached.** While the machine doesn't answer,
   the job reports `LogConnection(ConnectionState.reconnecting)` and tries again, every 30 s at
-  most. It reports `connected` once the log comes again.
+  most. It reports `connected` once the machine answers again.
 - **A run that waits for its cores has no log yet.** The stream waits for it.
 - **A run folder that is gone,** such as one removed after its retrieval, holds no more log.
   The rest of the log then comes from its retrieved copy, `results/<run ID>/log`, and the stream
   ends. Without that copy, the job reports `LogGone` and ends, without an error. For a
   run retrieved into another folder with `into=`, the stream looks there first. After
   `jobs.relocate`, the stream looks in the new folder: open the log again.
-- **A stream that fails 3 times in a row with nothing new,** while the machine answers and the
-  run goes on, fails with its errors. The run goes on.
+- **A stream that fails 3 times in a row with nothing new,** while the machine answers, fails
+  with its errors. A run that goes on isn't stopped. The log of an ended run is asked for again in
+  the same way. Unless you cancel it, a job that ends without an error, and without a
+  `LogGone`, has shown the whole log.
 
 ## Next
 

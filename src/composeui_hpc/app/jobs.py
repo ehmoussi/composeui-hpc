@@ -141,9 +141,12 @@ _CLAIM_WAITS_S = (0.05, 0.2)
 #: long as the one before, up to ``LOG_RETRY_MAX_S``
 LOG_RETRY_DELAY_S = 1.0
 LOG_RETRY_MAX_S = 30.0
-#: a log stream that stops this many times in a row, with nothing new, while its machine
-#: answers and its run goes on, gives up with the stream's errors
+#: a log stream that fails this many tries in a row, with nothing new, while its machine
+#: answers, gives up with the stream's errors
 LOG_FAILURES = 3
+#: a log stream that lasted this long had reached the log, even with nothing new: a run can write
+#: nothing for hours
+LOG_FOLLOWED_S = 60.0
 #: the characters of a log stream's errors kept for the message of its failure
 _LOG_ERRORS_KEPT = 2000
 #: the bytes of a retrieved log read at a time
@@ -279,9 +282,10 @@ def stream_log(job: Job[None, LogEvent], stream: LogStream) -> None:
     comes from the stream's ``retrieved`` copy, and the stream ends. Without that copy, it
     reports ``LogGone`` and ends. A stream that stops goes on from the byte it reached.
     While the machine doesn't answer, it reports ``reconnecting`` and tries again, every 30 s
-    at most: the run's state stays as it is. Raise ``ProviderError`` when the stream stops
-    ``LOG_FAILURES`` times in a row with nothing new while the run goes on, with the stream's
-    errors.
+    at most: the run's state stays as it is. Raise ``ProviderError`` when the stream fails
+    ``LOG_FAILURES`` tries in a row with nothing new while the machine answers, with the
+    stream's errors. This holds for an ended run too: its log is whole only once a read of it
+    ends with 0.
     """
     _LogFollower(job, stream).run()
 
@@ -314,12 +318,13 @@ class _LogFollower:
 
         A stream ends with 0 for a run not started yet too: only the state tells the end. The
         state is read after the stream: the run may have started and ended between them, so
-        the log of an ended run is read once more, at once. So is its rest, cut by a drop.
+        the log of an ended run is read once more, at once. So is its rest, cut by a drop. When
+        that read fails with nothing new, it is tried again later: the log may not be whole.
         """
         ended = False
         while True:
             self._errors.clear()
-            start = self._offset
+            start, started = self._offset, time.monotonic()
             code = self._job.run_process(
                 self._stream.provider.follow_log(self._stream.ref, self._offset),
                 on_output=self._output,
@@ -327,43 +332,48 @@ class _LogFollower:
                 encoding="latin-1",
             )
             got_more = self._offset > start
-            if got_more:
-                self._delay, self._failures = self._stream.retry_delay, 0
+            followed = got_more or time.monotonic() - started >= LOG_FOLLOWED_S
+            if followed:
+                self._delay = self._stream.retry_delay
+            if followed or code == 0:  # the failures counted are those in a row
+                self._failures = 0
+            failed = code != 0 and not followed
             # a folder removed, such as after its retrieval, holds no more log: its copy does
             if code == LOG_GONE:
+                self._connected()  # first: the view then keeps what LogGone says
                 self._read_retrieved()
                 return False
-            if not ended:
-                ended = self._ended(stream_failed=code != 0)
-                if not ended:
-                    return True
-            # the log has come whole, or nothing more of it can be read
-            elif code == 0 or not got_more:
+            if ended and code == 0:  # the log has come whole
                 return False
+            # the rest of an ended run's log is read at once for as long as it comes
+            if not (ended and got_more):
+                ended = self._ended(stream_failed=failed)
+                if failed or not ended:
+                    return True
 
     def _ended(self, *, stream_failed: bool) -> bool:
         """Read the run's state after the stream stopped; return whether the run has ended.
 
-        A failed stream counts as a failure while the run hasn't ended.
+        A stream that failed with nothing new counts as a failure when the state is read: raise
+        ``ProviderError`` once there are too many in a row.
         """
         ref = self._stream.ref
         try:
             state = self._stream.provider.states([ref]).get(ref)
         except (TransportError, ProviderError):
+            self._failures = 0  # those in a row while the machine answers
             if not self._reconnecting:
                 self._reconnecting = True
                 self._job.report_progress(LogConnection(ConnectionState.reconnecting))
             return False
         self._connected()
-        if state is not None and state.execution.ended:
-            return True
         if stream_failed:
             self._failures += 1
             if self._failures == LOG_FAILURES:
                 reason = "".join(self._errors).strip()[-_LOG_ERRORS_KEPT:]
                 msg = f"The log of the run in {ref.folder} can't be followed: {reason}"
                 raise ProviderError(msg)
-        return False
+        return state is not None and state.execution.ended
 
     def _read_retrieved(self) -> None:
         """Report the retrieved log from the byte reached, or ``LogGone`` without it."""

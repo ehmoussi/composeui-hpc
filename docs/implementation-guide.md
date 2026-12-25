@@ -1664,9 +1664,11 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   run is recorded; the launch of a waiting run until it starts or fails. `RunJobs.provider` stays
   without a log: the views and the reads of the states use it. Tests: `tests/app/test_run_logs.py`.
 - `RunJobs.log(run_id)` and `stream_log` (done): the run's `LogStream`, and the function of the
-  job that streams it with `Job.run_process`. It reports `LogText` and `LogConnection` values.
-  After each stop, it reads the run's state: an ended run ends the stream; a state read that
-  fails reports `reconnecting`, and the stream tries again from its byte, every 30 s at most.
+  job that streams it with `Job.run_process`. It reports `LogText`, `LogConnection` and
+  `LogGone` values.
+  After each stop, it reads the run's state: the stream of an ended run ends once its log is
+  whole; a state read that fails reports `reconnecting`, and the stream tries again from its
+  byte, every 30 s at most.
 - Pitfall: the state is read after the stream stopped. A run waiting for its cores has no log
   yet: its stream stops at once, and the run can start and end before the state is read. So
   the log of an ended run is read once more, from its byte, before the stream ends.
@@ -1747,6 +1749,10 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   fails.
 - Pitfall: a drop can cut the stream of a run that has just ended. The state then says ended,
   and the rest of the log is still to read: follow again at once while each try brings more.
+  A second drop can bring nothing. Only a read that ends with 0 shows that the log is whole: after
+  another one, `_follow` waits and tries again. It raises after `LOG_FAILURES` tries in a row with
+  nothing new, while the machine answers. A stream that lasted `LOG_FOLLOWED_S` is no such try: a
+  run can write nothing for hours between two drops.
 - Pitfall: on Python 3.9, a `break` or `continue` alone in an `if` of a loop never reports its
   line to coverage: CPython 3.9 jumps past it. Write the loop with a condition instead.
 - Pitfall: `BookingError` is not a `ProviderError`. A launch that can't book leaves the run

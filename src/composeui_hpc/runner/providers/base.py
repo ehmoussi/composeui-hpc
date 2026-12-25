@@ -308,8 +308,9 @@ class Provider(Protocol):
         """Return the argv that streams the run's log from byte ``offset`` until the run ends.
 
         ``offset`` counts bytes already received, not lines or characters: a stream that
-        stopped starts again where it stopped. The command ends with ``LOG_GONE`` once the run
-        folder no longer exists.
+        stopped starts again where it stopped. The command ends with 0 once it has sent the log,
+        and at once for a run that has not started: only the run's state tells the end. It ends
+        with ``LOG_GONE`` once the run folder no longer exists.
         """
         ...
 

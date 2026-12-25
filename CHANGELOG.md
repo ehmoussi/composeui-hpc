@@ -141,6 +141,13 @@ release until version 1.0.
   `subprocess.run(..., check=True)` raised. It now waits for the log. It also exits with 0, not 1,
   for a run whose `pid` a full disk refused: in a ComposeUI app, the log of such a run stopped with
   an error.
+- **The log of an ended run no longer stops early without a word.** When the connection dropped
+  twice in a row at the end of the run, or as you opened the log of an ended run, a ComposeUI app
+  showed a part of the log as if it were whole. A log that couldn't be read showed as empty. The app
+  now asks for the rest again. When the machine answers but 3 tries in a row fail with nothing new,
+  it shows the error. Three drops hours apart no longer stop the log of a run that waits, or that
+  writes nothing meanwhile. "No more log" stays shown when the run folder is gone after a
+  reconnection.
 - **A run slow to start keeps its cores, also when it is launched again.** 5 minutes after its first
   launch, such as on an overloaded machine, another run could take them, and the two ran on the same
   cores. Update ComposeUI HPC on each of your computers: the problem remains for the runs that
