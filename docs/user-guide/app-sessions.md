@@ -138,7 +138,8 @@ class App:
 ```
 
 The job takes the run over, records it with this folder, and calls `add_to_study`. Only then
-does it read the run's state, and retrieve the run once it has ended.
+does it read the run's state. A session retrieves the run once it has ended. A run that has already
+ended is retrieved as soon as the job ends, also when the user opens a study meanwhile.
 
 - **`add_to_study=` gives the call a function of its own,** as for `jobs.run`. Write there what
   your app keeps of a run: it ends before anything is retrieved, and before `transfer_ended` is

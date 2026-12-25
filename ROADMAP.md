@@ -1308,7 +1308,7 @@ command that started in another folder than on a server.
 | The app stops during a takeover, before the run is recorded | This computer holds a run that its records don't follow. "Take over" stays enabled for it on the Machines screen |
 | The app stops during a takeover, once the run is recorded | The run is `sent`, not a cut send: its folder stays on the machine. Open follows it if the study has it; else take it over again, which the Machines screen allows. A run recorded here before with a state stays `taken_over`: take it over again |
 | `add_to_study` fails during a takeover | The job fails, and this computer holds the run. Nothing is retrieved until it is taken over again |
-| Open during a takeover | The takeover goes on. If the study opened has the run, its machine is checked, and the run is retrieved once the takeover ends |
+| Open during a takeover | The takeover goes on, and so do the checks of the machines. Whatever the study opened, a run that has ended is retrieved as soon as the takeover ends |
 | The connection drops during a takeover or a retrieval | The lock goes with the session. `holder` names one computer, whole; nothing is retrieved; try again |
 | Another app removes the run folder just before a takeover, a retrieval or a removal | The remote copy is gone: a takeover or a retrieval says so, a removal does nothing |
 | An input from an earlier run is gone, still runs, or holds a link out of it, at Run | Run refused before it is recorded, with the reason: `EarlierRunGoneError` for a folder gone, so that the app can send the file as an external input instead |

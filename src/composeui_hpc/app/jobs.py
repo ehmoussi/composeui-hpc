@@ -133,6 +133,9 @@ _LEFT = (TransferState.abandoned,)
 #: the states that a send doesn't write before its run is sent: its end leaves them
 _NOT_SENDING = other_than(TransferState.waiting_to_send, TransferState.sending)
 
+#: the seconds between two looks of a job that waits for a takeover: was the job canceled?
+_TAKEOVER_POLL_S = 0.1
+
 #: how many new run IDs a start draws when the one it drew is recorded already
 _NEW_IDS = 3
 #: seconds between the tries to claim an attempt whose send may be cut
@@ -1065,9 +1068,10 @@ class RunJobs:
         self._sending: dict[str, _Send] = {}
         # the runs whose next attempt a job of this process starts now: one job each at a time
         self._retrying: set[str] = set()
-        # the runs that a job of this process takes over now, with their machines: nothing of
-        # them is retrieved, copied or tried again until the app has added them to its study
-        self._taking: dict[str, str] = {}
+        # the runs that a job of this process takes over now, each with the event of its end:
+        # nothing of them is retrieved, copied or tried again until the app has added them to its
+        # study
+        self._taking: dict[str, threading.Event] = {}
         self._sending_lock = threading.Lock()
         # the runs that a job of this process cancels now: a second cancel waits for the first
         self._canceling: set[str] = set()
@@ -1533,15 +1537,15 @@ class RunJobs:
         this computer holds the run, and another ``take_over`` adds it.
 
         The job's result is the run's ID. The checking task of ``checks`` then follows the run, and
-        a session retrieves it once it has ended. Raise ``DestinationMissingError`` when ``folder``
-        isn't a folder, and ``RequestRefusedError`` while this ``RunJobs`` sends, retrieves or
-        copies an attempt of the run, or takes it over, and while another session of the app
-        retrieves, copies or takes it over: the machine isn't asked then. When another session's
-        send of the run ends in its retrieval during the job, the job fails with this error. So it
-        does when the machine's name, address, workspace or kind changes meanwhile, or the machine
-        is removed. This computer then holds the run: take it over again once the machine has its
-        old settings back. Files that this computer retrieved before are retrieved again, unless
-        they are in ``folder``'s results already.
+        a session retrieves it once it has ended: at once, for a run that has already ended. Raise
+        ``DestinationMissingError`` when ``folder`` isn't a folder, and ``RequestRefusedError``
+        while this ``RunJobs`` sends, retrieves or copies an attempt of the run, or takes it over,
+        and while another session of the app retrieves, copies or takes it over: the machine isn't
+        asked then. When another session's send of the run ends in its retrieval during the job, the
+        job fails with this error. So it does when the machine's name, address, workspace or kind
+        changes meanwhile, or the machine is removed. This computer then holds the run: take it over
+        again once the machine has its old settings back. Files that this computer retrieved before
+        are retrieved again, unless they are in ``folder``'s results already.
         """
         run_id = run.attempt.run_id
         _check_input_folder(run_id, folder)
@@ -1553,10 +1557,10 @@ class RunJobs:
             except BaseException:
                 claims.release()
                 raise
-            self._taking[run_id] = run.ref.machine
+            self._taking[run_id] = threading.Event()
             self._checks.start_takeover(run_id)
         try:
-            return self._main_view.jobs.start(
+            job = self._main_view.jobs.start(
                 self._take_over,
                 run,
                 LocalPath(str(folder)),
@@ -1566,6 +1570,11 @@ class RunJobs:
         except BaseException:  # no job lets the run go
             self._end_takeover(run_id, claims)
             raise
+        # the looks so far left the run to its takeover, and its end may write nothing: a run
+        # recorded as ended would wait for the next look
+        machine = run.ref.machine
+        job.finished.connect(lambda _: self._retrieve_ended(machine))
+        return job
 
     def log(self, run_id: str, number: Optional[int] = None) -> LogStream:
         """Return the stream of the log of the run's attempt ``number``, for ``stream_log``.
@@ -1612,7 +1621,8 @@ class RunJobs:
         took it over, it is ``taken_over``, and its folder stays. When the machine doesn't answer,
         or another app locks the folder, the run stays as it is, for the next Open. A send, a
         launch or a retrieval that another session or app on this computer holds the claim of goes
-        on there, and is left alone (``RunRecordTable.claim``). The app's ``transfer_ended`` is
+        on there, and is left alone (``RunRecordTable.claim``). A run whose takeover goes on is
+        retrieved once the takeover ends, if the run has ended. The app's ``transfer_ended`` is
         called again, in a job, for each attempt whose transfer has ended.
         """
         interrupted: list[RunRecord] = []
@@ -1658,7 +1668,13 @@ class RunJobs:
 
         Open canceled the look for the runs that ended: it starts again.
         """
+        with self._sending_lock:
+            # before the look: it reads what a takeover that has ended since wrote
+            takeovers = tuple(self._taking.values())
         self._looking.start()
+        for takeover in takeovers:  # Open dropped its job's outcome, which starts the retrieval
+            job = self._main_view.jobs.start(self._ended_after, takeover)
+            job.finished.connect(self._retrieve_records)
         for machine in sorted(ended):
             self._retrieve_ended(machine)
         if interrupted:
@@ -2387,9 +2403,10 @@ class RunJobs:
 
     def _end_takeover(self, run_id: str, claims: _FolderClaims) -> None:
         with self._sending_lock:
-            del self._taking[run_id]
+            ended = self._taking.pop(run_id)
             self._checks.end_takeover(run_id)
             claims.release()
+        ended.set()
 
     def _refuse_changed_takeover(
         self, provider: PlainProvider, attempt: Attempt, before: Sequence[RunRecord]
@@ -2598,6 +2615,16 @@ class RunJobs:
             for record in self._records.ended(machine.name)
             if _retrieves(record.transfer)
         )
+
+    def _ended_after(
+        self, job: Job[tuple[RunRecord, ...], None], takeover: threading.Event
+    ) -> tuple[RunRecord, ...]:
+        """Return the ended runs that wait to be retrieved, once the takeover ends; in a job."""
+        goes_on = True
+        while goes_on:
+            job.raise_if_canceled()  # such as another Open, whose own job waits
+            goes_on = not takeover.wait(_TAKEOVER_POLL_S)
+        return self._ended_records(job)
 
     def _retrieve_records(self, records: Sequence[RunRecord]) -> None:
         """Retrieve the ended runs that ``_ended_records`` read; on the main thread."""

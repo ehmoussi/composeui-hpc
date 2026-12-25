@@ -43,7 +43,7 @@ from tests.conftest import posix_only
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Sequence
 
-    from composeui.core.jobs import Job
+    from composeui.core.jobs import Job, Task
     from composeui.core.view import LogType
 
     from composeui_hpc.app import RunRecord
@@ -1425,6 +1425,53 @@ def test_the_results_are_on_the_disk_before_their_last_other_copy_goes(
     assert app.records.get(run_id).transfer is TransferState.retrieved
     assert app.folder(run_id).exists() is refused
     assert ("is kept: Input/output error" in caplog.text) is refused
+
+
+@pytest.mark.parametrize("opens", [0, 1, 2])
+def test_a_run_that_has_ended_is_retrieved_as_soon_as_its_takeover_ends(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, opens: int
+) -> None:
+    """A look during the takeover leaves the run to it, and the next look comes in an hour.
+
+    An Open meanwhile drops the outcome of the takeover, and that of the Open before.
+    """
+    looks: list[Task[Any, ..., Any]] = []
+    task = app.main_view.jobs.task
+
+    def kept(*args: Any, **kwargs: Any) -> Task[Any, ..., Any]:  # noqa: ANN401 (those of task)
+        looks.append(task(*args, **kwargs))
+        return looks[-1]
+
+    def looked() -> None:
+        """Wait until the main thread has read what each look of the session found."""
+        # the writes so far are told before this job's outcome: they start their look
+        app.outcome(app.main_view.jobs.start(lambda _: None))
+        app.wait(lambda: not any(look.is_running for look in looks))
+        assert app.records.get(run_id).transfer is TransferState.sent
+
+    app.checked()  # the service has started: it checks the runs often
+    with monkeypatch.context() as patch:
+        patch.setattr(app.checks, "every", 3600)
+        patch.setattr(app.main_view.jobs, "task", kept)
+        assert app.jobs is not None  # built now, with the looks of this session
+    run_id = app.run("--steps", "1")
+    app.wait_for(run_id, ExecutionState.completed)
+    app.jobs.follow([run_id])  # which retrieves it: no look may come after the check's write
+    app.wait_for_transfer(run_id, TransferState.retrieved)
+    app.main_view.jobs.wait(DEADLINE_S)
+    here = _new_folder(tmp_path, "here")
+    (stored,) = app.jobs.provider("server").stored_runs().runs
+    with _held(monkeypatch, "states") as entered:
+        app.jobs.take_over(stored, here)
+        app.wait(entered.is_set)
+        looked()
+        for _ in range(opens):
+            app.main_view.jobs.drop()
+            app.jobs.follow([])  # another study: a session retrieves the runs of every one
+            looked()
+
+    app.wait_for_transfer(run_id, TransferState.retrieved)
+    assert (here / "results" / run_id / "log").is_file()
 
 
 def test_a_run_folder_stays_when_another_file_has_a_result_s_name_here(
