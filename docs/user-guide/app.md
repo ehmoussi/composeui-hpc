@@ -596,10 +596,10 @@ with refusals_shown():
 ## Retrieve the results
 
 `RunJobs` retrieves the results of each run that ends, in a job, with no call of yours: when the
-checking task reads the end, after a cancel, and after Open. Each session looks at the records as
-they change, and every 30 s (`RunChecks(every=...)`): a retrieval that a closed session left goes
-on in another one. Each session retrieves the ended runs of every study, not only of its own.
-One session at a time retrieves a run (see
+checking task reads the end, after a cancel, after a takeover, and after Open. Each session looks at
+the records as they change, and every 30 s (`RunChecks(every=...)`): a retrieval that a closed
+session left goes on in another one. Each session retrieves the ended runs of every study, not only
+of its own. One session at a time retrieves a run (see
 [Two sessions on one run](app-sessions.md#two-sessions-on-one-run)). While no session is open,
 such as a web app with no tab, the runs are checked, and the ended ones wait for a session.
 

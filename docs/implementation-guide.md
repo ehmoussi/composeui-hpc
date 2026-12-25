@@ -1765,9 +1765,9 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   no toolkit shows (`Jobs.wait(until=...)`), locally and over the fake `ssh`. The app of the
   tests is in `tests/app/runs.py`, and its fixtures in `tests/app/conftest.py`.
   `tests/app/test_retrieval.py` owns the retrieval: the folders, the choice, each end state,
-  the retries, a cancel during a retry, Open, the queue, the copies, and the last copy of the
-  results: files deleted here, a takeover into another folder, two sessions, the order of the
-  `fsync` and the removal.
+  the retries, a cancel during a retry, Open, the end of a takeover, the queue, the copies, and the
+  last copy of the results: files deleted here, a takeover into another folder, two sessions, the
+  order of the `fsync` and the removal.
 - Views: start with `RunTable` and `RunLog` (done, in `app/views/runs.py`), then
   `MachinesScreen` and `TestConnection`, then the dialogs. A view shows what the app gives it
   and tells the app with a signal: `RunTable.show(records)` and `cancel_clicked`,
@@ -1826,6 +1826,10 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   takes over in `_taking`: until the job ends, nothing of them is retrieved, copied, relocated or
   tried again. `RunChecks.start_takeover` tells the service: a holder read across the takeover
   writes no `taken_over`.
+- Pitfall: a look during a takeover leaves the run, and the takeover's end may write nothing, so no
+  look follows it: a run recorded as ended would wait for the next one, up to 30 s. The end of the
+  job starts the retrieval. Open drops the outcome of this job, so `follow` starts another job,
+  which waits for the takeover's end, then looks again.
 - Pitfall: a new record is `waiting_to_send`. An app stopped during `add_to_study` would leave a
   cut send, and `follow` removes the folder of one. So the record is `sent` at once.
 - Pitfall: a read of the stored runs that the user left, by another selection, can still end
