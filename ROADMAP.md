@@ -660,7 +660,9 @@ ssh <target> "setsid nohup sh <dir>/run.sh </dev/null >/dev/null 2>&1 &
     a check under it with the run's properties, bounded by `timeout`: the check reads the
     memory limit of its own scope. `run.sh` uses `systemd-run` only if the limit is there. On a
     machine in cgroup v1, or where the account doesn't get the memory controller, `systemd-run`
-    succeeds and limits nothing, except for root in cgroup v1.
+    succeeds and limits nothing, except for root in cgroup v1. Where `systemd-run` knows
+    `--expand-environment=no`, `run.sh` adds it: from systemd 258, `systemd-run` replaces `$$` and
+    variables such as `${x}` in the command's arguments.
 
   Where neither works, memory isn't capped, and Test connection and the views say so. The run goes
   on without the cap rather than fail: the cap protects the machine's other runs from an accident,

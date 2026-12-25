@@ -194,8 +194,12 @@ export OMPI_MCA_hwloc_base_binding_policy=none HYDRA_BIND=none
 export PRTE_MCA_hwloc_default_binding_policy=none
 
 # the memory cap, where systemd-run --user sets it: the run goes on without it elsewhere
+case $(timeout 10 systemd-run --help 2>/dev/null) in
+  *--expand-environment*) chpc_literal=--expand-environment=no ;;
+  *) chpc_literal= ;;
+esac
 if timeout 10 systemd-run --user --scope --quiet -p MemoryMax=8192M -p MemorySwapMax=0 \\
-    -- sh -c 'p=$(sed -n "s/^0:://p" /proc/self/cgroup)
+    $chpc_literal -- sh -c 'p=$(sed -n "s/^0:://p" /proc/self/cgroup)
 [ -n "$p" ] && read -r v < "/sys/fs/cgroup$p/memory.max" && [ "$v" != max ] && exit 0
 s=$(sed -n "s/^[0-9]*:name=systemd://p" /proc/self/cgroup)
 m=$(sed -n "s/^[0-9]*:memory://p" /proc/self/cgroup)
@@ -203,7 +207,7 @@ m=$(sed -n "s/^[0-9]*:memory://p" /proc/self/cgroup)
   [ "$v" -lt 9000000000000000000 ] && exit 0
 echo "systemd-run works, but sets no memory limit here."; exit 3' >/dev/null 2>&1; then
   set -- systemd-run --user --scope --quiet --unit=chpc-{RUN_ID}-1 \\
-    -p MemoryMax=8192M -p MemorySwapMax=0 --
+    -p MemoryMax=8192M -p MemorySwapMax=0 $chpc_literal --
   chpc_put memory_cap systemd
 else
   set --
@@ -916,6 +920,30 @@ def test_a_run_is_capped_only_where_its_scope_has_a_memory_limit(
 
 
 @linux_only
+@pytest.mark.parametrize(
+    ("in_help", "accepted"),
+    [("", "0"), ("--expand-environment=BOOL", "1")],
+    ids=["before-systemd-254", "since-systemd-254"],
+)
+def test_systemd_run_is_told_to_keep_the_command_s_arguments_where_it_can_be(
+    runs: _Runs, on_path: Callable[[str, str], None], in_help: str, accepted: str
+) -> None:
+    """A new ``systemd-run`` changes the arguments without the option; an old one refuses it."""
+    on_path(
+        "systemd-run",
+        f'[ "$1" != --help ] || {{ echo "{in_help}"; exit 0; }}\n'
+        'case " $* " in *" --expand-environment=no -- "*) given=1;; *) given=0;; esac\n'
+        f'[ "$given" = {accepted} ] || exit 1\n{CAPS_MEMORY}',
+    )
+
+    run = runs.make_and_start(Command("echo", ("${x}",)), Resources(memory_mb=64))
+    run.wait_for_end()
+
+    assert run.read("memory_cap") == "systemd\n"
+    assert run.read("run/log") == "${x}\n"
+
+
+@linux_only
 def test_a_systemd_run_that_doesn_t_answer_doesn_t_hold_the_run(
     runs: _Runs, on_path: Callable[[str, str], None], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -943,6 +971,7 @@ def test_a_cancel_during_the_try_of_systemd_run_never_starts_the_command(
     # it runs the run's command too, if the cancel didn't stop it
     on_path(
         "systemd-run",
+        f'[ "$1" != --help ] || exit 0\n'
         f"touch {trying}\nwhile [ ! -e {go} ]; do sleep 0.01; done\n{CAPS_MEMORY}",
     )
     # TERM turned off: only the check before the start can keep the command from running

@@ -194,6 +194,8 @@ systemd-run --user --scope --quiet --unit=chpc-<run-id>-<attempt> \
   the entrypoint needs `--cap-add SYS_ADMIN` to mount them again writable.
 - **A cap that doesn't work is left out.** The run goes on without a memory cap, rather than
   fail. `memory_cap` says which cap applies, and the details of the run show it.
+- **The command gets its arguments as they are.** From systemd 258, `systemd-run` replaces `$$` and
+  variables such as `${x}` in them: where it knows `--expand-environment=no`, `run.sh` adds it.
 - **`systemd-run --user` needs cgroup v2,** with the memory controller given to the account. In
   cgroup v1, it succeeds and limits nothing, except for root: `run.sh` reads the limit, and writes
   `uncapped` without one.

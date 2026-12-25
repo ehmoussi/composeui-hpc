@@ -439,8 +439,12 @@ export OMPI_MCA_hwloc_base_binding_policy=none HYDRA_BIND=none
 export PRTE_MCA_hwloc_default_binding_policy=none
 
 # the memory cap, where systemd-run --user sets it: the run goes on without it elsewhere
+case $(timeout 10 systemd-run --help 2>/dev/null) in
+  *--expand-environment*) chpc_literal=--expand-environment=no ;;
+  *) chpc_literal= ;;
+esac
 if timeout 10 systemd-run --user --scope --quiet -p MemoryMax=8192M -p MemorySwapMax=0 \
-    -- sh -c 'p=$(sed -n "s/^0:://p" /proc/self/cgroup)
+    $chpc_literal -- sh -c 'p=$(sed -n "s/^0:://p" /proc/self/cgroup)
 [ -n "$p" ] && read -r v < "/sys/fs/cgroup$p/memory.max" && [ "$v" != max ] && exit 0
 s=$(sed -n "s/^[0-9]*:name=systemd://p" /proc/self/cgroup)
 m=$(sed -n "s/^[0-9]*:memory://p" /proc/self/cgroup)
@@ -448,7 +452,7 @@ m=$(sed -n "s/^[0-9]*:memory://p" /proc/self/cgroup)
   [ "$v" -lt 9000000000000000000 ] && exit 0
 echo "systemd-run works, but sets no memory limit here."; exit 3' >/dev/null 2>&1; then
   set -- systemd-run --user --scope --quiet --unit=chpc-20261128-142501-3f9a2c7e-1 \
-    -p MemoryMax=8192M -p MemorySwapMax=0 --
+    -p MemoryMax=8192M -p MemorySwapMax=0 $chpc_literal --
   chpc_put memory_cap systemd
 else
   set --
@@ -590,6 +594,9 @@ Why it looks like this:
   `out_of_memory` before `exit_code`: any code but `0` with it means `out_of_memory`. Under
   `systemd-run`, the same would need `systemctl --user show -p Result chpc-<id>.scope` before the
   scope goes away: not done.
+- **`systemd-run` can change the command's arguments.** From systemd 258, it replaces `$$` and
+  variables such as `${x}` there, unless it gets `--expand-environment=no`. Before systemd 254, it
+  refuses this option: `run.sh` looks for it in `systemd-run --help`.
 - **`run.sh` tries `systemd-run --user` itself** (§9), at the launch, rather than rely on a Test
   connection of the past. Without the try, a run with a memory limit would fail at once on a machine
   without a user session of systemd. The try gives the run's properties: a `systemd-run` that
@@ -627,7 +634,8 @@ reaches the command, a cancel during the setup lines, `run/` missing, a `boot_id
 a `pid` that a link to `/dev/full` refuses, where the command never starts, and a run with a memory
 limit where `systemd-run` fails: it ends with `0`, and `memory_cap` says `uncapped`. A `systemd-run`
 that works without a limit in its scope, as in cgroup v1, gives `uncapped` too: files of the test's
-stand in for `/proc/self/cgroup` and `/sys/fs/cgroup`. A `systemd-run` that doesn't answer is given up at its bound, cut to 1 s,
+stand in for `/proc/self/cgroup` and `/sys/fs/cgroup`. Another fake, old or new, refuses or needs
+`--expand-environment=no`. A `systemd-run` that doesn't answer is given up at its bound, cut to 1 s,
 and a cancel during the try never starts the command. A plain folder with a `cgroup.procs` stands in
 for a memory cgroup: `run.sh` writes its limits there and moves the command in. A folder without
 `cgroup.procs`, or missing, leaves the cap to `systemd-run`, and nothing is made there. A fake
@@ -1271,6 +1279,7 @@ Done: `tests/sshd/`.
   - a run past its memory cap ends with 137. The image must cap it: the test fails there
     without `systemd-run --user`, and skips only on a machine of `COMPOSEUI_HPC_SSHD_CONFIG`, or
     in cgroup v1, where another test checks that the run is `uncapped`;
+  - under the memory cap, a command gets its arguments as they are;
   - `TMPDIR` is the machine's `tmpdir`;
   - a second app, on another connection, follows the run, takes it over and cancels it.
 - `tests/test_runfolder.py` also checks the cap on the computer that runs the tests, where

@@ -606,15 +606,21 @@ def _memory_lines(unit: str, memory_mb: int, *, indent: str = "") -> list[str]:
     cap's words, or nothing: ``"$@"`` gives them to the command line without a split of a word.
     The ``memory_cap`` file records the choice.
     """
+    # From version 258, systemd-run replaces the $ of the command's own arguments, such as ${x},
+    # unless it is told not to; before version 254, it refuses the option that tells it so.
     # Without MemorySwapMax=0, a run past MemoryMax goes on in the swap, and is never killed:
     # the cap would only slow it down.
     properties = f"-p MemoryMax={memory_mb}M -p MemorySwapMax=0"
     lines = [
         "# the memory cap, where systemd-run --user sets it: the run goes on without it elsewhere",
+        f"case $(timeout {_MEMORY_PROBE_S} systemd-run --help 2>/dev/null) in",
+        "  *--expand-environment*) chpc_literal=--expand-environment=no ;;",
+        "  *) chpc_literal= ;;",
+        "esac",
         f"if timeout {_MEMORY_PROBE_S} systemd-run --user --scope --quiet {properties} \\",
-        f"    -- sh -c {shlex.quote(MEMORY_PROBE)} >/dev/null 2>&1; then",
+        f"    $chpc_literal -- sh -c {shlex.quote(MEMORY_PROBE)} >/dev/null 2>&1; then",
         f"  set -- systemd-run --user --scope --quiet --unit={unit} \\",
-        f"    {properties} --",
+        f"    {properties} $chpc_literal --",
         f"  chpc_put memory_cap {MemoryCap.systemd.value}",
         "else",
         "  set --",
