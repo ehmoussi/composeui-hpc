@@ -86,8 +86,9 @@ The steps run in this order:
 
 - **The tools of the `system` step** are `tar`, `taskset`, `timeout`, `setsid`, `nohup`,
   `flock`, `tail`, `pgrep`, `pkill` and `python3`.
-  `tail` needs `-F` and `--pid`, and `timeout` needs `--kill-after`: GNU's and uutils' have them.
-  `python3` serves the core bookings. Machines that run a Python solver have it anyway.
+  `tail` needs `-F` and `--pid`: GNU's and uutils' have them.
+  `python3` must be 3.6 or newer: it books the cores, and runs `watch.py`, which holds the time
+  limit. Machines that run a Python solver have it anyway.
 - **The local machine on Windows.** `check_machine` fails it at the `system` step, before any
   command: runs on your computer need Linux. An app that reaches it through `transport_for`
   gets `MachinesError` instead, and the test doesn't start.

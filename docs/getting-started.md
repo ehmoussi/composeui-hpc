@@ -55,7 +55,7 @@ them together: copy it into `first_run.py`, and run it from the `tutorial` folde
 
 Your computer is the machine here, so it needs what a run needs on its machine: Linux, `sh`, and
 these tools: `tar`, `taskset`, `timeout`, `setsid`, `nohup`, `flock`, `tail`, `pgrep`, `pkill`
-and `python3`. On Windows, run the tutorial in WSL, or skip to
+and `python3` (3.6 or newer). On Windows, run the tutorial in WSL, or skip to
 [Run it on a server over SSH](#run-it-on-a-server-over-ssh). macOS lacks `taskset`.
 
 ![first_run.py describes the machine, the provider and the request (steps 1 to 3). Step 4 sends the case folder's files to the run folder on the machine and starts run.sh there. Step 5 brings back the log and the run's state. Step 6 retrieves the results into the case folder.](images/first-run.svg)
@@ -302,8 +302,8 @@ provider = hpc.PlainProvider(machine, hpc.transport_for(machine))
   `SSHTransport`, with the machine's `compress`.
 
 The server needs Linux, `sh`, and these tools: `tar`, `taskset`, `timeout`, `setsid`, `nohup`,
-`flock`, `tail`, `pgrep`, `pkill` and `python3`. To cap a run's memory, it also needs a cgroup
-that the administrator gives your account (the machine's `memory_cgroup`), or
+`flock`, `tail`, `pgrep`, `pkill` and `python3` (3.6 or newer). To cap a run's memory, it also needs
+a cgroup that the administrator gives your account (the machine's `memory_cgroup`), or
 `systemd-run --user`. ComposeUI HPC installs nothing there.
 
 If the run doesn't start, run [Test connection](user-guide/test-connection.md). It checks the

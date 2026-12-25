@@ -431,9 +431,9 @@ def test_the_tools_missing_are_all_named(
             "server lacks these tools: tail (with -F and --pid).",
         ),
         (
-            ("timeout", "echo 'timeout: unrecognized option: kill-after=1' >&2; exit 1\n"),
+            ("python3", "exit 1\n"),
             CheckStep.system,
-            "server lacks these tools: timeout (with --kill-after).",
+            "server lacks these tools: python3 (3.6 or newer).",
         ),
         (("cat", "exit 1\n"), CheckStep.cores, "The cores of server couldn't be read."),
     ],

@@ -115,7 +115,7 @@ app's folder layout.
 | `Transport`: OpenSSH, WSL and local, error kinds and their help | The solver's command and its options | `run_aster`, `--wrkdir` |
 | A detached run: wrapper script, `pid`, `exit_code`, `state`; where each input lands on the machine | The solver's input files, written with those paths | The export file |
 | Following a remote log from byte N, reconnecting | Checks of the inputs' content | The `.comm` absolute-path warning |
-| Caps: `timeout`, `systemd-run`, `taskset`, the MPI binding variables | The solver versions the app was tested with, and how to read one | `TESTED_VERSIONS` |
+| Caps: the time limit, `systemd-run`, `taskset`, the MPI binding variables | The solver versions the app was tested with, and how to read one | `TESTED_VERSIONS` |
 | Core bookings under `flock` on the machine | Installing the solver | `install-solvers.sh` |
 | Sending and retrieving: exclusions, sizes, space, queue per machine, checks, `.partial` | Where results go, and what is done with them | `aster_runs/<run-id>/`, rewriting `result.json` |
 | The content-hash cache | The app's exclusion patterns | The study's profile |
@@ -481,10 +481,10 @@ Checks in order, stopping at the first failure:
 1. `ssh` exists on this computer (Windows: "Install the OpenSSH client from Optional features").
    For WSL: WSL is installed, the distribution exists and starts.
 2. The login works.
-3. The machine is Linux, and has `tar`, `taskset`, `timeout`, `setsid`, `nohup`, `flock`,
-   `tail`, `pgrep`, `pkill` and `python3` (for the core bookings). `tail` and `timeout` are
-   checked by the options that a run needs, `tail -F --pid` and `timeout --kill-after`, not by
-   their vendor: GNU's and uutils' coreutils (Ubuntu from 25.10) both have them.
+3. The machine is Linux, and has `tar`, `taskset`, `timeout`, `setsid`, `nohup`, `flock`, `tail`,
+   `pgrep`, `pkill` and `python3` (for the core bookings and `watch.py`). `tail` is checked by the
+   options that a run needs, `-F` and `--pid`, not by its vendor: GNU's and uutils' coreutils
+   (Ubuntu from 25.10) both have them. `python3` must be 3.6 or newer.
 4. The cores in the list exist (`/sys/devices/system/cpu/online`). With `all`, the count of the
    cores that the account may use (`taskset -cp`), as the booking counts them with
    `sched_getaffinity`: a container or a cgroup can allow fewer cores than are online.
@@ -561,7 +561,7 @@ port. The companion writes a wrapper, `run.sh`, for each run:
 - Start the app's command under the caps:
 
   ```
-  timeout --kill-after=30 <time limit> \
+  python3 watch.py <time limit> \
     [systemd-run --user --scope -p MemoryMax=<total> -p MemorySwapMax=0 --] \
       taskset -c "$(cat cores)" <command>
   ```
@@ -569,18 +569,20 @@ port. The companion writes a wrapper, `run.sh`, for each run:
   The cores are booked after `run.sh` is written: the booking writes them to the folder's
   `cores` file. With a memory limit, a cgroup under the machine's `memory_cgroup` takes the
   place of `systemd-run`, and a cap that doesn't work is left out (see "Memory" below).
+  `watch.py` holds the time limit (see "Time" below).
 
 - Write the output to the run's log, then the exit code to `exit_code`, and `state`. `sh` runs
-  no `EXIT` trap when a signal kills it, so `run.sh` traps `TERM`, `INT` and `HUP`, forwards
-  `TERM` to the command, and writes `exit_code` itself, also after a cancel.
+  no `EXIT` trap when a signal kills it, so `run.sh` traps `TERM`, `INT` and `HUP`, passes
+  `TERM` on to `watch.py`, and writes `exit_code` itself, also after a cancel.
 - Once the command has ended, `run.sh` ends the processes that it or a setup line left in the run's
   session, before it writes `exit_code`, which frees the cores: they would compute beside the next
   run. They have 1 s to end alone, then get `TERM`, and `KILL` 5 s after the command's end: 30 s
   after a time limit or a cancel, as a solver under a shell can still save its results. A line in
   the log gives their number. One that `KILL` can't end, such as on a file system that doesn't
   answer, is left 5 s later. One that made a session of its own (`setsid`) isn't seen.
-- `run.sh` first writes the command's exit code to `command_ended`, which frees nothing. When
-  `run.sh` is killed as it ends these processes, the run keeps this code.
+- `watch.py` first writes the command's exit code, or `124` after the time limit, to
+  `command_ended`, which frees nothing. When `run.sh` is killed as it ends these processes, the run
+  keeps this code.
 
 It starts detached, so that it doesn't depend on the connection. The start waits until `run.sh`
 has written its `pid`: from then on, a cancel reaches it.
@@ -594,9 +596,13 @@ ssh <target> "setsid nohup sh <dir>/run.sh </dev/null >/dev/null 2>&1 &
   the end that `command_ended` gives, else `machine_stopped`, or `canceled` after a cancel. A `pid`
   alone is not the run: the process `pid` must be the folder's `run.sh`, by any path of the folder,
   or be gone with processes left in its session.
-- **Cancel:** `cancel_requested`, then `TERM` to `run.sh`, which forwards it to the command.
-  After a grace, `KILL` to what is left of `run.sh`'s session. A run that has ended, or whose
-  session is gone, is left as it is. Killing the local `ssh` alone doesn't stop the remote run.
+- **Cancel:** `cancel_requested`, then `TERM` to `run.sh`, which passes it on to `watch.py`, the
+  script that runs the command. The command gets one `TERM` in all: a second cancel, or the time
+  limit, would break the save that the first one started. When `run.sh` was killed, the cancel
+  signals `watch.py`. Without `watch.py` either (killed too, or a folder of version 0.1.0), the
+  first cancel signals the run's session. After a grace, `KILL` to what is left of `run.sh`'s
+  session. A run that has ended, or whose session is gone, is left as it is. Killing the local `ssh`
+  alone doesn't stop the remote run.
 - **Following:** `tail -c +<N+1> -F --pid=<watcher> <log>`, streamed with `Job.run_process`. The
   watcher ends once `run.sh` has, also where nothing reaps it. N is the number of bytes already
   received. A dropped stream shows "Connection lost, reconnecting…" and starts again from N: every
@@ -610,20 +616,30 @@ ssh <target> "setsid nohup sh <dir>/run.sh </dev/null >/dev/null 2>&1 &
   that the ranks stay on the run's cores. A test reads each rank's
   `Cpus_allowed_list` in `/proc`. Binding each rank to its own cores comes later, only if measured
   faster.
-- **Time.** `timeout`, with the app's limit, then `KILL` 30 s later. The state is `timeout`
-  when the command ends on the `TERM` (`124`). After the `KILL`, `137` doesn't tell the time
-  limit from the memory cap: the state is `failed`, until the scope's result tells them apart.
-  `124` alone doesn't tell a cancel from the limit: uutils' `timeout` gives it for a `TERM` that
-  it forwards. So `run.sh` times the limit too. A cancel before the limit writes `canceled`,
-  which wins over `124`. A cancel after it is ignored: `timeout` already ends the command.
+- **Time.** `watch.py`, a script in the run folder, runs the command and holds the limit: one clock,
+  and one place that decides. What comes first, a cancel or the limit, says how the run ended. At
+  the limit, `watch.py` sends `TERM` to the command, then `KILL` 30 s later. It writes the exit code
+  `124`, whatever the command's, and `time_limit_reached`: the state is `timeout`, also after the
+  `KILL`. A command that ends with `124` by itself is `failed`. A cancel that comes later changes
+  nothing. When a cancel came first, the limit sends no `TERM`, but its `KILL` stays: the cancel's
+  own may never come. `watch.py` goes on when `run.sh` is killed. Only a `cancel_grace` shorter than
+  the 30 s can still cut the save, and the run is then `canceled`.
+  - **Python, not the shell:** in `dash`, a signal that comes during a trap changes the result of
+    the trap's commands, and `bash` can miss the end of a child that crosses a signal. Python takes
+    the signals one at a time (`sigtimedwait`).
+  - **Not `timeout`,** which held the limit in 0.1.0: uutils' gives `124` for a cancel too, so that
+    `run.sh` needed a second clock, and the two could disagree.
+  - **The machine's Python,** 3.6 or newer, found before the setup lines and started with the
+    libraries of then (`LD_LIBRARY_PATH`, `LD_PRELOAD`): a solver's environment often brings its
+    own. The command gets the environment that the setup lines made.
 - **Memory.** A cap on the whole run, without swap: with swap, a run past its limit would go on in
   the swap, never killed. Killed for memory in a cgroup of its own, the run is `out_of_memory`:
-  `run.sh` reads the kernel's count of kills, `oom_kill` in the cgroup's `memory.events`, before the
-  cgroup goes, and writes the folder's `out_of_memory` before `exit_code`. This wins over a cancel
-  or a time limit that crossed it, not over the exit code `0`. Under `systemd-run`, the scope is
-  gone when `run.sh` could read it: a run killed for memory there is `failed`, with the exit code
-  `137`, as after the time limit's `KILL`. `run.sh` tries two ways, in this order, and writes
-  `cgroup`, `systemd` or `uncapped` to the folder's `memory_cap` file:
+  `watch.py` reads the kernel's count of kills, `oom_kill` in the cgroup's `memory.events`, before
+  the cgroup goes, and writes the folder's `out_of_memory` before `exit_code`. This wins over a
+  cancel or a time limit that crossed it, not over the exit code `0`. Under `systemd-run`, the scope
+  is gone when `watch.py` could read it: a run killed for memory there is `failed`, with the exit
+  code `137`. `run.sh` tries two ways, in this order, and writes `cgroup`, `systemd` or `uncapped`
+  to the folder's `memory_cap` file:
   - **A cgroup of the run's own,** under the machine's `memory_cgroup`. A folder without
     `cgroup.procs` isn't a cgroup, such as a workspace given by mistake: `run.sh` makes nothing
     there, and goes on to the next way. Otherwise, `run.sh` makes the run's cgroup, writes
@@ -833,11 +849,15 @@ app follow an older app's runs.
   pid             run.sh's process, the leader of the run's session
   cancel_requested  written by a cancel, or by run.sh when it gets TERM, INT or HUP
                   once its pid is written
-  canceled        the cancel reached the run before the command ended: written by run.sh,
-                  or by the cancel after KILL
-  out_of_memory   the kernel killed the run for its memory limit: written by run.sh, from
+  watch.py        runs the command, holds its time limit, and passes a cancel on to it
+  watch_pid       watch.py's process, which a cancel's TERM must reach: written by watch.py
+  canceled        the cancel reached the run before the command ended: written by watch.py,
+                  by run.sh when the command never started, or by the cancel after KILL
+  time_limit_reached  the time limit ended the command: written by watch.py
+  out_of_memory   the kernel killed the run for its memory limit: written by watch.py, from
                   its cgroup's memory.events
-  command_ended   the command's exit code, written by run.sh before it ends what is left
+  command_ended   the command's exit code, or 124 after the time limit, written by
+                  watch.py, or by run.sh in its place, before run.sh ends what is left
   exit_code       written by run.sh once what the command left has ended too, or by the cancel
                   after KILL: the code of command_ended, else 137
   state           sent | running | ended: ended by run.sh, or by the cancel after KILL
@@ -1248,10 +1268,13 @@ command that started in another folder than on a server.
 | A job ID used again by the cluster | A `RunRef` matches only with its submission time too |
 | `sacct` not set up on the cluster | The end state is `unknown`, said so in the view, never `failed` |
 | Out of memory, timeout | Their own states, with the native reason |
-| The command ends and leaves processes, such as a solver's in the background | `run.sh` ends them, then writes `exit_code`: the run goes on until then, about 10 s at most, or 35 s after a time limit or a cancel, and keeps its cores. The exit code is the command's, also when `run.sh` is killed meanwhile |
+| The command ends and leaves processes, such as a solver's in the background | `run.sh` ends them, then writes `exit_code`: the run goes on until then, about 10 s at most, or 35 s after a time limit or a cancel, and keeps its cores. The exit code is the command's, or `124` after the time limit, also when `run.sh` is killed meanwhile |
 | A setup line ends `run.sh`, by `exit` or by failing under its own `set -e` | `failed`, exit code `92`, the reason and the line's code in the log; the command never starts |
 | Cancel at the end of the run | The exit code, or the state `sacct` gives, wins |
-| Cancel after the time limit, while `timeout` ends the command | Ignored by `run.sh`: the run is `timeout` |
+| Cancel after the time limit, while the command saves its results | Ignored by `watch.py`: the run is `timeout` |
+| A second cancel, or the time limit after a cancel, while the command saves its results | No second `TERM`: the run is `canceled`, or `completed` if the command ends with `0`. 30 s after the limit, `KILL` |
+| `run.sh` is killed alone, and its command goes on | The run stays `running`. `watch.py` goes on: it holds the time limit, takes a cancel, writes how the command ended, and ends what it left. The state is the same as with `run.sh` |
+| `watch.py` is killed alone, and its command goes on | `run.sh` ends the command, and the run is `failed` with the exit code `137`, or `canceled` after a cancel. The command can then get a second `TERM` |
 | A state older than the one stored | Dropped |
 | Retrieving failed | Transfer `failed`, retried alone; the execution state stays `completed` |
 | The app stopped while retrieving | On Open, the run is listed again, and the files not retrieved yet come. A choice of the user goes on as it was made, whatever its size: the record keeps the files and the folder of "Retrieve into…" (`RunRecord.choice`). If that folder is gone, the transfer is `destination_missing`: nothing comes into a folder that the user didn't choose |
@@ -1387,7 +1410,7 @@ from the first version:
   cover everything but the caps, without a network.
 - **The `sshd` image:** Debian, OpenSSH server, the tools, `systemd` for `--user` scopes or not,
   and a test key. It runs the end-to-end tests: a real run, sequential, OpenMP and MPI, each
-  process's cores checked; a run killed by `timeout`; one killed by the memory cap; `TMPDIR`
+  process's cores checked; a run ended by its time limit; one killed by the memory cap; `TMPDIR`
   honored; a run followed by a second app instance. Marked, so that they're skipped without it.
 - **The TLA+ specs** of `specs/` model a protocol that several machines, apps or sessions share,
   where a wrong order of events is rare and silent. A model checker tries every order. The first
@@ -1490,6 +1513,7 @@ composeui-hpc/
 │   │   ├── transport/   # ssh, wsl, local, error kinds
 │   │   ├── providers/   # plain machine, slurm, later psij and submitit
 │   │   ├── runfolder.py # run.sh, request.json, state, format versions
+│   │   ├── watch_remote.py  # watch.py of the run folder, run by the machine's python3
 │   │   ├── transfers.py # file lists, tar streams and their checks, the queue
 │   │   ├── bookings.py  # cores under flock, the queue of waiting runs
 │   │   ├── bookings_remote.py  # the booking script, run by the machine's python3
