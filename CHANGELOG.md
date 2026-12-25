@@ -107,6 +107,16 @@ release until version 1.0.
   says why, as on a full disk, and starts once the tool is there. A run whose machine restarts just
   as it starts, or whose launch is killed just then, waits too, then starts again. The runs that
   version 0.1.0 has sent keep their old `run.sh`, and still show "Starting".
+- **A run ends the processes that its command left, before it frees its cores.** Such a process went
+  on beside the next run, on the same cores. The run's log says how many it ended: a command whose
+  background work matters must wait for it. A process that the command starts with `setsid` isn't
+  seen. Update ComposeUI HPC on each of your computers: the problem remains for the runs that
+  version 0.1.0 sends.
+- **A setup line such as `set -e` or `IFS=:` no longer changes how a run ends.** With `set -e`, a
+  command that failed left its run without an exit code: it ended `machine_stopped`.
+- **A run keeps its cores where nothing removes an ended process, such as in a container without an
+  init.** When `run.sh` was killed there, another run could take the cores while the command went
+  on. The problem remains when version 0.1.0 starts another run.
 - **A run launched again keeps its cores while it starts.** Its 5 minutes to start count from that
   launch, not from the first one: another run can't take its cores as it starts.
 - **A run slow to start keeps its cores.** After 5 minutes, such as on an overloaded machine,

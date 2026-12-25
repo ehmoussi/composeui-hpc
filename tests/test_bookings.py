@@ -12,6 +12,7 @@ import contextlib
 import errno
 import json
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -41,7 +42,7 @@ from composeui_hpc.runner.bookings import (
 from composeui_hpc.runner.cores import format_cores, parse_cores
 from composeui_hpc.runner.model import ALL_CORES, AllCores
 from composeui_hpc.runner.transport import CommandTimeoutError, LocalTransport
-from tests.conftest import has_waiter, remote_path
+from tests.conftest import MAIN_THREAD_ENDED, has_waiter, remote_path
 
 if sys.platform == "linux":
     import fcntl
@@ -403,12 +404,12 @@ def start_run() -> Iterator[Callable[[Path, str], None]]:
 
     The session is killed at the end of the test, whatever is left in it.
     """
-    sessions: list[int] = []
+    sessions: list[subprocess.Popen[bytes]] = []  # held: Python reaps those it forgets
 
     def start(folder: Path, script: str) -> None:
         (folder / "run.sh").write_text(script)
         process = subprocess.Popen(["sh", str(folder / "run.sh")], start_new_session=True)  # noqa: S603, S607
-        sessions.append(process.pid)
+        sessions.append(process)
         (folder / "pid").write_text(f"{process.pid}\n")
         (folder / "boot_id").write_text(f"{BOOT_ID}\n")
         if script.endswith("exit\n"):
@@ -417,7 +418,8 @@ def start_run() -> Iterator[Callable[[Path, str], None]]:
     yield start
     for session in sessions:
         with contextlib.suppress(ProcessLookupError):
-            os.killpg(session, signal.SIGKILL)
+            os.killpg(session.pid, signal.SIGKILL)
+        session.wait()
 
 
 def test_the_bookings_of_runs_that_ended_are_freed(
@@ -428,7 +430,9 @@ def test_the_bookings_of_runs_that_ended_are_freed(
     Freed: an exit code, a folder gone, a process gone, a pid unreadable, another boot, a pid
     given again to another process, no start in time, a start that failed (no cores file). Kept:
     a run that goes on, also one started by another path of its folder, a run whose run.sh alone
-    was killed, and a run that hasn't written its pid yet.
+    was killed, and a run that hasn't written its pid yet. A run.sh that was killed and that nothing
+    reaps, as in a container without an init, counts as gone in both cases.
+    A process whose main thread alone has ended goes on, though Linux shows it as a zombie.
     """
     folders = {
         name: _run_folder(tmp_path, name)
@@ -444,6 +448,9 @@ def test_the_bookings_of_runs_that_ended_are_freed(
             "orphan",
             "starting",
             "linked",
+            "unreaped",
+            "threads",
+            "unreaped-dead",
         )
     }
     for name in ("never-started", "starting"):
@@ -462,6 +469,14 @@ def test_the_bookings_of_runs_that_ended_are_freed(
     start_run(folders["orphan"], "sleep 600 &\nexit\n")
     (tmp_path / "link").symlink_to(tmp_path / "workspace")
     start_run(tmp_path / "link" / "linked", "sleep 600\n")
+    start_run(folders["unreaped"], "sleep 600 &\nkill -KILL $$\n")
+    start_run(folders["unreaped-dead"], "kill -KILL $$\n")
+    program = shlex.join([sys.executable, "-c", MAIN_THREAD_ENDED, str(tmp_path / "ready")])
+    start_run(folders["threads"], f"{program} &\nkill -KILL $$\n")
+    _wait_until((tmp_path / "ready").exists, "the main thread hasn't ended")
+    for name in ("unreaped", "threads", "unreaped-dead"):
+        pid = int((folders[name] / "pid").read_text())
+        os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
     now = time.time()
     booked_at = dict.fromkeys(folders, now)
     booked_at["never-started"] = now - bookings_remote.LAUNCH_GRACE_S - 60
@@ -486,12 +501,13 @@ def test_the_bookings_of_runs_that_ended_are_freed(
         )
     )
 
-    answer = _book(transport, _run_folder(tmp_path, "new"), 8, tuple(range(12)))
+    answer = _book(transport, _run_folder(tmp_path, "new"), 9, tuple(range(15)))
 
-    # the kept bookings hold cores 7, 8, 9 and 10
-    assert answer == Booked((0, 1, 2, 3, 4, 5, 6, 11), (0, 1, 2, 3, 4, 5, 6, 11))
+    # the kept bookings hold cores 7 to 12
+    assert answer == Booked((0, 1, 2, 3, 4, 5, 6, 13, 14), (0, 1, 2, 3, 4, 5, 6, 13, 14))
     kept = [booking["folder"] for booking in _bookings(home)["bookings"]]
-    assert kept[:-1] == [str(folders[name]) for name in ("alive", "orphan", "starting", "linked")]
+    live = ("alive", "orphan", "starting", "linked", "unreaped", "threads")
+    assert kept[:-1] == [str(folders[name]) for name in live]
 
 
 def test_a_run_booked_again_keeps_its_cores(

@@ -2,7 +2,8 @@
 
 For ``local`` and ``ssh`` machines: nothing is installed on the machine. The run folder is the
 authority on a run (ROADMAP §10): ``run.sh`` writes its ``boot_id``, ``pid``, ``state``,
-``canceled`` and ``exit_code``, and the provider reads them back.
+``canceled``, ``out_of_memory``, ``command_ended`` and ``exit_code``, and the provider reads them
+back.
 """
 
 from __future__ import annotations
@@ -68,6 +69,7 @@ from composeui_hpc.runner.runfolder import (
     EARLIER_GONE,
     EXIT_EARLIER_INPUT,
     EXIT_NO_RUN_FOLDER,
+    EXIT_TIME_LIMIT,
     FORMAT_CHOICE,
     FREES_LAUNCHED,
     NEVER_SENT,
@@ -118,7 +120,6 @@ CANCEL_GRACE_S = 30
 
 _BYTES_PER_KB = 1024
 _SUPPORTED = frozenset(field.name for field in attrs.fields(Resources))
-_EXIT_TIMEOUT = 124  # timeout's code when the time limit is reached
 _EXIT_KILLED = 137  # 128 + KILL
 _TENTHS = 10  # the scripts below wait in steps of 0.1 s
 _AFTER_KILL_S = 10  # how long KILL may take to empty the session
@@ -234,9 +235,10 @@ done
 #     <holder, empty when missing> <taken_over, the same> <why the last launch failed, or blanks>
 #   <index> missing
 # "alive" is read before exit_code: run.sh writes exit_code before it ends, so a process
-# found gone has either written exit_code by then, or never will. cores is read after launched:
-# until the launch, the run can be booked again, on other cores. A run whose start died counts as
-# not launched: the next booking removes its launched. Tabs and newlines in a file
+# found gone has either written exit_code by then, or never will. command_ended then has the
+# command's code, when run.sh was killed as it ended what the command left. cores is read after
+# launched: until the launch, the run can be booked again, on other cores. A run whose start died
+# counts as not launched: the next booking removes its launched. Tabs and newlines in a file
 # become spaces: a line never spills into the next. The blanks after the reason become one: each
 # check would read 1 KB more per run.
 _STATES = (
@@ -254,6 +256,9 @@ for d do
       esac
     fi
     code=$(tr '\t\n' '  ' 2>/dev/null < "$d/exit_code") || code=-
+    if [ "$code" = - ] && [ "$alive" = 0 ]; then
+      code=$(tr '\t\n' '  ' 2>/dev/null < "$d/command_ended") || code=-
+    fi
     state=$(tr '\t\n' '  ' 2>/dev/null < "$d/state") || state=-
     asked=0; [ -e "$d/cancel_requested" ] && asked=1
     canceled=0; [ -e "$d/canceled" ] && canceled=1
@@ -300,7 +305,9 @@ _OTHER_APP = """chpc_other_app() {
 # then TERM run.sh, which forwards it to the command, and writes canceled if the cancel came
 # before the command's end; without run.sh, TERM goes to its session. Whatever is left in the
 # session after the grace gets KILL; canceled and exit_code are then written here, as run.sh
-# can't. Without a pid, run.sh hasn't trapped TERM yet: it reads cancel_requested before the
+# can't. A command that had ended keeps its own code: run.sh wrote it in command_ended, after
+# canceled, and was killed as it ended what the command left.
+# Without a pid, run.sh hasn't trapped TERM yet: it reads cancel_requested before the
 # command starts. It may write pid and pass that read before the mark: pid is read again.
 # A run that another computer holds is refused first, before any mark. That check doesn't take
 # the run folder's lock: the copy of a run that goes on holds it until its stream ends, and a
@@ -328,17 +335,19 @@ boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
 [ "$(cat "$d/boot_id" 2>/dev/null)" = "$boot" ] || exit 0
 chpc_alive "$d" "$pid" || exit 0
 touch "$d/cancel_requested" || exit 1
-kill -TERM "$pid" 2>/dev/null || pkill -TERM -s "$pid" || exit 0
+{{ chpc_lives "$pid" && kill -TERM "$pid" 2>/dev/null; }} || pkill -TERM -s "$pid" || exit 0
 wait_session() {{
   i=0
-  while pgrep -s "$pid" >/dev/null && [ "$i" -lt "$1" ]; do sleep 0.1; i=$((i + 1)); done
+  while chpc_goes_on "$pid" && [ "$i" -lt "$1" ]; do sleep 0.1; i=$((i + 1)); done
 }}
 wait_session "$2"
-pgrep -s "$pid" >/dev/null && pkill -KILL -s "$pid"
+chpc_goes_on "$pid" && pkill -KILL -s "$pid"
 wait_session "$3"
 [ -e "$d/exit_code" ] && exit 0
-echo 1 > "$d/canceled.cancel" && mv -f "$d/canceled.cancel" "$d/canceled" &&
-  echo {_EXIT_KILLED} > "$d/exit_code.cancel" && mv -f "$d/exit_code.cancel" "$d/exit_code" &&
+code=$(cat "$d/command_ended" 2>/dev/null) || {{
+  code={_EXIT_KILLED}
+  echo 1 > "$d/canceled.cancel" && mv -f "$d/canceled.cancel" "$d/canceled" || exit 1; }}
+echo "$code" > "$d/exit_code.cancel" && mv -f "$d/exit_code.cancel" "$d/exit_code" &&
   echo {FolderState.ended.value} > "$d/state.cancel" && mv -f "$d/state.cancel" "$d/state"
 """
 )
@@ -361,6 +370,8 @@ if [ -e "$d/exit_code" ] || [ "$(cat "$d/boot_id" 2>/dev/null)" != "$boot" ]; th
 pid=$(cat "$d/pid") || exit 1
 case $pid in ''|0|*[!0-9]*) echo "The pid file holds no process ID" >&2; exit 1;; esac
 chpc_alive "$d" "$pid" || whole
+# tail would follow a zombie for ever: the log is then read again, as after a drop
+chpc_lives "$pid" || whole
 exec tail -c "+$from" -F --pid="$pid" -- "$d/run/log"
 """
 )
@@ -1550,7 +1561,7 @@ def _ended(
         return ExecutionState.out_of_memory, "The run went past its memory limit."
     if canceled:
         return ExecutionState.canceled, None
-    if code == _EXIT_TIMEOUT:
+    if code == EXIT_TIME_LIMIT:
         return ExecutionState.timeout, "The run reached its time limit."
     reason = _FAILURES.get(code, f"The command ended with exit code {code}.")
     return ExecutionState.failed, reason

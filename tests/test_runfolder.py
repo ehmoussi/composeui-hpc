@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shlex
 import shutil
 import signal
 import stat
@@ -40,7 +41,7 @@ from composeui_hpc.runner.runfolder import (
 )
 from composeui_hpc.runner.serialization import NewerFormatError, from_versioned_json
 from composeui_hpc.runner.transport import LocalTransport
-from tests.conftest import posix_only, remote_path
+from tests.conftest import MAIN_THREAD_ENDED, posix_only, remote_path
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
@@ -78,7 +79,10 @@ CAPPED = Resources(threads=4, memory_mb=8192, time_limit_s=3600)
 
 
 def test_run_sh_matches_its_snapshot() -> None:
-    """Every part of the wrapper, with each cap: a change to it shows here first."""
+    """The wrapper with each cap: a change to it shows here first.
+
+    The lines of a memory cgroup and of the earlier runs' inputs aren't in it: tests run them.
+    """
     script = run_script(_request_file(FOLDER, SOLVER, CAPPED), DEV, TMPDIR)
 
     assert (
@@ -88,8 +92,51 @@ def test_run_sh_matches_its_snapshot() -> None:
 umask 077
 chpc_dir={FOLDER}
 chpc_put() {{ echo "$2" > "$chpc_dir/$1.tmp" && mv -f "$chpc_dir/$1.tmp" "$chpc_dir/$1"; }}
+chpc_lives() {{
+  chpc_stat=; {{ read -r chpc_stat < "/proc/$1/stat"; }} 2>/dev/null
+  case ${{chpc_stat##*) }} in
+    ''|X*) return 1 ;;
+    Z*) set -- ${{chpc_stat##*) }}; [ "${{18}}" -gt 1 ] ;;
+  esac
+}}
+chpc_left() {{
+  chpc_pids=; chpc_count=0
+  for chpc_p in $(pgrep -s "$$"); do
+    if [ "$chpc_p" != "$$" ] && chpc_lives "$chpc_p"; then
+      chpc_pids="$chpc_pids $chpc_p"; chpc_count=$((chpc_count + 1))
+    fi
+  done
+  [ -n "$chpc_pids" ]
+}}
+chpc_end_left() {{
+  chpc_n=0
+  while chpc_left && [ "$chpc_n" -lt 10 ]; do chpc_n=$((chpc_n + 1)); sleep 0.1; done
+  [ -n "$chpc_pids" ] || return 0
+  [ "$chpc_count" -eq 1 ] && chpc_what="1 process" || chpc_what="$chpc_count processes"
+  echo "The run left $chpc_what in the background: ended with it, to free its cores."
+  for chpc_p in $chpc_pids; do
+    chpc_lives "$chpc_p" || continue
+    chpc_group=${{chpc_stat##*) }}; chpc_group=${{chpc_group#* * }}; chpc_group=${{chpc_group%% *}}
+    [ "$chpc_group" = "$2" ] || kill -TERM "$chpc_p" 2>/dev/null || :
+  done
+  while chpc_left && [ "$chpc_n" -lt "$1" ]; do chpc_n=$((chpc_n + 1)); sleep 0.1; done
+  while [ -n "$chpc_pids" ] && [ "$chpc_n" -lt $(($1 + 50)) ]; do
+    kill -KILL $chpc_pids 2>/dev/null || :
+    chpc_n=$((chpc_n + 1)); sleep 0.1; chpc_left || :
+  done
+  return 0
+}}
+chpc_at_limit() {{
+  [ -n "$chpc_limit_at" ] && [ "$(cut -d. -f1 /proc/uptime)" -ge "$chpc_limit_at" ]
+}}
 chpc_finish() {{
   [ -z "$chpc_cancel" ] || chpc_put canceled 1
+  chpc_put command_ended "$1"
+  if [ -n "$chpc_cancel" ] || {{ [ "$1" -eq 124 ] && chpc_at_limit; }}; then
+    chpc_end_left 300 "$chpc_child"
+  else
+    chpc_end_left 50 ""
+  fi
   chpc_put exit_code "$1"; chpc_put state ended
 }}
 chpc_sync() {{
@@ -105,7 +152,7 @@ chpc_on_signal() {{
   touch "$chpc_dir/cancel_requested"
   [ -z "$chpc_ended" ] || return 0
   if [ -z "$chpc_child" ]; then chpc_cancel=1
-  elif [ -n "$chpc_limit_at" ] && [ "$(cut -d. -f1 /proc/uptime)" -ge "$chpc_limit_at" ]; then :
+  elif chpc_at_limit; then :
   elif kill -TERM "$chpc_child" 2>/dev/null; then chpc_cancel=1
   fi
 }}
@@ -127,6 +174,7 @@ chpc_put state running
 
 # the environment's setup lines, as given (trusted)
 module load openmpi/4.1
+set +eu; unset IFS
 
 export OMP_NUM_THREADS=4 TMPDIR=/local/tmp PATH=/opt/solver/18.1.0/bin:"$PATH"
 export OMPI_MCA_hwloc_base_binding_policy=none HYDRA_BIND=none
@@ -646,6 +694,33 @@ def test_a_kill_for_memory_in_the_run_s_cgroup_is_recorded(
     assert (run.folder / "out_of_memory").exists() is out_of_memory
 
 
+@linux_only
+def test_a_kill_for_memory_of_what_the_command_left_isn_t_the_command_s(
+    runs: _Runs, tmp_path: Path, on_path: Callable[[str, str], None]
+) -> None:
+    """The kernel's kills are read as the command ends: it failed on its own, with its code."""
+    on_path("rmdir", "exit 0\n")
+    cgroups = tmp_path / "cgroups"
+    cgroups.mkdir()
+    (cgroups / "cgroup.procs").touch()
+    events = cgroups / f"chpc-{RUN_ID}-1" / "memory.events"
+    # it plays the kernel once run.sh ends it
+    left = (
+        f"(trap 'echo oom_kill 1 > {events}; exit' TERM; : > ../ready; "
+        "while :; do sleep 0.05; done)"
+    )
+    command = Command(
+        "sh", ("-c", f"{left} & while [ ! -e ../ready ]; do sleep 0.01; done; exit 3")
+    )
+
+    run = runs.make_and_start(command, Resources(memory_mb=64), memory_cgroup=cgroups)
+    run.wait_for_end()
+
+    assert events.read_text() == "oom_kill 1\n"
+    assert run.read("exit_code") == "3\n"
+    assert not (run.folder / "out_of_memory").exists()
+
+
 def _cgroups_that_rmdir_removes_at_try(
     tmp_path: Path, on_path: Callable[[str, str], None], tries: int
 ) -> Path:
@@ -684,10 +759,31 @@ def test_the_run_s_cgroup_is_removed_once_the_kernel_lets_it_go(
 
 
 @linux_only
+def test_what_the_command_left_doesn_t_keep_the_run_s_cgroup(
+    runs: _Runs, tmp_path: Path, on_path: Callable[[str, str], None]
+) -> None:
+    """``run.sh`` ends it before it removes the cgroup, which a process in it would keep."""
+    on_path(
+        "rmdir",
+        'for pid in $(cat ../left); do [ ! -e "/proc/$pid" ] || exit 1; done\nrm -r -- "$1"\n',
+    )
+    cgroups = tmp_path / "cgroups"
+    cgroups.mkdir()
+    (cgroups / "cgroup.procs").touch()
+
+    command = Command("sh", ("-c", _STAYS))
+    run = runs.make_and_start(command, Resources(memory_mb=64), memory_cgroup=cgroups)
+    run.wait_for_end()
+
+    assert run.read("exit_code") == "0\n"
+    assert not (cgroups / f"chpc-{RUN_ID}-1").exists()
+
+
+@linux_only
 def test_a_cgroup_that_stays_doesn_t_hold_the_end_of_the_run(
     runs: _Runs, tmp_path: Path, on_path: Callable[[str, str], None]
 ) -> None:
-    """A process left in the cgroup keeps it: ``run.sh`` gives up after its tries, and ends."""
+    """One that ``run.sh`` can't end keeps the cgroup: it gives up after its tries, and ends."""
     cgroups = _cgroups_that_rmdir_removes_at_try(tmp_path, on_path, 1000)
 
     run = runs.make_and_start(Command("true"), Resources(memory_mb=64), memory_cgroup=cgroups)
@@ -843,6 +939,169 @@ def test_a_command_that_ends_while_run_sh_handles_a_cancel_keeps_its_code(runs: 
     assert run.read("exit_code") == "3\n"
     assert (run.folder / "cancel_requested").exists()
     assert not (run.folder / "canceled").exists()
+
+
+# a process that ignores TERM, and goes on until the test's folder goes: its pid is in ``left``
+_STAYS = (
+    "for n in 1 2; do "
+    "(trap '' TERM; : > ../trapped$n; while [ -e ../request.json ]; do sleep 0.05; done) & "
+    "echo $! >> ../left.tmp; done; "
+    "while [ ! -e ../trapped1 ] || [ ! -e ../trapped2 ]; do sleep 0.01; done; "
+    "mv ../left.tmp ../left"
+)
+
+
+def _left_goes_on(run: _StartedRun) -> bool:
+    """Return whether a process that the run left computes."""
+    return any(_goes_on(int(pid)) for pid in run.read("left").split())
+
+
+def _goes_on(pid: int) -> bool:
+    """Return whether the process computes: a zombie has ended, whoever reaps it."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+    return stat.rpartition(")")[2].split()[0] not in {"Z", "X"}
+
+
+@linux_only
+@pytest.mark.parametrize(
+    ("end", "code"), [("itself", {"3\n"}), ("time limit", {"124\n"}), ("cancel", {"143\n"})]
+)
+def test_no_process_of_the_command_goes_on_once_exit_code_is_written(
+    runs: _Runs, end: str, code: set[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``exit_code`` frees the run's cores: what the command left has ended, even without TERM."""
+    monkeypatch.setattr(runfolder, "KILL_AFTER_S", 5)  # 30 s would only make the test longer
+    last = "exit 3" if end == "itself" else "exec sleep 600"
+    limits = Resources(time_limit_s=5) if end == "time limit" else NO_LIMITS
+    run = runs.make_and_start(Command("sh", ("-c", f"{_STAYS}; {last}")), limits)
+    _wait_for(run.folder / "left", run.folder)
+    if end == "cancel":
+        os.kill(run.process.pid, signal.SIGTERM)
+
+    _wait_for(run.folder / "exit_code", run.folder)
+
+    assert not _left_goes_on(run)
+    run.wait_for_end()
+    assert run.read("exit_code") in code
+    assert (run.folder / "canceled").exists() is (end == "cancel")
+    assert "in the background: ended with" in run.read("run/log")
+
+
+@linux_only
+def test_a_process_whose_main_thread_has_ended_doesn_t_go_on_after_the_run(runs: _Runs) -> None:
+    """Its other threads compute, though Linux shows it as a zombie."""
+    program = shlex.join([sys.executable, "-c", MAIN_THREAD_ENDED, "../ready"])
+    leaves = f"{program} & echo $! > ../left; while [ ! -e ../ready ]; do sleep 0.01; done; exit 3"
+    run = runs.make_and_start(Command("sh", ("-c", leaves)))
+
+    run.wait_for_end()
+
+    assert run.read("exit_code") == "3\n"
+    assert "in the background: ended with" in run.read("run/log")
+    stat = Path("/proc") / run.read("left").strip() / "stat"
+    # gone, or a true zombie, of one thread, until the machine's init reaps it
+    assert (
+        not stat.exists() or stat.read_text(errors="replace").rpartition(")")[2].split()[17] == "1"
+    )
+
+
+@linux_only
+@pytest.mark.parametrize("end", ["time limit", "cancel", "cancel before the limit"])
+def test_a_solver_under_a_shell_has_time_to_save_its_results(runs: _Runs, end: str) -> None:
+    """The shell ends at once on ``TERM``: ``run.sh`` waits for the solver as ``timeout`` would.
+
+    One ``TERM`` alone reaches the solver: a second one would break its save.
+    """
+    solver = (
+        "trap 'echo TERM >> ../terms; sleep 6; echo saved > ../saved; exit' TERM; : > ../ready; "
+        "while [ -e ../request.json ]; do sleep 0.05; done"
+    )
+    command = Command("sh", ("-c", f"sh -c {shlex.quote(solver)}; : > ../never"))
+    limits = {"time limit": Resources(time_limit_s=5), "cancel": NO_LIMITS}
+    run = runs.make_and_start(command, limits.get(end, Resources(time_limit_s=600)))
+    _wait_for(run.folder / "ready", run.folder)
+    if end != "time limit":
+        os.kill(run.process.pid, signal.SIGTERM)
+
+    run.wait_for_end()
+
+    assert run.read("saved") == "saved\n"
+    assert run.read("terms") == "TERM\n"
+    # uutils' timeout gives 124 for a cancel too: canceled tells the two ends apart
+    assert run.read("exit_code") in ({"124\n"} if end == "time limit" else {"124\n", "143\n"})
+    assert (run.folder / "canceled").exists() is (end != "time limit")
+    assert not (run.folder / "never").exists()
+
+
+@linux_only
+@pytest.mark.parametrize(
+    "setup",
+    ["IFS=:", "IFS=$(printf '\\n\\t.'); IFS=${IFS%.}", "set -e", "set -u"],
+    ids=["ifs-colon", "ifs-newline-tab", "errexit", "nounset"],
+)
+def test_the_shell_options_of_the_setup_keep_no_process_after_the_run(
+    runs: _Runs, setup: str
+) -> None:
+    """The setup lines run in ``run.sh``'s shell: what they set doesn't change its own lines."""
+    run = runs.make_and_start(Command("sh", ("-c", f"{_STAYS}; exit 3")), setup=(setup,))
+
+    run.wait_for_end()
+
+    assert run.read("exit_code") == "3\n"
+    assert not _left_goes_on(run)
+
+
+@linux_only
+def test_a_process_that_the_setup_started_ends_with_the_run(runs: _Runs) -> None:
+    """It gets ``TERM`` first, and can clean up."""
+    stays = (
+        "(trap 'echo cleaned > ../cleaned; exit' TERM; : > ../ready; "
+        "while :; do sleep 0.05; done) & echo $! > ../left"
+    )
+    ready = "while [ ! -e ../ready ]; do sleep 0.01; done"
+    run = runs.make_and_start(Command("true"), setup=(stays, ready))
+
+    run.wait_for_end()
+
+    assert run.read("exit_code") == "0\n"
+    assert not _left_goes_on(run)
+    assert run.read("cleaned") == "cleaned\n"
+
+
+@linux_only
+def test_a_process_that_no_signal_ends_doesn_t_hold_the_run_for_ever(runs: _Runs) -> None:
+    """``run.sh`` gives up after its tries, such as on a file system that doesn't answer."""
+    no_signal = 'kill() { [ "$1" != -0 ] || command kill "$@"; }'
+    run = runs.make_and_start(Command("sh", ("-c", f"{_STAYS}; exit 3")), setup=(no_signal,))
+
+    run.wait_for_end()
+
+    assert run.read("exit_code") == "3\n"
+    assert _left_goes_on(run)
+
+
+@linux_only
+def test_a_process_about_to_end_after_the_command_gets_no_signal(runs: _Runs) -> None:
+    """One that writes its last lines, such as ``tee`` in bash's ``> >(tee log)``, ends alone."""
+    # the first wait of run.sh lasts until the process has written its end
+    waits = (
+        "sleep() { : > ../waiting; "
+        "while [ ! -e ../written ]; do command sleep 0.01; done; command sleep 0.1; }"
+    )
+    ending = (
+        "(trap 'echo TERM > ../signal' TERM; "
+        "while [ ! -e ../waiting ]; do sleep 0.01; done; echo whole > ../written) &"
+    )
+    run = runs.make_and_start(Command("sh", ("-c", ending)), setup=(waits,))
+
+    run.wait_for_end()
+
+    assert run.read("written") == "whole\n"
+    assert not (run.folder / "signal").exists()
+    assert "in the background: ended with" not in run.read("run/log")
 
 
 @linux_only

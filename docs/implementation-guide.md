@@ -337,8 +337,51 @@ The generated `run.sh`, for a run with each cap. The snapshot in `tests/test_run
 umask 077
 chpc_dir=/scratch/user/my-app/20261128-142501-3f9a2c7e
 chpc_put() { echo "$2" > "$chpc_dir/$1.tmp" && mv -f "$chpc_dir/$1.tmp" "$chpc_dir/$1"; }
+chpc_lives() {
+  chpc_stat=; { read -r chpc_stat < "/proc/$1/stat"; } 2>/dev/null
+  case ${chpc_stat##*) } in
+    ''|X*) return 1 ;;
+    Z*) set -- ${chpc_stat##*) }; [ "${18}" -gt 1 ] ;;
+  esac
+}
+chpc_left() {
+  chpc_pids=; chpc_count=0
+  for chpc_p in $(pgrep -s "$$"); do
+    if [ "$chpc_p" != "$$" ] && chpc_lives "$chpc_p"; then
+      chpc_pids="$chpc_pids $chpc_p"; chpc_count=$((chpc_count + 1))
+    fi
+  done
+  [ -n "$chpc_pids" ]
+}
+chpc_end_left() {
+  chpc_n=0
+  while chpc_left && [ "$chpc_n" -lt 10 ]; do chpc_n=$((chpc_n + 1)); sleep 0.1; done
+  [ -n "$chpc_pids" ] || return 0
+  [ "$chpc_count" -eq 1 ] && chpc_what="1 process" || chpc_what="$chpc_count processes"
+  echo "The run left $chpc_what in the background: ended with it, to free its cores."
+  for chpc_p in $chpc_pids; do
+    chpc_lives "$chpc_p" || continue
+    chpc_group=${chpc_stat##*) }; chpc_group=${chpc_group#* * }; chpc_group=${chpc_group%% *}
+    [ "$chpc_group" = "$2" ] || kill -TERM "$chpc_p" 2>/dev/null || :
+  done
+  while chpc_left && [ "$chpc_n" -lt "$1" ]; do chpc_n=$((chpc_n + 1)); sleep 0.1; done
+  while [ -n "$chpc_pids" ] && [ "$chpc_n" -lt $(($1 + 50)) ]; do
+    kill -KILL $chpc_pids 2>/dev/null || :
+    chpc_n=$((chpc_n + 1)); sleep 0.1; chpc_left || :
+  done
+  return 0
+}
+chpc_at_limit() {
+  [ -n "$chpc_limit_at" ] && [ "$(cut -d. -f1 /proc/uptime)" -ge "$chpc_limit_at" ]
+}
 chpc_finish() {
   [ -z "$chpc_cancel" ] || chpc_put canceled 1
+  chpc_put command_ended "$1"
+  if [ -n "$chpc_cancel" ] || { [ "$1" -eq 124 ] && chpc_at_limit; }; then
+    chpc_end_left 300 "$chpc_child"
+  else
+    chpc_end_left 50 ""
+  fi
   chpc_put exit_code "$1"; chpc_put state ended
 }
 chpc_sync() {
@@ -354,7 +397,7 @@ chpc_on_signal() {
   touch "$chpc_dir/cancel_requested"
   [ -z "$chpc_ended" ] || return 0
   if [ -z "$chpc_child" ]; then chpc_cancel=1
-  elif [ -n "$chpc_limit_at" ] && [ "$(cut -d. -f1 /proc/uptime)" -ge "$chpc_limit_at" ]; then :
+  elif chpc_at_limit; then :
   elif kill -TERM "$chpc_child" 2>/dev/null; then chpc_cancel=1
   fi
 }
@@ -376,6 +419,7 @@ chpc_put state running
 
 # the environment's setup lines, as given (trusted)
 module load openmpi/4.1
+set +eu; unset IFS
 
 export OMP_NUM_THREADS=4 TMPDIR=/tmp PATH=/opt/solver/18.1.0/bin:"$PATH"
 export OMPI_MCA_hwloc_base_binding_policy=none HYDRA_BIND=none
@@ -429,6 +473,26 @@ Why it looks like this:
   the loop: the shell still gives the code of a child that it has reaped. `127` means that the
   shell has forgotten the child, as `bash` does as `sh` once a `wait` gave its code. The code
   already read is then the right one.
+- **The command can end before its processes.** A solver that leaves one in the background would
+  compute beside the next run, as `exit_code` frees the cores. `chpc_end_left` ends what is left in
+  the session, before anything else of `chpc_finish`. It waits 1 s first: `bash` doesn't wait for a
+  `> >(tee log)`, which `TERM` would cut before its last lines. Then `TERM`, and `KILL` 5 s after
+  the command's end. After a time limit or a cancel, `KILL` comes 30 s after it: a shell ends at
+  once on `TERM`, and `timeout` with it, while its solver saves its results. `timeout` has sent
+  `TERM` to its whole group: its processes don't get a second one, which would break a save that
+  has begun.
+  - A cancel's `KILL`, or a reboot, can end `run.sh` meanwhile, and the command's code with it. So
+    `chpc_finish` writes the verdict first, with the code in `command_ended`, which frees nothing.
+    The cancel, and `states` once the session is gone, take the code from there. The kernel's kills
+    are read before too: one of a process left behind isn't the command's.
+  - The setup lines run in the same shell. With `set -e`, `run.sh` would end at the `wait` of a
+    command that fails, before its `exit_code`. With `IFS=:`, the pids of `pgrep` make one word,
+    and no process is found. So `set +eu; unset IFS` follows them.
+  - A zombie counts as ended. A process that a setup line started is `run.sh`'s child, and a
+    container without an init reaps no orphan: `pgrep` would list them for ever.
+  - The booking doesn't count these processes instead: a run that shows as ended would keep its
+    cores, for as long as a forgotten process lives, and nothing would say so.
+  - A process with a session of its own (`setsid`) isn't seen: only the session tells whose it is.
 - **Every file goes through `.tmp` and `mv`**, so a reader never sees an empty file. `boot_id`
   is written before `pid`, and both before `state=running`: a reader that finds `pid` finds
   the boot it belongs to, and a reader that sees `running` finds both.
@@ -502,10 +566,10 @@ Why it looks like this:
   cgroup that the account can make but can't move a process into would fail the run.
   `run.sh` writes the cgroup's path to the folder's `cgroup` file.
 - **`chpc_finish` tries `rmdir` of the cgroup again, for 3 s at most.** The kernel frees the
-  processes of a run killed for memory, or canceled, a moment after `wait` returns: a single
-  `rmdir` left the cgroup of most of these runs. A process that outlives the command keeps it:
-  the tries end, and the run ends. The provider's `remove` removes the cgroup of the `cgroup`
-  file before the folder, for a `run.sh` killed before its end.
+  processes of a run killed for memory, or canceled, a moment after `wait` returns: a single `rmdir`
+  left the cgroup of most of these runs. A process that `chpc_end_left` didn't end, such as one with
+  a session of its own, keeps it: the tries end, and the run ends. The provider's `remove` removes
+  the cgroup of the `cgroup` file before the folder, for a `run.sh` killed before its end.
 - **`memory_cap`** holds `cgroup`, `systemd` or `uncapped`. The states command reads it, and gives
   it as `RunState.memory_cap`. A missing file, or a value of a newer version, gives `None`: not
   known, never "not capped". The records keep it once the folder is gone, as the cores.
@@ -517,16 +581,19 @@ Step 5 starts `run.sh` with `setsid nohup sh "$dir/run.sh" </dev/null >/dev/null
 Tests: `tests/test_runfolder.py` checks a snapshot of `run.sh` with each cap, and the quoting. It
 runs `run.sh` with `sh` on Linux: the command's exit code, `pid` and `boot_id`, a `TERM` that
 reaches the command under `timeout`, a cancel during the setup lines, `run/` missing, a `boot_id` or
-a `pid` that a link to `/dev/full` refuses, where the command never starts, and a run with
-a memory limit where `systemd-run` fails: it ends with `0`, and `memory_cap` says `uncapped`. A
-`systemd-run` that doesn't answer is given up at its bound, cut to 1 s, and a cancel during the try
-never starts the command. A plain folder with a `cgroup.procs` stands in for a memory cgroup:
-`run.sh` writes its limits there and moves the command in. A folder without `cgroup.procs`, or
-missing, leaves the cap to `systemd-run`, and nothing is made there. A fake `rmdir` that fails at
-first shows the tries, and their bound. The contract tests check that `remove` takes a cgroup left.
-The real cgroup needs a container where the account's sessions start under it. It makes the folder
-on `LocalTransport` and on the fake `ssh`: the modes, an existing folder left unchanged, a missing
-workspace, and a folder half made removed. It reads a hand-written `request.json`.
+a `pid` that a link to `/dev/full` refuses, where the command never starts, and a run with a memory
+limit where `systemd-run` fails: it ends with `0`, and `memory_cap` says `uncapped`. A `systemd-run`
+that doesn't answer is given up at its bound, cut to 1 s, and a cancel during the try never starts
+the command. A plain folder with a `cgroup.procs` stands in for a memory cgroup: `run.sh` writes its
+limits there and moves the command in. A folder without `cgroup.procs`, or missing, leaves the cap
+to `systemd-run`, and nothing is made there. A fake `rmdir` that fails at first shows the tries, and
+their bound. The contract tests check that `remove` takes a cgroup left. The real cgroup needs a
+container where the account's sessions start under it. It makes the folder on `LocalTransport` and
+on the fake `ssh`: the modes, an existing folder left unchanged, a missing workspace, and a folder
+half made removed. It reads a hand-written `request.json`. No process that the command left goes on
+once `exit_code` is written: after its own end, the time limit, a cancel, and setup lines that set
+`IFS` or `set -e`. One that ends alone gets no signal, and one that no signal ends doesn't hold the
+run for ever.
 
 ### Step 5: the plain-machine provider (§9)
 
@@ -560,14 +627,14 @@ Done: `runner/providers/`, and the fake solver `examples/solver.py`.
     (`ExecutionState.ended`) or is `unknown`, and returns that state. It never launches a run
     that waits for its cores. After `timeout`, it raises `TimeoutError` with the last state
     seen; a transport error is raised as it is. The run goes on in both cases.
-  - `cancel(ref)`: leaves a run that has ended, or whose process is gone, as it is. Otherwise
-    it writes `cancel_requested`, sends `TERM` to `run.sh`, and waits until the session is
-    empty, at most `cancel_grace`. Then `KILL` to the session, and `canceled` and `exit_code`
-    137 written in `run.sh`'s place. It returns once the run has ended. Without a `pid`, it
-    writes `cancel_requested`, reads `pid` again, and returns at once if there is still none.
-    When `run.sh` alone is gone, `TERM` goes to its session.
+  - `cancel(ref)`: leaves a run that has ended, or whose process is gone, as it is. Otherwise it
+    writes `cancel_requested`, sends `TERM` to `run.sh`, and waits until the session is empty, at
+    most `cancel_grace`. Then `KILL` to the session, and `canceled` and `exit_code` 137 written in
+    `run.sh`'s place, or only the code of `command_ended` when it exists. It returns once the run
+    has ended. Without a `pid`, it writes `cancel_requested`, reads `pid` again, and returns at
+    once if there is still none. When `run.sh` alone is gone, `TERM` goes to its session.
   - `follow_log(ref, offset)`: `tail -c +<N+1> -F --pid=<pid> <dir>/run/log`, or without
-    `-F` once `exit_code` exists, or when `boot_id` is of another boot.
+    `-F` once `exit_code` exists, when `boot_id` is of another boot, or when `run.sh` is gone.
 - `examples/solver.py`: the fake solver. It writes a log line per step, `result.json` in its
   working folder, and exits with a given code. `--wait-for <file>` holds it running until the
   file appears; `--ignore-term` makes it ignore `TERM`; `--memory <MB>` makes it hold that
@@ -582,6 +649,7 @@ The states that the run folder's files give. The first row that matches gives th
 | `exit_code` other, with `canceled` | `canceled`: uutils' `timeout` gives 124 for a cancel too |
 | `exit_code` 124 | `timeout` |
 | `exit_code` 90, 91, 137 or other | `failed`, with a reason |
+| No `exit_code`, process gone, `command_ended` | as the rows above, with its code |
 | No `exit_code`, process alive | `running` |
 | No `pid`, `cancel_requested` | `canceled`: `run.sh`, if it starts, never starts the command |
 | No `pid`, `sent` without `launched`, or with the `launched` of a start that died | `waiting_for_cores` |
@@ -607,7 +675,8 @@ Pitfalls:
 - **A cancel that comes too late changes nothing.** The cancel reads `exit_code`, `boot_id` and
   whether the process lives before it writes `cancel_requested`. A run that has ended stays
   as it is; one that crosses the end gets its verdict from `run.sh` (step 4).
-- **After `KILL`, the cancel writes `canceled` and `exit_code` itself.** `sh` runs a trap
+- **After `KILL`, the cancel writes `canceled` and `exit_code` itself,** or only the code of
+  `command_ended` when the command had ended (step 4). `sh` runs a trap
   only between two commands. During a setup line that blocks, such as a slow `module load`,
   `run.sh` never runs its trap before `KILL`. Between the `KILL` and these writes, the process
   is gone without `exit_code`: `cancel_requested` makes that read `canceled`, not
@@ -624,9 +693,10 @@ Pitfalls:
   if `pid` is there.
 - **After a reboot, `--pid` can name another process.** `tail` would then follow the log
   forever. `follow_log` leaves out `-F` when `boot_id` differs, or when the run isn't alive.
-- **Wait for the session to empty, not for `exit_code`.** `TERM` reaches `run.sh`'s child. A
-  child's own children can survive it, and keep the cores. After the grace, `KILL` goes to
-  every process of the session (`pkill -s`).
+- **Wait for the session to empty, not for `exit_code`.** `run.sh` ends what its command left before
+  it writes `exit_code` (step 4). A `run.sh` of version 0.1.0 doesn't, nor one that is killed or
+  blocked in a setup line. After the grace, `KILL` goes to every process of the session
+  (`pkill -s`).
 - **A file's tab or newline must not split a line.** The states command turns them into
   spaces, so that a damaged `exit_code` never gives its text to the next run's line.
 - **The time of an observation is taken before the command.** A check that crosses a cancel
@@ -635,9 +705,12 @@ Pitfalls:
   removes the folder instead (§11). The app holds such a run, not the provider: it comes with
   step 12. Until then, the cancel leaves `cancel_requested`, and a later launch's `run.sh`
   reads it before the command starts.
-- **A container without an init** never reaps the processes of an ended run: `pgrep -s` then
-  finds zombies until the grace ends. The `sshd` image of step 10 runs systemd, which reaps
-  them.
+- **A container without an init** never reaps the processes of an ended run: `pgrep -s` goes on
+  finding zombies. So the cancel, the states and the booking read each process's state in
+  `/proc/<pid>/stat`: a zombie has ended, also when it is `run.sh`, killed while its command goes
+  on. A process whose main thread alone has ended is in state `Z` too, with more than one thread:
+  it goes on. `tail --pid` takes a zombie for a live process: `follow_log` then sends the log
+  without `-F`.
 - **`137` without a cancel,** under `systemd-run`, is the memory cap or the time limit's `KILL`:
   the code alone doesn't tell which, so the run is `failed`. In a cgroup of `memory_cgroup`,
   `out_of_memory` tells them apart.
@@ -657,7 +730,8 @@ setup line that blocks; a cancel after a `completed`, `failed` or `machine_stopp
 `run.sh` writes `pid` (the run is `canceled` at once, even if `run.sh` never starts), and of a
 folder gone; a damaged `pid`; a `pid` that another process took, a session leader, which is neither
 followed nor signaled; a run whose `run.sh` alone was killed, `running` until a cancel ends its
-session.
+session, also where nothing reaps `run.sh`; a run whose `run.sh` was killed as it ended what the
+command left, `completed` all the same.
 
 The orders that a reader relies on are tested with a process held at the exact step, by a
 fake tool first on `PATH` or by a function of the setup lines. A fake `mv` holds `run.sh`

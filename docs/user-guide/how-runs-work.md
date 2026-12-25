@@ -44,6 +44,7 @@ and a newer app can follow an older app's runs.
                     once its pid is written
   canceled          the cancel reached the run before its command ended
   out_of_memory     the kernel killed the run for its memory limit, in its cgroup
+  command_ended     the command's exit code, written before run.sh ends what the command left
   exit_code         written by run.sh when it ends, or by a cancel that had to kill run.sh
   state             sent by the provider once the inputs are sent; running, then ended, by
                     run.sh, or ended by a cancel that had to kill it
@@ -81,11 +82,13 @@ The files of the run folder come in this order, each written by one part of Comp
    waits for its `pid`. When `run.sh` ends without one, such as without `setsid`, it removes
    `launched` and `cores`: the run waits, and holds no core.
 4. **`run.sh` runs the command.** It writes `boot_id`, `pid`, `running` to `state`, and, with a
-   memory limit, `memory_cap`. Once the command ends, it writes `out_of_memory` or `canceled` if
-   they apply, then `exit_code`, then `ended` to `state`.
+   memory limit, `memory_cap`. Once the command ends, it writes `out_of_memory` or
+   `canceled` if they apply, then `command_ended`. Once the processes that the command left have
+   ended too, it writes `exit_code`, then `ended` to `state`.
    [What `run.sh` does](#what-runsh-does) gives each step.
 5. **A cancel of a run that hasn't ended** writes `cancel_requested`. If it has to kill
-   `run.sh`, it writes `canceled`, `exit_code` `137` and `ended` itself.
+   `run.sh`, it writes `canceled`, `exit_code` `137` and `ended` itself. When the command had ended
+   first, it writes the code of `command_ended` instead, without `canceled`.
 6. **A retrieval** writes `retrieved`, with the computer, its time and its files.
 7. **A takeover** writes `taken_over`, with the computer and its app, then `holder`. A send that
    fails later leaves this folder to the session that took the run over.
@@ -115,7 +118,7 @@ The files of the run folder come in this order, each written by one part of Comp
    so that a cancel ends it. A copy that fails ends the run with the exit code `91`
    (`EXIT_EARLIER_INPUT`), its reason in the log; a cancel ends it with `143`. The cores are
    booked during the copies, and the time limit doesn't count them.
-6. Runs the environment's setup lines, as given.
+6. Runs the environment's setup lines, as given. Their `set -e` and their `IFS` end with them.
 7. Sets `OMP_NUM_THREADS` to the threads, `TMPDIR` to the machine's `tmpdir`, and the
    environment's `bin` first on `PATH`. It turns off the MPI libraries' own binding.
 8. With a memory limit, chooses the memory cap. With the machine's `memory_cgroup`, it makes a
@@ -124,9 +127,16 @@ The files of the run folder come in this order, each written by one part of Comp
    works. Otherwise, it writes `uncapped`. A line in the log says each way that doesn't work.
 9. Ends with the exit code `143` if a cancel came before this point: the command never starts.
 10. Starts the command under its caps, and waits for it.
-11. In the run's cgroup, writes `out_of_memory` if `memory.events` counts a kill for memory,
-    then removes the cgroup. Writes `canceled` if the cancel reached the run before the command
-    ended, then `exit_code`, then `ended` to `state`.
+11. In the run's cgroup, writes `out_of_memory` if `memory.events` counts a kill for memory. Writes
+    `canceled` if the cancel reached the run before the command ended, then the command's exit code
+    to `command_ended`.
+12. Ends the processes that the command, or a setup line, left in the background: another run can
+    take the cores next. They have 1 s to end alone, then get `TERM`, and `KILL` 5 s after the
+    command's end. After a time limit or a cancel, they get `KILL` 30 s after it instead: a solver
+    under a shell, which ends at once, can still save its results. A line in the log gives their
+    number. One that `KILL` can't end, such as on a file system that doesn't answer, is left 5 s
+    later: the run ends without it.
+13. Removes the run's cgroup, then writes `exit_code`, then `ended` to `state`.
 
 `run.sh` starts in a session of its own, with `setsid nohup`. So it outlives the connection and the
 app. A run starts once: the launch creates the `launched` file only if it doesn't exist, and a
@@ -155,9 +165,9 @@ timeout --kill-after=30 <time limit> \
   `cgroup.subtree_control`.
 - **The run's cgroup goes once the command has ended.** `run.sh` tries for 3 s at most: the
   kernel frees the processes of a run killed for memory, or canceled, a moment later. Where
-  `run.sh` was killed first, the removal of the run folder removes the cgroup. A process left in
-  the cgroup keeps the cgroup until a later removal or the machine's reboot. A solver under a
-  shell, which the cancel's `TERM` doesn't reach, also keeps it until the cancel's `KILL`.
+  `run.sh` was killed first, the removal of the run folder removes the cgroup. A process that
+  `run.sh` didn't end, such as one with a session of its own, keeps the cgroup until a later removal
+  or the machine's reboot.
 - **For the administrator: the account's sessions must start in a cgroup under
   `memory_cgroup`,** not in it: a cgroup that gives its controllers to its children holds no
   process. A process moves only between two
@@ -206,6 +216,8 @@ does to a run.
   run's `launched` file until it writes its `pid`. The booking doesn't see this lock when
   a computer with version 0.1.0 launched the run, or makes the booking, nor, on some clusters, from
   another node. Another run can then take the cores after 5 minutes.
+- **A process with a session of its own isn't seen,** such as one that the command starts with
+  `setsid`: it can go on beside the next run.
 - **A run booked again keeps its cores**, as its `run.sh` may already read them. Its 5 minutes start
   again.
 - **A run that waits for its cores** is `sent`, without a `launched` file, or with that of a start
@@ -218,7 +230,7 @@ does to a run.
 ## How the state is read
 
 `PlainProvider.states` reads the execution state from the run folder's files. The first row that
-matches gives the state:
+matches gives the state. Once `run.sh`'s session is gone, `command_ended` counts as `exit_code`:
 
 | The folder holds | Execution state |
 | --- | --- |

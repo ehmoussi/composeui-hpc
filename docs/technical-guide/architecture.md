@@ -65,10 +65,11 @@ planned.
    removes `launched`. In both cases, the launch also removes `cores`, which frees the cores. When
    `run.sh` dies once no launch waits, its lock on `launched` is free: `states` then says that the
    run waits, and its next booking removes both files.
-7. **`run.sh` runs the command** under its caps, then writes `exit_code` and `ended`.
+7. **`run.sh` runs the command** under its caps, ends the processes that it left, then writes
+   `exit_code` and `ended`.
 8. **`states` reads every run folder of a machine in one command**: `state`, `exit_code`,
-   `cancel_requested`, `canceled`, `launched`, `cannot_start`, and whether `run.sh`'s session goes
-   on.
+   `command_ended`, `cancel_requested`, `canceled`, `out_of_memory`, `launched`, `cannot_start`,
+   and whether `run.sh`'s session goes on.
 9. **`list_results` and `PlainProvider.retrieve`** bring the results back through
    `.<run folder>.partial/`. The remote `tar` runs under the run folder's `flock`, once `holder`
    names this computer. Then `retrieved` records the files.
