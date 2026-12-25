@@ -695,7 +695,9 @@ Done: `runner/providers/`, and the fake solver `examples/solver.py`.
     the session: `set -C` tells which one, also when two cancels cross.
   - `follow_log(ref, offset)`: `tail -c +<N+1> -F --pid=<watcher> <dir>/run/log`, whose watcher
     ends with `run.sh`, or without `-F` once `exit_code` exists, when `boot_id` is of another boot,
-    or when `run.sh` is gone.
+    or when `run.sh` is gone. It waits for `run/log` while `run.sh` lives: `run.sh` writes `pid`,
+    puts it on the disk, then makes the log. A `tail -F` that starts between the two shows the
+    whole log, and still exits with 1.
 - `examples/solver.py`: the fake solver. It writes a log line per step, `result.json` in its
   working folder, and exits with a given code. `--wait-for <file>` holds it running until the
   file appears; `--ignore-term` makes it ignore `TERM`; `--memory <MB>` makes it hold that
@@ -779,29 +781,31 @@ Pitfalls:
 Tests: `tests/contract/test_provider.py` takes a `provider` fixture, local and over the fake `ssh`,
 and runs the fake solver for real. A solver held by `--wait-for` keeps a run `running` while the
 test acts. The tests cover: the log followed live until the run ends, and resumed from a byte
-offset; exit codes 0 and 3; `request.json`; a refused request that makes no folder; a `run.sh` that
-ends before it starts, or can't write its `pid`, whose run waits, then runs once when it is launched
-again, or is canceled; a `run.sh` slow to start, never launched twice; a start that dies once no
-launch waits, by `KILL` or `TERM`, whose run starts again, or is removed without a cancel; a run
-that survives the session of the app that started it; a second provider that follows and cancels a
-run from its folder alone; a line that doesn't parse, a folder gone, and a states command that
-fails; the table above from hand-written files; `machine_stopped` after `KILL` and after a reboot,
-and a log not followed after a reboot; a cancel by `TERM`, by `KILL` after the grace, and during a
-setup line that blocks; a cancel after a `completed`, `failed` or `machine_stopped` end, before
-`run.sh` writes `pid` (the run is `canceled` at once, even if `run.sh` never starts), and of a
-folder gone; a damaged `pid`; a `pid` that another process took, a session leader, which is neither
-followed nor signaled; a run whose `run.sh` alone was killed, `running` until a cancel ends its
-session, also where nothing reaps `run.sh`; a run whose `run.sh` was killed as it ended what the
-command left, `completed` all the same.
+offset; a log that comes after its stream, followed whole; a `run.sh` killed before it makes its
+log, in a folder or a folder gone; the empty log of a run without its `pid`; a log that can't be
+read, which fails its stream; exit codes 0 and 3; `request.json`; a refused request that makes no
+folder; a `run.sh` that ends before it starts, or can't write its `pid`, whose run waits, then runs
+once when it is launched again, or is canceled; a `run.sh` slow to start, never launched twice; a
+start that dies once no launch waits, by `KILL` or `TERM`, whose run starts again, or is removed
+without a cancel; a run that survives the session of the app that started it; a second provider that
+follows and cancels a run from its folder alone; a line that doesn't parse, a folder gone, and a
+states command that fails; the table above from hand-written files; `machine_stopped` after `KILL`
+and after a reboot, and a log not followed after a reboot; a cancel by `TERM`, by `KILL` after the
+grace, and during a setup line that blocks; a cancel after a `completed`, `failed` or
+`machine_stopped` end, before `run.sh` writes `pid` (the run is `canceled` at once, even if `run.sh`
+never starts), and of a folder gone; a damaged `pid`; a `pid` that another process took, a session
+leader, which is neither followed nor signaled; a run whose `run.sh` alone was killed, `running`
+until a cancel ends its session, also where nothing reaps `run.sh`; a run whose `run.sh` was killed
+as it ended what the command left, `completed` all the same.
 
 The orders that a reader relies on are tested with a process held at the exact step, by a
 fake tool first on `PATH` or by a function of the setup lines. A fake `mv` holds `run.sh`
 while it writes `exit_code` or `canceled`. A `kill` function holds it after the command is
 reaped, before `chpc_finish`. A fake `cat` holds it between `boot_id` and `pid`, or ends the
-run in the middle of the states command. A fake `touch` holds a cancel that found no `pid`
-while `run.sh` starts the command. Each test fails when the order is swapped. A Hypothesis
-property writes any text into a run's `exit_code` and `state`: the runs before and after it
-read the same.
+run in the middle of the states command. A fake `sync` holds it between its `pid` and its log.
+A fake `touch` holds a cancel that found no `pid` while `run.sh` starts the command. Each test fails
+when the order is swapped. A Hypothesis property writes any text into a run's `exit_code` and
+`state`: the runs before and after it read the same.
 `tests/test_plain_provider.py` checks `check()` without a machine.
 
 ### Step 6: the fake `ssh` and `wsl.exe` (§16)
@@ -1737,8 +1741,10 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   Latin-1, a character per byte, to count the bytes, then decode UTF-8 with an incremental
   decoder of your own. It keeps a character whose bytes come in two tries.
 - Pitfall: `follow_log` ends with 0 for a run not started yet, such as one waiting for its
-  cores: without `boot_id`, `_FOLLOW` reads the whole log, which doesn't exist yet. Only the
-  state read after it tells the end.
+  cores: without `boot_id` or `pid`, `_FOLLOW` reads the whole log, which doesn't exist yet. A
+  full disk can take `boot_id` and refuse `pid`. Only the state read after it tells the end.
+  A log without `pid` comes from a `run.sh` of version 0.1.0, whose end nothing tells: the stream
+  fails.
 - Pitfall: a drop can cut the stream of a run that has just ended. The state then says ended,
   and the rest of the log is still to read: follow again at once while each try brings more.
 - Pitfall: on Python 3.9, a `break` or `continue` alone in an `if` of a loop never reports its

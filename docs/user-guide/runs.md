@@ -359,6 +359,10 @@ with subprocess.Popen(provider.follow_log(ref, offset=received), stdout=subproce
   such as on a lost connection, call `follow_log(ref, received)` to go on where it stopped.
 - **The stream ends with the run.** It runs `tail -F --pid` while `run.sh` runs. When the run
   has ended, or after a reboot, it sends the rest of the log and ends.
+- **The command exits with 0 once it has sent the log.** It waits for the log of a run that has just
+  started. A run that has not started, such as one that waits for its cores, has no log: the
+  command exits with 0 at once and sends nothing. Read the run's state to know whether it has
+  ended.
 - **The command exits with `hpc.LOG_GONE` (77) when the run folder is gone.** No more log comes:
   read `tail.returncode` once the stream ends.
 - **In a ComposeUI app**, give the argv to `Job.run_process`, which streams, cancels and times

@@ -607,10 +607,11 @@ ssh <target> "setsid nohup sh <dir>/run.sh </dev/null >/dev/null 2>&1 &
   first cancel signals the run's session. After a grace, `KILL` to what is left of `run.sh`'s
   session. A run that has ended, or whose session is gone, is left as it is. Killing the local `ssh`
   alone doesn't stop the remote run.
-- **Following:** `tail -c +<N+1> -F --pid=<watcher> <log>`, streamed with `Job.run_process`. The
+- **Following:** `tail -c +<N+1> -F --pid=<watcher> <log>`, streamed with `Job.run_process`. It
+  starts once `run.sh` has made the log: `tail` exits with 1 when the log comes after it. The
   watcher ends once `run.sh` has, also where nothing reaps it. N is the number of bytes already
-  received. A dropped stream shows "Connection lost, reconnecting…" and starts again from N: every
-  5 s at first, then up to every minute.
+  received. A dropped stream shows "Connection lost, reconnecting…" and starts again from N: after
+  1 s at first, then every 30 s at most.
 
 ### Caps
 

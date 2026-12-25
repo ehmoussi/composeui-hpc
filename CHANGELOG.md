@@ -136,6 +136,11 @@ release until version 1.0.
   init.** When `run.sh` was killed there, another run could take the cores while the command went
   on. The log's stream now ends with the run there too. The problem remains when version 0.1.0
   starts another run.
+- **The command of `follow_log` no longer fails when the log comes late.** On a slow disk, it could
+  start before the run made its log. It showed the whole log, then exited with 1, so that
+  `subprocess.run(..., check=True)` raised. It now waits for the log. It also exits with 0, not 1,
+  for a run whose `pid` a full disk refused: in a ComposeUI app, the log of such a run stopped with
+  an error.
 - **A run slow to start keeps its cores, also when it is launched again.** 5 minutes after its first
   launch, such as on an overloaded machine, another run could take them, and the two ran on the same
   cores. Update ComposeUI HPC on each of your computers: the problem remains for the runs that
