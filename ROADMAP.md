@@ -494,12 +494,12 @@ Checks in order, stopping at the first failure:
    and the app's version probe. A missing solver then fails the app's check, with the app's help,
    not the probe with a generic one.
 7. The app's other extra checks.
-8. Whether `systemd-run --user --scope` works, with the properties of a run's cap. If not, a
-   warning: "Memory is not capped on this machine." With the machine's `memory_cgroup`, whether that
-   cgroup works in its place: a cgroup made there, its limits written, and a process moved into it.
-   If not, a warning that says whether `systemd-run --user` caps the runs instead. An app whose runs
-   never ask for a memory cap skips this step: the warning would only ask an administrator to change
-   the machine for nothing.
+8. Whether `systemd-run --user --scope` works with the properties of a run's cap, and its scope
+   has the memory limit. If not, a warning: "Memory is not capped on this machine." With the
+   machine's `memory_cgroup`, whether that cgroup works in its place: a cgroup made there, its
+   limits written, and a process moved into it. If not, a warning that says whether `systemd-run
+   --user` caps the runs instead. An app whose runs never ask for a memory cap skips this step: the
+   warning would only ask an administrator to change the machine for nothing.
 
 When it succeeds: "ready: 64 cores, stable — 18.1.0, dev — 18.1.0". When it fails, it shows what
 to do:
@@ -657,8 +657,10 @@ ssh <target> "setsid nohup sh <dir>/run.sh </dev/null >/dev/null 2>&1 &
     after a `KILL` of `run.sh`. A process that `run.sh` didn't end, such as one with a session of
     its own, keeps the cgroup until a removal after its end, or the machine's reboot.
   - **`systemd-run --user --scope -p MemoryMax= -p MemorySwapMax=0`.** `run.sh` first runs
-    `true` under it with the run's properties, bounded by `timeout`, and uses it only if that
-    works.
+    a check under it with the run's properties, bounded by `timeout`: the check reads the
+    memory limit of its own scope. `run.sh` uses `systemd-run` only if the limit is there. On a
+    machine in cgroup v1, or where the account doesn't get the memory controller, `systemd-run`
+    succeeds and limits nothing, except for root in cgroup v1.
 
   Where neither works, memory isn't capped, and Test connection and the views say so. The run goes
   on without the cap rather than fail: the cap protects the machine's other runs from an accident,
@@ -1410,8 +1412,9 @@ from the first version:
   cover everything but the caps, without a network.
 - **The `sshd` image:** Debian, OpenSSH server, the tools, `systemd` for `--user` scopes or not,
   and a test key. It runs the end-to-end tests: a real run, sequential, OpenMP and MPI, each
-  process's cores checked; a run ended by its time limit; one killed by the memory cap; `TMPDIR`
-  honored; a run followed by a second app instance. Marked, so that they're skipped without it.
+  process's cores checked; a run ended by its time limit; one killed by the memory cap, or
+  `uncapped` in cgroup v1; `TMPDIR` honored; a run followed by a second app instance. Marked, so
+  that they're skipped without it.
 - **The TLA+ specs** of `specs/` model a protocol that several machines, apps or sessions share,
   where a wrong order of events is rare and silent. A model checker tries every order. The first
   one, `Bookings.tla`, holds the core bookings and the start of a run (section 9): two runs never
@@ -1731,9 +1734,10 @@ first. The use cases (section 3) check each step's API; they don't decide it alo
   always run, and on an older patch release it refuses to retrieve, without an unsafe fallback.
   To decide: is the refusal acceptable, or should the companion check each member itself
   thoroughly enough to unpack without the filter?
-- **`systemd-run --user`** needs a user session (`loginctl enable-linger`) on some machines. How
-  many have it decides how often memory is capped. Elsewhere, an administrator can give the
-  account a cgroup (`memory_cgroup`): how many will is not known.
+- **`systemd-run --user`** needs a user session (`loginctl enable-linger`) on some machines, and
+  cgroup v2 on all, except for root. How many have both decides how often memory is capped.
+  Elsewhere, an administrator can give the account a cgroup (`memory_cgroup`): how many will is not
+  known.
 - **Waiting between two apps** isn't first in, first out: the first app to find free cores gets
   them. Fine while one person rarely runs from two computers at once.
 - **Notifications on the web** need the tab open, without a service worker.

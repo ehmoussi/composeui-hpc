@@ -304,7 +304,7 @@ provider = hpc.PlainProvider(machine, hpc.transport_for(machine))
 The server needs Linux, `sh`, and these tools: `tar`, `taskset`, `timeout`, `setsid`, `nohup`,
 `flock`, `tail`, `pgrep`, `pkill` and `python3` (3.6 or newer). To cap a run's memory, it also needs
 a cgroup that the administrator gives your account (the machine's `memory_cgroup`), or
-`systemd-run --user`. ComposeUI HPC installs nothing there.
+`systemd-run --user` on a server in cgroup v2. ComposeUI HPC installs nothing there.
 
 If the run doesn't start, run [Test connection](user-guide/test-connection.md). It checks the
 server step by step, and says what to do at each failure.

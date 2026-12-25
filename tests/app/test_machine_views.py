@@ -101,7 +101,7 @@ def server(machine: Machine, on_path: Callable[[str, str], None]) -> Machine:
 
     ``systemd-run`` works on it: the real one would depend on this computer's session.
     """
-    on_path("systemd-run", 'while [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n')
+    on_path("systemd-run", "exit 0\n")
     Path(machine.workspace.as_posix()).chmod(0o700)  # no warning: others can't open it
     environment = attrs.evolve(machine.environments[0], path=machine.tmpdir)
     return attrs.evolve(machine, environments=(environment,))

@@ -33,13 +33,15 @@ from composeui_hpc.runner.model import (
     RunState,
 )
 from composeui_hpc.runner.providers import PlainProvider, RunTakenOverError, WaitingForCoresError
-from composeui_hpc.runner.runfolder import earlier_path
+from composeui_hpc.runner.runfolder import MEMORY_PROBE, NO_MEMORY_LIMIT, earlier_path
 from composeui_hpc.runner.transfers import build_file_list, list_results
 from composeui_hpc.runner.transport import SSHTransport
 from tests.sshd.conftest import HOST, skip, unique_folder
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+
+    from composeui_hpc.runner.transport import Completed
 
 pytestmark = [
     pytest.mark.sshd,
@@ -237,18 +239,33 @@ def test_a_run_past_its_time_limit_is_ended(provider: PlainProvider, tmp_path: P
     assert (state.execution, state.exit_code) == (ExecutionState.timeout, 124)
 
 
+def _in_cgroup_v2(transport: SSHTransport) -> bool:
+    """Return whether the machine is in cgroup v2, where an account can cap its runs."""
+    controllers = "/sys/fs/cgroup/cgroup.controllers"
+    return transport.run(["test", "-e", controllers], timeout=DEADLINE_S).returncode == 0
+
+
+def _try_the_memory_cap(transport: SSHTransport) -> Completed:
+    """Run the check of the memory limit under ``systemd-run --user``, as ``run.sh`` does."""
+    scope = ["systemd-run", "--user", "--scope", "--quiet", "-p", "MemoryMax=64M"]
+    return transport.run(
+        [*scope, "-p", "MemorySwapMax=0", "--", "sh", "-c", MEMORY_PROBE], timeout=DEADLINE_S
+    )
+
+
 def test_a_run_past_its_memory_cap_is_killed(provider: PlainProvider, tmp_path: Path) -> None:
     """``systemd-run``'s ``MemoryMax`` kills the run: exit code 137, without a cancel.
 
-    The image runs systemd, so the cap must work there. A machine of the tester's own, named
-    by ``COMPOSEUI_HPC_SSHD_CONFIG``, may lack it: the test skips there, and says why.
+    The image runs systemd, so the cap must work there, unless Docker's computer is in cgroup
+    v1. A machine of the tester's own, named by ``COMPOSEUI_HPC_SSHD_CONFIG``, may lack it too:
+    the test skips there, and says why.
     """
     assert isinstance(provider.transport, SSHTransport)
-    probe = provider.transport.run(
-        ["systemd-run", "--user", "--scope", "--quiet", "--", "true"], timeout=DEADLINE_S
-    )
+    if not _in_cgroup_v2(provider.transport):
+        skip("the machine is in cgroup v1: systemd-run --user caps no memory")
+    probe = _try_the_memory_cap(provider.transport)
     if probe.returncode != 0:
-        reason = "systemd-run --user doesn't work on the machine: memory isn't capped"
+        reason = f"systemd-run --user doesn't cap memory on the machine: {probe}"
         if os.environ.get("COMPOSEUI_HPC_SSHD_CONFIG", ""):
             skip(reason)
         raise AssertionError(reason)
@@ -263,6 +280,27 @@ def test_a_run_past_its_memory_cap_is_killed(provider: PlainProvider, tmp_path: 
         137,
         MemoryCap.systemd,
     )
+
+
+def test_a_run_with_a_memory_limit_is_uncapped_in_cgroup_v1(
+    provider: PlainProvider, tmp_path: Path
+) -> None:
+    """``systemd-run`` works there and limits nothing: the run goes past its limit, and says so."""
+    assert isinstance(provider.transport, SSHTransport)
+    if _in_cgroup_v2(provider.transport):
+        skip("the machine is in cgroup v2, where systemd-run --user caps memory")
+    probe = _try_the_memory_cap(provider.transport)
+    if probe.returncode != NO_MEMORY_LIMIT:  # systemd-run fails: the run would be uncapped for that
+        reason = f"systemd-run --user doesn't work on the machine, or caps root's runs: {probe}"
+        if os.environ.get("COMPOSEUI_HPC_SSHD_CONFIG", ""):
+            skip(reason)
+        raise AssertionError(reason)
+    attempt = _attempt(provider, _solver("--memory", "128"), Resources(memory_mb=64))
+    ref = _start(provider, attempt, tmp_path / "case")
+
+    state = _wait_for_state(provider, ref, *_ENDED)
+
+    assert (state.execution, state.memory_cap) == (ExecutionState.completed, MemoryCap.uncapped)
 
 
 def test_the_run_s_temporary_folder_is_the_machine_s(

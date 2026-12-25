@@ -100,14 +100,21 @@ The steps run in this order:
   limit. With the machine's `memory_cgroup`, the step checks that a cgroup can be made there and
   a process moved into it. If not, its warning says whether `systemd-run --user` caps the runs
   instead. Without `memory_cgroup`, the step checks that
-  `systemd-run --user --scope` works, with the properties of a run's cap.
+  `systemd-run --user --scope` works with the properties of a run's cap, and that the memory
+  limit is set there.
 
 When an environment's folder doesn't exist, the help shows the command that makes it on the
 machine, `mkdir -p <folder>`. Test connection doesn't make it: the folder is the solver's, and a
 mistyped path must show as one.
 
-The `memory_cap` warning shows the command that fixes it on most machines:
-`loginctl enable-linger`, which the machine's administrator runs.
+The `memory_cap` warning says what the machine's administrator can do:
+
+- **With a `memory_cgroup` that doesn't work,** it says how to give the account this cgroup.
+- **Without `memory_cgroup`, when `systemd-run --user` doesn't work,** it shows the command that
+  fixes it on most machines: `loginctl enable-linger`.
+- **Without `memory_cgroup`, when `systemd-run --user` works but sets no limit,** the machine is in
+  cgroup v1, or the account doesn't get the memory controller. For cgroup v1, it shows the kernel
+  parameter that turns cgroup v2 on: `systemd.unified_cgroup_hierarchy=1`.
 
 ## The app's hooks
 

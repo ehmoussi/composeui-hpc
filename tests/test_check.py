@@ -82,7 +82,7 @@ def reach(
 ) -> tuple[Machine, Transport]:
     """Return a machine of each kind and its transport, with ``systemd-run`` that works."""
     # the real systemd-run would depend on this computer's session
-    on_path("systemd-run", 'while [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n')
+    on_path("systemd-run", "exit 0\n")
     if request.param == "ssh":
         root = request.getfixturevalue("fake_ssh")
         assert isinstance(root, Path)
@@ -752,6 +752,39 @@ def test_systemd_run_is_checked_with_the_properties_of_a_run(
     assert "Unknown assignment" in _warning(results[-2]).output
 
 
+def test_a_scope_with_a_memory_limit_caps_memory(
+    reach: tuple[Machine, Transport], scope: Callable[[str, dict[str, str]], None]
+) -> None:
+    """The limit is read in the scope, through the machine's shell: its quoting must hold."""
+    machine, transport = reach
+    scope("0::/user/run.scope\n", {"user/run.scope/memory.max": "1073741824\n"})
+
+    results = _results(machine, transport)
+
+    assert _succeeded(results[-2]).message == "Memory can be capped."
+
+
+def test_a_systemd_run_that_sets_no_limit_warns_with_its_own_help(
+    reach: tuple[Machine, Transport], scope: Callable[[str, dict[str, str]], None]
+) -> None:
+    """In cgroup v1, ``systemd-run`` works and limits nothing: a user session changes nothing."""
+    machine, transport = reach
+    scope("5:memory:/user\n1:name=systemd:/user/run.scope\n", {})
+
+    results = _results(machine, transport)
+
+    assert _steps(results)[-2:] == [
+        (CheckStep.memory_cap, CheckWarning),
+        (CheckStep.ready, CheckSucceeded),
+    ]
+    warning = _warning(results[-2])
+    assert "systemd-run --user works, but sets no memory limit" in str(warning.message)
+    assert "needs cgroup v2" in warning.help[0].text
+    assert warning.help[1].text == "systemd.unified_cgroup_hierarchy=1"
+    assert _commands(warning) == []  # a kernel parameter isn't a command to run
+    assert "sets no memory limit here" in warning.output
+
+
 def test_a_memory_cgroup_that_works_caps_memory_without_systemd_run(
     reach: tuple[Machine, Transport], on_path: Callable[[str, str], None], tmp_path: Path
 ) -> None:
@@ -795,7 +828,7 @@ def test_a_memory_cgroup_that_doesn_t_work_warns_with_its_help(
     then = "Runs are capped by systemd-run --user instead."
     if systemd_run is not None:
         on_path("systemd-run", systemd_run)
-        then = "systemd-run --user doesn't work either: memory is not capped on this machine."
+        then = "systemd-run --user can't cap it either: memory is not capped on this machine."
     (tmp_path / "not-a-cgroup").mkdir()
     cgroup = remote_path(tmp_path / folder)
 

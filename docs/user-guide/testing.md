@@ -90,8 +90,8 @@ def test_a_run_brings_its_results_back(server: hpc.Machine, tmp_path: Path) -> N
   `server`. Close the app, and end ComposeUI's `running_services(checks.service)`, in a fixture
   that requests `ssh`: pytest ends that fixture first.
 - **The caps depend on your computer.** Without a `memory_cgroup`, where `systemd-run --user`
-  doesn't work, such as in a container, a run gets no memory cap, and Test connection says so
-  with a warning.
+  can't cap the memory, such as in a container or in cgroup v1, a run gets no memory cap, and Test
+  connection says so with a warning.
 
 ## A connection that fails
 

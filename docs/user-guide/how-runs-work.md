@@ -131,8 +131,9 @@ The files of the run folder come in this order, each written by one part of Comp
    environment's `bin` first on `PATH`. It turns off the MPI libraries' own binding.
 8. With a memory limit, chooses the memory cap. With the machine's `memory_cgroup`, it makes a
    cgroup there and writes `cgroup` to `memory_cap` if that works. Otherwise, it tries
-   `systemd-run --user` with the run's properties, for 10 s at most, and writes `systemd` if it
-   works. Otherwise, it writes `uncapped`. A line in the log says each way that doesn't work.
+   `systemd-run --user` with the run's properties, for 10 s at most, and writes `systemd` if the
+   memory limit is set there. Otherwise, it writes `uncapped`. A line in the log says each way that
+   doesn't work.
 9. Ends with the exit code `143` if a cancel came before this point: the command never starts.
 10. Starts `watch.py` with the machine's `python3`, and waits for it. `watch.py` starts the command
     under its caps. The first of a cancel and the time limit sends `TERM` to the command, and
@@ -193,8 +194,12 @@ systemd-run --user --scope --quiet --unit=chpc-<run-id>-<attempt> \
   the entrypoint needs `--cap-add SYS_ADMIN` to mount them again writable.
 - **A cap that doesn't work is left out.** The run goes on without a memory cap, rather than
   fail. `memory_cap` says which cap applies, and the details of the run show it.
+- **`systemd-run --user` needs cgroup v2,** with the memory controller given to the account. In
+  cgroup v1, it succeeds and limits nothing, except for root: `run.sh` reads the limit, and writes
+  `uncapped` without one.
 - **`MemorySwapMax=0` is needed.** With swap, a run past `MemoryMax` would go on in the swap,
-  never killed.
+  never killed. Cgroup v1 ignores it: root's run there is held to its memory, but can go on in the
+  swap.
 - **The ranks stay on the run's cores.** `run.sh` turns off the MPI libraries' own binding
   (`OMPI_MCA_hwloc_base_binding_policy=none`, `PRTE_MCA_hwloc_default_binding_policy=none` for
   Open MPI 5, `HYDRA_BIND=none`).
