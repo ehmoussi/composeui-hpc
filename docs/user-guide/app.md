@@ -285,8 +285,9 @@ a file of its own, as the minimal app does.
   states.
 - **Each state is a field of its own.** `execution` is `None` until the machine was read once.
   `transfer` is the *transfer state*: where the inputs or the results are, such as `sending` or
-  `retrieved`. `transfer_reason` says why a transfer failed. `connection` says whether the app
-  reaches the machine. See [Four states](core-concepts.md#four-states-kept-apart).
+  `retrieved`. `transfer_reason` says why the transfer is in its state, such as why it failed.
+  `connection` says whether the app reaches the machine. See
+  [Four states](core-concepts.md#four-states-kept-apart).
 - **The run folder on the machine stays the authority.** The record is an index of it.
 
 ## Start and follow
@@ -657,14 +658,19 @@ with refusals_shown():
 The files come into a folder of the run's own there, named after the attempt, as in a study:
 `record.choice.into`. `into=` serves this retrieval only: the run's record keeps its input folder.
 When the app stops during the retrieval, the next Open goes on with the same files, in the same
-place. If `other_folder` is gone by then, the state is `destination_missing`. A study whose folder
-moved: see [A study that moved](app-sessions.md#a-study-that-moved).
+place. If `other_folder` is gone by then, the state is `destination_missing`, or still
+`retrieved` for a run that was so before. A study whose folder moved: see
+[A study that moved](app-sessions.md#a-study-that-moved).
 
 `can_retrieve(record)` says whether a run can be retrieved now. It accepts a run that has ended,
 whose transfer state is `sent`, `waiting_for_choice`, `retrieved`, `partly_retrieved`, `failed`
 or `destination_missing`. It refuses a run that is being sent or retrieved, a run that another
 computer or app took over, a run removed or abandoned, and a run whose folder was removed after its
 retrieval. `jobs.retrieve` refuses those with `RequestRefusedError`.
+
+A run that was `retrieved` stays so when you retrieve it again and that fails, such as when its
+folder is gone from the machine. Its `transfer_reason` says why, and the app shows it in a
+notification. `record.choice` says where its files are.
 
 **Copies of a run that goes on.** `jobs.copy(run_id, files)` copies its files as they are now
 into `results/<run ID>/copies/<local time>/`.
@@ -740,6 +746,8 @@ jobs = RunJobs(main_view, model.runs.records, CHECKS, add_to_study, transfer_end
   at once.
 - **It is called again each time the attempt comes back to one of these states,** such as a
   failed retrieval retrieved again: `failed`, then `retrieved`.
+- **A `retrieved` record with a `transfer_reason`** is one of a run retrieved before, whose new
+  retrieval failed. `record.choice` says where its files are: the new place when they all came.
 - **`waiting_for_choice` gets no call:** the files come once the user chooses. Nor do `removed`
   and `abandoned`: the user asked for them.
 - **It runs in a job's thread,** after the state is written, as `add_to_study` does. Write to a

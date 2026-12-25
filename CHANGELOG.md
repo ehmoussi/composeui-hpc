@@ -15,7 +15,8 @@ release until version 1.0.
   retrieved, and "Remove from the machine…" counts it among the files that would be lost.
 - **`RunRecord.choice` is what the user chose at the run's last retrieval,** a `RetrievalChoice`:
   the files, and the run's folder in the one of "Retrieve into…". It is `None` when every file came
-  by itself. `RunRecord.received` holds each file that came whole.
+  by itself. A retrieval that leaves the run `retrieved` without its files gives the choice before
+  it back. `RunRecord.received` holds each file that came whole.
 - **`PlainProvider` takes the name of its app.** With the new argument `app`, a run that it takes
   over is refused to your computer's other apps that have a name. `RunChecks` gives it by itself.
   `RunTakenOverError`, `ObservedRun`, `StoredRun` and `RunResults` say `other_app`.
@@ -36,6 +37,7 @@ release until version 1.0.
 - **At its time limit, only the first process of a run's command gets `TERM`.** The processes that
   it started got it too. They now get theirs once the first one has ended. A shell script that traps
   `TERM` must pass it on to its solver, or the solver can be killed before it saves its results.
+- The records move to version 10 as they open. An app with an older ComposeUI HPC then refuses them.
 
 ### Fixed
 
@@ -101,6 +103,10 @@ release until version 1.0.
   address. The app then looked for it at the new one, and refused to change the address back. The
   run is now refused, and nothing is sent. So it is when you change the machine's name, workspace or
   kind, or remove it. Retry, "Take over" and "Follow again" are refused in the same way.
+- **A retrieved run stays retrieved when you retrieve its files again and that fails.** After a
+  change of its machine's address, the run showed as failed, and the app refused to change the
+  address back. A notification now says why the retrieval failed. `transfer_ended` then gets a
+  `retrieved` record with a `transfer_reason`.
 - **A removed run no longer shows as going on.** When you removed a run before the app read that it
   had ended, the app checked it for ever, and its machine couldn't be removed.
 - **A run no longer computes when the machine's disk is full as it starts.** `run.sh` started the

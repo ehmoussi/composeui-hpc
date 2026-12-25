@@ -84,6 +84,13 @@ class RetrievalChoice:
 
 
 @attrs.frozen
+class RetrievedBefore:
+    """A run already ``retrieved`` when a retrieval starts, and what the user had chosen then."""
+
+    choice: Optional[RetrievalChoice]
+
+
+@attrs.frozen
 class RunRecord:
     """What the app knows of one attempt of a run: the run, the attempt, and its states apart.
 
@@ -93,7 +100,8 @@ class RunRecord:
     from the machine, whose ``remove_after_retrieval`` says so. The transfer stays ``retrieved``.
     ``removed_from_machine`` also counts the folder that the user removed.
     ``choice`` is what the user chose at the last retrieval that they asked for: ``None`` when
-    every file came by itself.
+    every file came by itself. When that retrieval leaves the run ``retrieved`` without its files,
+    ``choice`` is the one of the retrieval before.
     ``received`` holds each file that a retrieval brought whole to this computer, also when the
     machine couldn't note it in its ``retrieved`` file. It can be deleted from here since.
     """
@@ -194,7 +202,8 @@ _STATES = _STATES_2.replace(
     removed_after_retrieval INTEGER NOT NULL DEFAULT 0,
     memory_cap TEXT,
     choice TEXT,
-    received TEXT NOT NULL DEFAULT '[]',""",
+    received TEXT NOT NULL DEFAULT '[]',
+    retrieved_before TEXT,""",
 )
 
 
@@ -251,6 +260,11 @@ def _choice(db: sqlite3.Connection) -> None:
     """Note what the user chose, and the files received, from version 9: none is known yet."""
     db.execute("ALTER TABLE states ADD COLUMN choice TEXT")
     db.execute("ALTER TABLE states ADD COLUMN received TEXT NOT NULL DEFAULT '[]'")
+
+
+def _retrieved_before(db: sqlite3.Connection) -> None:
+    """Note what a run had before its retrieval goes on, from version 10: none is known yet."""
+    db.execute("ALTER TABLE states ADD COLUMN retrieved_before TEXT")
 
 
 class RunRecordTable(SqliteTable):
@@ -815,6 +829,31 @@ def put_back(
             records.relocate(attempt.run_id, record.run.request.input_folder)
 
 
+def note_before(
+    records: RunRecordTable, attempt: Attempt, before: Optional[RetrievedBefore]
+) -> None:
+    """Note what the attempt had before the retrieval that starts, for one that a stop cuts."""
+    with records.connection() as db:
+        db.execute(
+            "UPDATE states SET retrieved_before = ? WHERE run_id = ? AND number = ?",
+            (
+                None if before is None else serialization.to_json(before),
+                attempt.run_id,
+                attempt.number,
+            ),
+        )
+
+
+def read_before(records: RunRecordTable, attempt: Attempt) -> Optional[RetrievedBefore]:
+    """Return what ``note_before`` noted for the attempt's last retrieval."""
+    with records.reading() as db:
+        (text,) = db.execute(
+            "SELECT retrieved_before FROM states WHERE run_id = ? AND number = ?",
+            (attempt.run_id, attempt.number),
+        ).fetchone()
+    return None if text is None else serialization.from_json(text, RetrievedBefore)
+
+
 def note_launch(records: RunRecordTable, attempt: Attempt, reason: Optional[str]) -> None:
     """Write why the last launch of a waiting attempt failed, or ``None`` when it didn't.
 
@@ -991,7 +1030,7 @@ class RunRecords(SqliteDatabase):
     """
 
     records = table(RunRecordTable)
-    schema_version: ClassVar[int] = 9
+    schema_version: ClassVar[int] = 10
     migrations: ClassVar[Mapping[int, Callable[[sqlite3.Connection], None]]] = {
         1: _attempt_states,
         2: _abandoned_state,
@@ -1001,6 +1040,7 @@ class RunRecords(SqliteDatabase):
         6: _removed_after_retrieval,
         7: _memory_cap,
         8: _choice,
+        9: _retrieved_before,
     }
 
 
