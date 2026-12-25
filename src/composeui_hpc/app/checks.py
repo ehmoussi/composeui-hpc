@@ -157,10 +157,11 @@ class RunChecks:
 
         self._model = Records
         # the takeovers that the sessions' jobs start and end: a holder read across one of
-        # them may be the one before it (``taken_over``)
+        # them may be the one before it (``taken_over``). Each run taken over now has the event of
+        # each takeover's end: a session can start one just before another's ends
         self._takeovers_lock = threading.Lock()
         self._takeovers = 0
-        self._taking: set[str] = set()
+        self._taking: dict[str, tuple[threading.Event, ...]] = {}
 
         def run_checks(context: ServiceContext) -> Iterator[_Checker]:
             """Check the machines that have runs going on, until the app stops."""
@@ -233,17 +234,38 @@ class RunChecks:
             return self.through(provider.machine, held.inner)
         return self.through(provider.machine, held.to_file(path))
 
-    def start_takeover(self, run_id: str) -> None:
-        """Note that a job of a session takes the run over now."""
+    def start_takeover(self, run_id: str) -> threading.Event:
+        """Note that a job of a session takes the run over now; return the event of its end."""
+        ended = threading.Event()
         with self._takeovers_lock:
-            self._taking.add(run_id)
+            self._taking[run_id] = (*self._taking.get(run_id, ()), ended)
             self._takeovers += 1
+        return ended
 
-    def end_takeover(self, run_id: str) -> None:
-        """Note that the takeover of the run has ended, whatever its outcome."""
+    def end_takeover(self, run_id: str, ended: threading.Event) -> None:
+        """Note that the takeover of the run has ended, whatever its outcome, and set ``ended``.
+
+        ``ended`` is the event that ``start_takeover`` returned.
+        """
         with self._takeovers_lock:
-            self._taking.discard(run_id)
+            others = tuple(event for event in self._taking[run_id] if event is not ended)
+            # in one step: ``takeover_of`` reads without the lock
+            if others:
+                self._taking[run_id] = others
+            else:
+                del self._taking[run_id]
             self._takeovers += 1
+        ended.set()
+
+    def takeover_of(self, run_id: str) -> Optional[threading.Event]:
+        """Return the event that the end of the run's takeover sets, or ``None`` without one.
+
+        The takeover can be another session's: it keeps the run's claims until this end.
+        """
+        # without the lock: a job writes under it (``taken_over``), and the write can wait for
+        # the main thread, which calls this
+        events = self._taking.get(run_id)
+        return None if events is None else events[0]
 
     def takeovers(self) -> int:
         """Return how many takeovers started or ended so far: read it before a holder."""

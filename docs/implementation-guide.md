@@ -1765,9 +1765,9 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   no toolkit shows (`Jobs.wait(until=...)`), locally and over the fake `ssh`. The app of the
   tests is in `tests/app/runs.py`, and its fixtures in `tests/app/conftest.py`.
   `tests/app/test_retrieval.py` owns the retrieval: the folders, the choice, each end state,
-  the retries, a cancel during a retry, Open, the end of a takeover, the queue, the copies, and the
-  last copy of the results: files deleted here, a takeover into another folder, two sessions, the
-  order of the `fsync` and the removal.
+  the retries, a cancel during a retry, Open, the jobs that Open drops, the end of a takeover, the
+  queue, the copies, and the last copy of the results: files deleted here, a takeover into another
+  folder, two sessions, the order of the `fsync` and the removal.
 - Views: start with `RunTable` and `RunLog` (done, in `app/views/runs.py`), then
   `MachinesScreen` and `TestConnection`, then the dialogs. A view shows what the app gives it
   and tells the app with a signal: `RunTable.show(records)` and `cancel_clicked`,
@@ -1823,13 +1823,19 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   nobody holds: the user takes it over, cancels it, then removes it.
 - Pitfall: the session's look for the ended runs can run already when a run is taken over. It would
   retrieve the run before the app's `add_to_study` has returned. `RunJobs` keeps the runs that it
-  takes over in `_taking`: until the job ends, nothing of them is retrieved, copied, relocated or
-  tried again. `RunChecks.start_takeover` tells the service: a holder read across the takeover
-  writes no `taken_over`.
+  takes over in `_taking`: until the job ends, they aren't copied, relocated or tried again.
+  `RunChecks.start_takeover` tells the service and every session: nothing of them is retrieved, and
+  a holder read across the takeover writes no `taken_over`.
 - Pitfall: a look during a takeover leaves the run, and the takeover's end may write nothing, so no
-  look follows it: a run recorded as ended would wait for the next one, up to 30 s. The end of the
-  job starts the retrieval. Open drops the outcome of this job, so `follow` starts another job,
-  which waits for the takeover's end, then looks again.
+  look follows it: a run recorded as ended would wait for the next one, up to 30 s. So a session
+  that finds a run taken over, by itself or by another session of the app, waits for the event of
+  `RunChecks.takeover_of`, then looks again. `end_takeover` sets it last, once the claims are
+  released, and `start_takeover` comes before the claims. Another session's takeover can so begin
+  before the first one's end: each has its own event.
+- Pitfall: Open drops the session's jobs. They go on, but ComposeUI no longer tells the session what
+  they write: the end that a cancel records would wait for the next look. `RunJobs._start_job`
+  notes the end of each job that can leave an ended run to retrieve, and `follow` waits for the ends
+  of those that go on. One task, `_waiting`, waits for all the ends, and looks again after each one.
 - Pitfall: a new record is `waiting_to_send`. An app stopped during `add_to_study` would leave a
   cut send, and `follow` removes the folder of one. So the record is `sent` at once.
 - Pitfall: a read of the stored runs that the user left, by another selection, can still end

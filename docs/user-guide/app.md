@@ -527,8 +527,9 @@ if can_retry(record):
 ## Find the runs again after Open
 
 *Open* is ComposeUI's open of a study file. Connect `follow` to the main view's `loaded` signal,
-with the study's run IDs, as `App.opened` does. `loaded` comes at Open and at New: each one stops
-the session's jobs, and `follow` starts its look for the ended runs again.
+with the study's run IDs, as `App.opened` does. `loaded` comes at Open and at New: each one drops
+the session's jobs. Those that act on a run, such as a cancel or a takeover, go on. `follow` starts
+the look for the ended runs again.
 
 <!-- not run -->
 ```python
@@ -598,8 +599,9 @@ with refusals_shown():
 `RunJobs` retrieves the results of each run that ends, in a job, with no call of yours: when the
 checking task reads the end, after a cancel, after a takeover, and after Open. Each session looks at
 the records as they change, and every 30 s (`RunChecks(every=...)`): a retrieval that a closed
-session left goes on in another one. Each session retrieves the ended runs of every study, not only
-of its own. One session at a time retrieves a run (see
+session left goes on in another one. A cancel, a takeover, a "Follow again" or a retrieval goes on
+when the user opens a study: the session looks again as soon as it ends. Each session retrieves the
+ended runs of every study, not only of its own. One session at a time retrieves a run (see
 [Two sessions on one run](app-sessions.md#two-sessions-on-one-run)). While no session is open,
 such as a web app with no tab, the runs are checked, and the ended ones wait for a session.
 
@@ -652,7 +654,8 @@ such as a web app with no tab, the runs are checked, and the ended ones wait for
 <!-- not run -->
 ```python
 with refusals_shown():
-    job = jobs.retrieve(record.attempt, files, into=other_folder)  # None while one goes on
+    # None while a retrieval or a takeover goes on
+    job = jobs.retrieve(record.attempt, files, into=other_folder)
 ```
 
 The files come into a folder of the run's own there, named after the attempt, as in a study:
