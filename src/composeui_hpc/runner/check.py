@@ -21,6 +21,7 @@ from composeui_hpc.runner.cores import CoreListError, format_cores, parse_cores
 from composeui_hpc.runner.hooks import HelpLine, Message
 from composeui_hpc.runner.machines import MachinesError, transport_for
 from composeui_hpc.runner.model import ALL_CORES, SSH, WSL, Local, Machine
+from composeui_hpc.runner.runfolder import MEMORY_PROBE, NO_MEMORY_LIMIT
 from composeui_hpc.runner.transport import (
     CommandTimeoutError,
     ConnectionFailedError,
@@ -164,7 +165,8 @@ folder workspace "$ws"
 folder tmpdir "$tmp"
 """
 
-# with the properties of a run's cap, as run.sh tries them: a systemd may refuse one
+# with the properties of a run's cap, as run.sh tries them: a systemd may refuse one. The script
+# to run, MEMORY_PROBE, follows
 _MEMORY_CAP = [
     "systemd-run",
     "--user",
@@ -175,7 +177,8 @@ _MEMORY_CAP = [
     "-p",
     "MemorySwapMax=0",
     "--",
-    "true",
+    "sh",
+    "-c",
 ]
 # a cgroup in the machine's memory cgroup, its limits, and a process moved in, as run.sh does
 _MEMORY_CGROUP = r"""if [ ! -e "$1/cgroup.procs" ]; then
@@ -759,11 +762,29 @@ def _check_memory_cap(
         return _check_memory_cgroup(
             machine, transport, machine.memory_cgroup, timeout=timeout, windows=windows
         )
+    command = [*_MEMORY_CAP, MEMORY_PROBE]
     completed = _run(
-        CheckStep.memory_cap, machine, transport, _MEMORY_CAP, timeout=timeout, windows=windows
+        CheckStep.memory_cap, machine, transport, command, timeout=timeout, windows=windows
     )
     if completed.returncode == 0:
         return CheckSucceeded(CheckStep.memory_cap, Message("Memory can be capped."))
+    if completed.returncode == NO_MEMORY_LIMIT:
+        return CheckWarning(
+            CheckStep.memory_cap,
+            Message(
+                "Memory is not capped on this machine: systemd-run --user works, but sets no "
+                "memory limit."
+            ),
+            (
+                HelpLine(
+                    "The limit needs cgroup v2, with the memory controller given to the account. "
+                    "Ask the machine's administrator. On a machine in cgroup v1, this kernel "
+                    "parameter turns cgroup v2 on:"
+                ),
+                HelpLine("systemd.unified_cgroup_hierarchy=1"),
+            ),
+            output=_output(completed),
+        )
     return CheckWarning(
         CheckStep.memory_cap,
         Message("Memory is not capped on this machine: systemd-run --user doesn't work."),
@@ -797,8 +818,9 @@ def _check_memory_cgroup(
             Message("Memory can be capped in {cgroup}.", cgroup=cgroup.as_posix()),
         )
     # runs try systemd-run --user then: say whether it caps them
+    command = [*_MEMORY_CAP, MEMORY_PROBE]
     systemd = _run(
-        CheckStep.memory_cap, machine, transport, _MEMORY_CAP, timeout=timeout, windows=windows
+        CheckStep.memory_cap, machine, transport, command, timeout=timeout, windows=windows
     )
     if systemd.returncode == 0:
         message = Message(
@@ -809,7 +831,7 @@ def _check_memory_cgroup(
     else:
         message = Message(
             "Memory can't be capped in {cgroup}: the account can't make a cgroup there and "
-            "move a process into it. systemd-run --user doesn't work either: memory is not "
+            "move a process into it. systemd-run --user can't cap it either: memory is not "
             "capped on this machine.",
             cgroup=cgroup.as_posix(),
         )

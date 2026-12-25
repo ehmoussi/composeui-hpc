@@ -438,15 +438,21 @@ export OMP_NUM_THREADS=4 TMPDIR=/local/tmp PATH=/opt/solver/18.1.0/bin:"$PATH"
 export OMPI_MCA_hwloc_base_binding_policy=none HYDRA_BIND=none
 export PRTE_MCA_hwloc_default_binding_policy=none
 
-# the memory cap, where systemd-run --user works: the run goes on without it elsewhere
+# the memory cap, where systemd-run --user sets it: the run goes on without it elsewhere
 if timeout 10 systemd-run --user --scope --quiet -p MemoryMax=8192M -p MemorySwapMax=0 \
-    -- true >/dev/null 2>&1; then
+    -- sh -c 'p=$(sed -n "s/^0:://p" /proc/self/cgroup)
+[ -n "$p" ] && read -r v < "/sys/fs/cgroup$p/memory.max" && [ "$v" != max ] && exit 0
+s=$(sed -n "s/^[0-9]*:name=systemd://p" /proc/self/cgroup)
+m=$(sed -n "s/^[0-9]*:memory://p" /proc/self/cgroup)
+[ -n "$m" ] && [ "$m" = "$s" ] && read -r v < "/sys/fs/cgroup/memory$m/memory.limit_in_bytes" &&
+  [ "$v" -lt 9000000000000000000 ] && exit 0
+echo "systemd-run works, but sets no memory limit here."; exit 3' >/dev/null 2>&1; then
   set -- systemd-run --user --scope --quiet --unit=chpc-20261128-142501-3f9a2c7e-1 \
     -p MemoryMax=8192M -p MemorySwapMax=0 --
   chpc_put memory_cap systemd
 else
   set --
-  echo "The memory isn't capped: systemd-run --user doesn't work on this machine."
+  echo "The memory isn't capped: systemd-run --user can't cap it on this machine."
   chpc_put memory_cap uncapped
 fi
 if [ -n "$chpc_cancel" ] || [ -e "$chpc_dir/cancel_requested" ]; then
@@ -587,10 +593,12 @@ Why it looks like this:
 - **`run.sh` tries `systemd-run --user` itself** (§9), at the launch, rather than rely on a Test
   connection of the past. Without the try, a run with a memory limit would fail at once on a machine
   without a user session of systemd. The try gives the run's properties: a `systemd-run` that
-  refuses one leaves the run uncapped too. The try is bounded by `timeout`: a user bus that doesn't
-  answer must not hold the run, and `sh` runs a trap only once its foreground command ends. It comes
-  before the last check of `cancel_requested`, which catches a cancel during the try. Its output
-  goes nowhere: only one line in the log says that the memory isn't capped.
+  refuses one leaves the run uncapped too. The try reads the limit in its scope (`MEMORY_PROBE`):
+  in cgroup v1, `systemd-run` succeeds and limits nothing, except for root, whose swap stays free.
+  The try is bounded by `timeout`: a user bus that doesn't answer must not hold the run, and `sh`
+  runs a trap only once its foreground command ends. It comes before the last check of
+  `cancel_requested`, which catches a cancel during the try. Its output goes nowhere: only one line
+  in the log says that the memory isn't capped.
 - **The cap's words are the positional parameters,** set with `set --`, and given as `"$@"`.
   A variable expanded without quotes would split on the `IFS` of a setup line. The setup lines
   run before the try: they can't change them.
@@ -618,23 +626,24 @@ runs `run.sh` with `sh` on Linux: the command's exit code, `pid` and `boot_id`, 
 reaches the command, a cancel during the setup lines, `run/` missing, a `boot_id` or
 a `pid` that a link to `/dev/full` refuses, where the command never starts, and a run with a memory
 limit where `systemd-run` fails: it ends with `0`, and `memory_cap` says `uncapped`. A `systemd-run`
-that doesn't answer is given up at its bound, cut to 1 s, and a cancel during the try never starts
-the command. A plain folder with a `cgroup.procs` stands in for a memory cgroup: `run.sh` writes its
-limits there and moves the command in. A folder without `cgroup.procs`, or missing, leaves the cap
-to `systemd-run`, and nothing is made there. A fake `rmdir` that fails at first shows the tries, and
-their bound. The contract tests check that `remove` takes a cgroup left. The real cgroup needs a
-container where the account's sessions start under it. It makes the folder on `LocalTransport` and
-on the fake `ssh`: the modes, an existing folder left unchanged, a missing workspace, and a folder
-half made removed. It reads a hand-written `request.json`. No process that the command left goes on
-once `exit_code` is written: after its own end, the time limit, a cancel, and setup lines that set
-`IFS` or `set -e`. One that ends alone gets no signal, and one that no signal ends doesn't hold the
-run for ever. The command notes each `TERM`: one for two cancels, and for a cancel before or after
-the time limit. A setup line puts a clock that the test
-moves before `watch.py`'s own code: no test waits for a time limit. A cancel that comes before
-`watch.py` runs its program isn't lost: the command never starts. The time limit's `KILL` gives
-`124`, or `canceled` after a cancel. The limit and the command's code hold once `run.sh` was killed.
-A `watch.py` that is killed leaves no command. The setup lines' own `python3`, `PYTHONHOME` and
-`LD_LIBRARY_PATH` reach the command alone. `watch.py` is ASCII, and parses as Python 3.6.
+that works without a limit in its scope, as in cgroup v1, gives `uncapped` too: files of the test's
+stand in for `/proc/self/cgroup` and `/sys/fs/cgroup`. A `systemd-run` that doesn't answer is given up at its bound, cut to 1 s,
+and a cancel during the try never starts the command. A plain folder with a `cgroup.procs` stands in
+for a memory cgroup: `run.sh` writes its limits there and moves the command in. A folder without
+`cgroup.procs`, or missing, leaves the cap to `systemd-run`, and nothing is made there. A fake
+`rmdir` that fails at first shows the tries, and their bound. The contract tests check that `remove`
+takes a cgroup left. The real cgroup needs a container where the account's sessions start under it.
+It makes the folder on `LocalTransport` and on the fake `ssh`: the modes, an existing folder left
+unchanged, a missing workspace, and a folder half made removed. It reads a hand-written
+`request.json`. No process that the command left goes on once `exit_code` is written: after its own
+end, the time limit, a cancel, and setup lines that set `IFS` or `set -e`. One that ends alone gets
+no signal, and one that no signal ends doesn't hold the run for ever. The command notes each `TERM`:
+one for two cancels, and for a cancel before or after the time limit. A setup line puts a clock that
+the test moves before `watch.py`'s own code: no test waits for a time limit. A cancel that comes
+before `watch.py` runs its program isn't lost: the command never starts. The time limit's `KILL`
+gives `124`, or `canceled` after a cancel. The limit and the command's code hold once `run.sh` was
+killed. A `watch.py` that is killed leaves no command. The setup lines' own `python3`, `PYTHONHOME`
+and `LD_LIBRARY_PATH` reach the command alone. `watch.py` is ASCII, and parses as Python 3.6.
 
 ### Step 5: the plain-machine provider (§9)
 
@@ -876,12 +885,13 @@ Done: `runner/check.py` and `runner/hooks.py`.
      that name the environment run after it. When the probe fails, they run first: the first
      that fails is shown in place of the probe's failure.
   5. `extra`: the app's other checks.
-  6. `memory_cap`: `systemd-run --user --scope --quiet` with a run's properties, `-- true`: a
-     systemd that refuses one caps no run. With a machine's `memory_cgroup`, a cgroup made there,
-     its limits written, a process moved into it, then removed, as `run.sh` does; where it fails,
-     `systemd-run` is tried, and the warning says whether it caps the runs. A failure is a
-     warning. Hooks whose `caps_memory` is `False` skip
-     it.
+  6. `memory_cap`: `systemd-run --user --scope --quiet` with a run's properties and `MEMORY_PROBE`,
+     as `run.sh` does: a systemd that refuses a property, or a scope without the limit, caps no run.
+     The exit code `NO_MEMORY_LIMIT` tells a scope without the limit from a `systemd-run` that
+     fails: the help isn't the same. With a machine's `memory_cgroup`, a cgroup made there, its
+     limits written, a process moved into it, then removed, as `run.sh` does; where it fails,
+     `systemd-run` is tried, and the warning says whether it caps the runs. A failure is a warning.
+     Hooks whose `caps_memory` is `False` skip it.
 - `runner/hooks.py` holds what the app gives: `CheckHooks`, a `Protocol` with
   `version_probe(environment) -> Optional[Command]`, `extra_checks(machine) ->
   Sequence[ExtraCheck]` and the property `caps_memory -> bool`. A `Protocol` gives no default to
@@ -932,13 +942,14 @@ Pitfalls:
 
 Tests: `tests/test_check.py` runs each step on the local machine and over the fake `ssh`. A fake
 tool first on `PATH` plays a machine that isn't fit: another system, a `tail` without `--pid` (as
-BusyBox's), an old `python3`, cores that can't be read, no `sh`, no `systemd-run`, no free space or
-mode. A copy of `PATH` without one program plays a missing tool. `FAKE_SSH_FAIL` plays each failed
-login, with the Linux and the Windows samples (`FAKE_SSH_SYSTEM=windows`), and `hang` a login that
-doesn't answer. Other tests cover the cores, the workspace, the environments, the app's checks, and
-a command past its timeout. Those of `run_check_command` cover its text, its codes, and a stream in
-ASCII that must hold each step before the next one starts. `tests/test_transport.py` checks the 127
-of a missing program on both transports.
+BusyBox's), an old `python3`, cores that can't be read, no `sh`, no `systemd-run` or one that sets
+no limit, no free space or mode. A copy of `PATH` without one program plays a missing tool.
+`FAKE_SSH_FAIL` plays each failed login, with the Linux and the Windows samples
+(`FAKE_SSH_SYSTEM=windows`), and `hang` a login that doesn't answer. Other tests cover the cores,
+the workspace, the environments, the app's checks, and a command past its timeout. Those of
+`run_check_command` cover its text, its codes, and a stream in ASCII that must hold each step before
+the next one starts. `tests/test_transport.py` checks the 127 of a missing program on both
+transports.
 
 ### Step 8: sending and retrieving (§11)
 
@@ -1258,11 +1269,12 @@ Done: `tests/sshd/`.
   - each of two MPI ranks runs on the run's cores;
   - a run past its time limit is `timeout`, with 124;
   - a run past its memory cap ends with 137. The image must cap it: the test fails there
-    without `systemd-run --user`, and skips only on a machine of `COMPOSEUI_HPC_SSHD_CONFIG`;
+    without `systemd-run --user`, and skips only on a machine of `COMPOSEUI_HPC_SSHD_CONFIG`, or
+    in cgroup v1, where another test checks that the run is `uncapped`;
   - `TMPDIR` is the machine's `tmpdir`;
   - a second app, on another connection, follows the run, takes it over and cancels it.
 - `tests/test_runfolder.py` also checks the cap on the computer that runs the tests, where
-  `systemd-run --user` works.
+  `systemd-run --user` caps memory.
 
 Pitfalls:
 

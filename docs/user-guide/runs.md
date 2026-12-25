@@ -428,10 +428,10 @@ The command runs under these caps, when the request sets them:
   than 30 s, a cancel after the limit can kill a command that still saves its results: the run is
   then `canceled`.
 - **Memory.** A cgroup of the run's own, under the machine's `memory_cgroup`, or else
-  `systemd-run --user --scope`, caps the whole run at `memory_mb`. Where neither works, the run
-  goes on without a cap. Test connection warns before, and `RunState.memory_cap` says after the
-  start: `MemoryCap.cgroup`, `MemoryCap.systemd` or `MemoryCap.uncapped`. It is `None` for a run
-  that asked for no cap, and while it isn't known.
+  `systemd-run --user --scope`, caps the whole run at `memory_mb`. Where neither works, such
+  as on a machine in cgroup v1, the run goes on without a cap. Test connection warns before, and
+  `RunState.memory_cap` says after the start: `MemoryCap.cgroup`, `MemoryCap.systemd` or
+  `MemoryCap.uncapped`. It is `None` for a run that asked for no cap, and while it isn't known.
 - **Cores.** `taskset -c` pins the whole process tree to the run's booked cores. OpenMP threads
   and MPI ranks inherit them, and `OMP_NUM_THREADS` is set to `threads`. A process can still
   change its own affinity: Linux doesn't hold it on the booked cores, nor on `allowed_cores`.

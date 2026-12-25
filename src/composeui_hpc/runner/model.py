@@ -109,7 +109,8 @@ class Machine:
     ``kind`` holds what only its kind of machine has, such as the address of an ``SSH`` one.
     ``memory_cgroup`` is a cgroup v2 folder that the machine's administrator gave the account,
     such as ``/sys/fs/cgroup/runs``: each run with a memory limit is capped in a cgroup of its
-    own there. Without it, ``systemd-run --user`` caps the memory, where it works.
+    own there. Without it, ``systemd-run --user`` caps the memory, where it works: it
+    needs cgroup v2.
     """
 
     name: str
@@ -487,8 +488,8 @@ class MemoryCap(enum.Enum):
     """How ``run.sh`` capped the memory of a run that asked for a cap, as its folder records it.
 
     ``cgroup``: in a cgroup of its own, under the machine's ``memory_cgroup``. ``systemd``: under
-    ``systemd-run --user``. ``uncapped``: neither works on the machine, and the run went on
-    without a cap.
+    ``systemd-run --user``. ``uncapped``: neither limits the memory on the machine, and the run
+    went on without a cap.
     """
 
     cgroup = "cgroup"

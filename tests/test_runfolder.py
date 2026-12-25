@@ -34,6 +34,7 @@ from composeui_hpc.runner.model import (
 from composeui_hpc.runner.runfolder import (
     EXIT_NO_RUN_FOLDER,
     EXIT_SETUP,
+    MEMORY_PROBE,
     REQUEST_FORMAT,
     RequestFile,
     RunFolderError,
@@ -43,7 +44,7 @@ from composeui_hpc.runner.runfolder import (
 )
 from composeui_hpc.runner.serialization import NewerFormatError, from_versioned_json
 from composeui_hpc.runner.transport import LocalTransport
-from tests.conftest import MAIN_THREAD_ENDED, posix_only, remote_path
+from tests.conftest import CAPS_MEMORY, MAIN_THREAD_ENDED, posix_only, remote_path
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
@@ -192,15 +193,21 @@ export OMP_NUM_THREADS=4 TMPDIR=/local/tmp PATH=/opt/solver/18.1.0/bin:"$PATH"
 export OMPI_MCA_hwloc_base_binding_policy=none HYDRA_BIND=none
 export PRTE_MCA_hwloc_default_binding_policy=none
 
-# the memory cap, where systemd-run --user works: the run goes on without it elsewhere
+# the memory cap, where systemd-run --user sets it: the run goes on without it elsewhere
 if timeout 10 systemd-run --user --scope --quiet -p MemoryMax=8192M -p MemorySwapMax=0 \\
-    -- true >/dev/null 2>&1; then
+    -- sh -c 'p=$(sed -n "s/^0:://p" /proc/self/cgroup)
+[ -n "$p" ] && read -r v < "/sys/fs/cgroup$p/memory.max" && [ "$v" != max ] && exit 0
+s=$(sed -n "s/^[0-9]*:name=systemd://p" /proc/self/cgroup)
+m=$(sed -n "s/^[0-9]*:memory://p" /proc/self/cgroup)
+[ -n "$m" ] && [ "$m" = "$s" ] && read -r v < "/sys/fs/cgroup/memory$m/memory.limit_in_bytes" &&
+  [ "$v" -lt 9000000000000000000 ] && exit 0
+echo "systemd-run works, but sets no memory limit here."; exit 3' >/dev/null 2>&1; then
   set -- systemd-run --user --scope --quiet --unit=chpc-{RUN_ID}-1 \\
     -p MemoryMax=8192M -p MemorySwapMax=0 --
   chpc_put memory_cap systemd
 else
   set --
-  echo "The memory isn't capped: systemd-run --user doesn't work on this machine."
+  echo "The memory isn't capped: systemd-run --user can't cap it on this machine."
   chpc_put memory_cap uncapped
 fi
 if [ -n "$chpc_cancel" ] || [ -e "$chpc_dir/cancel_requested" ]; then
@@ -629,14 +636,15 @@ def test_run_sh_writes_the_command_s_exit_code_and_its_files(runs: _Runs, tmp_pa
 
 
 def _memory_cap_works() -> bool:
-    """Return whether ``systemd-run --user`` makes scopes here, as Test connection checks."""
+    """Return whether ``systemd-run --user`` caps memory here, as Test connection checks."""
     if sys.platform != "linux" or shutil.which("systemd-run") is None:
         return False
-    probe = ["systemd-run", "--user", "--scope", "--quiet", "--", "true"]
+    scope = ["systemd-run", "--user", "--scope", "--quiet", "-p", "MemoryMax=64M"]
+    probe = [*scope, "-p", "MemorySwapMax=0", "--", "sh", "-c", MEMORY_PROBE]
     return subprocess.run(probe, capture_output=True, check=False, timeout=30).returncode == 0  # noqa: S603 (a fixed argv)
 
 
-@pytest.mark.skipif(not _memory_cap_works(), reason="systemd-run --user doesn't work here")
+@pytest.mark.skipif(not _memory_cap_works(), reason="systemd-run --user caps no memory here")
 def test_a_run_past_its_memory_cap_is_killed(runs: _Runs) -> None:
     """``MemoryMax`` kills the run, swap or not: it never goes on in the swap until its limit."""
     command = Command("python3", ("-c", "import time; b = b'x' * (512 << 20); time.sleep(60)"))
@@ -833,7 +841,7 @@ def test_a_memory_cgroup_that_doesn_t_work_leaves_the_cap_to_systemd_run(
     assert run.read("memory_cap") == "uncapped\n"
     assert run.read("run/log").splitlines() == [
         "The machine's memory cgroup doesn't work: systemd-run --user is tried.",
-        "The memory isn't capped: systemd-run --user doesn't work on this machine.",
+        "The memory isn't capped: systemd-run --user can't cap it on this machine.",
     ]
 
 
@@ -851,8 +859,60 @@ def test_a_run_goes_on_uncapped_where_systemd_run_doesn_t_work(
     assert run.read("memory_cap") == "uncapped\n"
     log = (run.folder / "run" / "log").read_text()
     assert "solved" in log
-    assert "The memory isn't capped: systemd-run --user doesn't work on this machine." in log
+    assert "The memory isn't capped: systemd-run --user can't cap it on this machine." in log
     assert "Failed to connect to bus" not in log
+
+
+@linux_only
+@pytest.mark.parametrize(
+    ("lines", "files", "memory_cap"),
+    [
+        ("0::/u/r.scope\n", {"u/r.scope/memory.max": "67108864\n"}, "systemd\n"),
+        ("0::/u/r.scope\n", {"u/r.scope/memory.max": "max\n"}, "uncapped\n"),
+        ("0::/u/r.scope\n", {"u/memory.max": "67108864\n"}, "uncapped\n"),
+        # an account's processes stay in the memory cgroup above, whose limit isn't the run's
+        (
+            "5:memory:/u\n1:name=systemd:/u/r.scope\n0::/u/r.scope\n",
+            {"memory/u/memory.limit_in_bytes": "67108864\n"},
+            "uncapped\n",
+        ),
+        # files of the root, such as a container's, whose limit isn't the run's either
+        (
+            "1:name=systemd:/u/r.scope\n",
+            {"memory.max": "67108864\n", "memory/memory.limit_in_bytes": "67108864\n"},
+            "uncapped\n",
+        ),
+        (
+            "5:memory:/u/r.scope\n1:name=systemd:/u/r.scope\n",
+            {"memory/u/r.scope/memory.limit_in_bytes": "67108864\n"},
+            "systemd\n",
+        ),
+        (
+            "5:memory:/u/r.scope\n1:name=systemd:/u/r.scope\n",
+            {"memory/u/r.scope/memory.limit_in_bytes": "9223372036854771712\n"},
+            "uncapped\n",
+        ),
+    ],
+    ids=["limit", "no-limit", "no-controller", "v1-account", "v1-alone", "v1-root", "v1-no-limit"],
+)
+def test_a_run_is_capped_only_where_its_scope_has_a_memory_limit(
+    runs: _Runs,
+    scope: Callable[[str, dict[str, str]], None],
+    lines: str,
+    files: dict[str, str],
+    memory_cap: str,
+) -> None:
+    """``systemd-run`` can work and limit nothing, as in cgroup v1: the run is then uncapped."""
+    scope(lines, files)
+
+    run = runs.make_and_start(Command("sh", ("-c", "echo solved")), Resources(memory_mb=64))
+    run.wait_for_end()
+
+    assert run.read("exit_code") == "0\n"
+    assert run.read("memory_cap") == memory_cap
+    log = run.read("run/log")
+    assert "solved" in log
+    assert ("The memory isn't capped" in log) == (memory_cap == "uncapped\n")
 
 
 @linux_only
@@ -880,11 +940,10 @@ def test_a_cancel_during_the_try_of_systemd_run_never_starts_the_command(
 ) -> None:
     """``sh`` runs the trap once the try ends: the check that follows it ends the run there."""
     trying, go = tmp_path / "trying", tmp_path / "go"
-    # it runs what follows --: the run's command too, if the cancel didn't stop it
+    # it runs the run's command too, if the cancel didn't stop it
     on_path(
         "systemd-run",
-        f"touch {trying}\nwhile [ ! -e {go} ]; do sleep 0.01; done\n"
-        'while [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n',
+        f"touch {trying}\nwhile [ ! -e {go} ]; do sleep 0.01; done\n{CAPS_MEMORY}",
     )
     # TERM turned off: only the check before the start can keep the command from running
     no_kill = 'kill() { [ "$1" = -TERM ] || command kill "$@"; }'

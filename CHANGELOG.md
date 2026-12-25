@@ -33,7 +33,6 @@ release until version 1.0.
   them. `MachinesScreen` now emits the new `remove_retrieved_clicked` for it, no longer
   `remove_runs_clicked`: connect it to the new `RunJobs.remove_retrieved`, or the button does
   nothing.
-
 - **At its time limit, only the first process of a run's command gets `TERM`.** The processes that
   it started got it too. They now get theirs once the first one has ended. A shell script that traps
   `TERM` must pass it on to its solver, or the solver can be killed before it saves its results.
@@ -153,6 +152,10 @@ release until version 1.0.
   failed at its start.
 - **A damaged `bookings.json` on a machine says what to do.** The error of a launch, or of a count
   of the free cores, was a Python traceback. It now names the file, and says when to remove it.
+- **A run no longer shows as capped where nothing limits its memory,** such as on a machine in
+  cgroup v1. `systemd-run --user` succeeds there without setting the limit. `RunState.memory_cap` is
+  now `uncapped`, and Test connection warns, with what the machine's administrator can do.
+  A run that version 0.1.0 sent keeps the problem.
 
 ## [0.1.0] - 2026-12-23
 

@@ -17,6 +17,7 @@ import pytest
 from hypothesis import settings
 
 from composeui_hpc import testing
+from composeui_hpc.runner import check, runfolder
 from composeui_hpc.runner.transport import LocalTransport, SSHTransport
 
 if TYPE_CHECKING:
@@ -108,6 +109,41 @@ def on_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str, s
         (tools / name).chmod(0o755)
 
     return put
+
+
+#: a fake ``systemd-run`` that caps memory: it says so when it is tried, then runs a run's command,
+#: after its options up to ``--``. The real one would depend on this computer's session.
+CAPS_MEMORY = """case " $* " in *" --unit="*) ;; *) exit 0;; esac
+while [ "$1" != -- ]; do shift; done
+shift
+exec "$@"
+"""
+
+
+@pytest.fixture
+def scope(
+    on_path: Callable[[str, str], None], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Callable[[str, dict[str, str]], None]:
+    """Give ``systemd-run`` a scope of this test's, and return the function that describes it.
+
+    It takes the lines of ``/proc/self/cgroup``, and the files of ``/sys/fs/cgroup`` by their path:
+    the check of the memory limit reads them in ``tmp_path``, not this computer's.
+    """
+    cgroups, sample = tmp_path / "sys-fs-cgroup", tmp_path / "proc-self-cgroup"
+    probe = runfolder.MEMORY_PROBE.replace("/sys/fs/cgroup", str(cgroups))
+    probe = probe.replace("/proc/self/cgroup", str(sample))
+    monkeypatch.setattr(runfolder, "MEMORY_PROBE", probe)
+    monkeypatch.setattr(check, "MEMORY_PROBE", probe)
+    skip_options = 'while [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n'
+    on_path("systemd-run", f'[ "$1" != --help ] || exit 0\n{skip_options}')
+
+    def show(lines: str, files: dict[str, str]) -> None:
+        sample.write_text(lines)
+        for name, text in files.items():
+            (cgroups / name).parent.mkdir(parents=True, exist_ok=True)
+            (cgroups / name).write_text(text)
+
+    return show
 
 
 #: a program that goes on once its main thread has ended: Linux then shows it as a zombie, with more

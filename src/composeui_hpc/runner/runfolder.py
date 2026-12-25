@@ -267,6 +267,23 @@ _EXIT_REFUSED = 4  # and when the attempt must not be made: the reason is on sta
 _UNIT_NAME = re.compile(r"[A-Za-z0-9_.-]+")
 # a systemd-run that waits on a user bus that doesn't answer must not hold the run back
 _MEMORY_PROBE_S = 10
+NO_MEMORY_LIMIT = 3
+"""The exit code of ``MEMORY_PROBE`` in a scope whose memory nothing limits."""
+
+# In cgroup v1, or without the memory controller given to the account, systemd-run succeeds and
+# limits nothing: only the scope's own limit tells. In cgroup v1, root alone gets one. Another
+# account's scope has no memory cgroup: its processes stay in one above, whose path isn't the
+# scope's, and whose limit isn't the run's. No limit reads there as a number near 2^63. systemd
+# itself uses /sys/fs/cgroup. No ${...} here: systemd-run can expand it in its arguments.
+MEMORY_PROBE = f"""p=$(sed -n "s/^0:://p" /proc/self/cgroup)
+[ -n "$p" ] && read -r v < "/sys/fs/cgroup$p/memory.max" && [ "$v" != max ] && exit 0
+s=$(sed -n "s/^[0-9]*:name=systemd://p" /proc/self/cgroup)
+m=$(sed -n "s/^[0-9]*:memory://p" /proc/self/cgroup)
+[ -n "$m" ] && [ "$m" = "$s" ] && read -r v < "/sys/fs/cgroup/memory$m/memory.limit_in_bytes" &&
+  [ "$v" -lt 9000000000000000000 ] && exit 0
+echo "systemd-run works, but sets no memory limit here."; exit {NO_MEMORY_LIMIT}"""
+"""The script that ``systemd-run`` runs to check that its scope has a memory limit."""
+
 #: the tries of rmdir on the run's cgroup, 0.1 s apart, once its command has ended
 _CGROUP_TRIES = 30
 
@@ -584,24 +601,24 @@ def _memory_lines(unit: str, memory_mb: int, *, indent: str = "") -> list[str]:
     """Return the lines of ``run.sh`` that choose how to cap the run's memory, and record it.
 
     ``systemd-run --user`` is tried first, bounded, with the run's properties: on a machine
-    without a user session of systemd, or one that refuses a property, the run goes on without a
-    cap, rather than fail (ROADMAP §9). The positional parameters then hold the cap's words, or
-    nothing: ``"$@"`` gives them to the command line without a split of a word. The
-    ``memory_cap`` file records the choice.
+    without a user session of systemd, or one that refuses a property or sets no limit, the run
+    goes on without a cap, rather than fail (ROADMAP §9). The positional parameters then hold the
+    cap's words, or nothing: ``"$@"`` gives them to the command line without a split of a word.
+    The ``memory_cap`` file records the choice.
     """
     # Without MemorySwapMax=0, a run past MemoryMax goes on in the swap, and is never killed:
     # the cap would only slow it down.
     properties = f"-p MemoryMax={memory_mb}M -p MemorySwapMax=0"
     lines = [
-        "# the memory cap, where systemd-run --user works: the run goes on without it elsewhere",
+        "# the memory cap, where systemd-run --user sets it: the run goes on without it elsewhere",
         f"if timeout {_MEMORY_PROBE_S} systemd-run --user --scope --quiet {properties} \\",
-        "    -- true >/dev/null 2>&1; then",
+        f"    -- sh -c {shlex.quote(MEMORY_PROBE)} >/dev/null 2>&1; then",
         f"  set -- systemd-run --user --scope --quiet --unit={unit} \\",
         f"    {properties} --",
         f"  chpc_put memory_cap {MemoryCap.systemd.value}",
         "else",
         "  set --",
-        "  echo \"The memory isn't capped: systemd-run --user doesn't work on this machine.\"",
+        "  echo \"The memory isn't capped: systemd-run --user can't cap it on this machine.\"",
         f"  chpc_put memory_cap {MemoryCap.uncapped.value}",
         "fi",
     ]

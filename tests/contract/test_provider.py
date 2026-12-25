@@ -108,7 +108,7 @@ from composeui_hpc.runner.transport import (
     SSHTransport,
     TransferError,
 )
-from tests.conftest import has_waiter, kill_starting, remote_path
+from tests.conftest import CAPS_MEMORY, has_waiter, kill_starting, remote_path
 
 if sys.platform == "linux":
     import fcntl
@@ -1038,8 +1038,7 @@ def test_a_run_runs_on_its_allowed_cores(provider: PlainProvider) -> None:
 @pytest.mark.parametrize(
     ("systemd_run", "memory_cap"),
     [
-        # its options up to "--", then the command: the probe's and the run's
-        ('while [ "$1" != -- ]; do shift; done; shift; exec "$@"\n', MemoryCap.systemd),
+        (CAPS_MEMORY, MemoryCap.systemd),
         ("exit 1\n", MemoryCap.uncapped),
     ],
 )

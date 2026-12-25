@@ -49,7 +49,7 @@ The fields of a machine:
 | `remove_after_retrieval` | The app layer removes the run folder once everything is retrieved and is still on your computer, unless the request has `keep_on_machine` | `True` |
 | `workspace_warn_gb` | Above this size, the Machines screen warns that the workspace is large | `100` |
 | `environments` | The solver installations of the machine | `()` |
-| `memory_cgroup` | A cgroup v2 folder that the machine's administrator gave the account, such as `/sys/fs/cgroup/runs`. Each run with a memory limit is capped in a cgroup of its own there. Without it, `systemd-run --user` caps the memory, where it works. See [Caps](how-runs-work.md#caps) | `None` |
+| `memory_cgroup` | A cgroup v2 folder that the machine's administrator gave the account, such as `/sys/fs/cgroup/runs`. Each run with a memory limit is capped in a cgroup of its own there. Without it, `systemd-run --user` caps the memory, where it works: it needs cgroup v2. See [Caps](how-runs-work.md#caps) | `None` |
 
 `workspace`, `tmpdir` and `memory_cgroup` are full paths, from `/`. On Windows, the local
 machine's folders start with a drive instead. A machine with a relative one raises
