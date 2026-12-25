@@ -337,7 +337,7 @@ class _LogFollower:
                 ended = self._ended(stream_failed=code != 0)
                 if not ended:
                     return True
-            # a run canceled before it started has no log: its stream fails with nothing new
+            # the log has come whole, or nothing more of it can be read
             elif code == 0 or not got_more:
                 return False
 

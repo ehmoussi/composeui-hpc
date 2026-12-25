@@ -370,23 +370,30 @@ echo "$code" > "$d/exit_code.cancel.$$" && mv -f "$d/exit_code.cancel.$$" "$d/ex
 
 # After the end, the log is complete: tail ends at its end. Before, tail follows it until
 # run.sh ends. After a reboot, or once run.sh is gone, the pid may be another process's: the
-# log is complete too. tail -c +K starts at byte K, counted from 1.
+# log is complete too. Without a pid or a log, the run has not started. With a log alone, a run.sh
+# of version 0.1.0 runs the command without its pid: nothing tells its end, which is an error.
+# tail -c +K starts at byte K, counted from 1.
 # $1: the run folder; $2: the first byte to send, from 1.
 _FOLLOW = (
     ALIVE
     + f"""d=$1; from=$2
-[ -d "$d" ] || exit {LOG_GONE}
+gone() {{ [ -d "$d" ] || exit {LOG_GONE}; }}
 """
     + """whole() {
-  [ -e "$d/run/log" ] || exit 0
+  [ -e "$d/run/log" ] || { gone; exit 0; }
   exec tail -c "+$from" -- "$d/run/log"
 }
+gone
 boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
 if [ -e "$d/exit_code" ] || [ "$(cat "$d/boot_id" 2>/dev/null)" != "$boot" ]; then whole; fi
+[ -e "$d/pid" ] || [ -e "$d/run/log" ] || whole
 pid=$(cat "$d/pid") || exit 1
 case $pid in ''|0|*[!0-9]*) echo "The pid file holds no process ID" >&2; exit 1;; esac
 chpc_alive "$d" "$pid" || whole
 chpc_lives "$pid" || whole
+# run.sh puts its pid on the disk before it makes the log, which can take long. tail would follow a
+# log that comes after it, then exit with 1 for having missed it at first
+until [ -e "$d/run/log" ]; do chpc_lives "$pid" || whole; sleep 0.1; done
 # tail takes a zombie for a live process, and nothing may reap run.sh: tail watches a process that
 # this shell reaps. It ends with this shell too, which a drop of the connection can kill
 { while chpc_lives "$pid" && chpc_lives "$$"; do sleep 1; done; } </dev/null >/dev/null 2>&1 &

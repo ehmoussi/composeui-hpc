@@ -56,6 +56,7 @@ from composeui_hpc.runner.model import (
     RunState,
 )
 from composeui_hpc.runner.providers import (
+    LOG_GONE,
     EarlierRunGoneError,
     PlainProvider,
     ProviderError,
@@ -357,6 +358,128 @@ def test_the_log_resumes_from_a_byte_offset(provider: PlainProvider, offset: str
     n = {"start": 0, "after the first line": first_line, "end": len(log)}[offset]
 
     assert _read_stream(provider.follow_log(ref, n)) == log[n:]
+
+
+@contextlib.contextmanager
+def _log_awaited(
+    provider: PlainProvider, tmp_path: Path, on_path: Callable[[str, str], None]
+) -> Generator[tuple[RunRef, subprocess.Popen[bytes]], None, None]:
+    """Hold ``run.sh`` between its ``pid`` and its log, with a stream that has found no log.
+
+    ``run.sh`` goes on once the test creates ``GATE`` in ``tmp_path``.
+    """
+    sleep, held, waits = shutil.which("sleep"), tmp_path / "held", tmp_path / "waits"
+    on_path(
+        "sync",
+        f'case "$*" in *"/pid "*) : > "{held}"\n'
+        f'while [ ! -e "{tmp_path / GATE}" ]; do {sleep} 0.02; done;; esac\n'
+        f'exec {shutil.which("sync")} "$@"\n',
+    )
+    ref = _start(provider)  # it returns once pid is there
+    session = (_folder(ref) / "pid").read_text().strip()
+    try:
+        _wait_for_file(held)
+        assert not (_folder(ref) / "run" / "log").exists()
+        # the stream's waits for the log, apart from the 1 s of its watcher
+        on_path("sleep", f'[ "$1" = 1 ] || : > "{waits}"\nexec {sleep} "$@"\n')
+        errors = tmp_path / "errors"
+        with errors.open("wb") as file:
+            stream = subprocess.Popen(  # noqa: S603 (the provider's argv)
+                provider.follow_log(ref),
+                stdout=subprocess.PIPE,
+                stderr=file,
+                start_new_session=True,
+            )
+        try:
+            deadline = time.monotonic() + DEADLINE_S
+            # a tail that looks for the log too early writes an error
+            while not (waits.exists() or errors.stat().st_size):
+                assert time.monotonic() < deadline, "the stream never looked for the log"
+                time.sleep(0.02)
+            yield ref, stream
+        finally:
+            # its whole group: over the fake ssh, the script is a child of the process
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(stream.pid, signal.SIGKILL)
+            stream.wait()
+            assert stream.stdout is not None
+            stream.stdout.close()
+    finally:
+        _kill_session(session)
+
+
+def _kill_session(session: str) -> None:
+    subprocess.run(["pkill", "-KILL", "-s", session], check=False)  # noqa: S603, S607
+
+
+def test_a_log_that_comes_after_its_stream_is_followed_whole(
+    provider: PlainProvider, tmp_path: Path, on_path: Callable[[str, str], None]
+) -> None:
+    """On a slow disk, ``run.sh`` makes its log well after its ``pid``: the stream waits for it."""
+    with _log_awaited(provider, tmp_path, on_path) as (ref, stream):
+        (tmp_path / GATE).touch()
+        followed, _ = stream.communicate(timeout=DEADLINE_S)
+
+        assert followed == (_folder(ref) / "run" / "log").read_bytes()
+        assert followed.decode().splitlines()[-1] == "done, exit code 0"
+        assert stream.returncode == 0
+
+
+@pytest.mark.parametrize(("removed", "code"), [(False, 0), (True, LOG_GONE)])
+def test_a_stream_that_waits_for_the_log_ends_with_run_sh(
+    provider: PlainProvider,
+    tmp_path: Path,
+    on_path: Callable[[str, str], None],
+    removed: bool,  # noqa: FBT001 (pytest parameter)
+    code: int,
+) -> None:
+    """``run.sh`` killed before it makes its log leaves nothing to read, in a folder or none."""
+    with _log_awaited(provider, tmp_path, on_path) as (ref, stream):
+        session = (_folder(ref) / "pid").read_text().strip()
+        if removed:  # first: the stream looks for the folder once run.sh is gone
+            _folder(ref).rename(tmp_path / "removed")
+        _kill_session(session)
+        followed, _ = stream.communicate(timeout=DEADLINE_S)
+
+        assert (followed, stream.returncode) == (b"", code)
+
+
+def test_the_log_of_a_run_without_its_pid_is_empty(provider: PlainProvider) -> None:
+    """A full disk can take ``boot_id`` and refuse ``pid``: the run has not started."""
+    attempt = _attempt(provider)
+    ref = RunRef(provider.machine.name, attempt.folder)
+    _refuse_its_pid(provider, attempt)
+    assert (_folder(ref) / "boot_id").exists()  # the case is reached
+
+    assert _read_stream(provider.follow_log(ref)) == b""
+
+
+def test_a_log_without_its_run_s_pid_fails_its_stream(provider: PlainProvider) -> None:
+    """A ``run.sh`` of version 0.1.0 runs on without its ``pid``: nothing tells the log's end."""
+    ref = _make_folder(provider)
+    (_folder(ref) / "boot_id").write_text(Path(_BOOT_ID).read_text())
+    (_folder(ref) / "run" / "log").write_text("step 1\n")
+
+    completed = subprocess.run(  # noqa: S603 (the provider's argv)
+        provider.follow_log(ref), capture_output=True, timeout=DEADLINE_S, check=False
+    )
+
+    assert completed.returncode == 1
+
+
+@pytest.mark.skipif(sys.platform == "linux" and os.geteuid() == 0, reason="root reads anywhere")
+def test_a_log_that_can_t_be_read_fails_its_stream(provider: PlainProvider) -> None:
+    """The stream's error isn't taken for an empty log."""
+    ref = _start(provider)
+    _wait_for_state(provider, ref, ExecutionState.completed)
+    (_folder(ref) / "run" / "log").chmod(0)
+
+    completed = subprocess.run(  # noqa: S603 (the provider's argv)
+        provider.follow_log(ref), capture_output=True, timeout=DEADLINE_S, check=False
+    )
+
+    assert completed.returncode == 1
+    assert b"run/log" in completed.stderr
 
 
 def test_a_new_attempt_is_the_first_of_a_new_run_in_the_workspace(
