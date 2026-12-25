@@ -71,8 +71,11 @@ release until version 1.0.
 - **A run keeps its folder while another session of the app retrieves or copies it.** A takeover, or
   a new input folder (`relocate`), left its results in the old folder. It is now refused, with the
   reason, until the transfer has ended.
-- **A run that has already ended is retrieved as soon as you take it over.** Its results could wait
-  for up to 30 s, also when a study was opened during the takeover.
+- **The results of a run that has ended come at once in more cases.** They could wait for up to 30 s
+  when you took over a run that had already ended. So they could when you opened a study
+  during a takeover, a cancel or "Follow again", when the connection dropped during a retrieval just
+  after you opened a study, and when you closed the page that took the run over while another page
+  of the app was open.
 - **Two apps on your computer no longer retrieve the same run.** When one took over a run of the
   other, both still followed it, and its results could go to the first one alone. The first app now
   shows the run as taken over, and the second one gets the files. Update ComposeUI HPC in both apps.

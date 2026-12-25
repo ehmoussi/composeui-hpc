@@ -200,7 +200,10 @@ attempt holds the attempt's *claim* until the transfer's last state is written.
 
 - **A retrieval that removes the run's folder holds the claim** until the folder is removed from
   the machine.
-- **A takeover holds the claim too,** until the run is recorded with its new folder.
+- **A takeover holds the claim too,** until the run is recorded with its new folder. When its
+  session closes meanwhile, such as a web page, the takeover goes on. Another session of the web app
+  then retrieves a run that has ended as soon as the takeover ends. Another window of the desktop
+  app does so at its next look.
 - **A copy, or a removal of the copies, holds another claim:** a run can end, and be retrieved,
   during its copy.
 - **A claim is a file in the folder `<records' file>-transfers`,** beside the records' file.

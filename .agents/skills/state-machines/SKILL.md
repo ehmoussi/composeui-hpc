@@ -144,8 +144,9 @@ These are common answers, grouped by kind. Your table can need another one.
   exist.
 - **Closing the app cancels its jobs, not its runs.** A canceled checking job leaves every run in
   its last state. The checking jobs run in the app's service: Open and New don't stop them, and
-  the app's next start starts them again. A session's own jobs, such as its look for the ended
-  runs, stop at Open: `follow` starts them again.
+  the app's next start starts them again. A session's look for the ended runs stops at Open:
+  `follow` starts it again. Its other jobs, such as a cancel or a takeover, can go on after Open,
+  but the session no longer hears of their end: `follow` waits for it.
 - **A service has no session.** What it writes, every session sees through `changed`. What it
   finds, such as a run `taken_over`, calls no session's function: a session hears of it at its
   next Open, or by reading the records.

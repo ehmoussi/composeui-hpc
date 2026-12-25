@@ -28,6 +28,7 @@ from composeui_hpc.app import (
     removed_from_machine,
 )
 from composeui_hpc.app import jobs as jobs_module
+from composeui_hpc.app.checks import Round, RunChecks
 from composeui_hpc.runner.model import (
     ExecutionState,
     LocalPath,
@@ -37,6 +38,7 @@ from composeui_hpc.runner.model import (
 )
 from composeui_hpc.runner.providers import PlainProvider, ProviderError, RequestRefusedError
 from composeui_hpc.runner.transfers import DestinationMissingError, build_file_list, sync_files
+from composeui_hpc.runner.transport import TransportError
 from tests.app.runs import DEADLINE_S, GATE, App, close_records, request, run_checks
 from tests.conftest import posix_only
 
@@ -1427,51 +1429,208 @@ def test_the_results_are_on_the_disk_before_their_last_other_copy_goes(
     assert ("is kept: Input/output error" in caplog.text) is refused
 
 
-@pytest.mark.parametrize("opens", [0, 1, 2])
-def test_a_run_that_has_ended_is_retrieved_as_soon_as_its_takeover_ends(
-    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, opens: int
-) -> None:
-    """A look during the takeover leaves the run to it, and the next look comes in an hour.
+class _RareLooks:
+    """The looks of an app for the ended runs: the next one that no event starts is in an hour."""
 
-    An Open meanwhile drops the outcome of the takeover, and that of the Open before.
-    """
-    looks: list[Task[Any, ..., Any]] = []
-    task = app.main_view.jobs.task
+    def __init__(self, app: App, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Build the app's ``RunJobs``, which must not be built yet."""
+        self._app = app
+        self._tasks: list[Task[Any, ..., Any]] = []
+        task = app.main_view.jobs.task
 
-    def kept(*args: Any, **kwargs: Any) -> Task[Any, ..., Any]:  # noqa: ANN401 (those of task)
-        looks.append(task(*args, **kwargs))
-        return looks[-1]
+        def kept(*args: Any, **kwargs: Any) -> Task[Any, ..., Any]:  # noqa: ANN401 (those of task)
+            made = task(*args, **kwargs)
+            if kwargs.get("debounce") != 0:  # that one waits for the ends of jobs
+                self._tasks.append(made)
+            return made
 
-    def looked() -> None:
-        """Wait until the main thread has read what each look of the session found."""
+        app.checked()  # the service has started: it checks the runs often
+        with monkeypatch.context() as patch:
+            patch.setattr(app.checks, "every", 3600)
+            patch.setattr(app.main_view.jobs, "task", kept)
+            assert app.jobs is not None  # built now
+
+    def wait(self) -> None:
+        """Wait until the main thread has read what each look found."""
         # the writes so far are told before this job's outcome: they start their look
-        app.outcome(app.main_view.jobs.start(lambda _: None))
-        app.wait(lambda: not any(look.is_running for look in looks))
-        assert app.records.get(run_id).transfer is TransferState.sent
+        self._app.outcome(self._app.main_view.jobs.start(lambda _: None))
+        self._app.wait(lambda: not any(task.is_running for task in self._tasks))
 
-    app.checked()  # the service has started: it checks the runs often
-    with monkeypatch.context() as patch:
-        patch.setattr(app.checks, "every", 3600)
-        patch.setattr(app.main_view.jobs, "task", kept)
-        assert app.jobs is not None  # built now, with the looks of this session
+    def open_study(self) -> None:
+        """Open another study, and wait for the looks that follow.
+
+        A session retrieves the runs of every study.
+        """
+        self._app.main_view.jobs.drop()
+        self._app.jobs.follow([])
+        self.wait()
+
+
+def _run_to_its_end(app: App, transfer: TransferState = TransferState.retrieved) -> str:
+    """Run the solver, and wait until its run's transfer is ``transfer``, with rare looks."""
     run_id = app.run("--steps", "1")
     app.wait_for(run_id, ExecutionState.completed)
     app.jobs.follow([run_id])  # which retrieves it: no look may come after the check's write
-    app.wait_for_transfer(run_id, TransferState.retrieved)
+    app.wait_for_transfer(run_id, transfer)
     app.main_view.jobs.wait(DEADLINE_S)
+    return run_id
+
+
+@pytest.mark.parametrize("opens", [0, 2])
+def test_a_run_that_has_ended_is_retrieved_as_soon_as_its_takeover_ends(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, opens: int
+) -> None:
+    """A look during the takeover leaves the run to it.
+
+    An Open meanwhile drops what the session waits for, and so does another one.
+    """
+    looks = _RareLooks(app, monkeypatch)
+    run_id = _run_to_its_end(app)
     here = _new_folder(tmp_path, "here")
     (stored,) = app.jobs.provider("server").stored_runs().runs
     with _held(monkeypatch, "states") as entered:
         app.jobs.take_over(stored, here)
         app.wait(entered.is_set)
-        looked()
+        looks.wait()
         for _ in range(opens):
-            app.main_view.jobs.drop()
-            app.jobs.follow([])  # another study: a session retrieves the runs of every one
-            looked()
+            looks.open_study()
+        assert app.records.get(run_id).transfer is TransferState.sent
 
     app.wait_for_transfer(run_id, TransferState.retrieved)
     assert (here / "results" / run_id / "log").is_file()
+
+
+@pytest.mark.parametrize("opened", ["before", "during"])
+def test_another_session_retrieves_a_run_once_the_takeover_of_a_closed_one_ends(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, opened: str
+) -> None:
+    """The takeover keeps the run's claim until its end, which writes nothing."""
+    looks = _RareLooks(app, monkeypatch)
+    run_id = _run_to_its_end(app)
+    other = App(app.records, app.machine, case=app.case, checks=app.checks)
+    other_looks = _RareLooks(other, monkeypatch) if opened == "before" else None
+    here = _new_folder(tmp_path, "here")
+    (stored,) = app.jobs.provider("server").stored_runs().runs
+    with _held(monkeypatch, "states") as entered:
+        app.jobs.take_over(stored, here)
+        app.wait(entered.is_set)
+        looks.wait()
+        app.main_view.jobs.drop()  # its tab closes: the job goes on
+        if other_looks is None:
+            other_looks = _RareLooks(other, monkeypatch)
+        other_looks.wait()
+        assert app.records.get(run_id).transfer is TransferState.sent
+
+    other.wait_for_transfer(run_id, TransferState.retrieved)
+    assert (here / "results" / run_id / "log").is_file()
+
+
+def test_a_takeover_that_begins_as_another_of_the_run_ends_keeps_its_own_end(app: App) -> None:
+    """The first releases the run's claims before its end: the second can take them meanwhile."""
+    first = app.checks.start_takeover("run")
+    second = app.checks.start_takeover("run")
+
+    app.checks.end_takeover("run", first)
+
+    assert first.is_set()
+    assert not second.is_set()
+    assert app.checks.takeover_of("run") is second
+    app.checks.end_takeover("run", second)
+    assert app.checks.takeover_of("run") is None
+
+
+def test_a_canceled_run_is_retrieved_as_soon_as_a_cancel_that_open_drops_ends(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The session hears nothing of the end that a dropped job records: it waits for each."""
+    looks = _RareLooks(app, monkeypatch)
+    first, second = (app.run("--wait-for", f"../{GATE}") for _ in range(2))
+    entered = {run_id: threading.Event() for run_id in (first, second)}
+    release = {run_id: threading.Event() for run_id in (first, second)}
+    cancel = PlainProvider.cancel
+
+    def held(provider: PlainProvider, ref: RunRef) -> None:
+        (run_id,) = (run_id for run_id in entered if run_id in str(ref.folder))
+        entered[run_id].set()
+        assert release[run_id].wait(DEADLINE_S)
+        cancel(provider, ref)
+
+    def unread(*_args: object) -> Round:
+        msg = "the machine doesn't answer"
+        raise TransportError(msg)
+
+    monkeypatch.setattr(PlainProvider, "cancel", held)
+    try:
+        for run_id in (first, second):
+            app.wait_for(run_id, ExecutionState.running)
+            app.jobs.cancel(run_id)
+            app.wait(entered[run_id].is_set)
+        # the check doesn't record the ends first: its write would start a look
+        failed = len(app.checks.errors)
+        monkeypatch.setattr(RunChecks, "read_states", unread)
+        app.wait(lambda: len(app.checks.errors) > failed)
+        looks.open_study()
+        release[first].set()
+        app.wait_for_transfer(first, TransferState.retrieved)
+        looks.wait()  # those that this retrieval starts don't see the second end
+        assert app.records.get(second).transfer is TransferState.sent
+        release[second].set()
+        app.wait_for_transfer(second, TransferState.retrieved)
+    finally:
+        for event in release.values():
+            event.set()
+
+
+def test_an_ended_run_is_retrieved_as_soon_as_a_follow_again_that_open_drops_ends(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The session hears nothing of the state that the dropped job records."""
+    machine = app.machine
+    app.machine = attrs.evolve(machine, retrieve_choose_mb=0)
+    looks = _RareLooks(app, monkeypatch)
+    run_id = _run_to_its_end(app, TransferState.waiting_for_choice)
+    app.jobs.abandon(run_id)
+    app.machine = machine
+    with _held(monkeypatch, "observe") as entered:
+        app.jobs.follow_again(run_id)
+        app.wait(entered.is_set)
+        looks.open_study()
+
+    app.wait_for_transfer(run_id, TransferState.retrieved)
+
+
+def test_a_retrieval_that_open_drops_starts_again_once_the_connection_has_cut_it(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The dropped job doesn't try again: the session does."""
+    looks = _RareLooks(app, monkeypatch)
+    run_id = _run_to_its_end(app)
+    attempt = app.records.get(run_id).attempt
+    files = _results(app, run_id).files
+    retrieve, tries = PlainProvider.retrieve, 0
+    entered, release = threading.Event(), threading.Event()
+
+    def cut_once(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401 (those of retrieve)
+        nonlocal tries
+        tries += 1
+        if tries == 1:
+            entered.set()
+            assert release.wait(DEADLINE_S)
+            msg = "the connection dropped"
+            raise TransportError(msg)
+        retrieve(*args, **kwargs)
+
+    monkeypatch.setattr(PlainProvider, "retrieve", cut_once)
+    app.jobs.retrieve(attempt, files)
+    try:
+        app.wait(entered.is_set)
+        looks.open_study()
+        assert app.records.get(run_id).transfer is TransferState.retrieving
+    finally:
+        release.set()
+
+    app.wait_for_transfer(run_id, TransferState.retrieved)
+    assert tries == 2
 
 
 def test_a_run_folder_stays_when_another_file_has_a_result_s_name_here(
