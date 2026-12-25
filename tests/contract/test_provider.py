@@ -1959,6 +1959,33 @@ def test_a_run_whose_run_sh_was_killed_and_not_reaped_runs_until_its_session_end
         process.wait()
 
 
+def test_the_log_s_stream_ends_with_a_run_whose_run_sh_nothing_reaps(
+    provider: PlainProvider,
+) -> None:
+    """In a container without an init, ``run.sh`` stays as a zombie after its end."""
+    ref = _make_folder(provider, "--wait-for", f"../{GATE}")
+    process = subprocess.Popen(  # noqa: S603 (the test's own run.sh)
+        ["sh", str(_folder(ref) / "run.sh")],  # noqa: S607 (sh from PATH)
+        start_new_session=True,
+    )
+    try:
+        _wait_for_log(ref, "waiting for")
+        argv = provider.follow_log(ref)
+        # without a buffer, which communicate would leave out
+        stream = subprocess.Popen(argv, stdout=subprocess.PIPE, bufsize=0)  # noqa: S603
+        assert stream.stdout is not None
+        first = stream.stdout.readline()  # the stream follows the run
+        (_folder(ref) / GATE).touch()
+
+        rest, _ = stream.communicate(timeout=DEADLINE_S)
+
+        assert first + rest == (_folder(ref) / "run" / "log").read_bytes()
+        assert process.returncode is None  # not reaped
+    finally:
+        subprocess.run(["pkill", "-KILL", "-s", str(process.pid)], check=False)  # noqa: S603, S607
+        process.wait()
+
+
 @pytest.mark.parametrize("by", ["cancel", "machine"])
 def test_a_run_killed_as_it_ends_what_its_command_left_keeps_its_exit_code(
     provider: PlainProvider, by: str

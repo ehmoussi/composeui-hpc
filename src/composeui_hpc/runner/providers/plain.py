@@ -371,9 +371,18 @@ if [ -e "$d/exit_code" ] || [ "$(cat "$d/boot_id" 2>/dev/null)" != "$boot" ]; th
 pid=$(cat "$d/pid") || exit 1
 case $pid in ''|0|*[!0-9]*) echo "The pid file holds no process ID" >&2; exit 1;; esac
 chpc_alive "$d" "$pid" || whole
-# tail would follow a zombie for ever: the log is then read again, as after a drop
 chpc_lives "$pid" || whole
-exec tail -c "+$from" -F --pid="$pid" -- "$d/run/log"
+# tail takes a zombie for a live process, and nothing may reap run.sh: tail watches a process that
+# this shell reaps. It ends with this shell too, which a drop of the connection can kill
+{ while chpc_lives "$pid" && chpc_lives "$$"; do sleep 1; done; } </dev/null >/dev/null 2>&1 &
+watch=$!
+tail -c "+$from" -F --pid="$watch" -- "$d/run/log" &
+follow=$!
+trap 'kill "$watch" "$follow" 2>/dev/null; exit 143' TERM INT HUP
+wait "$follow"
+code=$?
+kill "$watch" 2>/dev/null
+exit "$code"
 """
 )
 
