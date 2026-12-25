@@ -361,7 +361,9 @@ and its log on the machine:
    - A run `failed` with the reason "The command was killed (signal KILL)." may need more time
      or memory: see [Caps on time, memory and cores](#caps-on-time-memory-and-cores).
    - A run `failed` with another reason usually needs its case, its environment or its command
-     fixed. The exit code `91` says that a run that `earlier_inputs` names is gone.
+     fixed. The exit code `91` says that a run that `earlier_inputs` names is gone. The
+     exit code `92` says that a setup line of the environment
+     ended the run.
    - A run `machine_stopped` lost its processes without an exit code, such as after a reboot of
      the machine.
 3. Try the run again: [Try a run again](#try-a-run-again) keeps its input folder and its command,

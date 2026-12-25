@@ -32,6 +32,7 @@ from composeui_hpc.runner.model import (
 )
 from composeui_hpc.runner.runfolder import (
     EXIT_NO_RUN_FOLDER,
+    EXIT_SETUP,
     REQUEST_FORMAT,
     RequestFile,
     RunFolderError,
@@ -139,6 +140,13 @@ chpc_finish() {{
   fi
   chpc_put exit_code "$1"; chpc_put state ended
 }}
+chpc_setup_ended() {{
+  [ -n "$chpc_setup" ] || return 0
+  set +eu; unset IFS
+  echo "The environment's setup lines ended the run (exit code $1): the command never started."
+  [ ! -e "$chpc_dir/cancel_requested" ] || chpc_cancel=1
+  chpc_finish 92
+}}
 chpc_sync() {{
   sync -d "$@" 2>/dev/null || python3 -c 'import os, sys
 [os.fsync(os.open(path, os.O_RDONLY)) for path in sys.argv[1:]]' "$@" 2>/dev/null
@@ -172,9 +180,11 @@ cd "$chpc_dir/run" || {{ chpc_finish 90; exit 90; }}
 exec >> "$chpc_dir/run/log" 2>&1
 chpc_put state running
 
+chpc_setup=1
+trap 'chpc_setup_ended "$?"' EXIT
 # the environment's setup lines, as given (trusted)
 module load openmpi/4.1
-set +eu; unset IFS
+set +eu; unset IFS; chpc_setup=
 
 export OMP_NUM_THREADS=4 TMPDIR=/local/tmp PATH=/opt/solver/18.1.0/bin:"$PATH"
 export OMPI_MCA_hwloc_base_binding_policy=none HYDRA_BIND=none
@@ -991,6 +1001,34 @@ def test_no_process_of_the_command_goes_on_once_exit_code_is_written(
 
 
 @linux_only
+def test_a_setup_line_that_ends_run_sh_under_nounset_fails_the_run(
+    runs: _Runs, tmp_path: Path
+) -> None:
+    """The end of a run with a memory cgroup reads a variable that is set after the setup."""
+    cgroups = tmp_path / "cgroups"
+    cgroups.mkdir()
+    (cgroups / "cgroup.procs").touch()
+
+    run = runs.make_and_start(
+        Command("true"), Resources(memory_mb=64), memory_cgroup=cgroups, setup=("set -eu; false",)
+    )
+    run.wait_for_end()
+
+    assert run.read("exit_code") == f"{EXIT_SETUP}\n"
+
+
+@linux_only
+def test_a_canceled_run_that_a_setup_line_ends_is_canceled(runs: _Runs) -> None:
+    """A cancel that found no ``pid`` leaves only its mark, which the end of the run reads."""
+    setup = (": > ../cancel_requested; exit 7",)
+    run = runs.make_and_start(Command("true"), setup=setup)
+
+    run.wait_for_end()
+
+    assert (run.folder / "canceled").exists()
+
+
+@linux_only
 def test_a_process_whose_main_thread_has_ended_doesn_t_go_on_after_the_run(runs: _Runs) -> None:
     """Its other threads compute, though Linux shows it as a zombie."""
     program = shlex.join([sys.executable, "-c", MAIN_THREAD_ENDED, "../ready"])
@@ -1052,6 +1090,21 @@ def test_the_shell_options_of_the_setup_keep_no_process_after_the_run(
 
     assert run.read("exit_code") == "3\n"
     assert not _left_goes_on(run)
+
+
+@linux_only
+@pytest.mark.parametrize(
+    ("setup", "code"), [("set -e; (exit 7)", 7), ("exit 124", 124), ("exit 0", 0)]
+)
+def test_a_setup_line_that_ends_run_sh_fails_the_run(runs: _Runs, setup: str, code: int) -> None:
+    """The command never started: the run ends with a code of its own, the line's in the log."""
+    run = runs.make_and_start(Command("sh", ("-c", ": > ../started")), setup=(setup,))
+
+    run.wait_for_end()
+
+    assert run.read("exit_code") == f"{EXIT_SETUP}\n"
+    assert f"The environment's setup lines ended the run (exit code {code})" in run.read("run/log")
+    assert not (run.folder / "started").exists()
 
 
 @linux_only

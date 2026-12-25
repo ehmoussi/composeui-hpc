@@ -118,7 +118,10 @@ The files of the run folder come in this order, each written by one part of Comp
    so that a cancel ends it. A copy that fails ends the run with the exit code `91`
    (`EXIT_EARLIER_INPUT`), its reason in the log; a cancel ends it with `143`. The cores are
    booked during the copies, and the time limit doesn't count them.
-6. Runs the environment's setup lines, as given. Their `set -e` and their `IFS` end with them.
+6. Runs the environment's setup lines, as given. Their `set -e` and their `IFS` end with them. A
+   line that calls `exit`, or that fails under its own `set -e`, ends the run with the exit code
+   `92` (`EXIT_SETUP`), its reason in the log: the command never starts. A line that sets an `EXIT`
+   trap of its own before, or that calls `exec`, ends the run `machine_stopped` instead.
 7. Sets `OMP_NUM_THREADS` to the threads, `TMPDIR` to the machine's `tmpdir`, and the
    environment's `bin` first on `PATH`. It turns off the MPI libraries' own binding.
 8. With a memory limit, chooses the memory cap. With the machine's `memory_cgroup`, it makes a
@@ -240,6 +243,7 @@ matches gives the state. Once `run.sh`'s session is gone, `command_ended` counts
 | `exit_code` `124` | `timeout`, "The run reached its time limit." |
 | `exit_code` `90` | `failed`, "The run's working folder run/ was missing at the start." |
 | `exit_code` `91` | `failed`, "An input from an earlier run couldn't be copied: see the log." |
+| `exit_code` `92` | `failed`, "The environment's setup lines ended the run: see the log." |
 | `exit_code` `137` | `failed`, "The command was killed (signal KILL)." The time limit's `KILL`, 30 s after its `TERM`, or, under `systemd-run`, the memory cap |
 | another `exit_code` | `failed`, "The command ended with exit code N." |
 | `pid`, and `run.sh`'s session goes on | `running` |

@@ -69,6 +69,7 @@ from composeui_hpc.runner.runfolder import (
     EARLIER_GONE,
     EXIT_EARLIER_INPUT,
     EXIT_NO_RUN_FOLDER,
+    EXIT_SETUP,
     EXIT_TIME_LIMIT,
     FORMAT_CHOICE,
     FREES_LAUNCHED,
@@ -1539,6 +1540,7 @@ def _before_start(folder: _FolderLine) -> ExecutionState:
 _FAILURES = {
     EXIT_NO_RUN_FOLDER: "The run's working folder run/ was missing at the start.",
     EXIT_EARLIER_INPUT: "An input from an earlier run couldn't be copied: see the log.",
+    EXIT_SETUP: "The environment's setup lines ended the run: see the log.",
     # under systemd-run, the memory cap or the time limit's KILL: the code alone doesn't tell
     _EXIT_KILLED: "The command was killed (signal KILL).",
 }

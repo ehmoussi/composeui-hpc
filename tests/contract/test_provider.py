@@ -1727,6 +1727,17 @@ def test_the_run_folder_s_files_decide_the_state(
         assert state.reason == "The run went past its memory limit."
 
 
+def test_a_run_that_its_setup_ended_says_so(provider: PlainProvider) -> None:
+    """Its code is another one than the setup line's, ``124`` here: no time limit was reached."""
+    failing = Environment(name="failing", path=PurePosixPath("/opt"), setup=("exit 124",))
+    provider.machine = attrs.evolve(provider.machine, environments=(failing,))
+    ref = provider.start(_attempt(provider, environment="failing"))
+
+    state = _wait_for_state(provider, ref, ExecutionState.failed, ExecutionState.timeout)
+
+    assert state.reason == "The environment's setup lines ended the run: see the log."
+
+
 @pytest.mark.parametrize("how", ["killed", "rebooted"])
 def test_a_run_gone_without_exit_code_is_machine_stopped(provider: PlainProvider, how: str) -> None:
     """The process gone, or a ``boot_id`` of another boot, without ``exit_code``."""

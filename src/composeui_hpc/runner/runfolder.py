@@ -73,6 +73,9 @@ It is the code of a command ended by ``TERM``, as when the cancel reaches the co
 EXIT_EARLIER_INPUT = 91
 """The exit code that ``run.sh`` writes when an input from an earlier run can't be copied."""
 
+EXIT_SETUP = 92
+"""The exit code that ``run.sh`` writes when a setup line of the environment ends it."""
+
 EXIT_TIME_LIMIT = 124
 """``timeout``'s exit code when the time limit is reached."""
 
@@ -239,6 +242,20 @@ chpc_end_left() {
   return 0
 }
 """
+)
+
+# chpc_setup_ended <code>: end the run when a setup line ended run.sh, by an exit or by failing
+# under its own set -e. The command never started. The run's exit code isn't the line's, which the
+# log gives: it could be one that means another end, such as 124, the time limit. The lines could
+# also have ended run.sh before it read a cancel that found no pid.
+_SETUP_ENDED = (
+    r"""chpc_setup_ended() {
+  [ -n "$chpc_setup" ] || return 0
+  set +eu; unset IFS
+  echo "The environment's setup lines ended the run (exit code $1): the command never started."
+  [ ! -e "$chpc_dir/cancel_requested" ] || chpc_cancel=1
+"""
+    f"  chpc_finish {EXIT_SETUP}\n}}\n"
 )
 
 _EXIT_EXISTS = 3  # the exit code of the creation command when the folder exists
@@ -428,6 +445,7 @@ def run_script(
         *cleanup,
         f'  chpc_put exit_code "$1"; chpc_put state {FolderState.ended.value}',
         "}",
+        *_SETUP_ENDED.splitlines(),
         *SYNC.splitlines(),
         # sh runs no EXIT trap when a signal kills it: the signal is trapped, and the handler
         # marks the cancel, so that the command never starts after it. Once the command is
@@ -495,11 +513,14 @@ def run_script(
         f"chpc_put state {FolderState.running.value}",
         *_copy_lines(attempt),
         "",
+        # a flag, not a trap taken back after them: the setup lines can have set their own
+        "chpc_setup=1",
+        "trap 'chpc_setup_ended \"$?\"' EXIT",
         "# the environment's setup lines, as given (trusted)",
         *environment.setup,
         # what they set for themselves would change the lines below: a set -e ends run.sh at a
         # command that fails, before its exit_code, and an IFS makes one word of several pids
-        "set +eu; unset IFS",
+        "set +eu; unset IFS; chpc_setup=",
         "",
         (
             f"export OMP_NUM_THREADS={resources.threads} TMPDIR={shlex.quote(str(tmpdir))} "
