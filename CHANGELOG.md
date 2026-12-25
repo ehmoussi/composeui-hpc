@@ -113,7 +113,9 @@ release until version 1.0.
   seen. Update ComposeUI HPC on each of your computers: the problem remains for the runs that
   version 0.1.0 sends.
 - **A setup line such as `set -e` or `IFS=:` no longer changes how a run ends.** With `set -e`, a
-  command that failed left its run without an exit code: it ended `machine_stopped`.
+  command that failed left its run without an exit code: it ended `machine_stopped`. A setup line
+  that ends the script itself, such as with `exit`, now ends the run `failed`, with the reason in
+  its log.
 - **A run keeps its cores where nothing removes an ended process, such as in a container without an
   init.** When `run.sh` was killed there, another run could take the cores while the command went
   on. The problem remains when version 0.1.0 starts another run.

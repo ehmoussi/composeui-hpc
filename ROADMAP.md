@@ -1247,6 +1247,7 @@ command that started in another folder than on a server.
 | `sacct` not set up on the cluster | The end state is `unknown`, said so in the view, never `failed` |
 | Out of memory, timeout | Their own states, with the native reason |
 | The command ends and leaves processes, such as a solver's in the background | `run.sh` ends them, then writes `exit_code`: the run goes on until then, about 10 s at most, or 35 s after a time limit or a cancel, and keeps its cores. The exit code is the command's, also when `run.sh` is killed meanwhile |
+| A setup line ends `run.sh`, by `exit` or by failing under its own `set -e` | `failed`, exit code `92`, the reason and the line's code in the log; the command never starts |
 | Cancel at the end of the run | The exit code, or the state `sacct` gives, wins |
 | Cancel after the time limit, while `timeout` ends the command | Ignored by `run.sh`: the run is `timeout` |
 | A state older than the one stored | Dropped |

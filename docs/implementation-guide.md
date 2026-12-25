@@ -384,6 +384,13 @@ chpc_finish() {
   fi
   chpc_put exit_code "$1"; chpc_put state ended
 }
+chpc_setup_ended() {
+  [ -n "$chpc_setup" ] || return 0
+  set +eu; unset IFS
+  echo "The environment's setup lines ended the run (exit code $1): the command never started."
+  [ ! -e "$chpc_dir/cancel_requested" ] || chpc_cancel=1
+  chpc_finish 92
+}
 chpc_sync() {
   sync -d "$@" 2>/dev/null || python3 -c 'import os, sys
 [os.fsync(os.open(path, os.O_RDONLY)) for path in sys.argv[1:]]' "$@" 2>/dev/null
@@ -417,9 +424,11 @@ cd "$chpc_dir/run" || { chpc_finish 90; exit 90; }
 exec >> "$chpc_dir/run/log" 2>&1
 chpc_put state running
 
+chpc_setup=1
+trap 'chpc_setup_ended "$?"' EXIT
 # the environment's setup lines, as given (trusted)
 module load openmpi/4.1
-set +eu; unset IFS
+set +eu; unset IFS; chpc_setup=
 
 export OMP_NUM_THREADS=4 TMPDIR=/tmp PATH=/opt/solver/18.1.0/bin:"$PATH"
 export OMPI_MCA_hwloc_base_binding_policy=none HYDRA_BIND=none
@@ -487,7 +496,10 @@ Why it looks like this:
     are read before too: one of a process left behind isn't the command's.
   - The setup lines run in the same shell. With `set -e`, `run.sh` would end at the `wait` of a
     command that fails, before its `exit_code`. With `IFS=:`, the pids of `pgrep` make one word,
-    and no process is found. So `set +eu; unset IFS` follows them.
+    and no process is found. So `set +eu; unset IFS` follows them. A setup line that fails under
+    its own `set -e`, or that calls `exit`, ends `run.sh`: an `EXIT` trap then writes the end of
+    the run, with a code of its own, `EXIT_SETUP` (`92`): the line's could mean another end, such
+    as `124`. It reads `cancel_requested` too, which a cancel that found no `pid` left.
   - A zombie counts as ended. A process that a setup line started is `run.sh`'s child, and a
     container without an init reaps no orphan: `pgrep` would list them for ever.
   - The booking doesn't count these processes instead: a run that shows as ended would keep its
@@ -648,7 +660,7 @@ The states that the run folder's files give. The first row that matches gives th
 | `exit_code` other, with `out_of_memory` | `out_of_memory`: the kernel killed the run's cgroup for its memory limit, also during a cancel or past the time limit |
 | `exit_code` other, with `canceled` | `canceled`: uutils' `timeout` gives 124 for a cancel too |
 | `exit_code` 124 | `timeout` |
-| `exit_code` 90, 91, 137 or other | `failed`, with a reason |
+| `exit_code` 90, 91, 92, 137 or other | `failed`, with a reason |
 | No `exit_code`, process gone, `command_ended` | as the rows above, with its code |
 | No `exit_code`, process alive | `running` |
 | No `pid`, `cancel_requested` | `canceled`: `run.sh`, if it starts, never starts the command |
