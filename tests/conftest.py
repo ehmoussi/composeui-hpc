@@ -88,7 +88,8 @@ def has_waiter(lock: Path) -> bool:
     """
     for process in Path("/proc").glob("[0-9]*"):
         with contextlib.suppress(OSError):  # it has ended meanwhile, or isn't the user's
-            is_flock = (process / "comm").read_text() == "flock\n"
+            # bytes: the name of another test's process can be cut inside a character
+            is_flock = (process / "comm").read_bytes() == b"flock\n"
             if is_flock and (process / "fd" / "9").resolve() == lock.resolve():
                 return True
     return False
