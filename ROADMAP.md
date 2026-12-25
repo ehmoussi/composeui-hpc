@@ -1392,10 +1392,12 @@ from the first version:
 - **The TLA+ specs** of `specs/` model a protocol that several machines, apps or sessions share,
   where a wrong order of events is rare and silent. A model checker tries every order. The first
   one, `Bookings.tla`, holds the core bookings and the start of a run (section 9): two runs never
-  share a core, and a command never starts twice. It leaves out a `run.sh` slower than 5 minutes
-  whose lock the booking can't see (section 9). `RunFolder.tla` holds the run folder, from its send
-  to its removal (sections 10 and 11): only the computer that holds a run removes it, a run that
-  goes on keeps its folder, a send that fails removes no results, and a canceled run never computes.
+  share a core, and a command never starts twice. A run whose processes have all ended frees its
+  core, and one that computes keeps it, also killed or canceled. The spec leaves out a process with
+  a session of its own, one that `KILL` doesn't end, and a `run.sh` slower than 5 minutes whose lock
+  the booking can't see (section 9). `RunFolder.tla` holds the run folder, from its send to its
+  removal (sections 10 and 11): only the computer that holds a run removes it, a run that goes on
+  keeps its folder, a send that fails removes no results, and a canceled run never computes.
   `Records.tla` holds what the apps of two computers record of a run, and what they decide from it
   (sections 6 and 13): a send that fails removes no results, and the user can always act on a run
   that their computer holds. `Retries.tla` adds the next attempt: two attempts of a run never

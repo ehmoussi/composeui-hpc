@@ -99,14 +99,14 @@ and branches.
 
 A model checker finds an order of events that no test tries. `specs/` holds TLA+ specs: models of a
 protocol that several machines, apps or sessions share. `specs/Bookings.tla` models the core
-bookings and the start of a run. `specs/RunFolder.tla` models a run folder from its send to its
-removal, with the takeovers and the cancels. `specs/Records.tla` models what the apps of two
-computers record of a run, and what they decide from it. `specs/Retries.tla` takes the same steps
-with a second attempt. `specs/Retrieval.tla` models the files of an ended run, from its machine to
-the studies, and `specs/TwoApps.tla` takes the same steps with a second app on the computer.
-`specs/Queue.tla` models the line of the runs that wait for their cores, and "Start next". It also
-checks that the run started next starts in the end, not only that nothing wrong happens. The first
-comment of each spec says what it leaves out and what it assumes.
+bookings, the start of a run and how its end frees its cores. `specs/RunFolder.tla` models a run
+folder from its send to its removal, with the takeovers and the cancels. `specs/Records.tla` models
+what the apps of two computers record of a run, and what they decide from it. `specs/Retries.tla`
+takes the same steps with a second attempt. `specs/Retrieval.tla` models the files of an ended run,
+from its machine to the studies, and `specs/TwoApps.tla` takes the same steps with a second app on
+the computer. `specs/Queue.tla` models the line of the runs that wait for their cores, and "Start
+next". It also checks that the run started next starts in the end, not only that nothing wrong
+happens. The first comment of each spec says what it leaves out and what it assumes.
 
 - **`make specs` checks each spec in every state that it can reach,** with everystate, a TLA+ model
   checker without Java. The spec's `.cfg` file names the properties to check.
