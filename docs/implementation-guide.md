@@ -1948,6 +1948,9 @@ Pitfalls:
 - **No lock on the earlier folder.** A retrieval holds the run folder's `lock` for its whole tar
   stream, and `flock -w` waits 30 s: a copy under that lock would refuse a continuation while
   the earlier run is retrieved, and a long copy would make that retrieval fail.
+- **`cp` can't tell a removal.** Each file that is gone is an error, but a folder emptied just
+  before `cp` lists it is copied empty, and `cp` succeeds. A removal moves the run folder before it
+  deletes anything: `run.sh` looks after the copy whether the folder is still there.
 - **"Ended" is `exit_code`, or the session gone.** A run that the machine's reboot ended never
   writes `state=ended`.
 - **A link copied with `-P` stays a link.** A link at the top of the path, one in it that leads
@@ -1959,11 +1962,12 @@ Pitfalls:
   `chpc_child` is cleared once the copy is reaped, so that a later signal marks the cancel.
 
 Tests: `tests/test_model.py` refuses each bad `EarlierInput` and a path inside another.
-`tests/test_runfolder.py` writes format 3. `tests/contract/test_provider.py` copies a folder with
-a link inside, changes the copy and checks the earlier run's file; refuses each case at the
-check; fails a run whose earlier run is removed after the send; and cancels a copy held by a
-fake `cp`. `tests/app/test_jobs.py` continues a run through `RunJobs` and refuses a gone one
-before the record; `tests/app/test_retrieval.py` keeps a run on the machine.
+`tests/test_runfolder.py` writes format 3. `tests/contract/test_provider.py` copies a folder with a
+link inside, changes the copy and checks the earlier run's file; refuses each case at the check;
+fails a run whose earlier run is removed after the send, or during a copy that a fake `cp` says
+whole; and cancels a copy held by a fake `cp`. `tests/app/test_jobs.py` continues a run through
+`RunJobs` and refuses a gone one before the record; `tests/app/test_retrieval.py` keeps a run on the
+machine.
 
 ### Step 16: the local machine's settings (§7)
 

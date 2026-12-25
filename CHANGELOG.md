@@ -126,6 +126,9 @@ release until version 1.0.
   another run could take them, and the two ran on the same cores. Update ComposeUI HPC on each of
   your computers: the problem remains for the runs that version 0.1.0 starts, and when it starts
   another run.
+- **A run no longer starts on a part of an earlier run's files.** When the earlier run was removed
+  during the copy, `cp` could miss it. The run now fails, with the exit code `91` and the reason in
+  its log. The problem remains for the runs that version 0.1.0 sends.
 - **A damaged `bookings.json` on a machine says what to do.** The error of a launch, or of a count
   of the free cores, was a Python traceback. It now names the file, and says when to remove it.
 
