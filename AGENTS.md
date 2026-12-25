@@ -333,6 +333,9 @@ cases already known to matter are in `ROADMAP.md` §16.
   `Queue.tla` models the line of the runs that wait for their cores: `read_states` and
   `_launch_line` in `app/checks.py`, `_launch` in `app/jobs.py`, and `move_ahead` and
   `started_next` in `app/records.py`.
+  `RunEnd.tla` models the end of a run and the state that shows it: `run.sh` in
+  `runner/runfolder.py`, `runner/watch_remote.py`, and `cancel`, `_STATES`, `_folder_state` and
+  `_ended` in `runner/providers/plain.py`.
   - The spec's `.cfg` records what checking it finds (`\* checked: N distinct states, depth D`).
     Change the line with the spec: a checker that misses states passes a broken spec.
   - The `specs/*_traces.py` record runs of the real code, and everystate checks that the spec allows
