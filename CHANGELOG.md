@@ -118,7 +118,8 @@ release until version 1.0.
   its log.
 - **A run keeps its cores where nothing removes an ended process, such as in a container without an
   init.** When `run.sh` was killed there, another run could take the cores while the command went
-  on. The problem remains when version 0.1.0 starts another run.
+  on. The log's stream now ends with the run there too. The problem remains when version 0.1.0
+  starts another run.
 - **A run launched again keeps its cores while it starts.** Its 5 minutes to start count from that
   launch, not from the first one: another run can't take its cores as it starts.
 - **A run slow to start keeps its cores.** After 5 minutes, such as on an overloaded machine,

@@ -645,8 +645,9 @@ Done: `runner/providers/`, and the fake solver `examples/solver.py`.
     `run.sh`'s place, or only the code of `command_ended` when it exists. It returns once the run
     has ended. Without a `pid`, it writes `cancel_requested`, reads `pid` again, and returns at
     once if there is still none. When `run.sh` alone is gone, `TERM` goes to its session.
-  - `follow_log(ref, offset)`: `tail -c +<N+1> -F --pid=<pid> <dir>/run/log`, or without
-    `-F` once `exit_code` exists, when `boot_id` is of another boot, or when `run.sh` is gone.
+  - `follow_log(ref, offset)`: `tail -c +<N+1> -F --pid=<watcher> <dir>/run/log`, whose watcher
+    ends with `run.sh`, or without `-F` once `exit_code` exists, when `boot_id` is of another boot,
+    or when `run.sh` is gone.
 - `examples/solver.py`: the fake solver. It writes a log line per step, `result.json` in its
   working folder, and exits with a given code. `--wait-for <file>` holds it running until the
   file appears; `--ignore-term` makes it ignore `TERM`; `--memory <MB>` makes it hold that
@@ -721,8 +722,8 @@ Pitfalls:
   finding zombies. So the cancel, the states and the booking read each process's state in
   `/proc/<pid>/stat`: a zombie has ended, also when it is `run.sh`, killed while its command goes
   on. A process whose main thread alone has ended is in state `Z` too, with more than one thread:
-  it goes on. `tail --pid` takes a zombie for a live process: `follow_log` then sends the log
-  without `-F`.
+  it goes on. `tail --pid` takes a zombie for a live process: `follow_log` gives it a process of
+  its own shell, which reaps it, and which ends once `run.sh` has.
 - **`137` without a cancel,** under `systemd-run`, is the memory cap or the time limit's `KILL`:
   the code alone doesn't tell which, so the run is `failed`. In a cgroup of `memory_cgroup`,
   `out_of_memory` tells them apart.
