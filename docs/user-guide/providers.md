@@ -86,8 +86,9 @@ no open port. [Test connection](test-connection.md) checks each tool.
 - **`computer`** names your computer in `request.json` and in the bookings. By default,
   `platform.node()`.
 - **`timeout`** bounds each command of the provider, and the wait for `run.sh` to start (30 s by
-  default). A launch can take three times as long, and `free_cores` twice: they can wait for the
-  start of another run. Only `stored_sizes` has a timeout of its own.
+  default). Some commands can take longer, as they wait for a lock: a launch three times as long,
+  and `free_cores`, a takeover, a removal and the record of a retrieval twice. A cancel adds its
+  graces: see [Cancel a run](runs.md#cancel-a-run). `stored_sizes` has a timeout of its own.
 - **`cancel_grace`** is the time between `TERM` and `KILL` in a cancel (30 s by default).
 - **`clock`** gives the time of each observation and of each new run ID. By default, the UTC
   time now. A test gives a fixed time.
