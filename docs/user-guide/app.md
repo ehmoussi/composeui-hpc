@@ -598,12 +598,13 @@ with refusals_shown():
 
 `RunJobs` retrieves the results of each run that ends, in a job, with no call of yours: when the
 checking task reads the end, after a cancel, after a takeover, and after Open. Each session looks at
-the records as they change, and every 30 s (`RunChecks(every=...)`): a retrieval that a closed
-session left goes on in another one. A cancel, a takeover, a "Follow again" or a retrieval goes on
-when the user opens a study: the session looks again as soon as it ends. Each session retrieves the
-ended runs of every study, not only of its own. One session at a time retrieves a run (see
-[Two sessions on one run](app-sessions.md#two-sessions-on-one-run)). While no session is open,
-such as a web app with no tab, the runs are checked, and the ended ones wait for a session.
+the records as they change, and every 2 s: a retrieval that a closed page or window left goes on in
+another one. This look reads your computer only, not the machines. A cancel, a takeover, a "Follow
+again" or a retrieval goes on when the user opens a study: the session looks again as soon as it
+ends. Each session retrieves the ended runs of every study, not only of its own. One session at a
+time retrieves a run (see [Two sessions on one run](app-sessions.md#two-sessions-on-one-run)). While
+no session is open, such as a web app with no tab, the runs are checked, and the ended ones wait for
+a session.
 
 - **The results go to `<input folder>/results/<run ID>/`,** and those of a later attempt to
   `results/<run ID>.2/`. `jobs.results_folder(record)` returns the folder of the record's
@@ -628,8 +629,13 @@ such as a web app with no tab, the runs are checked, and the ended ones wait for
 - **One big retrieval per machine at a time,** apart from the sends. The others are
   `waiting_to_retrieve`, and their reason says how many transfers come before them. A transfer
   under 5 MB doesn't wait.
-- **A dropped connection tries again,** up to 3 times, with a growing wait. Then the transfer
-  state is `failed`, with the reason; the run's execution state stays as it was.
+- **A dropped connection tries again,** up to 3 times, with a growing wait. So does a run folder
+  that another app holds. Then the transfer state is `failed`, with the reason; the run's execution
+  state stays as it was.
+- **Another error isn't tried again by itself,** such as too little space for the results: the
+  transfer state is `failed` at once, with the reason. Call `jobs.retrieve` to try again. When your
+  computer can't write the run's record either, such as on a full disk, the state stays as it was.
+  The session then tries again by itself, at most about 30 s later.
 - **The run folder is removed once every file came here, and is still here,** when the machine's
   `remove_after_retrieval` says so (the default). Each file is in the run's results folder, or in
   the folder of this retrieval (`into=`), with its size on the machine: a file whose size changed
@@ -660,9 +666,10 @@ with refusals_shown():
 
 The files come into a folder of the run's own there, named after the attempt, as in a study:
 `record.choice.into`. `into=` serves this retrieval only: the run's record keeps its input folder.
-When the app stops during the retrieval, the next Open goes on with the same files, in the same
-place. If `other_folder` is gone by then, the state is `destination_missing`, or still
-`retrieved` for a run that was so before. A study whose folder moved: see
+When the app stops during the retrieval, another window that is open, or the next Open, goes on with
+the same files, in the same place. If `other_folder` is gone by then, the state is
+`destination_missing`, or still `retrieved` for a run that was so before. A study whose folder
+moved: see
 [A study that moved](app-sessions.md#a-study-that-moved).
 
 `can_retrieve(record)` says whether a run can be retrieved now. It accepts a run that has ended,

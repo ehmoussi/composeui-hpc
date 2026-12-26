@@ -25,10 +25,13 @@ from composeui_hpc.app import (
 from composeui_hpc.app.records import (
     RetrievedBefore,
     changed_after,
+    ended_in,
+    last_sent,
     note_before,
     note_launch,
     read_before,
     started_next,
+    withdraw,
 )
 from composeui_hpc.runner import serialization
 from composeui_hpc.runner.model import (
@@ -407,6 +410,9 @@ def test_a_machine_s_checking_job_reads_its_runs_that_go_on(records: RunRecordTa
     assert {record.ref.machine for record in found} == {"server"}
     # the ended runs, for their retrieval, and those retrieved, for "Remove all retrieved"
     assert [record.run.id for record in records.ended("server")] == ["e-completed"]
+    retrieved = ended_in(records, (TransferState.retrieved,))
+    assert [record.run.id for record in retrieved] == ["e-completed", "g-cluster"]
+    assert ended_in(records, (TransferState.sent, TransferState.waiting_to_send)) == ()
     assert records.retrieved("server") == ("e-completed",)
 
 
@@ -638,6 +644,8 @@ def test_a_machine_s_runs_come_in_the_order_they_were_made_whatever_their_labels
         records.observe(attempt, RunState(ExecutionState.completed, T0))
 
     assert [record.run.id[0] for record in records.ended("server")] == ["z", "a"]
+    waiting = ended_in(records, (TransferState.waiting_to_send,))
+    assert [record.run.id[0] for record in waiting] == ["z", "a"]
     assert records.holding("server") == ("z-20261210-090000-00000000", "a-20261210-090100-11111111")
 
 
@@ -787,6 +795,21 @@ def test_an_attempt_made_elsewhere_gets_the_run_s_input_folder(records: RunRecor
     assert records.get("r1").attempt == _second(
         attrs.evolve(first, request=attrs.evolve(first.request, input_folder=moved))
     )
+
+
+def test_the_send_of_a_run_recorded_again_is_another_one(records: RunRecordTable) -> None:
+    """SQLite gives the IDs of the events that a forgotten run had again."""
+    run, attempt = _run("again")
+    sent: list[tuple[int, str]] = []
+    for at in (T0, T0 + timedelta(seconds=1)):
+        records.add(run, attempt, at)
+        records.set_transfer(attempt, TransferState.sent, at)
+        sent.append(last_sent(records)["again"])
+        withdraw(records, attempt, TransferState.sent)
+
+    first, second = sent
+    assert first[0] == second[0]
+    assert first != second
 
 
 def _relocate(records: RunRecordTable) -> None:

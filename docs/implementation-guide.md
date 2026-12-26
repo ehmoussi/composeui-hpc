@@ -1524,9 +1524,25 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   the states that changed, and launches the runs that wait for cores, in their order. A failure
   changes `ConnectionState` only, and the task's backoff slows the next read. It stops once no run
   of the machine goes on.
-- Each `RunJobs` retrieves the runs that ended: a job reads `records.ended(machine)` at each
-  `changed` of the records (`Task.start_latest`), and a repeating `Task` every `every` seconds,
-  for a retrieval that a closed session left.
+- Each `RunJobs` retrieves the runs that ended: a job reads those to retrieve (`ended_in` of
+  `app/records.py`) at each `changed` of the records (`Task.start_latest`), and a repeating `Task`
+  every 2 s (`_LOOK_EVERY_S`).
+- Pitfall: a run can become free to retrieve without a signal here. A retrieval that stops as its
+  page or window closes frees its claim without a write. So does a send whose run was canceled
+  during its launch. Another process, such as another window, writes without a `changed` here. So
+  the look comes often. It asks SQLite only for the runs to retrieve: reading every record took 50
+  times as long, 53 ms for 1000 runs. When it finds one, it also reads their last sends and
+  takeovers (`last_sent`). It asks nothing of the machines.
+- Pitfall: a retrieval that an unknown error stops, such as a defect, would start again at each
+  look. It is `failed`, with the reason, or stays `retrieved` when it was so before. A canceled
+  one stays as it is: the next look, of this session or another, starts it again.
+- Pitfall: on a full disk, the record itself can't be written, neither `retrieving` nor `failed`.
+  The looks then leave this run for 2 s, then twice as long each time, up to 30 s (`_put_off`), and
+  start the others. They forget this wait once another app retrieved the run, or once its input
+  folder changed. They also forget it after a takeover, which leaves an event (`note_taken`) even
+  when it changes nothing else: every session and app reads it (`last_sent`). When another process
+  keeps the records locked, they leave the others to the next look: each write waits for a minute,
+  on the main thread.
 - Pitfall: a write emits `changed` as it commits. On the web, a job that emits waits for the lock of
   the session, which a request holds while it handles a click. A click that waits for a lock that
   the job holds, such as `retrieve` for `_transfers_lock`, then freezes the page for ever. It also
@@ -1773,6 +1789,7 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   tests is in `tests/app/runs.py`, and its fixtures in `tests/app/conftest.py`.
   `tests/app/test_retrieval.py` owns the retrieval: the folders, the choice, each end state,
   the retries, a cancel during a retry, Open, the jobs that Open drops, the end of a takeover, the
+  looks (a closed page or window, another process, a defect, a record that can't be written), the
   queue, the copies, and the last copy of the results: files deleted here, a takeover into another
   folder, two sessions, the order of the `fsync` and the removal.
   `tests/app/test_page_locks.py` owns the locks: a click while a job writes a run's state, and an
@@ -1838,11 +1855,11 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   `RunChecks.start_takeover` tells the service and every session: nothing of them is retrieved, and
   a holder read across the takeover writes no `taken_over`.
 - Pitfall: a look during a takeover leaves the run, and the takeover's end may write nothing, so no
-  look follows it: a run recorded as ended would wait for the next one, up to 30 s. So a session
-  that finds a run taken over, by itself or by another session of the app, waits for the event of
-  `RunChecks.takeover_of`, then looks again. `end_takeover` sets it last, once the claims are
-  released, and `start_takeover` comes before the claims. Another session's takeover can so begin
-  before the first one's end: each has its own event.
+  look follows it: a run recorded as ended would wait for the next one, about 2 s later. So a
+  session that finds a run taken over, by itself or by another session of the app, waits for the
+  event of `RunChecks.takeover_of`, then looks again. `end_takeover` sets it last, once the claims
+  are released, and `start_takeover` comes before the claims. Another session's takeover can so
+  begin before the first one's end: each has its own event.
 - Pitfall: Open drops the session's jobs. They go on, but ComposeUI no longer tells the session what
   they write: the end that a cancel records would wait for the next look. `RunJobs._start_job`
   notes the end of each job that can leave an ended run to retrieve, and `follow` waits for the ends

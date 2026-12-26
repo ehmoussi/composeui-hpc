@@ -10,7 +10,11 @@ import contextlib
 import logging
 import os
 import shutil
+import sqlite3
+import subprocess
+import sys
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Callable, Optional
@@ -29,6 +33,7 @@ from composeui_hpc.app import (
 )
 from composeui_hpc.app import jobs as jobs_module
 from composeui_hpc.app.checks import Round, RunChecks
+from composeui_hpc.app.records import ended_in, note_before
 from composeui_hpc.runner.model import (
     ExecutionState,
     LocalPath,
@@ -43,7 +48,7 @@ from tests.app.runs import DEADLINE_S, GATE, App, close_records, request, run_ch
 from tests.conftest import posix_only
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Sequence
+    from collections.abc import Callable, Collection, Generator, Sequence
 
     from composeui.core.jobs import Job, Task
     from composeui.core.view import LogType
@@ -594,7 +599,7 @@ def test_a_retrieval_canceled_while_it_waits_to_try_again_stays_as_it_was(
 def test_a_run_whose_retrieval_the_app_s_stop_cut_is_retrieved_again(app: App) -> None:
     """A run left ``retrieving`` is listed again, and what isn't here yet comes.
 
-    The session's next look retrieves it, at Open or every ``every`` seconds.
+    The session's next look retrieves it, at Open or a few seconds later.
     """
     run_id = _ended(app, choose=True)
     app.machine = attrs.evolve(app.machine, retrieve_choose_mb=2048)
@@ -869,6 +874,24 @@ def test_a_run_whose_machine_left_the_list_fails_its_retrieval_with_why(app: App
     record = app.records.get(run_id)
     assert record.transfer is TransferState.failed
     assert record.transfer_reason == "The machine server is no longer in the list of machines."
+
+
+def test_a_look_leaves_an_ended_run_whose_machine_left_the_list(app: App) -> None:
+    """It would show as ``failed`` without a click: the machine can come back to the list."""
+    left = _ended(app)
+    app.wait_for_transfer(left, TransferState.retrieved)
+    app.machine = attrs.evolve(app.machine, name="other")
+    left_attempt = app.records.get(left).attempt
+    app.records.set_transfer(left_attempt, TransferState.sent, datetime.now(timezone.utc))
+
+    # a look reads the older run first: it has read both once it retrieves this one
+    folder = LocalPath(str(_case(app)))
+    listed = app.outcome(app.jobs.run(request(machine="other", input_folder=folder)))
+    assert isinstance(listed, str)
+    app.wait_for_transfer(listed, TransferState.retrieved)
+
+    app.main_view.jobs.wait(DEADLINE_S)
+    assert app.records.get(left).transfer is TransferState.sent
 
 
 def test_a_folder_that_can_t_be_proven_ours_is_kept_after_its_retrieval(
@@ -1446,6 +1469,7 @@ class _RareLooks:
 
         app.checked()  # the service has started: it checks the runs often
         with monkeypatch.context() as patch:
+            patch.setattr(jobs_module, "_LOOK_EVERY_S", 3600)
             patch.setattr(app.checks, "every", 3600)
             patch.setattr(app.main_view.jobs, "task", kept)
             assert app.jobs is not None  # built now
@@ -1631,6 +1655,432 @@ def test_a_retrieval_that_open_drops_starts_again_once_the_connection_has_cut_it
 
     app.wait_for_transfer(run_id, TransferState.retrieved)
     assert tries == 2
+
+
+class _QuietApp:
+    """An app whose looks don't follow ``checks.every``: only their own period finds the run."""
+
+    def __init__(
+        self, app: App, records: RunRecordTable, monkeypatch: pytest.MonkeyPatch, *, shares: bool
+    ) -> None:
+        """Open another page of ``app`` if it ``shares`` its checks, else another window."""
+        checks = app.checks if shares else None
+        self.app = App(records, app.machine, case=app.case, checks=checks)
+        self.app.checked()  # the service has started
+        with monkeypatch.context() as patch:
+            patch.setattr(self.app.checks, "every", 3600)
+            assert self.app.jobs is not None  # built now
+        self.app.main_view.jobs.wait(DEADLINE_S)  # its first look is over: only the next can help
+
+
+def _cut_once(monkeypatch: pytest.MonkeyPatch) -> tuple[threading.Event, threading.Event]:
+    """Hold the next retrieval until ``release``, then cut it; ``entered`` says that it began."""
+    entered, release = threading.Event(), threading.Event()
+    retrieve = PlainProvider.retrieve
+
+    def cut(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401 (those of retrieve)
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(DEADLINE_S)
+            msg = "the connection dropped"
+            raise TransportError(msg)
+        retrieve(*args, **kwargs)
+
+    monkeypatch.setattr(PlainProvider, "retrieve", cut)
+    return entered, release
+
+
+def test_another_page_retrieves_a_run_whose_retrieval_a_closed_page_left(
+    app: App, monkeypatch: pytest.MonkeyPatch, new_records: Callable[[], RunRecordTable]
+) -> None:
+    """The closed page's job frees the run without a write: no signal tells the other page."""
+    _RareLooks(app, monkeypatch)
+    run_id = _run_to_its_end(app)
+    files = _results(app, run_id).files
+    entered, release = _cut_once(monkeypatch)
+    try:
+        app.jobs.retrieve(app.records.get(run_id).attempt, files)
+        app.wait(entered.is_set)
+        other = _QuietApp(app, new_records(), monkeypatch, shares=True).app
+        app.main_view.jobs.drop()  # its page closes
+    finally:
+        release.set()
+
+    other.wait_for_transfer(run_id, TransferState.retrieved)
+
+
+def test_another_window_retrieves_a_run_once_the_takeover_of_a_closed_one_ends(
+    app: App,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    new_records: Callable[[], RunRecordTable],
+) -> None:
+    """Each window has its own checks: one doesn't know the takeovers of the other."""
+    looks = _RareLooks(app, monkeypatch)
+    run_id = _run_to_its_end(app)
+    here = _new_folder(tmp_path, "here")
+    (stored,) = app.jobs.provider("server").stored_runs().runs
+    with _held(monkeypatch, "states") as entered:
+        app.jobs.take_over(stored, here)
+        app.wait(entered.is_set)
+        looks.wait()
+        app.main_view.jobs.drop()  # its window closes
+        other = _QuietApp(app, new_records(), monkeypatch, shares=False).app
+        assert other.checks.takeover_of(run_id) is None
+
+    other.wait_for_transfer(run_id, TransferState.retrieved)
+    assert (here / "results" / run_id / "log").is_file()
+
+
+def test_a_run_that_another_process_leaves_ended_is_retrieved(
+    app: App, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The write of another window comes without ``changed`` here."""
+    run_id = _run_to_its_end(app)
+    other = _QuietApp(app, app.records, monkeypatch, shares=False).app
+    app.main_view.jobs.drop()  # only the other session looks
+    changes: list[None] = []
+    app.records.changed.connect(lambda: changes.append(None))
+    write = """
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("UPDATE states SET transfer = 'sent'")
+db.commit()
+"""
+    file = str(tmp_path / "runs.sqlite")
+    subprocess.run([sys.executable, "-c", write, file], check=True)  # noqa: S603 (this Python)
+    assert app.records.get(run_id).transfer is TransferState.sent
+    assert not changes
+
+    other.wait_for_transfer(run_id, TransferState.retrieved)
+
+
+def test_a_run_canceled_during_its_launch_is_retrieved(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its end is recorded while its send still holds the claim, whose release writes nothing."""
+    looks = _RareLooks(app, monkeypatch)
+
+    def unread(*_args: object) -> Round:
+        msg = "the machine doesn't answer"
+        raise TransportError(msg)
+
+    monkeypatch.setattr(RunChecks, "read_states", unread)  # only the cancel reads the end
+    # where a send lets its run go: no public name comes between the end and this release
+    method = "_end_send"
+    release_run = getattr(RunJobs, method)
+    recorded, release = threading.Event(), threading.Event()
+
+    def held(*args: Any) -> None:  # noqa: ANN401 (those of _end_send)
+        recorded.set()
+        assert release.wait(DEADLINE_S)
+        release_run(*args)
+
+    monkeypatch.setattr(RunJobs, method, held)
+    folder = LocalPath(str(_case(app)))
+    try:
+        with _held(monkeypatch, "launch") as entered:
+            app.jobs.run(request("--wait-for", f"../{GATE}", input_folder=folder))
+            app.wait(entered.is_set)
+            (run_id,) = app.study
+            app.jobs.cancel(run_id)
+        app.wait(recorded.is_set)
+        looks.wait()
+        assert app.records.get(run_id).transfer is TransferState.sent
+        other = _QuietApp(app, app.records, monkeypatch, shares=True).app
+    finally:
+        release.set()
+
+    other.wait_for_transfer(run_id, TransferState.retrieved)
+
+
+@pytest.mark.parametrize("method", ["retrieve", "remove"])
+def test_a_retrieval_that_fails_for_an_unknown_reason_is_not_tried_again_by_itself(
+    app: App, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """The next look comes in seconds: it would try, and log the error, for ever.
+
+    An error of the removal comes once the run is ``retrieved``: it stays so.
+    """
+    if method == "remove":
+        app.machine = attrs.evolve(app.machine, remove_after_retrieval=True)
+    tries: list[None] = []
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        tries.append(None)
+        msg = "a defect"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(PlainProvider, method, broken)
+    monkeypatch.setattr(jobs_module, "_LOOK_EVERY_S", 0.05)
+
+    run_id = app.run("--steps", "1")
+
+    end = TransferState.failed if method == "retrieve" else TransferState.retrieved
+    app.wait_for_transfer(run_id, end)
+    app.main_view.jobs.wait(DEADLINE_S)  # the error of the removal comes after this state
+    record = app.records.get(run_id)
+    assert record.transfer is end
+    assert record.transfer_reason == ("a defect" if method == "retrieve" else None)
+    assert len(tries) == 1
+    assert app.ended == [(run_id, end)]
+
+
+@pytest.mark.parametrize("refused", ["start", "end"])
+def test_a_run_whose_retrieval_can_t_be_recorded_waits_longer_each_time(
+    app: App, monkeypatch: pytest.MonkeyPatch, refused: str
+) -> None:
+    """The full disk refuses its record: it neither holds up the others, nor fills the log."""
+    held = app.run("--steps", "1", "--wait-for", f"../{GATE}")
+    app.wait_for(held, ExecutionState.running)
+    full = threading.Event()
+    full.set()
+    tries: list[float] = []
+    note, set_transfer = note_before, RunRecordTable.set_transfer
+    results = PlainProvider.results
+
+    def refuse(run_id: str) -> None:
+        if run_id == held and full.is_set():
+            msg = "database or disk is full"
+            raise sqlite3.OperationalError(msg)
+
+    def tried(run_id: str) -> None:
+        if run_id == held and full.is_set():
+            tries.append(time.monotonic())
+
+    def noted(records: RunRecordTable, attempt: Attempt, before: Any) -> None:  # noqa: ANN401 (that of note_before)
+        tried(attempt.run_id)
+        refuse(attempt.run_id)
+        note(records, attempt, before)
+
+    def written(records: RunRecordTable, attempt: Attempt, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401 (those of set_transfer)
+        refuse(attempt.run_id)
+        set_transfer(records, attempt, *args, **kwargs)
+
+    def listed(provider: PlainProvider, ref: RunRef) -> RunResults:
+        tried(ref.folder.name)
+        return results(provider, ref)
+
+    if refused == "start":
+        monkeypatch.setattr(jobs_module, "note_before", noted)
+    else:
+        monkeypatch.setattr(RunRecordTable, "set_transfer", written)
+        monkeypatch.setattr(PlainProvider, "results", listed)
+    monkeypatch.setattr(jobs_module, "_LOOK_EVERY_S", 0.05)
+    monkeypatch.setattr(jobs_module, "_PUT_OFF_MAX_S", 0.4)
+    app.main_view.jobs.drop()  # only the other session looks, with the short waits
+    other = App(app.records, app.machine, case=app.case, checks=app.checks)
+    assert other.jobs is not None  # built now
+
+    (app.folder(held) / GATE).touch()
+    other.wait(lambda: len(tries) >= 6)
+    # the looks come to the first run before this one
+    second = other.run("--steps", "1")
+    other.wait_for_transfer(second, TransferState.retrieved)
+
+    waits = [after - before for before, after in zip(tries, tries[1:])]
+    assert all(wait >= least for wait, least in zip(waits, [0.05, 0.1, 0.2, 0.4, 0.4])), waits
+    full.clear()
+    other.wait_for_transfer(held, TransferState.retrieved)
+
+
+@pytest.mark.parametrize(
+    ("error", "tried"),
+    [
+        (sqlite3.OperationalError("database or disk is full"), 2),
+        (sqlite3.OperationalError("database is locked"), 1),  # each try waits for a minute
+        (RuntimeError("a defect"), 2),
+    ],
+    ids=["full", "locked", "defect"],
+)
+def test_open_goes_on_when_a_retrieval_can_t_start(
+    app: App, monkeypatch: pytest.MonkeyPatch, error: Exception, tried: int
+) -> None:
+    """``follow`` still ends the cut sends and tells the ends. Another Open tries again at once."""
+    runs = [_ended(app), _ended(app)]
+    app.main_view.jobs.drop()  # as Open does
+    for run_id in runs:
+        attempt = app.wait_for_transfer(run_id, TransferState.retrieved).attempt
+        app.records.set_transfer(attempt, TransferState.sent, datetime.now(timezone.utc))
+    tries: list[str] = []
+
+    def refused(_records: RunRecordTable, attempt: Attempt, _before: object) -> None:
+        tries.append(attempt.run_id)
+        raise error
+
+    with monkeypatch.context() as patch:
+        patch.setattr(jobs_module, "note_before", refused)
+        for opens in (1, 2):
+            app.main_view.jobs.drop()
+            app.jobs.follow(runs)  # it doesn't raise
+            assert tries == runs[:tried] * opens
+
+    for run_id in runs:
+        app.wait_for_transfer(run_id, TransferState.retrieved)
+
+
+@pytest.mark.parametrize("during", [True, False], ids=["a look", "no look"])
+@pytest.mark.parametrize("taken", ["here", "in another session"])
+def test_a_run_put_off_is_retrieved_as_soon_as_its_takeover_ends(
+    app: App,
+    monkeypatch: pytest.MonkeyPatch,
+    new_records: Callable[[], RunRecordTable],
+    taken: str,
+    *,
+    during: bool,
+) -> None:
+    """The user takes it over again, into the same folder: maybe the disk isn't full any more.
+
+    A short one ends before any look: the session doesn't wait for its end. The session that takes
+    the run over can close just after.
+    """
+    looks = _RareLooks(app, monkeypatch)
+    run_id = _run_to_its_end(app)
+    monkeypatch.setattr(jobs_module, "_LOOK_EVERY_S", 3600)
+    monkeypatch.setattr(jobs_module, "_PUT_OFF_MAX_S", 3600)
+    tries: list[None] = []
+
+    def full(*_args: object) -> None:
+        tries.append(None)
+        msg = "database or disk is full"
+        raise sqlite3.OperationalError(msg)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(jobs_module, "note_before", full)
+        attempt = app.records.get(run_id).attempt
+        app.records.set_transfer(attempt, TransferState.sent, datetime.now(timezone.utc))
+        looks.wait()
+    assert tries == [None]
+    (stored,) = app.jobs.provider("server").stored_runs().runs
+    # nothing hands over the looks of the other session: it retrieves nothing
+    other = App(new_records(), app.machine, case=app.case, checks=app.checks)
+    taker = app if taken == "here" else other
+    if during:
+        with _held(monkeypatch, "states") as entered:
+            taker.jobs.take_over(stored, _case(app))
+            app.wait(entered.is_set)
+            app.records.changed.emit()  # a look, as one comes every 2 s in the app
+            looks.wait()
+            assert app.records.get(run_id).transfer is TransferState.sent
+    else:
+        taker.jobs.take_over(stored, _case(app))
+        deadline = time.monotonic() + DEADLINE_S
+        # not ``app.wait``: the main thread would read a look meanwhile
+        while app.checks.takeover_of(run_id) is not None:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        app.records.changed.emit()  # the next look comes after its end
+
+    app.wait_for_transfer(run_id, TransferState.retrieved)
+
+
+def test_the_look_of_an_open_leaves_a_run_that_it_could_not_retrieve(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Open tries the run before any look has read it: the first one doesn't try it again."""
+    looks = _RareLooks(app, monkeypatch)
+    run_id = _run_to_its_end(app)
+    monkeypatch.setattr(jobs_module, "_LOOK_EVERY_S", 3600)
+    monkeypatch.setattr(jobs_module, "_PUT_OFF_MAX_S", 3600)
+    tries: list[None] = []
+    opened = threading.Event()
+
+    def full(*_args: object) -> None:
+        tries.append(None)
+        msg = "database or disk is full"
+        raise sqlite3.OperationalError(msg)
+
+    def after_open(
+        records: RunRecordTable, transfers: Collection[TransferState]
+    ) -> tuple[RunRecord, ...]:
+        assert opened.wait(DEADLINE_S)
+        return ended_in(records, transfers)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(jobs_module, "note_before", full)
+        patch.setattr(jobs_module, "ended_in", after_open)
+        attempt = app.records.get(run_id).attempt
+        app.records.set_transfer(attempt, TransferState.sent, datetime.now(timezone.utc))
+        app.main_view.jobs.drop()  # as Open does: no look reads this write
+        app.jobs.follow([run_id])
+        assert tries == [None]
+        opened.set()
+        looks.wait()
+        assert tries == [None]
+
+
+def test_a_look_forgets_the_wait_of_a_run_whose_input_folder_moved(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The study is on another disk, maybe not a full one."""
+    looks = _RareLooks(app, monkeypatch)
+    run_id = _run_to_its_end(app)
+    monkeypatch.setattr(jobs_module, "_LOOK_EVERY_S", 3600)
+    monkeypatch.setattr(jobs_module, "_PUT_OFF_MAX_S", 3600)
+    tries: list[None] = []
+
+    def full(*_args: object) -> None:
+        tries.append(None)
+        msg = "database or disk is full"
+        raise sqlite3.OperationalError(msg)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(jobs_module, "note_before", full)
+        attempt = app.records.get(run_id).attempt
+        app.records.set_transfer(attempt, TransferState.sent, datetime.now(timezone.utc))
+        looks.wait()
+        app.records.changed.emit()  # the same case: it still waits
+        looks.wait()
+    assert tries == [None]
+
+    app.jobs.relocate(run_id, _new_folder(tmp_path, "here"))
+
+    app.wait_for_transfer(run_id, TransferState.retrieved)
+
+
+def test_a_look_forgets_the_wait_of_a_run_that_another_app_retrieved(
+    app: App, monkeypatch: pytest.MonkeyPatch, new_records: Callable[[], RunRecordTable]
+) -> None:
+    """Its next failure is a new one: the old wait, maybe a long one, isn't its own."""
+    monkeypatch.setattr(jobs_module, "_LOOK_EVERY_S", 0.05)
+    run_id = _ended(app)
+    attempt = app.wait_for_transfer(run_id, TransferState.retrieved).attempt
+    app.main_view.jobs.wait(DEADLINE_S)
+    # the looks still come every 50 ms: only the wait of a run put off is an hour
+    monkeypatch.setattr(jobs_module, "_LOOK_EVERY_S", 3600)
+    monkeypatch.setattr(jobs_module, "_PUT_OFF_MAX_S", 3600)
+    tries: list[None] = []
+    written, seen = threading.Event(), threading.Event()
+
+    def full(*_args: object) -> None:
+        tries.append(None)
+        msg = "database or disk is full"
+        raise sqlite3.OperationalError(msg)
+
+    def looked(
+        records: RunRecordTable, transfers: Collection[TransferState]
+    ) -> tuple[RunRecord, ...]:
+        began_after = written.is_set()
+        found = ended_in(records, transfers)
+        if began_after and found == ():
+            seen.set()
+        return found
+
+    monkeypatch.setattr(jobs_module, "ended_in", looked)
+    other_app = new_records()
+    with monkeypatch.context() as patch:
+        patch.setattr(jobs_module, "note_before", full)
+        other_app.set_transfer(attempt, TransferState.sent, datetime.now(timezone.utc))
+        app.wait(lambda: bool(tries))
+    other_app.set_transfer(attempt, TransferState.retrieved, datetime.now(timezone.utc))
+    written.set()
+    app.wait(seen.is_set)
+    assert tries == [None]
+
+    # such as asked again there, then cut: neither its folder nor its send changed
+    other_app.set_transfer(attempt, TransferState.retrieving, datetime.now(timezone.utc))
+
+    app.wait_for_transfer(run_id, TransferState.retrieved)
 
 
 def test_a_run_folder_stays_when_another_file_has_a_result_s_name_here(
@@ -1973,6 +2423,7 @@ def _notices(app: App, monkeypatch: pytest.MonkeyPatch) -> list[str]:
         ("machine gone", "The machine server is no longer in the list of machines."),
         ("run gone", "no longer exists"),
         ("folder gone", "nowhere"),
+        ("defect", "a defect"),
     ],
 )
 def test_a_retrieved_run_stays_so_when_its_files_don_t_come_again(
@@ -1988,9 +2439,20 @@ def test_a_retrieved_run_stays_so_when_its_files_don_t_come_again(
         app.machine = attrs.evolve(app.machine, name="other")
     elif cause == "run gone":
         shutil.rmtree(app.folder(run_id))
+    elif cause == "defect":
 
-    _outcome(app, app.jobs.retrieve(before.attempt, files, into))
+        def broken(*_args: object, **_kwargs: object) -> None:
+            raise RuntimeError(reason)
 
+        monkeypatch.setattr(PlainProvider, "retrieve", broken)
+
+    job = app.jobs.retrieve(before.attempt, files, into)
+    assert job is not None
+    errors: list[Exception] = []
+    job.failed.connect(errors.append)
+    _outcome(app, job)
+
+    assert errors == []  # the app would show it beside the notification
     record = app.records.get(run_id)
     assert record.transfer_reason is not None
     assert reason in record.transfer_reason
