@@ -52,7 +52,7 @@ from composeui_hpc.app.jobs import (
     can_retry,
     stream_log,
 )
-from composeui_hpc.app.records import note_launch, started_next
+from composeui_hpc.app.records import ended_in, note_launch, started_next
 from composeui_hpc.runner.bookings import BOOKINGS_FOLDER, BookingError
 from composeui_hpc.runner.machines import check_change
 from composeui_hpc.runner.model import (
@@ -115,7 +115,7 @@ from composeui_hpc.runner.transport import (
 from tests.app.runs import DEADLINE_S, GATE, RECORDS_FILES, App, CountedChecks, request
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Collection, Iterator, Sequence
 
     from composeui.core.jobs import Job
     from composeui.core.view import LogType
@@ -4031,6 +4031,7 @@ def test_nothing_of_a_run_is_retrieved_until_its_takeover_has_added_it(
     The session's looks leave it until the takeover ends, then retrieve the run. The run's other
     actions, which would use its old folder, are refused.
     """
+    monkeypatch.setattr(jobs_module, "_LOOK_EVERY_S", 0.05)  # the test waits for two looks
     here = tmp_path / "here"
     here.mkdir()
     run_id = app.run("--wait-for", f"../{GATE}", "--exit-code", "3")
@@ -4072,14 +4073,15 @@ def test_nothing_of_a_run_is_retrieved_until_its_takeover_has_added_it(
         with pytest.raises(RequestRefusedError, match="taken over"):
             app.jobs.retry(run_id, Resources())
         app.main_view.jobs.drop()  # as Open does: the takeover goes on, its outcome is lost
-        looks: list[str] = []
-        ended = RunRecordTable.ended
+        looks: list[None] = []
 
-        def looked(records: RunRecordTable, machine: str) -> tuple[RunRecord, ...]:
-            looks.append(machine)
-            return ended(records, machine)
+        def looked(
+            records: RunRecordTable, transfers: Collection[TransferState]
+        ) -> tuple[RunRecord, ...]:
+            looks.append(None)
+            return ended_in(records, transfers)
 
-        monkeypatch.setattr(RunRecordTable, "ended", looked)
+        monkeypatch.setattr(jobs_module, "ended_in", looked)
         app.jobs.follow([run_id])  # which tries to retrieve the run that has ended
         app.wait_unchecked("server")  # the check has read its end
         # the session's looks for the ended runs find it then, and leave it to the takeover:

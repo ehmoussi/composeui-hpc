@@ -71,11 +71,15 @@ release until version 1.0.
 - **A run keeps its folder while another session of the app retrieves or copies it.** A takeover, or
   a new input folder (`relocate`), left its results in the old folder. It is now refused, with the
   reason, until the transfer has ended.
-- **The results of a run that has ended come at once in more cases.** They could wait for up to 30 s
+- **The results of a run that has ended come sooner in more cases.** They could wait for up to 30 s
   when you took over a run that had already ended. So they could when you opened a study
   during a takeover, a cancel or "Follow again", when the connection dropped during a retrieval just
-  after you opened a study, and when you closed the page that took the run over while another page
-  of the app was open.
+  after you opened a study, and when you canceled a run as it started. They could also wait when you
+  closed the page or the window that took the run over or retrieved it, while another one was open.
+  They now come at once, or about 2 s later, whatever the `every` of `RunChecks`.
+- **A retrieval that stops on an unknown error now shows as `failed`, with the reason.** The app
+  started it again every 30 s. Retrieve the run again yourself. A run whose files were already
+  retrieved stays `retrieved`, and a notification gives the reason.
 - **A page of the web app no longer freezes as a run's state changes.** As a retrieval ended,
   the page could block until the app restarted: when you clicked on "Retrieve…", and also without a
   click, when the app looked for other ended runs at that moment. So could a click on "Take over" as

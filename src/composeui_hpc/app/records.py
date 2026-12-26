@@ -282,7 +282,10 @@ class _Late(threading.local):
 
 
 class RunRecordTable(SqliteTable):
-    """The runs, their attempts, the states of each attempt and the changes of these states."""
+    """The runs, their attempts, the states of each attempt, and its events.
+
+    An event is a change of one of these states, or a takeover, which can change none.
+    """
 
     create = (
         """
@@ -863,6 +866,54 @@ def _emit_changed(records: RunRecordTable) -> None:
         _LOGGER.exception("A change of the runs is recorded, but showing it failed")
     finally:
         late.emitted = outer
+
+
+def ended_in(
+    records: RunRecordTable, transfers: Collection[TransferState]
+) -> tuple[RunRecord, ...]:
+    """Return the ended attempts of every machine whose transfer state is one of ``transfers``.
+
+    In the order of ``RunRecordTable.ended``. SQLite leaves out the others: a session asks for
+    those to retrieve every few seconds, however many runs are recorded.
+    """
+    ends = tuple(state.value for state in ExecutionState if state.ended)
+    states = tuple(transfer.value for transfer in transfers)
+    rows = records.fetch(
+        _Row,
+        f"{_SELECT} WHERE states.execution IN ({', '.join('?' for _ in ends)})"
+        f" AND states.transfer IN ({', '.join('?' for _ in states)})"
+        " ORDER BY runs.created_at, runs.id, attempts.number",
+        (*ends, *states),
+    )
+    return tuple(map(_record, rows))
+
+
+def note_taken(records: RunRecordTable, attempt: Attempt, at: datetime) -> None:
+    """Write that the attempt taken over is ``sent``, with an event even if it was already.
+
+    The event tells each session and app of a takeover that changes nothing else.
+    """
+    with records.connection() as db:
+        taken = records.attempt(attempt.run_id, attempt.number)
+        if taken.transfer is TransferState.sent:
+            _event(db, attempt, at, "transfer", TransferState.sent.value)
+        records.set_transfer(attempt, TransferState.sent, at)
+
+
+def last_sent(records: RunRecordTable) -> dict[str, tuple[int, str]]:
+    """Return the last event that says ``sent`` of each attempt, by name: its ID and its time.
+
+    A send makes one, and so do each takeover (``note_taken``) and a run followed again. The time
+    tells two events with the same ID apart: SQLite gives the ID of a forgotten attempt's event
+    again.
+    """
+    with records.reading() as db:
+        rows = db.execute(
+            "SELECT run_id, number, max(id), at FROM events"  # ``at`` is the one of max(id)'s row
+            " WHERE kind = 'transfer' AND value = ? GROUP BY run_id, number",
+            (TransferState.sent.value,),
+        ).fetchall()
+    return {attempt_name(run_id, number): (event, at) for run_id, number, event, at in rows}
 
 
 def withdraw(records: RunRecordTable, attempt: Attempt, state: TransferState) -> None:

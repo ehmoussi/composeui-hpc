@@ -34,9 +34,12 @@ from composeui_hpc.app.records import (
     RunIdTakenError,
     RunRecord,
     changed_after,
+    ended_in,
     holds_machine,
+    last_sent,
     let_go,
     note_before,
+    note_taken,
     put_back,
     read_before,
     removed_from_machine,
@@ -138,6 +141,13 @@ _NOT_SENDING = other_than(TransferState.waiting_to_send, TransferState.sending)
 
 #: the seconds between two looks of the job that waits for the end of others: has one ended?
 _ENDS_POLL_S = 0.1
+
+#: seconds between two looks of a session for the ended runs to retrieve: no signal tells it that
+#: another session freed one, or that another process ended one. It reads this computer only
+_LOOK_EVERY_S = 2.0
+#: the most seconds that the looks leave a run whose retrieval this computer can't record, such as
+#: on a full disk. They leave it ``_LOOK_EVERY_S`` seconds first, then twice as long each time
+_PUT_OFF_MAX_S = 30.0
 
 #: how many new run IDs a start draws when the one it drew is recorded already
 _NEW_IDS = 3
@@ -880,6 +890,27 @@ class _GaveUpError(Exception):
         self.error = error
 
 
+@attrs.frozen
+class _Case:
+    """What a look read of an attempt to retrieve: in another case, a failure says nothing."""
+
+    #: the run's input folder: in another one, the disk can be another too
+    folder: LocalPath
+    #: the last time that it was sent, taken over or followed again (``last_sent``)
+    sent: Optional[tuple[int, str]]
+
+
+@attrs.frozen
+class _Wait:
+    """How long the looks leave an attempt whose retrieval this computer can't record."""
+
+    seconds: float
+    #: when they end, in ``time.monotonic``'s time
+    until: float
+    #: the wait holds in this case only: ``None`` until a look has read the attempt
+    case: Optional[_Case]
+
+
 class _Retrieval:
     """The retrieval of an attempt by a job of this process: its own mark in ``_retrieving``."""
 
@@ -984,7 +1015,7 @@ class RunJobs:
     name, the clock and ``remote.log``. Its service, which the app runs, checks the runs of
     every session. Give each session's ``RunJobs`` the same ``RunChecks``. A ``RunJobs``
     retrieves the runs that have ended as the records change, as soon as a takeover ends, and at
-    each look, every ``checks.every`` seconds.
+    each look for them in the records, every 2 seconds.
 
     ``add_to_study`` adds a run's ID to the study, once the run is recorded and before
     anything is sent, also for a run taken over. It is called in a job's thread: write to a
@@ -1088,6 +1119,10 @@ class RunJobs:
         # the attempts, by name, whose folder a job of this process removes now, once retrieved:
         # the run is free, but a new retrieval is refused (``retrieve``)
         self._removing: set[str] = set()
+        # the attempts, by name, that the looks leave for now (``_put_off``)
+        self._waits: dict[str, _Wait] = {}
+        # the case of each attempt that the last look found, by name
+        self._cases: dict[str, _Case] = {}
         self._transfers_lock = threading.Lock()
         # the turns of the calls of ``transfer_ended``, per run: how many were asked, and the
         # one that comes now. The calls of a run come one at a time (``_ask_ended``). A thread
@@ -1104,7 +1139,7 @@ class RunJobs:
         # the runs that ended are retrieved once the records change, such as when the service
         # reads their end, and at each look: one that another session left, as it closed, is
         # retrieved from here. A change is read in a job: it doesn't hold up the main thread
-        self._looking = main_view.jobs.task(self._ended_records, every=checks.every)
+        self._looking = main_view.jobs.task(self._ended_records, every=_LOOK_EVERY_S)
         self._looking.finished.connect(self._retrieve_records)
         # the ends of the jobs of this process that can leave an ended run to retrieve. An Open
         # drops these jobs: they go on, and this session hears nothing of what they write
@@ -1411,7 +1446,8 @@ class RunJobs:
         ``waiting_to_retrieve`` once this returns, so that a choice of files ends at once. The
         retrieval waits for the other transfers of its machine. When it fails, the attempt is
         ``failed`` or ``destination_missing``; one that was ``retrieved`` stays so, with the reason,
-        and the app shows a notification.
+        and the app shows a notification. Don't call ``job.cancel()``: the next look would start
+        the retrieval again.
         """
         with self._transfers_lock:
             if attempt.name in self._retrieving:
@@ -1680,10 +1716,11 @@ class RunJobs:
         with self._going_on_lock:
             # before the look: it reads what a job that has ended since wrote
             going_on = frozenset(self._going_on)
+        with self._transfers_lock:
+            self._waits.clear()  # the user can have freed the disk: try each run at once
         self._looking.start()
         self._wait_for(going_on)
-        for machine in sorted(ended):
-            self._retrieve_ended(machine)
+        self._retrieve_ended(*sorted(ended))
         if interrupted:
             self._main_view.jobs.start(self._end_cut_sends, tuple(interrupted))
         if self._transfer_ended is not None:
@@ -2396,7 +2433,7 @@ class RunJobs:
             self._refuse_changed_takeover(provider, attempt, before)
             add_to_study(run_id)
             # only now: a run that can't be added to the study isn't retrieved
-            self._records.set_transfer(attempt, TransferState.sent, self._clock())
+            note_taken(self._records, attempt, self._clock())
             # again: a run whose states stayed can hold its machine since this write only
             self._refuse_changed_takeover(provider, attempt, before)
             try:
@@ -2616,12 +2653,26 @@ class RunJobs:
 
     def _ended_records(self, _job: Job[tuple[RunRecord, ...], None]) -> tuple[RunRecord, ...]:
         """Return the ended runs that wait to be retrieved, of every machine; in a job."""
-        return tuple(
-            record
-            for machine in self._checks.machines()
-            for record in self._records.ended(machine.name)
-            if _retrieves(record.transfer)
-        )
+        found = ended_in(self._records, tuple(filter(_retrieves, TransferState)))
+        if found:
+            machines = {machine.name for machine in self._checks.machines()}
+            found = tuple(record for record in found if record.ref.machine in machines)
+        sent = last_sent(self._records) if found else {}
+        cases = {
+            name: _Case(record.run.request.input_folder, sent.get(name))
+            for name, record in ((record.attempt.name, record) for record in found)
+        }
+        with self._transfers_lock:
+            self._cases = cases
+            waits = self._waits
+            # not one that another session or app retrieved, or took over, since: its next
+            # failure is a first one again
+            self._waits = {
+                name: attrs.evolve(waits[name], case=case)
+                for name, case in cases.items()
+                if name in waits and waits[name].case in (None, case)
+            }
+        return found
 
     def _start_job(
         self,
@@ -2680,15 +2731,39 @@ class RunJobs:
         self._changed.start_latest()
 
     def _retrieve_records(self, records: Sequence[RunRecord]) -> None:
-        """Retrieve the ended runs that ``_ended_records`` read; on the main thread."""
-        for record in records:
-            self._start_retrieval(record, None, None)
+        """Retrieve the ended runs that ``_ended_records`` read; on the main thread.
 
-    def _retrieve_ended(self, machine: str) -> None:
-        """Retrieve the ended runs of ``machine`` that wait for it; on the main thread."""
-        for record in self._records.ended(machine):
-            if _retrieves(record.transfer):
+        One whose retrieval can't start, such as when this computer can't record it, doesn't hold
+        up the others.
+        """
+        for record in records:
+            name = record.attempt.name
+            with self._transfers_lock:
+                wait = self._waits.get(name)
+            if wait is not None and time.monotonic() < wait.until:
+                continue
+            try:
                 self._start_retrieval(record, None, None)
+            except Exception as error:
+                _LOGGER.exception("The retrieval of the run %s can't start", name)
+                with self._transfers_lock:
+                    self._put_off(name)
+                if isinstance(error, sqlite3.OperationalError) and "locked" in str(error):
+                    return  # each of the others would hold up the main thread too, for a minute
+
+    def _put_off(self, name: str) -> None:
+        """Make the looks leave the attempt for a while, longer each time; under the lock.
+
+        Its record can't say ``failed``: each look would try again, and log the error.
+        """
+        last = self._waits.get(name)
+        seconds = _LOOK_EVERY_S if last is None else min(2 * last.seconds, _PUT_OFF_MAX_S)
+        self._waits[name] = _Wait(seconds, time.monotonic() + seconds, self._cases.get(name))
+
+    def _retrieve_ended(self, *machines: str) -> None:
+        """Retrieve the ended runs of ``machines`` that wait for it; on the main thread."""
+        ended = [record for machine in machines for record in self._records.ended(machine)]
+        self._retrieve_records([record for record in ended if _retrieves(record.transfer)])
 
     def _start_retrieval(
         self, record: RunRecord, files: Optional[tuple[RemoteFile, ...]], into: Optional[Path]
@@ -2709,7 +2784,7 @@ class RunJobs:
         takeover = self._checks.takeover_of(run_id)
         if takeover is None:
             return False
-        # its end may write nothing, so no look would follow it
+        # its end may write nothing: the next look would come up to 2 s later
         self._wait_for(frozenset((takeover,)))
         return True
 
@@ -2763,7 +2838,7 @@ class RunJobs:
                     self._set_transfer(record.attempt, TransferState.waiting_to_retrieve)
             # once started, the job's function runs, and releases the claim
             return self._start_job(self._retrieve, retrieval, files)
-        except BaseException:  # pragma: no cover (no test makes the records' write fail)
+        except BaseException:
             with self._transfers_lock:
                 del self._retrieving[name]
             claim.release()  # else no session nor app would retrieve it until this one ends
@@ -2804,29 +2879,46 @@ class RunJobs:
         except (RequestRefusedError, MachinesError, ProviderError, UnreadableError) as error:
             # the record says why: such as a folder gone, or a machine no longer listed
             self._last(retrieval, TransferState.failed, error)
+        except JobCanceledError:
+            raise  # no failure: see below
+        except Exception as error:
+            # a defect: left as it is, each look would try again. The job fails with it all the
+            # same, unless a notification says it (``_tell_end``): the user would read it twice
+            self._last(retrieval, TransferState.failed, error)
+            if retrieval.failure is None:
+                raise
+            _LOGGER.exception("The retrieval of the run %s failed", attempt.name)
         finally:
             # no last state, such as a cancel when the app closes: the attempt stays as it is,
             # and the next session or Open that reads it retrieves it
             with self._transfers_lock:
                 if self._retrieving.get(attempt.name) is retrieval:
                     del self._retrieving[attempt.name]
+                    if not job.is_canceled:  # its last state couldn't be written
+                        self._put_off(attempt.name)
                 # in one step: ``relocate`` ignores the claim of a removal of this session only
                 self._removing.discard(attempt.name)
                 retrieval.claim.release()
-            if not retrieval.written:
-                self._ended(attempt)
-            elif retrieval.ended is not None:
-                self._call_in_turn(retrieval.ended)
-        if retrieval.failure is not None:
-            text = (
-                T(
-                    "The files chosen of the run {run} are on this computer, but their retrieval"
-                    " didn't end: {reason}"
-                )
-                if retrieval.files_here
-                else T("The files chosen of the run {run} didn't all come: {reason}")
-            ).format(run=attempt.name, reason=retrieval.failure)
-            job.call_on_main_thread(lambda: self._main_view.notify(text, LogType.WARNING))
+            self._tell_end(job, retrieval)  # of a defect too, which goes on from here
+
+    def _tell_end(self, job: Job[None, int], retrieval: _Retrieval) -> None:
+        """Call ``transfer_ended``, and show why the files of a ``retrieved`` run didn't come."""
+        if not retrieval.written:
+            self._ended(retrieval.attempt)
+            return
+        if retrieval.ended is not None:
+            self._call_in_turn(retrieval.ended)
+        if retrieval.failure is None:
+            return
+        text = (
+            T(
+                "The files chosen of the run {run} are on this computer, but their retrieval"
+                " didn't end: {reason}"
+            )
+            if retrieval.files_here
+            else T("The files chosen of the run {run} didn't all come: {reason}")
+        ).format(run=retrieval.attempt.name, reason=retrieval.failure)
+        job.call_on_main_thread(lambda: self._main_view.notify(text, LogType.WARNING))
 
     def _last(
         self,
@@ -2849,14 +2941,16 @@ class RunJobs:
         name = retrieval.attempt.name
         # under the turns' lock too: a call that ends meanwhile sees this one's turn taken
         with changed_after(self._records), self._transfers_lock, self._ended_turns:
-            # a job writes one last state, while its mark is still its own
-            if self._retrieving.get(name) is retrieval:  # pragma: no branch
+            # a job writes one last state, while its mark is still its own. None is left to write
+            # for an error that comes after it, such as during the removal
+            if self._retrieving.get(name) is retrieval:
                 if _is_failure(state) and retrieval.before is not None:
                     self._stay_retrieved(retrieval, retrieval.before, reason)
                 else:
                     yields = _is_failure(state) or state is TransferState.waiting_for_choice
                     self._set_transfer(retrieval.attempt, state, reason, yields=yields)
                 del self._retrieving[name]
+                self._waits.pop(name, None)
                 if removes:
                     self._removing.add(name)
                 else:

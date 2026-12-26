@@ -232,7 +232,7 @@ and its state is `waiting_for_cores`, also for another computer and after the ap
 
 **Nothing launches a waiting run by itself.** Call `provider.launch(attempt)` again later, such
 as when another of your runs on the machine ends. In a ComposeUI app, the app layer does it when
-one of its runs on the machine ends, and every `every` seconds of `RunJobs`, 30 s by default: see
+one of its runs on the machine ends, and every `every` seconds of `RunChecks`, 30 s by default: see
 [Start and follow](app.md#start-and-follow).
 
 To show the cores of a machine, or how many are free before a run starts, ask the provider. Each

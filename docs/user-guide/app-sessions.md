@@ -203,13 +203,13 @@ attempt holds the attempt's *claim* until the transfer's last state is written.
 - **A takeover holds the claim too,** until the run is recorded with its new folder. When its
   session closes meanwhile, such as a web page, the takeover goes on. Another session of the web app
   then retrieves a run that has ended as soon as the takeover ends. Another window of the desktop
-  app does so at its next look.
+  app does so about 2 s later.
 - **A copy, or a removal of the copies, holds another claim:** a run can end, and be retrieved,
   during its copy.
 - **A claim is a file in the folder `<records' file>-transfers`,** beside the records' file.
 - **The system releases the claim if that app crashes:** at once on Linux, maybe a little later
   on Windows. The transfer is then a cut one. A cut send ends at the next Open. A cut retrieval
-  goes on in another session that is open, at its next look, or at the next Open.
+  goes on in another session or window that is open, about 2 s later, or at the next Open.
 
 **What the other sessions do meanwhile.**
 
