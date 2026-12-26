@@ -409,8 +409,19 @@ provider.cancel(ref)
    `exit_code` (`137`) and `state`, and the run ends `canceled`. A command that had ended
    first keeps its own exit code: the `KILL` only ended what it had left in the background.
 
-Set the grace with `hpc.PlainProvider(server, transport, cancel_grace=10)`. A cancel can take up
-to the provider's `timeout`, plus the grace, plus 10 s.
+`run.sh` can be killed on the machine just as it gets this `TERM`, before it passes it on. So can
+`watch.py`, once `run.sh` is gone. The cancel then sends `TERM` again, and the grace counts from
+there: the command can still save its results.
+
+When `run.sh` and `watch.py` were both killed, the cancel sometimes can't know whether the command
+got a `TERM` already, such as from an earlier cancel. It then waits for the grace first: a command
+that is saving its results ends meanwhile. One that goes on then gets `TERM`, and the grace again.
+
+Set the grace with `hpc.PlainProvider(server, transport, cancel_grace=10)`. A cancel can take up to
+the provider's `timeout`, plus three times the grace, plus 35 s or a fourth grace if it is longer,
+plus 10 s: 165 s with the default values. It needs more than one grace only when `run.sh` or
+`watch.py` was killed, or when the command leaves processes in the background: they get their own
+`TERM`, and a grace from there.
 
 - **A run that has ended, whose session is gone, or whose folder is gone stays as it is.** A
   cancel at the end of a run leaves its exit code: `0` stays `completed`.

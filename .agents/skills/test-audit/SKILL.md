@@ -77,7 +77,7 @@ it on each.
   `ssh` too.
 - **`run.sh`**: a snapshot of the generated text is cheap and catches an
   unintended change, but it proves nothing about what the script does. The exit
-  codes (`124`, `137` with and without `cancel_requested`), the `TERM`
+  codes (`124`, `137` with and without `canceled`), the `TERM`
   forwarding, `finish` running after a signal, and `exit_code` never read empty
   are owned by running the script: locally, then on the `sshd` image.
 - **Providers**: `tests/contract/test_provider.py`, parametrized over the

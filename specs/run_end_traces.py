@@ -74,6 +74,8 @@ _BEFORE = {
     "command": "none",
     "limited": False,
     "asked": False,
+    "sending": False,
+    "termed": False,
     "canceled": False,
     "written": "none",
     "exited": "none",
@@ -143,16 +145,23 @@ class _Trace:
             command = "ended"
         else:
             command = "saves" if terms else "computes"
+            if terms:  # who sent it notes it just after
+                wait_until((self.folder / "term_sent").exists)
         state = {
             "command": command,
             "limited": (self.folder / "time_limit_reached").exists(),
             "asked": (self.folder / "cancel_requested").exists(),
+            "sending": (self.folder / "term_sending").exists(),
+            "termed": (self.folder / "term_sent").exists(),
             "canceled": (self.folder / "canceled").exists(),
             "written": self._code("command_ended"),
             "exited": self._code("exit_code"),
-            "terms": terms,
+            "terms": 0 if command == "ended" else terms,  # as `Forget` of the spec
             "shown": self.lines[-1]["state"]["shown"],
         }
+        if command == "ended" and terms and self.lines[-1]["state"].get("command") != "ended":
+            # `Forget`: how many TERMs the command got shows only before its end
+            self.lines.append({"state": {"command": "saves", "terms": terms}})
         self.lines.append({"state": state})
         shown = self.provider.states([self.ref])[self.ref].execution.value
         self.lines.append({"state": {**state, "shown": shown}})
@@ -263,6 +272,54 @@ def _canceled_twice_without_run_sh(home: Path) -> _Trace:
     return trace
 
 
+def _canceled_twice_without_both(home: Path) -> _Trace:
+    """Cancel twice a run whose run.sh and watch.py were killed: the command gets one TERM."""
+    trace = _Trace(home)
+    watch = trace.folder / "watch_pid"
+    trace.kill_run_sh()
+    os.kill(int(watch.read_text()), signal.SIGKILL)
+    wait_until(lambda: not goes_on(watch))
+    trace.log()
+    asked = trace.folder / "cancel_requested"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(trace.provider.cancel, trace.ref)
+        wait_until(lambda: trace.count("terms") > 0)
+        trace.log()
+        before = asked.stat().st_mtime_ns
+        second = pool.submit(trace.provider.cancel, trace.ref)
+        wait_until(lambda: asked.stat().st_mtime_ns != before)
+        trace.let_end(3)
+        first.result(DEADLINE_S)
+        second.result(DEADLINE_S)
+    trace.log()
+    return trace
+
+
+def _run_sh_killed_with_the_term(home: Path) -> _Trace:
+    """Kill run.sh as it holds a cancel's TERM: the cancel sends it again."""
+    trace = _Trace(home)
+    os.kill(trace.pid(), signal.SIGSTOP)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        cancel = pool.submit(trace.provider.cancel, trace.ref)
+        wait_until(lambda: _holds_a_term(trace.pid()))
+        trace.kill_run_sh()
+        wait_until(lambda: trace.count("terms") > 0)
+        trace.log()
+        trace.let_end(3)
+        cancel.result(DEADLINE_S)
+    trace.log()
+    return trace
+
+
+def _holds_a_term(pid: int) -> bool:
+    """Return whether a TERM waits for the process to take it."""
+    for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+        name, _, mask = line.partition(":")
+        if name == "ShdPnd":
+            return bool(int(mask, 16) >> (signal.SIGTERM - 1) & 1)
+    return False
+
+
 def _succeeds_during_a_cancel(home: Path) -> _Trace:
     """Let the command succeed after the cancel's TERM: the run is `completed`."""
     trace = _Trace(home)
@@ -333,9 +390,42 @@ def _ends_without_run_sh(home: Path) -> _Trace:
 
 def _watch_killed(home: Path) -> _Trace:
     """Kill watch.py alone: run.sh ends the command, and the run is `failed`."""
-    trace = _Trace(home, "echo $$ > ../command.tmp; mv ../command.tmp ../command; exec sleep 600")
+    trace = _Trace(home)
     trace.kill_watch()
+    wait_until(lambda: trace.count("terms") > 0)
+    trace.log()
+    trace.let_end(3)
     wait_until((trace.folder / "exit_code").exists)
+    trace.log()
+    return trace
+
+
+def _watch_killed_after_the_limit(home: Path) -> _Trace:
+    """Kill watch.py alone while the command saves: run.sh sends it no second TERM."""
+    trace = _Trace(home, limit_s=_LIMIT_S)
+    trace.reach_limit()
+    trace.kill_watch()
+    wait_until((trace.folder / "command_ended").exists)
+    trace.log()
+    trace.end(3)
+    return trace
+
+
+def _canceled_in_doubt(home: Path) -> _Trace:
+    """Cancel again after a cancel that was cut, without run.sh and watch.py: a grace is first."""
+    trace = _Trace(home, cancel_grace=2)
+    watch = trace.folder / "watch_pid"
+    trace.kill_run_sh()
+    os.kill(int(watch.read_text()), signal.SIGKILL)
+    wait_until(lambda: not goes_on(watch))
+    (trace.folder / "cancel_requested").touch()
+    trace.log()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        cancel = pool.submit(trace.provider.cancel, trace.ref)
+        wait_until(lambda: trace.count("terms") > 0)
+        trace.log()
+        trace.let_end(3)
+        cancel.result(DEADLINE_S)
     trace.log()
     return trace
 
@@ -377,6 +467,8 @@ _TRACES: tuple[Callable[[Path], _Trace], ...] = (
     _fails,
     _canceled_twice,
     _canceled_twice_without_run_sh,
+    _canceled_twice_without_both,
+    _run_sh_killed_with_the_term,
     _succeeds_during_a_cancel,
     _killed_by_a_cancel,
     _canceled_after_the_limit,
@@ -384,6 +476,8 @@ _TRACES: tuple[Callable[[Path], _Trace], ...] = (
     _limited_without_run_sh,
     _ends_without_run_sh,
     _watch_killed,
+    _watch_killed_after_the_limit,
+    _canceled_in_doubt,
     _gives_the_limits_code,
     _run_sh_killed_at_the_end,
     _stopped_with_the_machine,

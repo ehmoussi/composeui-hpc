@@ -112,14 +112,20 @@ chpc_left() {{
   [ -n "$chpc_pids" ]
 }}
 chpc_end_left() {{
-  chpc_n=0
-  while chpc_left && [ "$chpc_n" -lt 10 ]; do chpc_n=$((chpc_n + 1)); sleep 0.1; done
+  chpc_n=0; chpc_alone=10
+  if [ -e "$chpc_dir/term_sending" ] || [ -e "$chpc_dir/term_sent" ]; then chpc_alone=$1; fi
+  while chpc_left && [ "$chpc_n" -lt "$chpc_alone" ]; do chpc_n=$((chpc_n + 1)); sleep 0.1; done
   [ -n "$chpc_pids" ] || return 0
   [ "$chpc_count" -eq 1 ] && chpc_what="1 process" || chpc_what="$chpc_count processes"
   echo "The run left $chpc_what in the background: ended with it, to free its cores."
-  for chpc_p in $chpc_pids; do
-    kill -TERM "$chpc_p" 2>/dev/null || :
-  done
+  if [ ! -e "$chpc_dir/term_sent" ]; then
+    touch "$chpc_dir/term_sending" 2>/dev/null || :
+    for chpc_p in $chpc_pids; do
+      kill -TERM "$chpc_p" 2>/dev/null || :
+    done
+    touch "$chpc_dir/term_sent" 2>/dev/null || :
+    [ "$chpc_alone" -eq 10 ] || chpc_n=0
+  fi
   while chpc_left && [ "$chpc_n" -lt "$1" ]; do chpc_n=$((chpc_n + 1)); sleep 0.1; done
   while [ -n "$chpc_pids" ] && [ "$chpc_n" -lt $(($1 + 50)) ]; do
     kill -KILL $chpc_pids 2>/dev/null || :
@@ -132,7 +138,8 @@ chpc_finish() {{
     [ -z "$chpc_cancel" ] || chpc_put canceled 1
     chpc_put command_ended "$1"
   fi
-  if [ -e "$chpc_dir/canceled" ] || [ "$1" -eq 124 ]; then
+  if [ -e "$chpc_dir/canceled" ] || [ "$1" -eq 124 ] ||
+    [ -e "$chpc_dir/term_sending" ] || [ -e "$chpc_dir/term_sent" ]; then
     chpc_end_left 300
   else
     chpc_end_left 50

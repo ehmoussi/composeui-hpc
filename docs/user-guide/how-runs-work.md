@@ -42,6 +42,10 @@ and a newer app can follow an older app's runs.
   boot_id           the machine's boot when run.sh started, written before pid
   pid               run.sh's process, the leader of the run's session
   watch_pid         watch.py's process, which gets a cancel's TERM
+  term_sending      a TERM is about to be sent to what goes on in the run: made just before it, and
+                    removed with term_sent
+  term_sent         what goes on in the run got its TERM: made just after it. Removed once the
+                    command has ended, then written again after the TERM to what it left
   cancel_requested  written by a cancel, or by run.sh when it gets TERM, INT or HUP
                     once its pid is written
   canceled          the cancel reached the run before its command ended
@@ -61,10 +65,10 @@ and a newer app can follow an older app's runs.
 - **Each attempt of a run has its folder.** A run tried again runs in `<workspace>/<run-id>.2/`,
   then `.3`. The folder of the first attempt keeps its name, `<run-id>`.
 - **The folder is private.** It is made with `umask 077`: only the account can read it.
-- **Each file is written beside, then moved,** except three. `cancel_requested` is
-  created empty, and stays so. `cannot_start` is written in place. `launched` gets its name with a
-  hard link, once it is filled. On a file system without hard links, it is created empty, then
-  filled. A reader never finds an empty `pid` or `exit_code`.
+- **Each file is written beside, then moved,** except five. `cancel_requested` is created empty, and
+  stays so. So are `term_sending` and `term_sent`. `cannot_start` is written in place. `launched`
+  gets its name with a hard link, once it is filled. On a file system without hard links, it is
+  created empty, then filled. A reader never finds an empty `pid` or `exit_code`.
 - **Format versions.** `request.json` and `retrieved` carry a format version. `request.json` is
   written in the oldest format that holds the fields that the request uses. A newer version of
   ComposeUI HPC reads the folders of an older one. An older version refuses a folder in a newer
@@ -90,9 +94,13 @@ The files of the run folder come in this order, each written by one part of Comp
    or `time_limit_reached` if they apply, then `command_ended`. Once the processes that the command
    left have ended too, `run.sh` writes `exit_code`, then `ended` to `state`.
    [What `run.sh` does](#what-runsh-does) gives each step.
-5. **A cancel of a run that hasn't ended** writes `cancel_requested`. If it has to kill
-   `run.sh`, it writes `canceled`, `exit_code` `137` and `ended` itself. When the command had ended
-   first, it writes the code of `command_ended` instead, without `canceled`.
+5. **A cancel of a run that hasn't ended** writes `cancel_requested`. When `run.sh` and `watch.py`
+   were killed, it sends `TERM` itself to what is left of the run, between `term_sending` and
+   `term_sent`. It sends none when `term_sent` exists already. With `term_sending` alone, or after
+   an earlier cancel, the command may have got its `TERM`: the cancel then waits for the grace
+   before it sends one. If it has to kill `run.sh`, it writes `canceled`, `exit_code` `137` and
+   `ended` itself. When the command had ended first, it writes the code of `command_ended` instead,
+   without `canceled`.
 6. **A retrieval** writes `retrieved`, with the computer, its time and its files.
 7. **A takeover** writes `taken_over`, with the computer and its app, then `holder`. A send that
    fails later leaves this folder to the session that took the run over.
@@ -137,18 +145,21 @@ The files of the run folder come in this order, each written by one part of Comp
 9. Ends with the exit code `143` if a cancel came before this point: the command never starts.
 10. Starts `watch.py` with the machine's `python3`, and waits for it. `watch.py` starts the command
     under its caps. The first of a cancel and the time limit sends `TERM` to the command, and
-    decides how the run ends. The command gets no second `TERM`. 30 s after the time limit, it gets
-    `KILL`.
-11. Once the command has ended, `watch.py` writes `out_of_memory` if the `memory.events` of the
-    run's cgroup counts a kill for memory. It writes `canceled` if the cancel reached the run before
-    the command ended, or `time_limit_reached` when the time limit ended it. Then it writes the
+    decides how the run ends. `watch.py` makes `term_sending` just before, and `term_sent` just
+    after. The command gets no second `TERM`. 30 s after the time limit, it gets `KILL`.
+11. Once the command has ended, `watch.py` removes `term_sending` and `term_sent`, which said
+    nothing of what the command left. It writes `out_of_memory` if the `memory.events` of the run's
+    cgroup counts a kill for memory. It writes `canceled` if the cancel reached the run before the
+    command ended, or `time_limit_reached` when the time limit ended it. Then it writes the
     command's exit code to `command_ended`, or `124` after the time limit.
 12. Ends the processes that the command, or a setup line, left in the background: another run can
-    take the cores next. They have 1 s to end alone, then get `TERM`, and `KILL` 5 s after the
-    command's end. After a time limit or a cancel, they get `KILL` 30 s after it instead: a solver
-    under a shell, which ends at once, can still save its results. A line in the log gives their
-    number. One that `KILL` can't end, such as on a file system that doesn't answer, is left 5 s
-    later: the run ends without it.
+    take the cores next. They have 1 s to end alone, then get `TERM`, between the same two files,
+    and `KILL` 5 s after the command's end. After a time limit or a cancel, they get `KILL` 30 s
+    after it instead: a solver under a shell, which ends at once, can still save its results. A line
+    in the log gives their number. One that `KILL` can't end, such as on a file system that doesn't
+    answer, is left 5 s later: the run ends without it. When `watch.py` was killed, the command
+    itself can go on here. If `term_sent` says that it got its `TERM`, it gets only `KILL`, 30 s
+    later. With `term_sending` alone, it has 30 s before a `TERM`, then 30 s before `KILL`.
 13. Removes the run's cgroup, then writes `exit_code`, then `ended` to `state`.
 
 `run.sh` starts in a session of its own, with `setsid nohup`. So it outlives the connection and the

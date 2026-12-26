@@ -73,6 +73,7 @@ from composeui_hpc.runner.runfolder import (
     EXIT_TIME_LIMIT,
     FORMAT_CHOICE,
     FREES_LAUNCHED,
+    KILL_AFTER_S,
     NEVER_SENT,
     NEVER_SENT_DAYS,
     REQUEST_FORMAT,
@@ -105,6 +106,7 @@ from composeui_hpc.runner.transfers import (
 )
 from composeui_hpc.runner.transfers import retrieve as retrieve_files
 from composeui_hpc.runner.transport.errors import TransferError, TransportError, decode_output
+from composeui_hpc.runner.watch_remote import TERM_SENDING, TERM_SENT
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -124,6 +126,8 @@ _SUPPORTED = frozenset(field.name for field in attrs.fields(Resources))
 _EXIT_KILLED = 137  # 128 + KILL
 _TENTHS = 10  # the scripts below wait in steps of 0.1 s
 _AFTER_KILL_S = 10  # how long KILL may take to empty the session
+# how long a run.sh in doubt can wait before its TERM, and a little more
+_DOUBT_OF_RUN_SH_S = KILL_AFTER_S + 5
 
 # The cores that the account's processes may use, as the booking counts them: nproc alone would
 # give OMP_NUM_THREADS instead.
@@ -305,12 +309,23 @@ _OTHER_APP = """chpc_other_app() {
 }
 """
 
-# A run that has ended, or whose session is gone, is left as it is. Otherwise mark the cancel,
-# then TERM run.sh, which passes it on to watch.py: it alone sends TERM to the command, and writes
-# canceled if the cancel came before the command's end. Without run.sh, TERM goes to watch.py;
-# without watch.py either (killed too, or a folder of version 0.1.0), to the session, for the first
-# cancel only: a second TERM would break the save of a solver. Whatever is left in the session after
-# the grace gets KILL; canceled and exit_code are then written here, as run.sh can't. A command that
+# A run that has ended, or whose session is gone, is left as it is. Otherwise mark the cancel, then
+# TERM run.sh, which passes it on to watch.py: while it lives, it alone sends TERM to the command,
+# and writes canceled if the cancel came before the command's end. Without run.sh, TERM goes to
+# watch.py; without watch.py either (killed too, or a folder of version 0.1.0), to the session,
+# unless what goes on got one already: a second TERM would break the save of a solver. term_sent
+# says that it did: who sends TERM makes term_sending just before, and term_sent just after.
+# term_sending alone leaves a doubt, as its maker was killed between the two. So does an earlier
+# cancel without term_sent: it was cut, or an older app's, which sends TERM without a word. In
+# doubt, a grace comes first: a command that got TERM saves its results meanwhile, and one that goes
+# on gets TERM then. The time of term_sending tells a new doubt, whose grace starts again. Two
+# cancels at once take turns, under a lock on cancel_requested. A folder whose watch.py doesn't
+# write term_sent is an older version's: there, only the cancel that made cancel_requested sends
+# TERM, once. A run.sh or a watch.py killed with the TERM in its hands leaves the command without
+# one: it is sent again at once. The grace counts from the moment when this cancel sees term_sent,
+# whoever sent TERM: a KILL just after it would break the save too. A run.sh whose watch.py was
+# killed has its own doubt, of KILL_AFTER_S: the cancel waits for its TERM. Whatever is left in the
+# session then gets KILL; canceled and exit_code are written here, as run.sh can't. A command that
 # had ended keeps its own code, in command_ended. Two cancels can write at once: each has files of
 # its own to move.
 # Without a pid, run.sh hasn't trapped TERM yet: it reads cancel_requested before the
@@ -347,16 +362,60 @@ boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
 [ "$(cat "$d/boot_id" 2>/dev/null)" = "$boot" ] || exit 0
 chpc_alive "$d" "$pid" || exit 0
 chpc_ask
-if chpc_lives "$pid" && kill -TERM "$pid" 2>/dev/null; then :
-elif watch=$(cat "$d/watch_pid" 2>/dev/null) && chpc_lives "$watch" &&
-  pgrep -s "$pid" | grep -qx "$watch" && kill -TERM "$watch" 2>/dev/null; then :
-elif [ -n "$first" ]; then pkill -TERM -s "$pid" || exit 0
-fi
+notes=; ! grep -qsF {TERM_SENT} "$d/watch.py" || notes=1
+chpc_told() {{ if [ -n "$notes" ]; then [ -e "$d/{TERM_SENT}" ]; else [ -z "$first" ]; fi; }}
+chpc_time() {{ stat -c %y "$d/{TERM_SENDING}" 2>/dev/null || :; }}
+# 1: another TERM may have been sent since the time in `seen`
+chpc_tell_session() {{ (
+  # without the lock, such as on a broken file system: two TERMs are better than a KILL with none
+  command exec 9>> "$d/cancel_requested" && flock -w 5 9 || :
+  ! chpc_told && chpc_goes_on "$pid" || exit 0
+  [ "$(chpc_time)" = "$seen" ] || exit 1
+  [ -z "$notes" ] || touch "$d/{TERM_SENDING}" 2>/dev/null
+  ! pkill -TERM -s "$pid" || touch "$d/{TERM_SENT}" 2>/dev/null || :
+) }}
+chpc_watches() {{
+  watch=$(cat "$d/watch_pid" 2>/dev/null) && chpc_lives "$watch" &&
+    pgrep -s "$pid" | grep -qx "$watch"
+}}
+# to: the process that passes TERM on; session, once it got TERM; or doubt
+chpc_tell() {{
+  if chpc_lives "$pid" && kill -TERM "$pid" 2>/dev/null; then to=$pid
+  elif chpc_watches && kill -TERM "$watch" 2>/dev/null; then to=$watch
+  else
+    i=0; to=session; seen=$(chpc_time)
+    if [ -n "$notes" ] && {{ [ -n "$seen" ] || [ -z "$first" ]; }}; then to=doubt
+    else chpc_tell_session || to=doubt
+    fi
+  fi
+}}
 wait_session() {{
   i=0
   while chpc_goes_on "$pid" && [ "$i" -lt "$1" ]; do sleep 0.1; i=$((i + 1)); done
 }}
-wait_session "$2"
+i=0
+seen=$(chpc_time)
+told=; ! chpc_told || told=1
+chpc_tell
+while chpc_goes_on "$pid"; do
+  if [ "$i" -ge "$2" ]; then
+    # seen here first: TERM has just been sent
+    if chpc_told && [ -z "$told" ]; then told=1; i=0
+    elif chpc_told || [ -z "$notes" ]; then break
+    elif [ "$to" = doubt ]; then i=0; to=session; chpc_tell_session || to=doubt
+    elif [ "$to" != "$pid" ] || [ -z "$(chpc_time)" ] || chpc_watches ||
+      [ "$i" -ge $(($2 + {_DOUBT_OF_RUN_SH_S} * 10)) ]; then break
+    fi
+  fi
+  sleep 0.1; i=$((i + 1))
+  if chpc_told; then [ -n "$told" ] || {{ told=1; i=0; }}
+  elif [ -n "$notes" ]; then
+    # term_sent went away: what the command left gets its own TERM soon, and a grace from there
+    [ -z "$told" ] || {{ told=; i=0; }}
+    now=$(chpc_time); [ "$now" = "$seen" ] || {{ seen=$now; i=0; }}
+    [ "$to" = session ] || [ "$to" = doubt ] || chpc_lives "$to" || chpc_tell
+  fi
+done
 chpc_goes_on "$pid" && pkill -KILL -s "$pid"
 wait_session "$3"
 [ -e "$d/exit_code" ] && exit 0
@@ -984,6 +1043,9 @@ class PlainProvider:
     def cancel(self, ref: RunRef) -> None:
         """Stop the run: ``TERM``, then ``KILL`` after the grace. Return once it has ended.
 
+        When ``run.sh``, or ``watch.py`` without it, is killed before it passes ``TERM`` on, the
+        cancel sends ``TERM`` again. The grace counts from the ``TERM`` that the command got.
+
         A run that has ended, whose session is gone, or whose folder is gone, stays as it is.
         Before ``run.sh`` has written its ``pid``, the cancel is only marked: the run is then
         ``canceled``, and ``run.sh``, if it starts, ends before the command starts. Raise
@@ -1004,7 +1066,12 @@ class PlainProvider:
                 self.computer,
                 self.app or "",
             ],
-            timeout=self.timeout + self.cancel_grace + _AFTER_KILL_S,
+            # the longest: what holds TERM is killed at the end of the first grace, after
+            # term_sending, whose doubt has a grace, then TERM its own. Or run.sh has the doubt
+            timeout=self.timeout
+            + 3 * self.cancel_grace
+            + max(self.cancel_grace, _DOUBT_OF_RUN_SH_S)
+            + _AFTER_KILL_S,
         )
         taken = _taken_error(self, ref, completed.returncode, decode_output(completed.stderr))
         if taken is not None:
