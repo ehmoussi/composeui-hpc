@@ -605,10 +605,17 @@ ssh <target> "setsid nohup sh <dir>/run.sh </dev/null >/dev/null 2>&1 &
 - **Cancel:** `cancel_requested`, then `TERM` to `run.sh`, which passes it on to `watch.py`, the
   script that runs the command. The command gets one `TERM` in all: a second cancel, or the time
   limit, would break the save that the first one started. When `run.sh` was killed, the cancel
-  signals `watch.py`. Without `watch.py` either (killed too, or a folder of version 0.1.0), the
-  first cancel signals the run's session. After a grace, `KILL` to what is left of `run.sh`'s
-  session. A run that has ended, or whose session is gone, is left as it is. Killing the local `ssh`
-  alone doesn't stop the remote run.
+  signals `watch.py`. Without `watch.py` either (killed too, or a folder of version 0.1.0), it
+  signals the run's session, unless `term_sent` says that what goes on there got its `TERM`. In
+  doubt, it gives a grace first: a command that got its `TERM` saves its results meanwhile, and one
+  that goes on gets `TERM` then. The doubt comes from `term_sending` without `term_sent`, or from an
+  earlier cancel that left neither, such as one of an older app. When `run.sh`, or `watch.py`
+  without it, is killed with this `TERM` before it passes it on, the cancel sends it again at once.
+  Then `KILL` to what is left of `run.sh`'s session, a grace after the cancel sees `term_sent`,
+  whoever sent `TERM`, or after its own `TERM` when the file never comes. In the folder of an older
+  version, whose `watch.py` doesn't write `term_sent` or is missing, only the first cancel signals
+  the session, and `TERM` isn't sent again. A run that has ended, or whose session is gone, is left
+  as it is. Killing the local `ssh` alone doesn't stop the remote run.
 - **Following:** `tail -c +<N+1> -F --pid=<watcher> <log>`, streamed with `Job.run_process`. It
   starts once `run.sh` has made the log: `tail` exits with 1 when the log comes after it. The
   watcher ends once `run.sh` has, also where nothing reaps it. N is the number of bytes already
@@ -862,6 +869,11 @@ app follow an older app's runs.
                   once its pid is written
   watch.py        runs the command, holds its time limit, and passes a cancel on to it
   watch_pid       watch.py's process, which a cancel's TERM must reach: written by watch.py
+  term_sending    a TERM is about to be sent: made just before it, empty, by the process that sends
+                  it. Without term_sent, nobody knows whether it was sent. Removed with term_sent
+  term_sent       what goes on in the run got its TERM: made just after it, empty, by the
+                  process that sent it: watch.py, run.sh for what the command left, or a cancel
+                  when both are gone. Removed by watch.py once the command has ended
   canceled        the cancel reached the run before the command ended: written by watch.py,
                   by run.sh when the command never started, or by the cancel after KILL
   time_limit_reached  the time limit ended the command: written by watch.py
@@ -1285,8 +1297,12 @@ command that started in another folder than on a server.
 | Cancel at the end of the run | The exit code, or the state `sacct` gives, wins |
 | Cancel after the time limit, while the command saves its results | Ignored by `watch.py`: the run is `timeout` |
 | A second cancel, or the time limit after a cancel, while the command saves its results | No second `TERM`: the run is `canceled`, or `completed` if the command ends with `0`. 30 s after the limit, `KILL` |
-| `run.sh` is killed alone, and its command goes on | The run stays `running`. `watch.py` goes on: it holds the time limit, takes a cancel, writes how the command ended, and ends what it left. The state is the same as with `run.sh` |
-| `watch.py` is killed alone, and its command goes on | `run.sh` ends the command, and the run is `failed` with the exit code `137`, or `canceled` after a cancel. The command can then get a second `TERM` |
+| `run.sh` is killed alone, and its command goes on | The run stays `running`. `watch.py` goes on: it holds the time limit, takes a cancel, writes how the command ended, and ends what it left. The state is the same as with `run.sh`. Only the cancel of an app of an older version sends the command a second `TERM`, which can break its save |
+| `run.sh` and `watch.py` are both killed, and the command goes on | The run stays `running`, without its time limit. A cancel ends it: `TERM`, unless the command got one already (`term_sent`), then `KILL` after the grace. In doubt (`term_sending` alone, or an earlier cancel), a grace comes before this `TERM`. A second `TERM` breaks a save only in three cases: the file system refuses a new empty file; its locks fail as two cancels come at once; or an app of an older version, which doesn't look at `term_sent`, cancels the run during the save |
+| `run.sh`, or `watch.py` without it, is killed as a cancel's `TERM` reaches it | The cancel sends `TERM` again at once, or after a grace in doubt, such as for a second cancel. Its grace counts from there |
+| The command is a shell that ends at once on `TERM`, and `run.sh` is killed before it ends the solver that the shell left | `watch.py` has removed `term_sent`: a cancel sends the solver its own `TERM` |
+| A cancel is cut on the machine before its end | The user cancels again: the command gets its `TERM` if it had none, after a grace when `run.sh` and `watch.py` were killed |
+| `watch.py` is killed alone, and its command goes on | `run.sh` ends the command, and the run is `failed` with the exit code `137`, or `canceled` after a cancel. A command that got its `TERM` (`term_sent`) has 30 s to save, then `KILL`. In doubt (`term_sending` alone), it has 30 s, then gets `TERM`, and `KILL` 30 s later. A `watch.py` killed just as the command ends, before it removes the two files, is the exception: what the command left then gets `KILL` without a `TERM` |
 | A state older than the one stored | Dropped |
 | Retrieving failed | Transfer `failed`, retried alone; the execution state stays `completed` |
 | The retrieval of a run already `retrieved` fails, such as when its machine has a new address or its folder is gone | The run stays `retrieved`, with the reason, and with its choice of files of before if the new files aren't here, also when the app stopped during the retrieval. A notification says why. With `failed`, the run would hold its machine again, and its old address could not be set back |
@@ -1453,8 +1469,11 @@ from the first version:
   run that this computer follows is where its machine is. `RunEnd.tla` holds the end of a run, by
   itself, at its time limit or by cancels, and the state that shows it (sections 9 and 13): a run
   that succeeded never shows `canceled`, and one that its time limit ended shows `timeout`, also
-  when `run.sh` is killed. In both cases, the command gets one `TERM`. The spec of a later provider,
-  such as SLURM's, can come before its code. Runs of the real code are checked against each spec.
+  when `run.sh` is killed. In both cases, the command gets one `TERM`, and a cancel's `KILL` comes
+  only a grace after it, also when `run.sh`, `watch.py` or an earlier cancel was killed on the way.
+  A second `TERM` never comes in the grace of an earlier one, except from an older app's cancel
+  (section 13). The spec of a later provider, such as SLURM's, can come before its code. Runs of the
+  real code are checked against each spec.
 - **A SLURM in a container** runs the SLURM provider's contract tests. It doesn't replace a test
   on a real cluster: accounting, file systems and policies differ between sites.
 - **The cases found so far**, each a test:

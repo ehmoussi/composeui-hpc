@@ -5,7 +5,8 @@ provider reads: ``boot_id``, ``pid``, ``state``, ``command_ended``, ``exit_code`
 ``cancel_requested``, ``canceled``, ``time_limit_reached`` and ``out_of_memory``. ``holder`` names
 the computer that holds the run, ``taken_over`` the app that took it over, and ``retrieved`` what
 was retrieved, and by which computer. ``cannot_start`` says why the last launch failed.
-``watch.py`` runs the command (``watch_remote``), and writes its pid in ``watch_pid``.
+``watch.py`` runs the command (``watch_remote``), and writes its pid in ``watch_pid``. ``term_sent``
+says that what goes on in the run got its ``TERM``, and ``term_sending`` that it was about to.
 """
 
 from __future__ import annotations
@@ -211,8 +212,11 @@ EARLIER_CHECK = (
 # as a tee that writes its last lines does, then get TERM, and KILL <tenths> after the command's
 # end. After a time limit or a cancel, that is as long as the command itself has: a solver under a
 # shell, which ends at once, saves its results meanwhile. The waits count tenths of a second. A
-# process that KILL can't end, such as on a file system that doesn't answer, holds the run back for
-# 5 s more only.
+# cancel that comes once run.sh was killed reads in term_sent that they got TERM. watch.py removes
+# term_sending and term_sent as the command ends. Here, they mean that it was killed: the command
+# got its TERM, or may have. It has as long to save its results, then gets KILL, or a TERM first
+# when it may have got none. A process that KILL can't end, such as on a file system that doesn't
+# answer, holds the run back for 5 s more only.
 _END_LEFT = (
     LIVES
     + r"""chpc_left() {
@@ -225,14 +229,20 @@ _END_LEFT = (
   [ -n "$chpc_pids" ]
 }
 chpc_end_left() {
-  chpc_n=0
-  while chpc_left && [ "$chpc_n" -lt 10 ]; do chpc_n=$((chpc_n + 1)); sleep 0.1; done
+  chpc_n=0; chpc_alone=10
+  if [ -e "$chpc_dir/term_sending" ] || [ -e "$chpc_dir/term_sent" ]; then chpc_alone=$1; fi
+  while chpc_left && [ "$chpc_n" -lt "$chpc_alone" ]; do chpc_n=$((chpc_n + 1)); sleep 0.1; done
   [ -n "$chpc_pids" ] || return 0
   [ "$chpc_count" -eq 1 ] && chpc_what="1 process" || chpc_what="$chpc_count processes"
   echo "The run left $chpc_what in the background: ended with it, to free its cores."
-  for chpc_p in $chpc_pids; do
-    kill -TERM "$chpc_p" 2>/dev/null || :
-  done
+  if [ ! -e "$chpc_dir/term_sent" ]; then
+    touch "$chpc_dir/term_sending" 2>/dev/null || :
+    for chpc_p in $chpc_pids; do
+      kill -TERM "$chpc_p" 2>/dev/null || :
+    done
+    touch "$chpc_dir/term_sent" 2>/dev/null || :
+    [ "$chpc_alone" -eq 10 ] || chpc_n=0
+  fi
   while chpc_left && [ "$chpc_n" -lt "$1" ]; do chpc_n=$((chpc_n + 1)); sleep 0.1; done
   while [ -n "$chpc_pids" ] && [ "$chpc_n" -lt $(($1 + 50)) ]; do
     kill -KILL $chpc_pids 2>/dev/null || :
@@ -447,7 +457,8 @@ def run_script(
         '    [ -z "$chpc_cancel" ] || chpc_put canceled 1',
         '    chpc_put command_ended "$1"',
         "  fi",
-        f'  if [ -e "$chpc_dir/canceled" ] || [ "$1" -eq {EXIT_TIME_LIMIT} ]; then',
+        f'  if [ -e "$chpc_dir/canceled" ] || [ "$1" -eq {EXIT_TIME_LIMIT} ] ||',
+        '    [ -e "$chpc_dir/term_sending" ] || [ -e "$chpc_dir/term_sent" ]; then',
         f"    chpc_end_left {10 * KILL_AFTER_S}",
         "  else",
         "    chpc_end_left 50",

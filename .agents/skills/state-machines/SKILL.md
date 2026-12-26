@@ -73,8 +73,8 @@ For example, a run on a plain machine, in part (ROADMAP §9, §11, §13):
 | --- | --- | --- | --- | --- |
 | Sending | Stop, remove the remote folder: `send_canceled`. If another computer or app took the run over, keep the folder: `taken_over` | Cannot happen: `run.sh` has not started | Cannot happen: no `pid` yet | Retry the send, up to 3 times |
 | `waiting_for_cores` | `canceled`, leave the queue; its folder goes as an ended run's | Cannot happen: `run.sh` has not started | Cannot happen: no `pid` yet | Connection state only |
-| `running` | `TERM` to the group, `KILL` after a grace | Ended: the exit code decides the state | `machine_stopped` | Connection state only |
-| `running`, cancel asked | Ignore: already asked | The exit code wins over the cancel | `canceled` | Connection state only |
+| `running` | `TERM` to `run.sh`, which passes it on; `KILL` to the session a grace after `term_sent` | Ended: the exit code decides the state | `machine_stopped` | Connection state only |
+| `running`, cancel asked | Signal `run.sh`, or `watch.py` without it: the command gets no second `TERM`. Without both, none once `term_sent` exists; without it, the command may have got one: give a grace, then send it. `KILL` a grace after `term_sent` | The exit code wins over the cancel | `canceled` | Connection state only |
 | Ended | Ignore | Cannot happen: written once, never deleted | Ignore | Connection state only |
 
 The transfer state of an ended run is a table of its own: `waiting_to_retrieve`, `retrieving`,

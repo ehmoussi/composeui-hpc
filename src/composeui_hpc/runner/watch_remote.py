@@ -9,15 +9,17 @@ ASCII only.
         <the command's LD_LIBRARY_PATH, as LD_LIBRARY_PATH=..., or nothing> \
         <its LD_PRELOAD, the same> <command>...
 
-It alone sends ``TERM`` to the command, and decides how the run ended: what comes first, a cancel
-(``TERM``) or the time limit, sends ``TERM`` to the command, once, as a second one would break the
-save of a solver. After the time limit and the grace, ``KILL``, also after a cancel, whose own
-``KILL`` may never come. A shell can't do it: a signal that comes as a trap of ``dash`` runs changes
-the result of its commands.
+While it lives, it alone sends ``TERM`` to the command, and decides how the run ended: what comes
+first, a cancel (``TERM``) or the time limit, sends ``TERM`` to the command, once, as a second one
+would break the save of a solver. After the time limit and the grace, ``KILL``, also after a cancel,
+whose own ``KILL`` may never come. A shell can't do it: a signal that comes as a trap of ``dash``
+runs changes the result of its commands.
 
-It writes ``out_of_memory``, ``canceled`` or ``time_limit_reached`` if they apply, then
-``command_ended``, and exits with the same code. It outlives a ``run.sh`` that was
-killed: it then ends what the command left too.
+It makes ``term_sending`` just before its ``TERM``, and ``term_sent`` just after: once it was
+killed, ``run.sh`` or a cancel then sends no second one during the save. It removes both once the
+command has ended: what the command left got none. It writes ``out_of_memory``, ``canceled`` or
+``time_limit_reached`` if they apply, then ``command_ended``, and exits with the same code. It
+outlives a ``run.sh`` that was killed: it then ends what the command left too.
 """
 
 # Python 3.6 has no "from __future__ import annotations": the annotations come from typing.
@@ -35,6 +37,8 @@ LEFT_GRACE_S = 5  # what a command that ended by itself left has this time to en
 # the end of the command can free the disk that was full: without its mark, the run would show as
 # failed
 MARK_S = 5.0
+TERM_SENDING = "term_sending"  # made just before a TERM: alone, it may have been sent
+TERM_SENT = "term_sent"  # the file that says that what goes on got its TERM
 LONGEST_WAIT_S = 86400.0  # a wait longer than the system's clock can hold is refused
 
 
@@ -108,7 +112,22 @@ def start(command: List[str], loader: List[str]) -> int:
         os._exit(status)
 
 
-def wait(child: int, limit: Optional[float], grace: float) -> Tuple[int, Optional[str]]:
+def tell(child: int, folder: Path) -> None:
+    """Send ``TERM`` to the command, and note it for when this script is killed."""
+    note(folder, TERM_SENDING)
+    os.kill(child, signal.SIGTERM)
+    note(folder, TERM_SENT)
+
+
+def note(folder: Path, name: str) -> None:
+    """Make an empty file: a full disk still takes it."""
+    with contextlib.suppress(OSError):
+        (folder / name).touch()
+
+
+def wait(
+    child: int, folder: Path, limit: Optional[float], grace: float
+) -> Tuple[int, Optional[str]]:
     """Wait for the command, and end it if asked: return its code, and what ended it.
 
     The signals are blocked: they wait here to be taken, one at a time, and none is lost.
@@ -128,7 +147,7 @@ def wait(child: int, limit: Optional[float], grace: float) -> Tuple[int, Optiona
         if got is not None and got.si_signo == signal.SIGTERM:
             if ended_by is None:
                 ended_by = "cancel"
-                os.kill(child, signal.SIGTERM)
+                tell(child, folder)
         elif due is not None and time.monotonic() >= due:
             if killing:
                 os.kill(child, signal.SIGKILL)
@@ -138,7 +157,7 @@ def wait(child: int, limit: Optional[float], grace: float) -> Tuple[int, Optiona
             due = time.monotonic() + grace
             if ended_by is None:
                 ended_by = "limit"
-                os.kill(child, signal.SIGTERM)
+                tell(child, folder)
     if os.WIFSIGNALED(status):
         return 128 + os.WTERMSIG(status), ended_by
     return os.WEXITSTATUS(status), ended_by
@@ -163,16 +182,21 @@ def others() -> List[int]:
     return found
 
 
-def end_left(grace: float) -> None:
+def end_left(folder: Path, grace: float) -> None:
     """End what the command left, in the place of a ``run.sh`` that was killed.
 
     As there: 1 s to end alone, ``TERM``, then ``KILL``, ``grace`` seconds after the start.
     """
     wait_for_others(1.0)
     for number in (signal.SIGTERM, signal.SIGKILL):
-        for pid in others():
+        left = others()
+        if left:
+            note(folder, TERM_SENDING)
+        for pid in left:
             with contextlib.suppress(OSError):  # it has just ended
                 os.kill(pid, number)
+        if left:
+            note(folder, TERM_SENT)
         wait_for_others(grace - 1.0)
 
 
@@ -201,7 +225,10 @@ def main() -> int:
     if (folder / "cancel_requested").exists():
         code, ended_by = EXIT_CANCELED, "cancel"  # type: int, Optional[str]
     else:
-        code, ended_by = wait(start(sys.argv[6:], sys.argv[4:6]), limit, grace)
+        code, ended_by = wait(start(sys.argv[6:], sys.argv[4:6]), folder, limit, grace)
+        for name in (TERM_SENT, TERM_SENDING):
+            with contextlib.suppress(OSError):  # none was sent
+                (folder / name).unlink()
         # before command_ended: a reader that finds it finds them too
         if killed_for_memory(folder):
             put(folder, "out_of_memory", 1, MARK_S)
@@ -214,7 +241,7 @@ def main() -> int:
     put(folder, "command_ended", code)
     # run.sh was killed. It is the parent, unless python3 is a script that starts Python
     if int(sys.argv[3]) not in others():
-        end_left(LEFT_GRACE_S if ended_by is None else grace)
+        end_left(folder, LEFT_GRACE_S if ended_by is None else grace)
     return code
 
 

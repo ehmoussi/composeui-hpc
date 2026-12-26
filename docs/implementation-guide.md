@@ -357,14 +357,20 @@ chpc_left() {
   [ -n "$chpc_pids" ]
 }
 chpc_end_left() {
-  chpc_n=0
-  while chpc_left && [ "$chpc_n" -lt 10 ]; do chpc_n=$((chpc_n + 1)); sleep 0.1; done
+  chpc_n=0; chpc_alone=10
+  if [ -e "$chpc_dir/term_sending" ] || [ -e "$chpc_dir/term_sent" ]; then chpc_alone=$1; fi
+  while chpc_left && [ "$chpc_n" -lt "$chpc_alone" ]; do chpc_n=$((chpc_n + 1)); sleep 0.1; done
   [ -n "$chpc_pids" ] || return 0
   [ "$chpc_count" -eq 1 ] && chpc_what="1 process" || chpc_what="$chpc_count processes"
   echo "The run left $chpc_what in the background: ended with it, to free its cores."
-  for chpc_p in $chpc_pids; do
-    kill -TERM "$chpc_p" 2>/dev/null || :
-  done
+  if [ ! -e "$chpc_dir/term_sent" ]; then
+    touch "$chpc_dir/term_sending" 2>/dev/null || :
+    for chpc_p in $chpc_pids; do
+      kill -TERM "$chpc_p" 2>/dev/null || :
+    done
+    touch "$chpc_dir/term_sent" 2>/dev/null || :
+    [ "$chpc_alone" -eq 10 ] || chpc_n=0
+  fi
   while chpc_left && [ "$chpc_n" -lt "$1" ]; do chpc_n=$((chpc_n + 1)); sleep 0.1; done
   while [ -n "$chpc_pids" ] && [ "$chpc_n" -lt $(($1 + 50)) ]; do
     kill -KILL $chpc_pids 2>/dev/null || :
@@ -377,7 +383,8 @@ chpc_finish() {
     [ -z "$chpc_cancel" ] || chpc_put canceled 1
     chpc_put command_ended "$1"
   fi
-  if [ -e "$chpc_dir/canceled" ] || [ "$1" -eq 124 ]; then
+  if [ -e "$chpc_dir/canceled" ] || [ "$1" -eq 124 ] ||
+    [ -e "$chpc_dir/term_sending" ] || [ -e "$chpc_dir/term_sent" ]; then
     chpc_end_left 300
   else
     chpc_end_left 50
@@ -573,6 +580,13 @@ Why it looks like this:
     started its program. `run.sh` writes the file before it sends `TERM`.
   - **The command has a process group of its own.** A `kill 0` in a shell script would else reach
     `run.sh`, as a cancel.
+  - **It makes `term_sending` just before its `TERM`, and `term_sent` just after.** If it is killed
+    between the two, nobody can know whether the command got its `TERM`. `run.sh` or a cancel then
+    gives a grace before it sends one: at once, it would break a save, and without one, `KILL` would
+    come with no `TERM`. The files are empty, as a full disk still takes an empty file. `watch.py`
+    removes both once the command has ended: what the command left got no `TERM`, and gets its own
+    from `run.sh`, `watch.py` or a cancel, which makes the files again. So when `run.sh` finds one
+    of the files at the end, `watch.py` was killed.
   - **When `run.sh` was killed,** it ends what the command left itself. `run.sh` gives it its pid.
   - **It tries its marks again for 5 s,** `canceled`, `time_limit_reached` and `out_of_memory`: a
     full disk refuses them, and the end of the command can free it.
@@ -673,7 +687,7 @@ Done: `runner/providers/`, and the fake solver `examples/solver.py`.
     may still start. It raises it at once when `run.sh` never will: it has ended without a `pid`,
     such as without `setsid`, or couldn't write it. The run can then be launched again.
   - `states(refs)`: one command for all runs. It prints one line per run folder:
-    `<index>\tfolder\t<state>\t<exit_code>\t<cancel_requested>\t<canceled>\t<out_of_memory>\t<pid written>\t<alive>\t<launched>\t<cores>\t<memory_cap>\t<holder>\t<why the last launch failed>`
+    `<index>\tfolder\t<state>\t<exit_code>\t<cancel_requested>\t<canceled>\t<out_of_memory>\t<time_limit_reached>\t<pid written>\t<alive>\t<launched>\t<cores>\t<memory_cap>\t<holder>\t<taken_over>\t<why the last launch failed>`
     (`_LINE` in `providers/plain.py`),
     or
     `<index>\tmissing`. A line that doesn't parse leaves its run out, and is logged: its last
@@ -689,10 +703,24 @@ Done: `runner/providers/`, and the fake solver `examples/solver.py`.
     writes `cancel_requested`, sends `TERM` to `run.sh`, and waits until the session is empty, at
     most `cancel_grace`. Then `KILL` to the session, and `canceled` and `exit_code` 137 written in
     `run.sh`'s place, or only the code of `command_ended` when it exists. It returns once the run
-    has ended. Without a `pid`, it writes `cancel_requested`, reads `pid` again, and returns at
-    once if there is still none. When `run.sh` alone is gone, `TERM` goes to `watch.py`. Without
-    it either, or in a folder of version 0.1.0, the cancel that made `cancel_requested` sends it to
-    the session: `set -C` tells which one, also when two cancels cross.
+    has ended. Without a `pid`, it writes `cancel_requested`, reads `pid` again, and returns at once
+    if there is still none. When `run.sh` alone is gone, `TERM` goes to `watch.py`. Without it
+    either, it goes to the session, unless `term_sent` exists. The cancel makes `term_sending`
+    before and `term_sent` after, as `watch.py` does. In doubt, it gives a grace first: with
+    `term_sending` alone, or when an earlier cancel made `cancel_requested`, which can have been
+    cut, or be an older app's, which writes neither. When another process makes `term_sending` again
+    meanwhile, its time changes, and the grace starts again. A living `run.sh` whose `watch.py` was
+    killed has this doubt itself: the cancel waits for its `TERM`, also past its own grace. A lock
+    on `cancel_requested` holds the two together when two cancels cross. A cancel that can't take it
+    in 5 s sends `TERM` all the same: two are better than a `KILL` with none. While it waits, the
+    cancel sends `TERM` again as soon as the process that held it was killed without either file, or
+    gives the grace of a doubt first when an earlier cancel made `cancel_requested`. Its grace
+    starts again once it sees `term_sent`: another cancel, or its own second `TERM`, can come at the
+    end of the first grace. It starts again too when the file goes away: what the command left gets
+    its own `TERM` 1 s later. In the folder of an older version, whose `watch.py` doesn't write
+    `term_sent`, or is missing (0.1.0), only the cancel that made `cancel_requested` sends `TERM`:
+    `set -C` tells which one. `touch` makes the files, not `: >`: a refused redirection of `:` ends
+    `dash`.
   - `follow_log(ref, offset)`: `tail -c +<N+1> -F --pid=<watcher> <dir>/run/log`, whose watcher
     ends with `run.sh`, or without `-F` once `exit_code` exists, when `boot_id` is of another boot,
     or when `run.sh` is gone. It waits for `run/log` while `run.sh` lives: `run.sh` writes `pid`,
@@ -796,7 +824,11 @@ grace, and during a setup line that blocks; a cancel after a `completed`, `faile
 never starts), and of a folder gone; a damaged `pid`; a `pid` that another process took, a session
 leader, which is neither followed nor signaled; a run whose `run.sh` alone was killed, `running`
 until a cancel ends its session, also where nothing reaps `run.sh`; a run whose `run.sh` was killed
-as it ended what the command left, `completed` all the same.
+as it ended what the command left, `completed` all the same. Tests kill `run.sh` and `watch.py`,
+before and after they pass `TERM` on: the command gets one, a whole grace before `KILL`, also after
+a cancel that was cut, at the end of a grace, from two cancels at once, and in the folder of an
+older version. So does a solver whose shell ended at once. In doubt, a grace comes before `TERM`,
+from a cancel and from `run.sh`.
 
 The orders that a reader relies on are tested with a process held at the exact step, by a
 fake tool first on `PATH` or by a function of the setup lines. A fake `mv` holds `run.sh`

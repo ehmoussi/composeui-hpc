@@ -29,6 +29,7 @@ import pytest
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
+from composeui_hpc.runner import runfolder
 from composeui_hpc.runner.bookings import (
     BOOKINGS_FOLDER,
     Booked,
@@ -109,6 +110,7 @@ from composeui_hpc.runner.transport import (
     SSHTransport,
     TransferError,
 )
+from composeui_hpc.runner.watch_remote import TERM_SENDING, TERM_SENT
 from tests.conftest import CAPS_MEMORY, has_waiter, kill_starting, remote_path
 
 if sys.platform == "linux":
@@ -1921,13 +1923,21 @@ def test_a_cancel_ends_the_run_before_it_returns(
     assert not (_folder(ref) / "run" / "result.json").exists()
 
 
-def test_a_cancel_during_a_blocking_setup_line_ends_canceled(provider: PlainProvider) -> None:
-    """``run.sh`` can't run its trap before ``KILL``: the cancel marks the run itself."""
+def test_a_cancel_during_a_blocking_setup_line_ends_canceled(
+    provider: PlainProvider, on_path: Callable[[str, str], None], tmp_path: Path
+) -> None:
+    """``run.sh`` can't run its trap before ``KILL``: the cancel marks the run itself.
+
+    It waits for its grace only: no ``TERM`` of ``run.sh`` is to come.
+    """
     ref = provider.start(_attempt(provider, environment="slow setup"))
     _wait_for_file(_folder(ref) / "in_setup")
+    waits = tmp_path / "waits"
+    on_path("sleep", f'echo >> {shlex.quote(str(waits))}\nexec /bin/sleep "$@"\n')
 
     provider.cancel(ref)
 
+    assert len(waits.read_text()) < 100  # 10 for the fixture's 1 s, then those after KILL
     assert provider.states([ref])[ref] == RunState(
         ExecutionState.canceled, OBSERVED_AT, native="ended", exit_code=137, cores=_booked(ref)
     )
@@ -2064,6 +2074,7 @@ def test_a_run_whose_run_sh_alone_was_killed_runs_until_its_session_ends(
     pid = int((_folder(ref) / "pid").read_text())
     os.kill(pid, signal.SIGKILL)
     _wait_for_gone(Path(f"/proc/{pid}"))  # reaped by the machine's init
+    provider.cancel_grace = DEADLINE_S  # watch.py has the time to write the code
 
     assert provider.states([ref])[ref].execution is ExecutionState.running
     provider.cancel(ref)
@@ -2074,27 +2085,77 @@ def test_a_run_whose_run_sh_alone_was_killed_runs_until_its_session_ends(
     assert not _session_alive(ref)
 
 
-@pytest.mark.parametrize("watched", [True, False], ids=["run.sh killed", "watch.py killed too"])
+def _start_saving(provider: PlainProvider, *, time_limit_s: Optional[int] = None) -> RunRef:
+    """Start a command that notes each ``TERM`` and goes on until the test makes ``go``.
+
+    It makes ``unsaid`` when a ``TERM`` comes without ``term_sending``.
+    """
+    saves = (
+        "trap '[ -e ../term_sending ] || : > ../unsaid; echo TERM >> ../terms' TERM; : > ../ready; "
+        "while [ ! -e ../go ] && [ -e ../request.json ]; do sleep 0.01; done; exit 5"
+    )
+    return _start_command(provider, saves, time_limit_s=time_limit_s)
+
+
+def _start_command(
+    provider: PlainProvider, script: str, *, time_limit_s: Optional[int] = None
+) -> RunRef:
+    """Start a shell script, and wait until it makes ``ready``."""
+    attempt = _attempt(provider)
+    resources = attrs.evolve(attempt.request.resources, time_limit_s=time_limit_s)
+    request = attrs.evolve(
+        attempt.request, command=Command("sh", ("-c", script)), resources=resources
+    )
+    ref = provider.start(attrs.evolve(attempt, request=request))
+    _wait_for_file(_folder(ref) / "ready")
+    return ref
+
+
+def _pid(ref: RunRef, name: str = "pid") -> int:
+    """Return the pid in a file of the run folder: ``run.sh``'s, or ``watch_pid``."""
+    return int((_folder(ref) / name).read_text())
+
+
+def _kill(pid: int) -> None:
+    """Kill a process, and wait until it is gone."""
+    os.kill(pid, signal.SIGKILL)
+    _wait_for_gone(Path(f"/proc/{pid}"))
+
+
+def _kill_both(ref: RunRef) -> None:
+    """Kill ``run.sh`` and ``watch.py``: the command goes on alone."""
+    watch = _pid(ref, "watch_pid")
+    _kill(_pid(ref))
+    _kill(watch)
+
+
+def _cancel_and_let_end(provider: PlainProvider, ref: RunRef) -> None:
+    """Cancel the run, and let its command end once it got its ``TERM``, well before ``KILL``."""
+    provider.cancel_grace = DEADLINE_S
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        canceling = pool.submit(provider.cancel, ref)
+        try:
+            _wait_for_file(_folder(ref) / "terms")
+        finally:
+            (_folder(ref) / "go").touch()
+        canceling.result(DEADLINE_S)
+
+
+@pytest.mark.parametrize("killed", ["run.sh", "watch.py too"])
 def test_two_cancels_without_run_sh_send_one_term(
-    provider: PlainProvider, on_path: Callable[[str, str], None], tmp_path: Path, *, watched: bool
+    provider: PlainProvider, on_path: Callable[[str, str], None], tmp_path: Path, killed: str
 ) -> None:
     """The cancels then look for ``watch.py``, else signal the session themselves.
 
     A second ``TERM`` would break the save of a solver.
     """
-    saves = (
-        "trap 'echo TERM >> ../terms' TERM; : > ../ready; "
-        "while [ ! -e ../go ] && [ -e ../request.json ]; do sleep 0.01; done; exit 5"
-    )
-    attempt = _attempt(provider)
-    request = attrs.evolve(attempt.request, command=Command("sh", ("-c", saves)))
-    ref = provider.start(attrs.evolve(attempt, request=request))
+    ref = _start_saving(provider)
     folder = _folder(ref)
-    _wait_for_file(folder / "ready")
-    pid = (folder / "pid").read_text().strip()
-    os.kill(int(pid), signal.SIGKILL)
-    if not watched:
-        subprocess.run(["pkill", "-KILL", "-s", pid, "-f", "watch.py"], check=True)  # noqa: S603, S607
+    watched = killed == "run.sh"
+    if watched:
+        _kill(_pid(ref))
+    else:
+        _kill_both(ref)
     provider.cancel_grace = DEADLINE_S  # no KILL before the second cancel
     # each cancel notes itself once it has sent its TERM, or none, and waits
     waiting = tmp_path / "waiting"
@@ -2112,7 +2173,482 @@ def test_two_cancels_without_run_sh_send_one_term(
 
     state = provider.states([ref])[ref]
     assert (folder / "terms").read_text() == "TERM\n"
+    assert not (folder / "unsaid").exists()
     assert (state.execution, state.exit_code) == (ExecutionState.canceled, 5 if watched else 137)
+
+
+def _make_older(ref: RunRef) -> None:
+    """Give the folder the ``watch.py`` of an older version, which doesn't write ``term_sent``."""
+    script = _folder(ref) / "watch.py"
+    script.write_text(script.read_text().replace(TERM_SENT, "older"))
+    (_folder(ref) / TERM_SENT).unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("earlier", [False, True], ids=["alone", "after another cancel"])
+def test_in_an_older_versions_folder_the_first_cancel_alone_sends_term(
+    provider: PlainProvider, *, earlier: bool
+) -> None:
+    """There, nothing says that the command got its ``TERM``: a later cancel sends ``KILL`` only."""
+    ref = _start_saving(provider)
+    folder = _folder(ref)
+    if earlier:  # its watch.py passed TERM on
+        os.kill(_pid(ref), signal.SIGTERM)
+        _wait_for_file(folder / "terms")
+        _wait_for_file(folder / TERM_SENT)
+    _kill_both(ref)
+    _make_older(ref)
+
+    if earlier:
+        provider.cancel(ref)
+    else:
+        _cancel_and_let_end(provider, ref)
+
+    assert (folder / "terms").read_text() == "TERM\n"
+    assert not _session_alive(ref)
+
+
+@pytest.mark.parametrize("why", ["an older version", "a file system that refuses it"])
+def test_a_cancel_that_finds_no_term_sent_sends_no_term_again(
+    provider: PlainProvider, on_path: Callable[[str, str], None], tmp_path: Path, why: str
+) -> None:
+    """The command got its ``TERM``, and ``term_sent`` can't say so: the cancel remembers it."""
+    ref = _start_saving(provider)
+    folder = _folder(ref)
+    older = why == "an older version"
+    if older:
+        _make_older(ref)
+    else:
+        (folder / TERM_SENT).symlink_to(tmp_path / "none" / "none")
+        _kill_both(ref)
+    provider.cancel_grace = DEADLINE_S
+    waits = tmp_path / "waits"
+    waits.touch()
+    on_path("sleep", f'echo "$1" >> {shlex.quote(str(waits))}\nexec /bin/sleep "$@"\n')
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        canceling = pool.submit(provider.cancel, ref)
+        try:
+            _wait_for_file(folder / "terms")
+            if older:  # run.sh passed TERM on, then is killed
+                _kill_both(ref)
+            seen = len(waits.read_text().splitlines())
+            deadline = time.monotonic() + DEADLINE_S
+            # a wait can have started before the kill: the cancel has looked again after two more
+            while len(waits.read_text().splitlines()) < seen + 3:
+                assert time.monotonic() < deadline, "the cancel no longer waits"
+                time.sleep(0.01)
+        finally:
+            (folder / "go").touch()
+        canceling.result(DEADLINE_S)
+
+    assert (folder / "terms").read_text() == "TERM\n"
+
+
+def test_two_cancels_at_once_without_watch_py_send_one_term(
+    provider: PlainProvider, on_path: Callable[[str, str], None], tmp_path: Path
+) -> None:
+    """One sends ``TERM`` and makes ``term_sent`` under a lock: the other waits, and sends none.
+
+    An earlier cancel was cut: both give a grace first, then send ``TERM`` at the same time.
+    """
+    ref = _start_saving(provider)
+    folder = _folder(ref)
+    _kill_both(ref)
+    (folder / "cancel_requested").touch()
+    provider.cancel_grace = 4
+    held, gate = tmp_path / "held", tmp_path / "gate"
+    on_path(
+        "pkill",
+        f'[ "$1" != -TERM ] || {{ echo "$PPID" >> {shlex.quote(str(held))}\n'
+        f"while [ ! -e {shlex.quote(str(gate))} ]; do sleep 0.01; done; }}\n"
+        f'exec {shutil.which("pkill")} "$@"\n',
+    )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        cancels = [pool.submit(provider.cancel, ref) for _ in range(2)]
+        try:
+            _wait_for_file(held)
+            deadline = time.monotonic() + DEADLINE_S
+            while not has_waiter(folder / "cancel_requested"):
+                assert time.monotonic() < deadline, "the second cancel never waited"
+                time.sleep(0.01)
+            assert len(held.read_text().splitlines()) == 1
+            gate.touch()
+            _wait_for_file(folder / "terms")
+        finally:
+            gate.touch()
+            (folder / "go").touch()
+        for cancel in cancels:
+            cancel.result(DEADLINE_S)
+
+    assert (folder / "terms").read_text() == "TERM\n"
+    assert len(held.read_text().splitlines()) == 1
+
+
+def test_a_cancel_that_can_t_take_the_lock_still_sends_term(
+    provider: PlainProvider, on_path: Callable[[str, str], None]
+) -> None:
+    """``flock`` fails, or another cancel was stopped with the lock: ``KILL`` never comes first."""
+    ref = _start_saving(provider)
+    _kill_both(ref)
+    on_path("flock", "exit 1\n")
+
+    _cancel_and_let_end(provider, ref)
+
+    assert (_folder(ref) / "terms").read_text() == "TERM\n"
+
+
+def _until(condition: str) -> str:
+    """Return the shell lines that wait until ``condition``, for 20 s at most."""
+    more = "/bin/sleep 0.01; tries=$((tries + 1))"
+    return f"tries=0\nuntil {condition} || [ $tries -ge 2000 ]; do {more}; done\n"
+
+
+def _count_waits(
+    on_path: Callable[[str, str], None], folder: Path, waits: Path, *, touch_at: int = 0
+) -> None:
+    """Make each wait of 0.1 s say whether the command got a ``TERM``: ``saves``, or ``computes``.
+
+    A wait is short. It lets the command take its ``TERM`` first, however slow it is. The wait of
+    number ``touch_at`` makes ``term_sending`` again, as another cancel does.
+    """
+    on_path(
+        "sleep",
+        f'[ "$1" = 0.1 ] || exec /bin/sleep "$@"\n'
+        f"[ -e {shlex.quote(str(folder / TERM_SENT))} ] && said=saves || said=computes\n"
+        + _until(f"[ $said = computes ] || [ -e {shlex.quote(str(folder / 'terms'))} ]")
+        + f"echo $said >> {shlex.quote(str(waits))}\n"
+        f"[ $(wc -l < {shlex.quote(str(waits))}) -ne {touch_at} ] || "
+        f"touch {shlex.quote(str(folder / TERM_SENDING))}\n",
+    )
+
+
+@pytest.mark.parametrize("why", ["term_sending", "an earlier cancel", "term_sending made again"])
+def test_a_cancel_in_doubt_gives_a_grace_before_it_sends_term(
+    provider: PlainProvider, on_path: Callable[[str, str], None], tmp_path: Path, why: str
+) -> None:
+    """The command may be saving its results: it gets ``TERM`` once it had the time to end.
+
+    ``watch.py`` was killed between ``term_sending`` and ``term_sent``, or an earlier cancel was
+    cut, or was an older app's.
+    """
+    ref = _start_saving(provider)
+    folder = _folder(ref)
+    _kill_both(ref)
+    (folder / ("cancel_requested" if why == "an earlier cancel" else TERM_SENDING)).touch()
+    waits, grace = tmp_path / "waits", 10  # the fixture's 1 s
+    again = 9 if why.endswith("again") else 0
+    _count_waits(on_path, folder, waits, touch_at=again)
+
+    provider.cancel(ref)
+
+    said = waits.read_text().splitlines()
+    assert said[: again + grace] == ["computes"] * (again + grace)
+    assert said.count("saves") >= grace
+    assert (folder / "terms").read_text() == "TERM\n"
+
+
+def test_a_cancel_in_doubt_that_waited_for_the_lock_gives_another_grace(
+    provider: PlainProvider, on_path: Callable[[str, str], None], tmp_path: Path
+) -> None:
+    """Another cancel made ``term_sending`` meanwhile, and was killed before ``term_sent``."""
+    ref = _start_saving(provider)
+    folder = _folder(ref)
+    _kill_both(ref)
+    asked = folder / "cancel_requested"
+    asked.touch()
+    waits = tmp_path / "waits"
+    _count_waits(on_path, folder, waits)
+
+    with asked.open("a") as lock, ThreadPoolExecutor(max_workers=1) as pool:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        canceling = pool.submit(provider.cancel, ref)
+        try:
+            deadline = time.monotonic() + DEADLINE_S
+            while not has_waiter(asked):
+                assert time.monotonic() < deadline, "the cancel never waited for the lock"
+                time.sleep(0.01)
+            (folder / TERM_SENDING).touch()
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+        canceling.result(DEADLINE_S)
+
+    grace = 10  # waits: the fixture's 1 s
+    assert waits.read_text().splitlines()[: 2 * grace] == ["computes"] * (2 * grace)
+    assert (folder / "terms").read_text() == "TERM\n"
+
+
+def test_a_cancel_in_doubt_sends_one_term_where_term_sent_is_refused(
+    provider: PlainProvider, on_path: Callable[[str, str], None], tmp_path: Path
+) -> None:
+    """It remembers its ``TERM``: ``KILL`` comes a grace later."""
+    ref = _start_saving(provider)
+    folder = _folder(ref)
+    _kill_both(ref)
+    (folder / "cancel_requested").touch()
+    (folder / TERM_SENT).symlink_to(tmp_path / "none" / "none")
+    sent = tmp_path / "sent"
+    on_path("pkill", f'echo "$1" >> {shlex.quote(str(sent))}\nexec {shutil.which("pkill")} "$@"\n')
+
+    provider.cancel(ref)
+
+    assert sent.read_text() == "-TERM\n-KILL\n"
+
+
+def test_a_term_sent_as_the_grace_ends_still_gets_a_grace(
+    provider: PlainProvider, on_path: Callable[[str, str], None], tmp_path: Path
+) -> None:
+    """Another process sends it between the cancel's last look for ``term_sent`` and its end."""
+    ref = _start_saving(provider)
+    folder = _folder(ref)
+    _kill(_pid(ref))
+    os.kill(_pid(ref, "watch_pid"), signal.SIGSTOP)  # it holds the cancel's TERM
+    waits, grace = tmp_path / "waits", 10  # the fixture's 1 s
+    waits.touch()
+    _count_waits(on_path, folder, waits)
+    # the cancel looks for the run's processes just before it decides
+    made = " ".join(shlex.quote(str(folder / name)) for name in ("terms", TERM_SENT))
+    on_path(
+        "pgrep",
+        f"[ $(wc -l < {shlex.quote(str(waits))}) -ne {grace} ] || touch {made}\n"
+        f'exec {shutil.which("pgrep")} "$@"\n',
+    )
+
+    provider.cancel(ref)
+
+    said = waits.read_text().splitlines()
+    assert said[:grace] == ["computes"] * grace
+    assert said.count("saves") >= grace
+
+
+@pytest.mark.parametrize("known", [True, False], ids=["told", "in doubt"])
+def test_run_sh_gives_a_grace_to_a_command_whose_watch_py_was_killed_in_its_save(
+    provider: PlainProvider,
+    on_path: Callable[[str, str], None],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    known: bool,
+) -> None:
+    """It sends no second ``TERM`` in the grace; then ``KILL``, or ``TERM`` when it is in doubt."""
+    monkeypatch.setattr(runfolder, "KILL_AFTER_S", 8)
+    held, waits = tmp_path / "held", tmp_path / "waits"
+    # once TERM was sent, a wait lets the command take it, however slow it is
+    taken = f"[ ! -e ../term_sent ] || [ $(wc -l < ../terms) -ge {1 if known else 2} ]"
+    on_path(
+        "sleep",
+        '[ "$1" = 0.1 ] || exec /bin/sleep "$@"\n'
+        + _until(f"[ ! -e {shlex.quote(str(held))} ]")
+        + "[ -e ../exit_code ] || [ ! -e ../terms ] || {\n"
+        + f"{_until(taken)}wc -l < ../terms >> {shlex.quote(str(waits))}; }}\n",
+    )
+    ref = _start_saving(provider)
+    folder = _folder(ref)
+    held.touch()  # run.sh waits while the test sets the files
+    os.kill(_pid(ref, "watch_pid"), signal.SIGTERM)  # as at the time limit: no cancel_requested
+    _wait_for_file(folder / "terms")
+    _wait_for_file(folder / TERM_SENT)
+    os.kill(_pid(ref, "watch_pid"), signal.SIGKILL)
+    if not known:
+        (folder / TERM_SENT).unlink()
+    held.unlink()
+
+    _wait_for_file(folder / "exit_code")
+
+    terms = [int(line) for line in waits.read_text().split()]
+    assert terms.count(1) >= 80
+    assert terms.count(2) >= (0 if known else 80)
+    assert (folder / "terms").read_text() == "TERM\n" * (1 if known else 2)
+    assert not (folder / "unsaid").exists()
+    assert not _session_alive(ref)
+
+
+def test_a_cancel_waits_for_the_term_of_a_run_sh_in_doubt(
+    provider: PlainProvider,
+    on_path: Callable[[str, str], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cancel's grace is over first: its ``KILL`` still comes after the ``TERM``."""
+    monkeypatch.setattr(runfolder, "KILL_AFTER_S", 4)
+    ref = _start_saving(provider)
+    folder = _folder(ref)
+    sent, terms = (shlex.quote(str(folder / name)) for name in (TERM_SENT, "terms"))
+    # once TERM was sent, a wait lets the command take it, however slow it is
+    on_path("sleep", _until(f"[ ! -e {sent} ] || [ -e {terms} ]") + 'exec /bin/sleep "$@"\n')
+    (folder / TERM_SENDING).touch()
+    _kill(_pid(ref, "watch_pid"))
+
+    provider.cancel(ref)  # a grace of 1 s
+
+    assert (folder / "terms").read_text() == "TERM\n"
+    assert not _session_alive(ref)
+
+
+@pytest.mark.parametrize("told_by", ["the time limit", "a cancel"])
+def test_a_cancel_sends_no_second_term_once_watch_py_was_killed(
+    provider: PlainProvider, told_by: str
+) -> None:
+    """``watch.py`` noted its ``TERM`` before it was killed: the command saves its results.
+
+    The note is empty: a full disk takes it.
+    """
+    limited = told_by == "the time limit"
+    ref = _start_saving(provider, time_limit_s=5 if limited else None)
+    folder = _folder(ref)
+    if not limited:
+        os.kill(_pid(ref), signal.SIGTERM)  # what a cancel sends
+    _wait_for_file(folder / TERM_SENT)
+    _wait_for_file(folder / "terms")
+    _kill_both(ref)
+
+    provider.cancel(ref)
+
+    assert (folder / "terms").read_text() == "TERM\n"
+    assert (folder / TERM_SENT).read_bytes() == b""
+
+
+@pytest.mark.parametrize("ended_by", ["nobody", "run.sh", "watch.py"])
+def test_a_solver_that_its_shell_left_gets_one_term(provider: PlainProvider, ended_by: str) -> None:
+    """``watch.py`` sends ``TERM`` to the shell alone, which ends: its solver goes on.
+
+    ``run.sh``, or ``watch.py`` without it, then sends one to the solver. When both were killed
+    before, a cancel sends it.
+    """
+    solver = (
+        "trap '[ -e ../term_sending ] || : > ../unsaid; echo TERM >> ../terms' TERM; : > ../ready; "
+        "while [ ! -e ../go ] && [ -e ../request.json ]; do sleep 0.01; done"
+    )
+    ref = _start_command(provider, f"({solver}) & wait")
+    folder = _folder(ref)
+    script, watch = _pid(ref), _pid(ref, "watch_pid")
+    if ended_by == "nobody":
+        os.kill(script, signal.SIGSTOP)  # it would end the solver 1 s later
+        os.kill(watch, signal.SIGTERM)
+        _wait_for_file(folder / "command_ended")
+        assert not (folder / "terms").exists()
+        _kill(script)
+        _cancel_and_let_end(provider, ref)
+    else:
+        if ended_by == "watch.py":
+            _kill(script)
+        os.kill(watch, signal.SIGTERM)
+        _wait_for_file(folder / "terms")
+        _wait_for_file(folder / TERM_SENT)
+        _kill(script if ended_by == "run.sh" else watch)
+        provider.cancel(ref)
+
+    assert not (folder / "unsaid").exists()
+    assert (folder / "terms").read_text() == "TERM\n"
+
+
+@pytest.mark.parametrize("holder", ["run.sh", "watch.py"])
+def test_a_cancel_whose_term_is_lost_sends_it_again_before_kill(
+    provider: PlainProvider, holder: str
+) -> None:
+    """``run.sh``, or ``watch.py`` without it, is killed before it passes ``TERM`` on."""
+    ref = _start_saving(provider)
+    folder = _folder(ref)
+    holding = _pid(ref)
+    if holder == "watch.py":
+        _kill(holding)
+        holding = _pid(ref, "watch_pid")
+    os.kill(holding, signal.SIGSTOP)
+    provider.cancel_grace = DEADLINE_S
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        canceling = pool.submit(provider.cancel, ref)
+        try:
+            deadline = time.monotonic() + DEADLINE_S
+            while not _holds_a_term(holding):
+                assert time.monotonic() < deadline, "the cancel never sent TERM"
+                time.sleep(0.01)
+            assert not (folder / "terms").exists()
+        finally:
+            os.kill(holding, signal.SIGKILL)
+        try:
+            _wait_for_file(folder / "terms")
+        finally:
+            (folder / "go").touch()
+        canceling.result(DEADLINE_S)
+
+    assert (folder / "terms").read_text() == "TERM\n"
+    assert provider.states([ref])[ref].execution is ExecutionState.canceled
+
+
+@pytest.mark.parametrize("sender", ["this cancel", "another cancel"])
+def test_a_kill_comes_a_whole_grace_after_a_late_term(
+    provider: PlainProvider, on_path: Callable[[str, str], None], tmp_path: Path, sender: str
+) -> None:
+    """The first ``TERM`` was lost, and the next comes at the end of the grace.
+
+    The grace counts from there. It is counted in waits of 0.1 s, which the test holds: the last
+    wait of the first grace ends once ``TERM`` was lost, or sent by another cancel.
+    """
+    ref = _start_saving(provider)
+    folder = _folder(ref)
+    _kill(_pid(ref))
+    holding = _pid(ref, "watch_pid")
+    os.kill(holding, signal.SIGSTOP)
+    waits, gate = tmp_path / "waits", tmp_path / "gate"
+    grace = 10  # waits: the fixture's 1 s
+    # each wait says whether term_sent exists, and the last of the grace is held
+    on_path(
+        "sleep",
+        f'[ "$1" = 0.1 ] || exec /bin/sleep "$@"\n'
+        f"[ -e {shlex.quote(str(folder / TERM_SENT))} ] && said=told || said=untold\n"
+        f"echo $said >> {shlex.quote(str(waits))}\n"
+        f"[ $(wc -l < {shlex.quote(str(waits))}) -ne {grace} ] || "
+        f"while [ ! -e {shlex.quote(str(gate))} ]; do /bin/sleep 0.01; done\n",
+    )
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        canceling = pool.submit(provider.cancel, ref)
+        try:
+            deadline = time.monotonic() + DEADLINE_S
+            while not waits.exists() or len(waits.read_text().splitlines()) < grace:
+                assert time.monotonic() < deadline, "the cancel never came to its last wait"
+                time.sleep(0.01)
+            if sender == "another cancel":
+                (folder / TERM_SENT).touch()
+            else:
+                _kill(holding)
+        finally:
+            gate.touch()
+        canceling.result(DEADLINE_S)
+
+    said = waits.read_text().splitlines()
+    assert said[:grace] == ["untold"] * grace
+    assert said.count("told") >= grace
+
+
+@pytest.mark.parametrize("changes", [(2, 11), (2, 11, 20)], ids=["gone", "back"])
+def test_a_grace_starts_again_when_term_sent_goes_and_comes_back(
+    provider: PlainProvider,
+    on_path: Callable[[str, str], None],
+    tmp_path: Path,
+    changes: tuple[int, ...],
+) -> None:
+    """As when the command ends and leaves a solver, which gets its own ``TERM`` 1 s later.
+
+    The file changes at the end of a grace, during these waits of 0.1 s, in the place of
+    ``watch.py`` and ``run.sh``.
+    """
+    ref = _start_saving(provider)
+    _kill(_pid(ref))
+    os.kill(_pid(ref, "watch_pid"), signal.SIGSTOP)  # it holds the cancel's TERM
+    waits, note = tmp_path / "waits", shlex.quote(str(_folder(ref) / TERM_SENT))
+    on_path(
+        "sleep",
+        f'[ "$1" = 0.1 ] || exec /bin/sleep "$@"\n'
+        f"echo >> {shlex.quote(str(waits))}\n"
+        f"case $(($(wc -l < {shlex.quote(str(waits))}))) in\n"
+        f"{'|'.join(map(str, changes[::2]))}) : > {note} ;;\n"
+        f"{'|'.join(map(str, changes[1::2]))}) rm {note} ;;\nesac\n",
+    )
+
+    provider.cancel(ref)
+
+    assert len(waits.read_text().splitlines()) >= changes[-1] + 10  # the fixture's grace
 
 
 def test_a_cancel_without_run_sh_signals_watch_py_alone(

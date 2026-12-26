@@ -172,7 +172,9 @@ release until version 1.0.
   its log. The problem remains for the runs that version 0.1.0 sends.
 - **A second cancel no longer breaks the results that the solver saves.** A cancel stops the solver,
   which can take a few seconds to save its results. A second cancel meanwhile, such as from another
-  computer that took the run over, cut this save. A run that version 0.1.0 sent keeps the problem.
+  computer that took the run over, cut this save. A cancel also no longer kills the solver without
+  asking it to stop first, when `run.sh` is killed on the machine just as the cancel comes. A run
+  that version 0.1.0 sent keeps the problem.
 - **A run stopped by its time limit shows "Time limit reached", also when a cancel comes after it.**
   It could show as canceled, when a cancel came just after the limit on a busy machine. It showed as
   failed, with the exit code `137`, when the solver had to be killed 30 s after the limit: the code

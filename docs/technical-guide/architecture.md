@@ -70,9 +70,9 @@ planned.
    run waits, and its next booking removes both files.
 7. **`run.sh` runs the command** under its caps, ends the processes that it left, then writes
    `exit_code` and `ended`.
-8. **`states` reads every run folder of a machine in one command**: `state`, `exit_code`,
-   `command_ended`, `cancel_requested`, `canceled`, `out_of_memory`, `launched`, `cannot_start`,
-   and whether `run.sh`'s session goes on.
+8. **`states` reads every run folder of a machine in one command**: its files, such as `state`,
+   `exit_code`, `command_ended`, `cancel_requested`, `canceled`, `time_limit_reached`,
+   `out_of_memory`, `launched`, `cannot_start` and `holder`, and whether `run.sh`'s session goes on.
 9. **`list_results` and `PlainProvider.retrieve`** bring the results back through
    `.<run folder>.partial/`. The remote `tar` runs under the run folder's `flock`, once `holder`
    names this computer. Then `retrieved` records the files.
@@ -81,6 +81,8 @@ Each step that writes a file of the run folder writes it beside, then moves it. 
 reads the folder never sees a half-written file. `cannot_start` is an exception. It is written in
 place, which a full disk accepts, so a reader can find a part of the reason until its next read.
 `launched` is another on a file system without hard links: it is created empty, then filled.
+`cancel_requested`, `term_sending` and `term_sent` are created in place too, and stay empty: only
+their existence counts.
 
 ## Why these choices
 
