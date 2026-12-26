@@ -207,8 +207,8 @@ it without them:
   that a later step depends on comes first.
 - **List the public names that the change adds or changes,** and the tests and the documents that
   it changes, with the `CHANGELOG.md` line.
-- **Say what can't be checked before the merge,** and the limits that remain, as "Fix a limit before
-  you document it" says.
+- **Say what can't be checked before the merge,** and the limits that remain, each with its
+  obstacle, as "Fix a limit before you document it" says.
 - **Check that each question is still needed.** Explaining it again often shows that one option is
   worse on every point, or that the decision can wait. Then drop the question.
 
@@ -220,17 +220,33 @@ document it").
 
 ## Fix a limit before you document it
 
-A limit that you find while you plan, write or review is first a defect to fix. Find out what its
-fix needs before you push:
+A limit that you find while you plan, write or review is first a defect to fix. So is an old
+defect in what the diff touches, such as a sentence or a screenshot that was wrong before the
+branch. Find out what its fix needs before you push:
 
-- **Fix it in the same pull request,** in its plan when you know it then.
+- **Fix it in the same pull request,** in its plan when you know it then. Only a defect that the
+  diff neither touches, causes nor makes worse goes into a separate pull request: tell the user as
+  soon as you find it, and ask whether to start that one.
 - **When you can't, give the obstacle,** such as "a full disk refuses the file". "It is rare", "it
-  was there before" and "the tests must run again" are no obstacles.
-- **Ask the user before you leave a limit that can be fixed.** The report at the end of the work
-  is too late.
+  was there before", "it is out of scope" and "the tests must run again" are no obstacles.
+- **Ask the user before you leave a limit that can be fixed,** and before a fix that needs what the
+  plan did not name, such as a line in another document. Ask when you find it: the report at the
+  end of the work is too late. For a review, wait until all its subagents finish, then ask for all
+  the changes of documents and tests in one question.
 
-The same holds for an old defect that a review finds in what the diff touches, such as a sentence
-or a screenshot that was wrong before the branch.
+**Do each check that you can do before the pull request:** those of the plan and of the skills that
+apply, and a try in the real app, such as in a browser, when the diff changes what its user sees or
+does. "It takes long" and "the tests cover it" are no obstacles. A check that only the CI can run
+waits for the CI: look there that it ran and passed.
+
+**Settle what is left before you ask to open the pull request.** List for yourself each limit, each
+true finding not fixed and each check not done, then fix or do each one. Three kinds are already
+settled: a limit that the approved plan names with its obstacle, one that the user agreed to
+leave, and a check that only the CI can run. When an obstacle prevents another one, tell the user
+the obstacle in a message of its own, and wait for the answer: a "yes" to the pull request is no
+agreement to leave something. When nothing is left, ask for the pull request directly. Do the same
+for what is new before you report the pull request ready. When a skill asks you to report
+follow-ups or what you did not check, report only what was settled in this way.
 
 ## Have the diff reviewed by subagents
 
@@ -260,8 +276,10 @@ the diff and its task, not your conclusions, so that it does not only confirm th
 
   It applies the `documentation-style` skill to the text that it reads.
 
-Check each finding in the code before you act on it: a subagent can be wrong. Fix the true ones in
-the commit that they belong to. Run the subagents again when a fix changes behavior or adds code
+Check each finding in the code before you act on it: a subagent can be wrong. Reject a finding only
+when it is false, or when it is a matter of taste that breaks no written rule. Fix the true ones,
+rare or old ones included, in the commit that they belong to: "Fix a limit before you document it"
+says what to do when you can't. Run the subagents again when a fix changes behavior or adds code
 that they did not review. Report which subagents ran, what you fixed, and which findings you
 rejected, with the reason.
 
@@ -404,6 +422,8 @@ skill. It holds the writing rules, which document owns what, and the checks.
 Every change goes through a pull request. Never commit or push on `main`. The user merges each
 pull request; never merge one yourself.
 
+- **First settle each limit, finding and check that is left,** as "Fix a limit before you document
+  it" says.
 - **Ask once, before the first push:** "Commit, push and open the pull request?", with the
   commit's subject. The fixes of the pull request's CI and review are then pushed without asking
   again.
