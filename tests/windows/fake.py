@@ -128,7 +128,12 @@ class FakeJob(Job):
 
     @override
     def start(
-        self, program: Program, environment: Mapping[str, str], folder: Path, log: BinaryIO
+        self,
+        program: Program,
+        environment: Mapping[str, str],
+        folder: Path,
+        log: BinaryIO,
+        errors: Optional[BinaryIO] = None,
     ) -> Command:
         line = [str(program.path), *program.arguments]
         if program.is_batch:
@@ -139,7 +144,7 @@ class FakeJob(Job):
             ["/bin/sh", "-c", 'read -r _; exec "$@" </dev/null', "sh", *line],
             stdin=subprocess.PIPE,
             stdout=log,
-            stderr=subprocess.STDOUT,
+            stderr=subprocess.STDOUT if errors is None else errors,
             env=dict(environment),
             cwd=folder,
             start_new_session=True,
@@ -195,7 +200,10 @@ class FakeSystem(System):
         self._here = threading.local()
 
     def watcher(self) -> FakeWatcher:
-        """Return the watcher that this thread is."""
+        """Return the watcher that this thread is; the app's own thread is one too."""
+        if not hasattr(self._here, "watcher"):
+            number = next(_WATCHERS)
+            self._here.watcher = FakeWatcher(ProcessId(number, number))
         watcher = self._here.watcher
         assert isinstance(watcher, FakeWatcher)
         return watcher

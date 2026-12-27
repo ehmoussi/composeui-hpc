@@ -50,7 +50,7 @@ from composeui_hpc.app.records import (
 )
 from composeui_hpc.runner.bookings import BookingError
 from composeui_hpc.runner.check import check_machine
-from composeui_hpc.runner.machines import MachinesError, transport_for
+from composeui_hpc.runner.machines import MachinesError
 from composeui_hpc.runner.model import (
     ConnectionState,
     ExecutionState,
@@ -480,7 +480,7 @@ def check_connection(
     ``MachinesError`` for a machine that this version can't reach, such as a WSL machine.
     """
     results: list[CheckResult] = []
-    for result in check_machine(machine, transport_for(machine), hooks):
+    for result in check_machine(machine, hooks=hooks):
         job.raise_if_canceled()
         results.append(result)
         job.report_progress(result)

@@ -19,8 +19,7 @@ a time:
 ```python
 import composeui_hpc as hpc
 
-transport = hpc.transport_for(server)
-for result in hpc.check_machine(server, transport, hooks=SolverHooks()):
+for result in hpc.check_machine(server, hooks=SolverHooks()):
     print(type(result).__name__, result.message)
     if not isinstance(result, hpc.CheckSucceeded):
         for line in result.help:
@@ -63,9 +62,14 @@ A warning and a failure also have:
 - **`output`**, the output of the command that failed or gave the warning, for a reader who wants
   the details. It keeps the last 4000 characters.
 
-`timeout` bounds each command (60 s by default). `windows` chooses the help for your computer's
-system, and fails the local machine at its `system` step: Test connection can't check it on Windows
-yet. By default, it is the system that runs the app.
+`check_machine` makes the transport itself, as `transport_for` does. It raises `MachinesError` for
+a machine that this version can't reach, such as a WSL one. Give a transport of your own as the
+second argument, such as an `hpc.LoggingTransport`. Your computer under Windows uses none: the one
+that you give is ignored.
+
+`timeout` bounds each command (60 s by default). `windows` says whether your computer runs Windows:
+it chooses the help, and how the local machine is checked. By default, it is the system that runs
+the app.
 
 ## The steps
 
@@ -75,7 +79,7 @@ The steps run in this order:
 | --- | --- |
 | `ssh_client` | The `ssh` command exists on your computer. `ssh` machines only |
 | `login` | The login works, with no prompt. `ssh` machines only |
-| `system` | The machine runs Linux, with the tools that runs need |
+| `system` | The machine runs Linux, with the tools that runs need. Your computer under Windows needs none |
 | `cores` | The machine's cores exist. With `hpc.ALL_CORES`, the cores that the account may use |
 | `workspace` | The workspace exists or can be made, can be written to, and its free space. A workspace that other accounts can open is a warning |
 | `tmpdir` | The same for `tmpdir`, without the warning |
@@ -89,9 +93,12 @@ The steps run in this order:
   `tail` needs `-F` and `--pid`: GNU's and uutils' have them.
   `python3` must be 3.6 or newer: it books the cores, and runs `watch.py`, which holds the time
   limit. Machines that run a Python solver have it anyway.
-- **The local machine on Windows.** `check_machine` fails it at the `system` step, before any
-  command: it can't check it yet. Runs there need no other program. An app that reaches it through
-  `transport_for` gets `MachinesError` instead, and the test doesn't start.
+- **Your computer under Windows** is checked without a transport, as its runs start. The setup
+  lines, the version probe and your checks run as a run's command does: lines of `cmd.exe`, then the
+  program, found on `PATH` with its `.exe`, `.bat` or `.cmd`. The `memory_cap` step warns, unless
+  your hooks skip it: the memory isn't capped there yet. The `workspace` step doesn't say whether
+  other accounts can open the workspace. A shell command such as `command -v solver` doesn't exist
+  there: give `where solver` for this machine.
 - **The cores.** The `cores` step reads `/sys/devices/system/cpu/online`. With `hpc.ALL_CORES`,
   it counts the cores that the account may use (`taskset -cp`), as the booking counts them. A
   container started with `--cpuset-cpus` allows fewer cores than are online. The result's
@@ -104,8 +111,8 @@ The steps run in this order:
   limit is set there.
 
 When an environment's folder doesn't exist, the help shows the command that makes it on the
-machine, `mkdir -p <folder>`. Test connection doesn't make it: the folder is the solver's, and a
-mistyped path must show as one.
+machine, `mkdir -p <folder>`, or `mkdir "<folder>"` on Windows. Test connection doesn't make it:
+the folder is the solver's, and a mistyped path must show as one.
 
 The `memory_cap` warning says what the machine's administrator can do:
 
@@ -173,7 +180,7 @@ machine that the app gives, as for
 `hpc.load_machines(path, local)`:
 
 ```python
-results = list(hpc.check_machine(server, transport, hooks=SolverHooks()))
+results = list(hpc.check_machine(server, hooks=SolverHooks()))
 versions = hpc.found_versions(results)  # {"stable": "fake solver 1.0"}
 
 
@@ -225,7 +232,7 @@ It returns the exit code of the command, for a script:
 | --- | --- |
 | 0 | The machine is ready, with warnings or not |
 | 1 | A step failed |
-| 2 | The test couldn't start: no machine has this name, or this version can't reach it. The reason is on the error output |
+| 2 | The test couldn't start: no machine has this name, or this version can't reach it, such as a WSL one. The reason is on the error output |
 
 - **The texts are in English.** They don't follow the app's language.
 - **The output of a command that failed is shown as it is.** If a setup line or a check of yours

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -80,6 +81,22 @@ def test_a_program_is_found_in_the_environment_first(tmp_path: Path) -> None:
 
     assert named == Program(tmp_path / "bin" / name, ("1",))
     assert local.path == tmp_path / "run" / name
+
+
+def test_a_bare_name_never_finds_the_folder_that_the_app_was_started_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user starts the app from another version's folder: Test connection would read it."""
+    for folder, name in (("2.0", "solve.exe"), ("linux", "solve"), ("1.0", "solve.exe")):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / name).touch(0o755)
+    monkeypatch.chdir(tmp_path / "2.0")
+    folders = (".", str(tmp_path / "linux"), str(tmp_path / "1.0"))  # a script of Linux first
+    environment = {"PATH": os.pathsep.join(folders), "PATHEXT": ".COM;.EXE"}
+
+    for name in ("solve", "solve.exe"):
+        found = find_program(Command(name), environment, tmp_path / "run")
+        assert found.path == tmp_path / "1.0" / "solve.exe"
 
 
 def test_a_path_without_its_suffix_finds_the_program(tmp_path: Path) -> None:

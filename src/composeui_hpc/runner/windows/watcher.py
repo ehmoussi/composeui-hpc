@@ -40,7 +40,14 @@ from composeui_hpc.runner.runfolder import (
 from composeui_hpc.runner.serialization import UnreadableError, from_versioned_json, to_json
 from composeui_hpc.runner.transfers import RESULTS
 from composeui_hpc.runner.windows.bookings import book_cores, bookings_lock
-from composeui_hpc.runner.windows.command import Program, find_program, merged, parse_variables
+from composeui_hpc.runner.windows.command import (
+    Program,
+    find_program,
+    merged,
+    own_variables,
+    read_variables,
+    setup_script,
+)
 from composeui_hpc.runner.windows.earlier import CopyStoppedError, EarlierError, copy_earlier
 from composeui_hpc.runner.windows.folder import (
     ATTACHED,
@@ -293,9 +300,8 @@ class _Run:
 
     def _set_up(self, start: StartFile, job: Job, log: BinaryIO) -> dict[str, str]:
         """Run the setup lines, and return the variables that they leave to the command."""
-        environment = merged(os.environ, {})
-        # what tells a Python of a virtual environment where it is: the watcher's, not the solver's
-        environment.pop("__PYVENV_LAUNCHER__", None)
+        # the watcher's Python isn't the solver's
+        environment = own_variables()
         if start.setup:
             self._refuse_canceled()
             environment = self._run_setup(start.setup, environment, job, log)
@@ -306,28 +312,16 @@ class _Run:
         self, setup: Sequence[str], environment: Mapping[str, str], job: Job, log: BinaryIO
     ) -> dict[str, str]:
         script, variables = self._folder / "setup.cmd", self._folder / "setup.variables"
-        # the lines leave their variables in a cmd of their own: a second one, started by it,
-        # prints them in UTF-16. The first would print the lines' own output so too
-        lines = (
-            "@echo off",
-            "chcp 65001 >nul",
-            *setup,
-            f'cmd /u /d /c set > "{variables}"',
-        )
-        script.write_bytes("".join(f"{line}\r\n" for line in lines).encode())
+        script.write_bytes(setup_script(setup, variables))
         code = self._run(job, Program(script), environment, log)
         self._refuse_canceled()
-        try:
-            found = parse_variables(variables.read_text("utf-16-le"))
-        except FileNotFoundError:
+        found = read_variables(variables)
+        if found is None:
             why = (
                 f"The environment's setup lines ended the run (exit code {code}): the command "
                 'never started. A line that runs a batch file starts with "call".'
             )
-            raise _EndedError(EXIT_SETUP, why) from None
-        finally:
-            with contextlib.suppress(OSError):
-                variables.unlink()  # it can hold secrets of the environment
+            raise _EndedError(EXIT_SETUP, why)
         return found
 
     def _run(

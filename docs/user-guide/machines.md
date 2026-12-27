@@ -178,8 +178,8 @@ provider with `hpc.provider_for(machine)`: see
   `PATH`.
 - **`transport_for` refuses the local machine** with `MachinesError`, and a `PlainProvider` of it
   refuses each request with `RequestRefusedError`.
-- **Test connection doesn't check it yet:** `check_machine` stops at its `system` step. The Machines
-  screen shows the reason.
+- **Test connection checks it** without a transport: see
+  [Test connection](test-connection.md#the-steps).
 
 ## Load and save `machines.json`
 

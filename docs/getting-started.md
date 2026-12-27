@@ -252,7 +252,7 @@ names the folder or the command that failed. Test connection then checks your co
 step, and says what to do at each failure:
 
 ```python
-for result in hpc.check_machine(machine, hpc.LocalTransport()):
+for result in hpc.check_machine(machine):
     print(result.step.value, result.message)
 ```
 
@@ -467,7 +467,8 @@ ssh user@server.example.org 'chmod +x /home/user/fake/bin/fake-solver'
 Copy them into a terminal, then click **Test connection** again. The test reads the solver's
 version, `fake solver 1.0`, and the app saves it with the machine.
 
-The image shows the same test on the machine `local`, with each step passed:
+The image shows the same test on the machine `local`, under Linux, with each step passed. On
+Windows, the last check warns that the memory isn't capped:
 
 ![Test connection of the machine local, each step passed](images/test-connection-web.png)
 

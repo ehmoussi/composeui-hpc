@@ -99,7 +99,7 @@ from composeui_hpc.runner.transfers import (
 from composeui_hpc.runner.transport.base import FileDate, HeldContent
 from composeui_hpc.runner.transport.errors import InputChangedError
 from composeui_hpc.runner.windows.bookings import bookings_folder, bookings_lock, count_cores
-from composeui_hpc.runner.windows.command import batch_problem
+from composeui_hpc.runner.windows.command import batch_problem, search_path
 from composeui_hpc.runner.windows.earlier import (
     EarlierError,
     EarlierGoneError,
@@ -361,13 +361,11 @@ class WindowsProvider:
         """Return the ``start.json`` that ``send`` writes: what the watcher runs."""
         self.check(attempt.request)
         environment = environment_of(self.machine, attempt.request.environment)
-        root = _path(environment.path)
         tmpdir = str(_path(self.machine.tmpdir))
         limits = attempt.request.resources
         start = StartFile(
             setup=environment.setup,
-            # many programs of Windows are at the root of their folder
-            path=os.pathsep.join((str(root / "bin"), str(root))),
+            path=search_path(environment),
             variables={
                 "OMP_NUM_THREADS": str(limits.threads),
                 "TEMP": tmpdir,
