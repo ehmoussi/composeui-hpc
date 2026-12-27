@@ -42,6 +42,7 @@ from composeui_hpc.runner.model import (
 from composeui_hpc.runner.providers import PlainProvider
 from composeui_hpc.runner.runfolder import NEVER_SENT
 from composeui_hpc.runner.transport import CommandTimeoutError, Completed
+from composeui_hpc.runner.windows.provider import WindowsProvider
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -91,7 +92,7 @@ class Computer:
             self.main_view, self.records, self.checks, self.study.append, retry_delay=0.01
         )
         provider = self.jobs.provider(machine().name)
-        assert isinstance(provider, PlainProvider)  # noqa: S101 (narrows the type)
+        assert isinstance(provider, (PlainProvider, WindowsProvider))  # noqa: S101 (narrows the type)
         self.provider = provider
 
     def outcome(self, job: Optional[Job[Any, Any]]) -> object:

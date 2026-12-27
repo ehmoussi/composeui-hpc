@@ -397,8 +397,10 @@ cases already known to matter are in `ROADMAP.md` §16.
   `Retries.tla` takes the same steps with a second attempt.
   `Retrieval.tla` models the files of an ended run, from its machine to the studies: the retrieval,
   the takeover, `relocate`, the copies and their claims in `app/jobs.py`, `note_before` in
-  `app/records.py`, and `retrieve`, `take_over` and `remove` in `runner/providers/plain.py`.
-  `TwoApps.tla` takes the same steps with a second app on the computer.
+  `app/records.py`, and `retrieve`, `take_over` and `remove` in `runner/providers/plain.py` and in
+  `runner/windows/provider.py`.
+  `TwoApps.tla` takes the same steps with a second app on the computer. The recorders of these two
+  run on both providers.
   `Queue.tla` models the line of the runs that wait for their cores: `read_states` and
   `_launch_line` in `app/checks.py`, `_launch` in `app/jobs.py`, and `move_ahead` and
   `started_next` in `app/records.py`.

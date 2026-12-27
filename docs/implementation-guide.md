@@ -2250,6 +2250,9 @@ where a watcher is a thread. `test_win32.py` checks on Windows what the fake pro
 app whose run goes on. `tests/contract/test_every_provider.py` runs the same tests on each provider.
 `specs/WindowsStart.tla` and `specs/WindowsEnd.tla` hold the start and the end, and
 `specs/windows_start_traces.py` and `specs/windows_end_traces.py` compare the code with them.
+`specs/retrieval_traces.py` and `specs/two_apps_traces.py` compare the retrievals, takeovers and
+removals of `WindowsProvider` with `specs/Retrieval.tla` and `specs/TwoApps.tla`, as they do for a
+plain machine.
 
 ## 4. Working rhythm
 
