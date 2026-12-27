@@ -7,22 +7,26 @@ on:
   pull_request:
   workflow_dispatch:
 
-# a new push to a pull request stops its runs that are now out of date; main keeps each run
+# a new push to a pull request stops its runs that are now out of date, and a run started by hand
+# stops the older one of its branch. A push to main never stops a run that has started, but replaces
+# one that still waits
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   # lint, mypy and the tests with their 100% coverage, on each Python from 3.9 to 3.15. The
   # runner has Docker: the tests of tests/sshd/ run on the sshd image, Debian's, with GNU's
-  # coreutils. The runner's own Ubuntu has uutils' (from 25.10): run.sh runs on both
+  # coreutils. The runner's own Ubuntu has uutils' (from 25.10): run.sh runs on both.
+  # A run started by hand, which checks a branch before its pull request, takes only the oldest
+  # and the newest Python, to leave machines to the other runs: the pull request runs them all
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
+        python-version: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["3.9", "3.15"]' || '["3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -134,14 +138,15 @@ jobs:
 
   # the client-side tests (paths, names, tar, help texts) on Windows (ROADMAP §16): the tests
   # that run sh, run.sh or the fake ssh skip there. Without the ui extra: the app layer's
-  # tests need Linux. No coverage: the skipped tests leave lines out
+  # tests need Linux. No coverage: the skipped tests leave lines out. A run started by hand takes
+  # Python 3.9 only
   windows:
     runs-on: windows-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.9", "3.14"]
+        python-version: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["3.9"]' || '["3.9", "3.14"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -201,7 +206,9 @@ jobs:
   # job stands for all of them. It runs even when a job it needs failed or was canceled, and
   # then fails, unless GitHub found no Mac for the job macos
   required:
-    name: Required checks
+    # a run started by hand has another name: on a pull request's commit, its result would stand
+    # for that of the pull request's own run, which tests more versions of Python
+    name: ${{ github.event_name == 'workflow_dispatch' && 'Checks started by hand' || 'Required checks' }}
     if: always()
     needs: [check, sshd-ubuntu, typecheck, specs, old-tarfile, windows, macos, docs]
     runs-on: ubuntu-latest
