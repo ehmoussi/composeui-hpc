@@ -348,7 +348,7 @@ class _LogFollower:
         while True:
             self._errors.clear()
             start, started = self._offset, time.monotonic()
-            code = self._job.run_process(
+            code = self._job.run_program(
                 self._stream.provider.follow_log(self._stream.ref, self._offset),
                 on_output=self._output,
                 on_errors=self._errors.append,

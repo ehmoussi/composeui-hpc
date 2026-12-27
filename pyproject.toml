@@ -47,12 +47,12 @@ Issues = "https://github.com/ehmoussi/composeui-hpc/issues"
 Changelog = "https://github.com/ehmoussi/composeui-hpc/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
-# below 0.7: before its 1.0, a minor version of ComposeUI can rename what the app layer uses
-ui = ["composeui>=0.6.0,<0.7"]
+# below 0.8: before its 1.0, a minor version of ComposeUI can rename what the app layer uses
+ui = ["composeui>=0.7.0,<0.8"]
 # the app layer with a renderer of ComposeUI, under the name of ComposeUI's own extra
-web = ["composeui[web]>=0.6.0,<0.7"]
-pyside6 = ["composeui[pyside6]>=0.6.0,<0.7"]
-tui = ["composeui[tui]>=0.6.0,<0.7"]
+web = ["composeui[web]>=0.7.0,<0.8"]
+pyside6 = ["composeui[pyside6]>=0.7.0,<0.8"]
+tui = ["composeui[tui]>=0.7.0,<0.8"]
 
 [dependency-groups]
 dev = [

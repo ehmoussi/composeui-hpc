@@ -44,6 +44,9 @@ release until version 1.0.
   `PlainProvider`. The object is the same. To read its `transport` or its `app`, check first that it
   is a `PlainProvider`, or a type checker refuses it.
 - The records move to version 10 as they open. An app with an older ComposeUI HPC then refuses them.
+- **ComposeUI 0.7 is now needed.** Its breaking changes can reach your app's code, such as
+  `Job.run_process`, now `Job.run_program`. Before you upgrade, read
+  [its changelog](https://github.com/ehmoussi/composeui/blob/main/CHANGELOG.md).
 
 ### Fixed
 

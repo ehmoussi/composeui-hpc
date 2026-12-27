@@ -310,7 +310,7 @@ print(completed.returncode, completed.stdout.decode())
   When `ssh` itself can't connect, `SSHTransport.run` raises `ConnectionFailedError`. Without
   `stdin`, the command gets an empty standard input, never the app's.
 - **`stream(command)`** returns the argv that runs the command, for the caller to run and read
-  as it goes, such as with ComposeUI's `Job.run_process`.
+  as it goes, such as with ComposeUI's `Job.run_program`.
 - **`send_tar` and `receive_tar`** move files in one tar stream. `receive_tar` never unpacks the
   stream: [`retrieve`](transfers.md#retrieve-the-results) checks each member first.
 

@@ -673,7 +673,7 @@ Done: `runner/providers/`, and the fake solver `examples/solver.py`.
 
 - `base.py`: the `Provider` protocol of §9, `RequestRefusedError` (a `ValueError`) and
   `ProviderError`. The protocol has `follow_log(ref, offset)` beyond the first sketch of §9:
-  it returns the argv of the log's stream, which the app layer runs with `Job.run_process`.
+  it returns the argv of the log's stream, which the app layer runs with `Job.run_program`.
 - `choose.py`: `provider_for(machine, *, computer, app, timeout, cancel_grace, clock)` gives the
   provider of a machine, with its transport. The app layer gets each provider from it, and calls
   the methods of the protocol alone. `RunChecks.held` and `logged` leave a provider without a
@@ -1542,8 +1542,9 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   last attempt, `attempts(run_id)` each one, and `add_attempt` adds one to a recorded run
   (`AttemptTakenError` for a number taken). The records' version 2 brings these states; its
   migration gives each run's states to its first attempt, the only one before.
-- Pitfall: a migration runs in one transaction. `executescript` commits first: run each
-  statement with `execute`.
+- Pitfall: the migrations run in one transaction, without foreign keys. `commit` does nothing in
+  them, `rollback` and `VACUUM` fail, and `ON DELETE CASCADE` deletes nothing: delete the rows that
+  refer to a deleted row too.
 - `add` refuses a run whose ID is already recorded (`RunIdTakenError`), and the app draws a new
   ID. The check of step 4 sees only one machine's workspace: two runs on two machines can still
   share an ID.
@@ -1727,7 +1728,7 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   run is recorded; the launch of a waiting run until it starts or fails. `RunJobs.provider` stays
   without a log: the views and the reads of the states use it. Tests: `tests/app/test_run_logs.py`.
 - `RunJobs.log(run_id)` and `stream_log` (done): the run's `LogStream`, and the function of the
-  job that streams it with `Job.run_process`. It reports `LogText`, `LogConnection` and
+  job that streams it with `Job.run_program`. It reports `LogText`, `LogConnection` and
   `LogGone` values.
   After each stop, it reads the run's state: the stream of an ended run ends once its log is
   whole; a state read that fails reports `reconnecting`, and the stream tries again from its
@@ -1802,7 +1803,7 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   run is read from its copy, once its folder is removed.
 - Pitfall: a test that waits for many tries of a stream lets its delay grow to 30 s. Hold
   `LOG_RETRY_MAX_S` short in such a test, or the log comes after the test's deadline.
-- Pitfall: the stream's offset counts bytes (§13), but `run_process` decodes text. Decode as
+- Pitfall: the stream's offset counts bytes (§13), but `run_program` decodes text. Decode as
   Latin-1, a character per byte, to count the bytes, then decode UTF-8 with an incremental
   decoder of your own. It keeps a character whose bytes come in two tries.
 - Pitfall: `follow_log` ends with 0 for a run not started yet, such as one waiting for its

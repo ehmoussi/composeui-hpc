@@ -366,7 +366,7 @@ with subprocess.Popen(provider.follow_log(ref, offset=received), stdout=subproce
   ended.
 - **The command exits with `hpc.LOG_GONE` (77) when the run folder is gone.** No more log comes:
   read `tail.returncode` once the stream ends.
-- **In a ComposeUI app**, give the argv to `Job.run_process`, which streams, cancels and times
+- **In a ComposeUI app**, give the argv to `Job.run_program`, which streams, cancels and times
   out.
 
 ## When a run fails

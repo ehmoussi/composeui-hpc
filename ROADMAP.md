@@ -51,7 +51,7 @@ the ComposeUI maintainer's decision.
 ## 1. Goal and scope
 
 A scientific app built with ComposeUI often starts a computation that takes hours: a finite
-element solve, a CFD run, a training. Today `Job.run_process` runs it on this computer, and the
+element solve, a CFD run, a training. Today `Job.run_program` runs it on this computer, and the
 computation ends with the app. The companion runs it elsewhere, detached from the app, and finds
 it again.
 
@@ -168,7 +168,7 @@ The app layer uses these as they are:
 | --- | --- |
 | Blocking calls without freezing the UI | `Jobs.start`, `Task` (one run at a time), `JobSlots` |
 | Results on the main thread | A job's `finished`, `Job.report_progress`, `Job.call_on_main_thread` |
-| A command's output streamed | `Job.run_process`: the transport's `ssh` or `wsl.exe` process, followed like a local one |
+| A command's output streamed | `Job.run_program`: the transport's `ssh` or `wsl.exe` process, followed like a local one |
 | Versioned storage | `SqliteDatabase` with `schema_version` and `migrations` |
 | Storage for every session | `shared(...)` database of a `DatabaseModel`, with a `location` |
 | Storage in the study | `per_session(...)` database, saved and opened with the study |
@@ -416,7 +416,7 @@ class Transport(Protocol):
     ) -> None: ...
 ```
 
-- `stream` gives the command line to run, so that the app layer runs it with `Job.run_process`,
+- `stream` gives the command line to run, so that the app layer runs it with `Job.run_program`,
   which streams, cancels and times out.
 - `run` gives the command an empty standard input when `stdin` is `None`, never the app's: a
   terminal app would otherwise lose its keys to `ssh`.
@@ -636,7 +636,7 @@ ssh <target> "setsid nohup sh <dir>/run.sh </dev/null >/dev/null 2>&1 &
   version, whose `watch.py` doesn't write `term_sent` or is missing, only the first cancel signals
   the session, and `TERM` isn't sent again. A run that has ended, or whose session is gone, is left
   as it is. Killing the local `ssh` alone doesn't stop the remote run.
-- **Following:** `tail -c +<N+1> -F --pid=<watcher> <log>`, streamed with `Job.run_process`. It
+- **Following:** `tail -c +<N+1> -F --pid=<watcher> <log>`, streamed with `Job.run_program`. It
   starts once `run.sh` has made the log: `tail` exits with 1 when the log comes after it. The
   watcher ends once `run.sh` has, also where nothing reaps it. N is the number of bytes already
   received. A dropped stream shows "Connection lost, reconnecting…" and starts again from N: after
