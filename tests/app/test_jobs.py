@@ -1743,6 +1743,48 @@ def test_cancel_stops_a_running_run_and_records_its_end(app: App) -> None:
         app.jobs.cancel(run_id)
 
 
+def test_a_cancel_whose_end_can_t_be_read_leaves_it_to_the_checks(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cancel doesn't fail, and a later check records the run's end once it can be read."""
+    run_id = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(run_id, ExecutionState.running)
+    exit_code = app.folder(run_id) / "exit_code"
+    written: list[str] = []
+    held, release = threading.Event(), threading.Event()
+    cancel, read_states = PlainProvider.cancel, CountedChecks.read_states
+
+    def damaging_cancel(provider: PlainProvider, ref: RunRef) -> None:
+        cancel(provider, ref)
+        written.append(exit_code.read_text())
+        exit_code.write_text("x\ty\n")
+
+    def held_round(
+        checks: CountedChecks,
+        records: RunRecordTable,
+        machine: str,
+        taken_over: Callable[[Attempt], None],
+    ) -> Round:
+        held.set()
+        assert release.wait(DEADLINE_S)
+        return read_states(checks, records, machine, taken_over)
+
+    monkeypatch.setattr(PlainProvider, "cancel", damaging_cancel)
+    monkeypatch.setattr(CountedChecks, "read_states", held_round)
+    try:
+        app.wait(held.is_set)  # no round reads the end before it is damaged
+
+        assert app.outcome(app.jobs.cancel(run_id)) is None
+
+        execution = app.records.get(run_id).execution
+        assert execution is not None
+        assert execution.execution is ExecutionState.running
+        exit_code.write_text(written[0])
+    finally:
+        release.set()
+    assert app.wait_for(run_id, *ENDED).execution is ExecutionState.canceled
+
+
 def test_a_second_cancel_does_nothing_while_the_first_goes_on(
     app: App, monkeypatch: pytest.MonkeyPatch
 ) -> None:

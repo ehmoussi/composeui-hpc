@@ -97,5 +97,5 @@ class SubmissionPreview(ContentDialogView[PreviewContent]):
         return None
 
     def _run(self) -> None:
-        if self._request is not None:
+        if self._request is not None:  # pragma: no branch (the check refuses it without one)
             self.run_clicked.emit(self._request)

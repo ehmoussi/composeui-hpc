@@ -116,7 +116,7 @@ def try_claim(path: Path) -> Optional[FileClaim]:
                 return FileClaim(path, fd)
             unlock(fd)
         finally:
-            if not claimed:
+            if not claimed:  # pragma: no branch (a claim leaves the loop)
                 os.close(fd)
 
 

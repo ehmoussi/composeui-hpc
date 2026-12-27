@@ -80,7 +80,9 @@ class Hooks:
 
     caps_memory = True
 
-    def __init__(self, probe: Command = VERSION_PROBE, checks: Sequence[ExtraCheck] = ()) -> None:
+    def __init__(
+        self, probe: Optional[Command] = VERSION_PROBE, checks: Sequence[ExtraCheck] = ()
+    ) -> None:
         """Give ``probe`` as the version probe of each environment, and ``checks``."""
         self.probe, self.checks = probe, checks
 
@@ -236,6 +238,21 @@ def test_a_version_that_changed_since_the_last_test_is_shown(
     assert connection.versions.text.splitlines()[1:] == ["dev: 0.9 → fake solver 1.0"]
 
 
+def test_an_app_without_a_version_probe_gets_no_version_to_save(
+    machines_app: MachinesApp, server: Machine
+) -> None:
+    """Test connection passes, and the app doesn't write ``machines.json`` for nothing."""
+    connection = machines_app.main_view.connection
+    found: list[dict[str, str]] = []
+    connection.versions_found.connect(lambda _name, versions: found.append(versions))
+
+    connection.start(server, Hooks(probe=None))
+    _test(machines_app)
+
+    assert connection.outcome.text.startswith("ready: ")
+    assert found == []
+
+
 def test_a_warning_shows_its_help_with_each_command_in_a_field_to_copy(
     machines_app: MachinesApp, server: Machine
 ) -> None:
@@ -387,6 +404,26 @@ def test_the_actions_on_a_machine_follow_its_kind_and_its_runs(
         "ubuntu": (False, True, True, True),
     }
     assert buttons.remove.is_enabled  # its runs ended
+
+
+def test_a_late_click_on_edit_or_test_does_nothing(
+    machines_app: MachinesApp, server: Machine, local: Machine
+) -> None:
+    """The web can still show a button enabled after the selection changed."""
+    ubuntu = attrs.evolve(server, name="ubuntu", kind=WSL(address="Ubuntu", cores=ALL_CORES))
+    screen = machines_app.screen
+    screen.show([local, server, ubuntu])
+    _select(screen, "ubuntu")  # this version can't edit it
+    screen.machine_buttons.edit.clicked.emit()
+    assert not screen.editor.is_visible
+
+    screen.machines.selected_ids = []
+    screen.machines.selection_changed.emit([])
+    screen.machine_buttons.edit.clicked.emit()
+    screen.machine_buttons.test.clicked.emit()
+
+    assert not screen.editor.is_visible
+    assert machines_app.main_view.connection.machine is None
 
 
 def _fill(screen: MachinesScreen, **texts: str) -> None:

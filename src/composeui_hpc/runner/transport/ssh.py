@@ -93,7 +93,8 @@ class SSHTransport(ProcessTransport):
             "ServerAliveCountMax=4",
         ]
         folder = control_folder()
-        if folder is not None:
+        # None on Windows only, where no test runs ssh
+        if folder is not None:  # pragma: no branch
             # ssh expands "%" in the path: only %C, the hash of the connection, is ours
             socket = str(folder).replace("%", "%%") + "/%C"
             options += [

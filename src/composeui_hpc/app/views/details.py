@@ -349,9 +349,7 @@ class RunDetails(VerticalView):
             return
         self._selected = rows[0]
         self._show_selected()
-        selected = self.selected
-        if selected is not None:
-            self.attempt_selected.emit(selected)
+        self.attempt_selected.emit(self._records[self._selected])
 
     # a click can come from a button shown before the run's last change, as on the web
     def _cancel(self) -> None:

@@ -86,7 +86,7 @@ class _CountingReader(io.RawIOBase):
             self._count += len(data)
             if self._progress is not None:
                 self._progress(self._count)
-        elif len(view):
+        else:  # the ``BufferedReader`` around it never asks for 0 bytes
             self.ended = True
         return len(data)
 

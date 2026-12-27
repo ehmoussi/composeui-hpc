@@ -543,6 +543,22 @@ def test_the_details_cancel_a_run_that_goes_on_and_run_its_request_again(
     assert not details.buttons.cancel.is_enabled
 
 
+def test_a_late_click_in_the_details_does_nothing(records: RunRecordTable) -> None:
+    """The web can still show Retrieve… for a run that goes on, or "Run again on…" without a run."""
+    details = DetailsMainView().details
+    clicked: list[object] = []
+    details.retrieve_clicked.connect(clicked.append)
+    details.run_again_clicked.connect(clicked.append)
+
+    details.show([_record(records, "running", execution=ExecutionState.running)])
+    details.buttons.retrieve.clicked.emit()
+    details.show([])
+    details.buttons.retrieve.clicked.emit()
+    details.buttons.run_again.clicked.emit()
+
+    assert clicked == []
+
+
 def test_the_details_abandon_a_run_once_the_user_confirms_and_follow_it_again(
     records: RunRecordTable,
 ) -> None:
