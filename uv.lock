@@ -458,7 +458,7 @@ wheels = [
 
 [[package]]
 name = "composeui"
-version = "0.6.0"
+version = "0.7.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "attrs" },
@@ -468,9 +468,9 @@ dependencies = [
     { name = "narwhals", version = "2.29.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ce/38/dca7d9afaa0f80723fccf44b574b228923c4b9da9c8e3374d4f35381f0e2/composeui-0.6.0.tar.gz", hash = "sha256:85a4daabc15512e7ae8aa0da3ec2cc2e8fe1b1b145d6482cd2db6c290a53f15f", size = 5392030, upload-time = "2026-12-23T11:08:47.089Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/95/50/9d9a4d466340a0c025d564371ef06e7041e450d79a033d5e2fa5081d1e54/composeui-0.7.0.tar.gz", hash = "sha256:f033a8940db45b446844a018bd55ccc7ebdcff714f13501058d12c8ae19b9ccd", size = 5728138, upload-time = "2026-12-27T15:14:37.944Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a0/58/f5df104ed3cc2dae720b7918ceada7680b06020f752c5e3cf4228b0b61fe/composeui-0.6.0-py3-none-any.whl", hash = "sha256:b25133840f92e4d0aa3580026edfa2928b6dc1ac3643408738a9a4b739063dd6", size = 2483136, upload-time = "2026-12-23T11:08:45.167Z" },
+    { url = "https://files.pythonhosted.org/packages/4f/6a/8ce6f886972c58c315957b7de45d3b065a404087e842935483f72722b614/composeui-0.7.0-py3-none-any.whl", hash = "sha256:86a1427fafe4ac4b54c46bce14a9a306bca99cce4fc4529486605a423f7444aa", size = 2597794, upload-time = "2026-12-27T15:14:35.889Z" },
 ]
 
 [package.optional-dependencies]
@@ -483,6 +483,7 @@ pyside6 = [
     { name = "qtpy" },
 ]
 tui = [
+    { name = "plotext" },
     { name = "pygments" },
     { name = "textual" },
     { name = "textual-fspicker", version = "0.6.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
@@ -567,10 +568,10 @@ screenshots = [
 requires-dist = [
     { name = "attrs", specifier = ">=26.1.0" },
     { name = "cattrs", specifier = ">=25.3.0" },
-    { name = "composeui", marker = "extra == 'ui'", specifier = ">=0.6.0,<0.7" },
-    { name = "composeui", extras = ["pyside6"], marker = "extra == 'pyside6'", specifier = ">=0.6.0,<0.7" },
-    { name = "composeui", extras = ["tui"], marker = "extra == 'tui'", specifier = ">=0.6.0,<0.7" },
-    { name = "composeui", extras = ["web"], marker = "extra == 'web'", specifier = ">=0.6.0,<0.7" },
+    { name = "composeui", marker = "extra == 'ui'", specifier = ">=0.7.0,<0.8" },
+    { name = "composeui", extras = ["pyside6"], marker = "extra == 'pyside6'", specifier = ">=0.7.0,<0.8" },
+    { name = "composeui", extras = ["tui"], marker = "extra == 'tui'", specifier = ">=0.7.0,<0.8" },
+    { name = "composeui", extras = ["web"], marker = "extra == 'web'", specifier = ">=0.7.0,<0.8" },
     { name = "typing-extensions", specifier = ">=4.16.0" },
 ]
 provides-extras = ["ui", "web", "pyside6", "tui"]

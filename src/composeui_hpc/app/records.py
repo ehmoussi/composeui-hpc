@@ -214,7 +214,6 @@ _STATES = _STATES_2.replace(
 
 def _attempt_states(db: sqlite3.Connection) -> None:
     """Give each run's states to its attempt: before version 2, every run had one attempt."""
-    # one statement at a time: executescript would commit, and the migration is one transaction
     db.execute("ALTER TABLE states RENAME TO states_1")
     db.execute(_STATES_2)
     db.execute(
