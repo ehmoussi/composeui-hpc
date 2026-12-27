@@ -12,7 +12,7 @@ import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, BinaryIO, cast
+from typing import TYPE_CHECKING
 
 import pytest
 from typing_extensions import Buffer, override
@@ -653,9 +653,7 @@ def _follow(argv: tuple[str, ...], system: System, received: _Received) -> int:
     """Run the command of ``follow_log``, or what it does where its Windows is a fake."""
     if sys.platform != "win32":
         run, offset = argv[-2:]
-        there = watcher_module.follow_log(
-            system, Path(run), int(offset), cast("BinaryIO", received)
-        )
+        there = watcher_module.follow_log(system, Path(run), int(offset), received.write)
         return 0 if there else LOG_GONE
     with subprocess.Popen(argv, stdout=subprocess.PIPE, bufsize=0) as process:  # noqa: S603
         assert process.stdout is not None

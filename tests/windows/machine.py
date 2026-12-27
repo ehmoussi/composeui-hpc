@@ -52,11 +52,13 @@ def own_windows(folder: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[Syst
     monkeypatch.setenv("USERPROFILE", str(folder))
     (folder / "machine" / "workspace").mkdir(parents=True)
     system = system_here()
-    yield system
-    for pid in (folder / "machine" / "workspace").glob("*/pid"):
-        watcher = ProcessId.read(pid.read_text())
-        if watcher is not None and system.goes_on(watcher):
-            system.kill(watcher)
+    try:
+        yield system
+    finally:
+        for pid in (folder / "machine" / "workspace").glob("*/pid"):
+            watcher = ProcessId.read(pid.read_text())
+            if watcher is not None and system.goes_on(watcher):
+                system.kill(watcher)
 
 
 def windows_provider(

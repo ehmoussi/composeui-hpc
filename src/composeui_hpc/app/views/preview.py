@@ -27,6 +27,7 @@ from typing_extensions import override
 
 from composeui_hpc.runner.model import RunRequest, UnsupportedResourcesError
 from composeui_hpc.runner.providers.base import RequestRefusedError
+from composeui_hpc.runner.windows.provider import WindowsProvider
 
 if TYPE_CHECKING:
     from composeui_hpc.runner.providers.base import Provider
@@ -45,6 +46,8 @@ class PreviewContent(VerticalView):
 @define_view
 class SubmissionPreview(ContentDialogView[PreviewContent]):
     """The script that would start a request on its machine: ``run.sh`` on a plain machine.
+
+    On your computer under Windows, it is ``start.json``, which says what starts.
 
     ``preview`` shows it; nothing is sent, and nothing runs on the machine. The run's ID, and
     its folder, are drawn again when the run starts: only they differ. "Run" emits
@@ -84,9 +87,19 @@ class SubmissionPreview(ContentDialogView[PreviewContent]):
         else:
             self._request = request
             self.content.notice.role = TextRole.CAPTION
-            self.content.notice.text = self.tr(
-                "run.sh on {machine}. The run's ID and its folder are drawn again when it starts."
-            ).format(machine=request.machine)
+            if isinstance(provider, WindowsProvider):
+                notice = self.tr(
+                    "start.json on {machine}. The run's ID and its folder are drawn again when it "
+                    "starts."
+                )
+                self.content.script.export_filename = "start.json"
+            else:
+                notice = self.tr(
+                    "run.sh on {machine}. The run's ID and its folder are drawn again when it "
+                    "starts."
+                )
+                self.content.script.export_filename = "run.sh"
+            self.content.notice.text = notice.format(machine=request.machine)
             self.content.script.text = script
         self.is_accept_enabled = self._request is not None
         self.open()

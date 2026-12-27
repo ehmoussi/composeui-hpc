@@ -2257,6 +2257,10 @@ Done: Test connection, the app layer and the reference app on this computer unde
 - `WindowsCommands.run` runs a command as a run's: its setup lines through `cmd.exe`, then the
   program in a job, with a time limit. `runner/windows/command.py` holds what it shares with the
   watcher. A program that isn't there, or can't run, gives 127 or 126, as a shell does.
+- `app/jobs.py` reads the log of such a run in its own thread, with `WindowsProvider.read_log`: no
+  process is needed. `follow_log` stays the way of a script.
+- The run table shows "Running while the app is open" for a run whose watcher couldn't leave the app
+  (step 18), and the preview shows `start.json`.
 
 Pitfalls:
 
@@ -2267,6 +2271,7 @@ Pitfalls:
   `Path(path.as_posix())`.
 
 Tests: `tests/windows/test_check.py` runs each step on the fake Windows, and on Windows.
+`tests/app/test_windows.py` drives a run through `RunJobs`: its log, a cancel, and its results.
 
 ## 4. Working rhythm
 

@@ -144,7 +144,8 @@ run's cores, and ends with the watcher.
   cancel or a time limit, it has the rest of the grace.
 - **A watcher that doesn't answer a cancel** is ended, and the run with it, 15 s after the
   grace. A grace shorter than 30 s counts as 30 s here.
-- **`script(attempt)` gives `start.json`,** which says what the watcher runs.
+- **`script(attempt)` gives `start.json`,** which says what the watcher runs. The preview of a
+  request shows it in place of `run.sh`.
 - **A batch file (`.bat`, `.cmd`) can be the command.** `check` then refuses an argument with a
   quote, a `%` or a new line: `cmd.exe` would read it as something else. Write the suffix: without
   it, the run fails at its start instead, with a line in its log.

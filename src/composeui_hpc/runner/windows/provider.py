@@ -122,7 +122,14 @@ from composeui_hpc.runner.windows.folder import (
 )
 from composeui_hpc.runner.windows.main import FOLLOW, WATCH
 from composeui_hpc.runner.windows.system import ProcessId, Started, System, Way
-from composeui_hpc.runner.windows.watcher import START, Answer, Launch, Outcome, StartFile
+from composeui_hpc.runner.windows.watcher import (
+    START,
+    Answer,
+    Launch,
+    Outcome,
+    StartFile,
+    follow_log,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, Sequence
@@ -139,6 +146,9 @@ _STEP_S = 0.05
 _REMOVE_S = 5.0  # how long a removal waits for a file that another program holds open
 _AFTER_KILL_S = 10.0  # how long Windows may take to end the job of a watcher that was killed
 _CRASH = 0x80000000  # from here on, an exit code is one of Windows' own errors
+
+ENDS_WITH_THE_APP = "Windows ends this run when the app that started it closes."
+"""The reason of a run whose watcher couldn't leave the app's job."""
 
 HUNG_AFTER_S = 15.0
 """How long after the grace, 30 s at least, a watcher that doesn't end a canceled run is killed."""
@@ -498,8 +508,7 @@ class WindowsProvider:
             why = (read(folder / CANNOT_START) or "").strip(" \ufffd")
             state = attrs.evolve(state, reason=why or None)
         elif state.execution is ExecutionState.running and (folder / ATTACHED).exists():
-            reason = "Windows ends this run when the app that started it closes."
-            state = attrs.evolve(state, reason=reason)
+            state = attrs.evolve(state, reason=ENDS_WITH_THE_APP)
         elif state.execution is ExecutionState.failed and code is not None and code >= _CRASH:
             state = attrs.evolve(state, reason=f"The command crashed: Windows error 0x{code:08X}.")
         holder, other_app = self._holder(folder)
@@ -580,6 +589,14 @@ class WindowsProvider:
             msg = f"A log offset counts bytes from 0, not {offset}"
             raise ValueError(msg)
         return (sys.executable, str(_MAIN), FOLLOW, str(_path(ref.folder)), str(offset))
+
+    def read_log(self, ref: RunRef, offset: int, receive: Callable[[bytes], object]) -> bool:
+        """Give ``receive`` what the command of ``follow_log`` prints, without another process.
+
+        ``receive`` also gets ``b""`` several times per second: an error that it raises stops the
+        read. Return whether the run folder is still there.
+        """
+        return follow_log(self._system, _path(ref.folder), offset, receive)
 
     @contextlib.contextmanager
     def _locked(self, ref: RunRef) -> Iterator[Path]:

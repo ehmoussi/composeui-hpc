@@ -62,7 +62,7 @@ from composeui_hpc.runner.windows.folder import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from composeui_hpc.runner.windows.system import Job, System
 
@@ -398,10 +398,13 @@ def _say(log: BinaryIO, text: str) -> None:
         log.flush()
 
 
-def follow_log(system: System, folder: Path, offset: int, out: BinaryIO) -> bool:
-    """Write the run's log to ``out`` from byte ``offset`` until the run ends.
+def follow_log(
+    system: System, folder: Path, offset: int, receive: Callable[[bytes], object]
+) -> bool:
+    """Give ``receive`` the run's log from byte ``offset`` until the run ends.
 
-    Return whether the run folder is still there. The log is opened for each read: open, it would
+    It gets ``b""`` at each look too: an error that it raises ends the follow. Return whether the
+    run folder is still there. The log is opened for each read: open, it would
     hold back the removal of the folder.
     """
     log = folder / RESULTS / LOG
@@ -414,9 +417,9 @@ def follow_log(system: System, folder: Path, offset: int, out: BinaryIO) -> bool
                 part = file.read(1 << 16)
                 if not part:
                     break
-                out.write(part)
+                receive(part)
                 offset += len(part)
-        out.flush()
+        receive(b"")
         if ends:
             return True
         time.sleep(POLL_S)

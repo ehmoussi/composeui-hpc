@@ -22,12 +22,13 @@ release until version 1.0.
   `RunTakenOverError`, `ObservedRun`, `StoredRun` and `RunResults` say `other_app`.
 - **Runs on your computer under Windows,** without WSL and with nothing to install. Make the
   provider with `provider_for(machine)`: the runs go on when your app closes, share the cores, and
-  have the same states and results as on Linux. A cancel sends Ctrl+Break. This provider isn't a
-  `PlainProvider`: it has no `transport`. The memory isn't capped, and a
-  packaged app (`.exe`) can't start a run there yet.
+  have the same states and results as on Linux. A cancel sends Ctrl+Break. The app layer follows
+  them as the other runs. When Windows ties a run to the app, the run shows "Running while the app
+  is open". This provider isn't a `PlainProvider`: it has no `transport`. The memory isn't capped,
+  and a packaged app (`.exe`) can't start a run there yet.
 - **`check_machine(machine)` makes the transport itself,** and checks your computer under Windows,
-  which has none. An app that calls `transport_for` first gets `MachinesError` there: leave this call
-  out.
+  which has none. An app that calls `transport_for` first gets `MachinesError` there: leave this
+  call out.
 - **`provider_for(machine)` makes the provider of a machine,** with the transport that reaches it,
   if it needs one. The `Provider` protocol now declares `machine`, `computer`, `reach`, `cores`,
   `free_cores`, `next_attempt`, `check_earlier` and `remove_failed_send`: a provider of your own

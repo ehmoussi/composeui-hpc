@@ -86,6 +86,7 @@ from composeui_hpc.runner.transfers import (
     sync_files,
 )
 from composeui_hpc.runner.transport.errors import TransportError
+from composeui_hpc.runner.windows.provider import WindowsProvider
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
@@ -349,12 +350,7 @@ class _LogFollower:
         while True:
             self._errors.clear()
             start, started = self._offset, time.monotonic()
-            code = self._job.run_program(
-                self._stream.provider.follow_log(self._stream.ref, self._offset),
-                on_output=self._output,
-                on_errors=self._errors.append,
-                encoding="latin-1",
-            )
+            code = self._read()
             got_more = self._offset > start
             followed = got_more or time.monotonic() - started >= LOG_FOLLOWED_S
             if followed:
@@ -374,6 +370,24 @@ class _LogFollower:
                 ended = self._ended(stream_failed=failed)
                 if failed or not ended:
                     return True
+
+    def _read(self) -> int:
+        """Report the log from the byte reached until the run ends; return the stream's code."""
+        provider, ref = self._stream.provider, self._stream.ref
+        if not isinstance(provider, WindowsProvider):
+            return self._job.run_program(
+                provider.follow_log(ref, self._offset),
+                on_output=lambda text: self._received(text.encode("latin-1")),
+                on_errors=self._errors.append,
+                encoding="latin-1",
+            )
+        # the log is a file of this computer: no other program needs to start for it
+        try:
+            there = provider.read_log(ref, self._offset, self._received)
+        except OSError as error:
+            self._errors.append(str(error))
+            return 1
+        return 0 if there else LOG_GONE
 
     def _ended(self, *, stream_failed: bool) -> bool:
         """Read the run's state after the stream stopped; return whether the run has ended.
@@ -416,10 +430,12 @@ class _LogFollower:
             self._reconnecting = False
             self._job.report_progress(LogConnection(ConnectionState.connected))
 
-    def _output(self, text: str) -> None:
-        self._connected()  # the log comes again: the machine answers
-        self._offset += len(text)
-        self._report(text.encode("latin-1"))
+    def _received(self, data: bytes) -> None:
+        self._job.raise_if_canceled()
+        if data:
+            self._connected()  # the log comes again: the machine answers
+            self._offset += len(data)
+            self._report(data)
 
     def _report(self, data: bytes, *, final: bool = False) -> None:
         text = self._decoder.decode(data, final=final)

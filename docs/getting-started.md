@@ -364,7 +364,8 @@ The app has two pages, **Runs** and **Machines**. The sidebar holds the case. Th
 
    ![The resources of the run](images/resources-dialog-web.png)
 
-4. Read `run.sh`, the script that starts the run on the machine. Click **Run**.
+4. Read `run.sh`, the script that starts the run on the machine. On your computer under Windows, it
+   is `start.json`. Click **Run**.
 
    ![The script that starts the run](images/submission-preview-web.png)
 

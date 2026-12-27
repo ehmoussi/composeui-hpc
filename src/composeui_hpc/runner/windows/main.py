@@ -28,7 +28,13 @@ def main(arguments: list[str], system: System) -> int:
         os.chdir(bookings_folder())
         watch(system, from_json(rest[0], Launch))
         return 0
-    there = follow_log(system, Path(rest[0]), int(rest[1]), sys.stdout.buffer)
+    out = sys.stdout.buffer
+
+    def write(part: bytes) -> None:
+        out.write(part)
+        out.flush()
+
+    there = follow_log(system, Path(rest[0]), int(rest[1]), write)
     return 0 if there else LOG_GONE
 
 

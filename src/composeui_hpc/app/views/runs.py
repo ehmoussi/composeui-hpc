@@ -45,6 +45,7 @@ from composeui_hpc.app.views.texts import RowSource
 from composeui_hpc.app.views.transfers import size_text
 from composeui_hpc.runner.bookings import cores_wanted
 from composeui_hpc.runner.model import ConnectionState, ExecutionState, RunState, TransferState
+from composeui_hpc.runner.windows.provider import ENDS_WITH_THE_APP
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -116,7 +117,9 @@ def execution_label(state: Optional[RunState]) -> str:  # noqa: C901, PLR0911
     if execution is ExecutionState.pending:
         return T("Pending")
     if execution is ExecutionState.running:
-        return T("Running")
+        # it would be lost without a word: the other reasons show in the details only
+        ends = state.reason == ENDS_WITH_THE_APP
+        return T("Running while the app is open") if ends else T("Running")
     if execution is ExecutionState.completed:
         return T("Completed")
     if execution is ExecutionState.failed:
