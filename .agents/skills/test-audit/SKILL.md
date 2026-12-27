@@ -350,15 +350,18 @@ focused commits, each passing validation on its own.
    run it a few times without saved inputs (`rm -rf .hypothesis`) and once with
    `CI=true`, and pin cases until it fails each time. Revert each break.
 6. Run `make lint`, then `git diff --check`.
-7. Run `make mypy`, then the full `make test`. Compare coverage against the
-   baseline run and explain any drop. When transports, providers or `run.sh`
-   changed, also run the `sshd` tests and check they passed rather than skipped.
-   Report the Python versions and platforms that could not be run (3.9.16 for
-   the tar refusal, Windows for the client side).
+7. Run `make mypy`, then the tests of the files that you changed and of what
+   depends on them. When transports, providers or `run.sh` changed, also run the
+   `sshd` tests that cover the change, and check they passed rather than skipped.
 8. Inspect `git diff --numstat`; report production and examples separately from
    tests and test support.
 9. After final audit edits, have the diff reviewed by subagents, as AGENTS.md says in "Have the
    diff reviewed by subagents".
+10. Then run the whole suite as AGENTS.md says in "Check the branch on GitHub". It
+    includes the `sshd` tests, Windows, and Python 3.9.16 for the tar refusal.
+    Compare the coverage in the log of the job `check (3.9)` with that of the last
+    run on `main`, and explain any drop. Report each job that did not run, such as
+    `macos` without a Mac.
 
 ## Landing and continuation
 

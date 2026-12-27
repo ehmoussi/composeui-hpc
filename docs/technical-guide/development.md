@@ -33,6 +33,7 @@ Two workflows run on each pull request:
   GitHub cancels the job `macos` when it finds no Mac for it. "Required checks" then passes with a
   warning. A macOS test that fails still blocks the merge. A job of a matrix has a name that changes
   with the matrix, such as `check (3.9)`, so the ruleset requires "Required checks" in their place.
+  A new push to the pull request cancels its run on the older commit.
 - **`pull-request.yml`** runs the hooks of `.githooks/` on the branch's name and on each commit's
   message. Its job `commits` also refuses a `fixup!` commit: fold it into its commit first.
 
@@ -41,6 +42,17 @@ two checks "Required checks" and `commits`. It refuses a push to `main`, a force
 merge commit. It allows only "Rebase and merge": each commit of the pull request comes on `main`
 as it is, its message the subject alone. It does not require an up-to-date branch: a pull request
 without a conflict merges as it is.
+
+To check a pushed branch before its pull request, start `ci.yml` by hand:
+
+```bash
+gh workflow run ci.yml --ref <branch>
+```
+
+This run has the jobs of `ci.yml` that a pull request has, but tests fewer versions of Python: the
+job `check` runs on 3.9 and 3.15, and `windows` on 3.9. `pull-request.yml` does not run. A new run
+by hand on the same branch cancels the older one. Its last job is "Checks started by hand", not
+"Required checks": it does not count for the merge.
 
 ## Commands
 
@@ -68,8 +80,8 @@ uv run pytest tests/test_transfers.py -k partial
 
 On a machine short of memory, set fewer test workers: `make test PYTEST_WORKERS=8`.
 
-`make check test` must be clean before a commit. `make test` fails below 100% coverage of lines
-and branches.
+`make check test` must be clean before a pull request, here or in a run of `ci.yml` started by hand.
+`make test` fails below 100% coverage of lines and branches.
 
 ## The tests
 
