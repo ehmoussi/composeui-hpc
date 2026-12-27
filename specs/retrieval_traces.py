@@ -5,6 +5,10 @@ of its own. Two studies, `first` and `second`, are the input folders that it can
 step, the recorder reads the run's folder, the two studies and the records, and writes them with
 the spec's variable names. `two_apps_traces.py` has the second app of the computer.
 
+The same steps run on the real `PlainProvider`, then on the real `WindowsProvider` and its watcher,
+with the fake calls of Windows of `tests/windows/fake.py`. One trace is Windows' alone: a file that
+another program holds open can't be replaced, and keeps the run's folder.
+
 See `records_traces.py`, which has the apps, and `check_specs.py`, which reads the traces.
 """
 
@@ -20,10 +24,11 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 from unittest import mock
 
 import attrs
-from bookings_traces import DEADLINE_S, UNTIL_END, own_home
+from bookings_traces import DEADLINE_S, UNTIL_END, own_home, wait_until
 from composeui.core.jobs import JobCanceledError
 from records_traces import Computer, transfer_name
 
+from composeui_hpc.app import checks as checks_module
 from composeui_hpc.app.records import read_before
 from composeui_hpc.runner.model import (
     Command,
@@ -34,9 +39,13 @@ from composeui_hpc.runner.model import (
     RunRequest,
 )
 from composeui_hpc.runner.providers import PlainProvider, ProviderError, RequestRefusedError
+from composeui_hpc.runner.transfers import PartlyRetrievedError
+from composeui_hpc.runner.windows import provider as windows_module
+from composeui_hpc.runner.windows.provider import WindowsProvider
+from tests.windows.fake import FakeSystem
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Sequence
+    from collections.abc import Generator, Iterator, Sequence
 
     from composeui_hpc.app import RetrievalChoice
 
@@ -48,8 +57,17 @@ _GOING_ON = ("sent", "retrieving")
 class RetrievalTrace:
     """An ended run, the apps of the computer that can retrieve it, and its trace."""
 
-    def __init__(self, home: Path, apps: Sequence[str], files: Sequence[str]) -> None:
-        """Run a command that writes `files` to its end, from the study `first` of `apps[0]`."""
+    def __init__(
+        self,
+        home: Path,
+        apps: Sequence[str],
+        files: Sequence[str],
+        system: Optional[FakeSystem] = None,
+    ) -> None:
+        """Open `apps`, whose run writes `files`; `system`: on this fake Windows."""
+        self.system = system
+        #: the class of the provider, whose commands a trace holds or refuses
+        self.kind = PlainProvider if system is None else WindowsProvider
         self.home, self.names, self.files = home, tuple(apps), tuple(files)
         self.workspace = home / "workspace"
         self.workspace.mkdir()
@@ -87,7 +105,8 @@ class RetrievalTrace:
 
     def run(self) -> None:
         """Run the command to its end, which no app has read yet."""
-        writes = "".join(f"; echo 1 > {name}" for name in self.files if name != "log")
+        # a line in the log too: a run whose files are all empty never waits for a choice
+        writes = "; echo 1" + "".join(f"; echo 1 > {name}" for name in self.files if name != "log")
         request = RunRequest(
             machine="machine",
             environment="any",
@@ -157,18 +176,23 @@ class RetrievalTrace:
         """Write a line before and after each command of a retrieval on the machine."""
         with contextlib.ExitStack() as stack:
             for name in ("results", "retrieve", "remove"):
-                stack.enter_context(mock.patch.object(PlainProvider, name, self._logged(name)))
+                stack.enter_context(mock.patch.object(self.kind, name, self._logged(name)))
             yield
 
     def _logged(self, name: str) -> Callable[..., Any]:
-        command = getattr(PlainProvider, name)
+        command = getattr(self.kind, name)
 
         def logged(*args: Any, **options: Any) -> Any:  # noqa: ANN401 (any command)
             self.log()
             try:
-                return command(*args, **options)
-            finally:
+                result = command(*args, **options)
+            except PartlyRetrievedError:
+                raise  # no line: the spec records it before the machine's `retrieved`, as it says
+            except BaseException:
                 self.log()
+                raise
+            self.log()
+            return result
 
         return logged
 
@@ -230,6 +254,11 @@ class RetrievalTrace:
                 stack.callback(app.close)
 
     def _kill(self) -> None:
+        if self.system is not None:
+            for watcher in self.system.watchers.values():
+                watcher.killed.set()
+                wait_until(watcher.ended)
+            return
         for pid in self.workspace.glob("*/pid"):
             subprocess.run(["pkill", "-KILL", "-s", pid.read_text().strip()], check=False)  # noqa: S603, S607
 
@@ -289,7 +318,7 @@ def _refused_to_the_other_session(trace: RetrievalTrace) -> None:
     trace.check()
     (stored,) = trace.session.provider.stored_runs().runs
     entered, release = threading.Event(), threading.Event()
-    retrieve = PlainProvider.retrieve
+    retrieve: Callable[..., None] = trace.kind.retrieve
 
     def held(*args: Any, **options: Any) -> None:  # noqa: ANN401 (retrieve's own)
         entered.set()
@@ -301,7 +330,7 @@ def _refused_to_the_other_session(trace: RetrievalTrace) -> None:
     record = trace.app.records.get(trace.run_id)
     files = trace.app.provider.results(record.ref).files
     second = trace.home / "second"
-    with mock.patch.object(PlainProvider, "retrieve", held):
+    with mock.patch.object(trace.kind, "retrieve", held):
         job = trace.app.jobs.retrieve(record.attempt, files)
         try:
             if not entered.wait(DEADLINE_S):
@@ -335,7 +364,7 @@ def _cut_into_another_folder(trace: RetrievalTrace) -> None:
             raise TimeoutError(msg)
         raise JobCanceledError
 
-    with mock.patch.object(PlainProvider, "retrieve", cut):
+    with mock.patch.object(trace.kind, "retrieve", cut):
         job = trace.app.jobs.retrieve(record.attempt, files, into)
         try:
             if job is None or not entered.wait(DEADLINE_S):
@@ -359,7 +388,7 @@ def _nothing_more_comes(trace: RetrievalTrace) -> None:
     trace.check()
     trace.choose(["log"])
     trace.expect("retrieved")
-    with mock.patch.object(PlainProvider, "retrieve", side_effect=ProviderError("no answer")):
+    with mock.patch.object(trace.kind, "retrieve", side_effect=ProviderError("no answer")):
         trace.choose(["result.json"])
     trace.expect("retrieved")
 
@@ -369,9 +398,50 @@ def _come_but_not_noted(trace: RetrievalTrace) -> None:
     trace.set_machine(retrieve_choose_mb=0)
     trace.check()
     trace.choose(["log"])
-    with mock.patch.object(PlainProvider, "_record", side_effect=ProviderError("no answer")):
+    # no connection to lose on Windows: this computer's disk refuses the files
+    error = ProviderError("no answer") if trace.system is None else OSError("no space")
+    with mock.patch.object(trace.kind, "_record", side_effect=error):
         trace.choose(["result.json"])
     trace.expect("retrieved")
+
+
+def _open_in_another_program(trace: RetrievalTrace) -> None:
+    """Hold a file of the study open, then one of the run's folder, as Windows' users can."""
+    trace.set_machine(remove_after_retrieval=True)
+    replace, rename = Path.replace, Path.rename
+    held = [trace.results("first") / "result.json"]
+
+    def replaces(self: Path, target: Path) -> Path:
+        if target in held:
+            raise PermissionError(13, "Access is denied")
+        return replace(self, target)
+
+    def renames(self: Path, target: Path) -> Path:
+        if self in held:
+            raise PermissionError(13, "Access is denied")
+        return rename(self, target)
+
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(mock.patch.object(Path, "replace", replaces))
+        stack.enter_context(mock.patch.object(Path, "rename", renames))
+        stack.enter_context(mock.patch.object(windows_module, "_REMOVE_S", 0.1))
+        trace.check()
+        trace.expect("partly_retrieved")
+        held[:] = [trace.folder]
+        trace.choose(["result.json"])
+    trace.expect("retrieved")
+
+
+@contextlib.contextmanager
+def fake_windows() -> Iterator[FakeSystem]:
+    """Make the apps run on a fake Windows, as `provider_for` does on a real one."""
+    system = FakeSystem()
+
+    def provider_for(machine: Machine, **options: Any) -> WindowsProvider:  # noqa: ANN401 (its own)
+        return WindowsProvider(machine, system, **options)
+
+    with mock.patch.object(checks_module, "provider_for", provider_for):
+        yield system
 
 
 def write_retrievals(
@@ -380,13 +450,15 @@ def write_retrievals(
     *,
     apps: Sequence[str] = ("one",),
     files: Sequence[str] = ("log", "result.json"),
+    windows: bool = False,
 ) -> list[Path]:
     """Write in `folder` the trace of each of `lives`, and return their files."""
     written = []
     for life in lives:
-        name = life.__name__.strip("_")
-        with own_home(folder / name) as home:
-            trace = RetrievalTrace(home, apps, files)
+        name = ("windows_" if windows else "") + life.__name__.strip("_")
+        system = fake_windows() if windows else contextlib.nullcontext()
+        with own_home(folder / name) as home, system as fake:
+            trace = RetrievalTrace(home, apps, files, fake)
             try:
                 trace.run()
                 with trace.steps():
@@ -410,4 +482,7 @@ def record(folder: Path) -> list[Path]:
         _nothing_more_comes,
         _come_but_not_noted,
     )
-    return write_retrievals(folder, lives)
+    return [
+        *write_retrievals(folder, lives),
+        *write_retrievals(folder, (*lives, _open_in_another_program), windows=True),
+    ]

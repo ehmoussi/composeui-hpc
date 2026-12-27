@@ -141,8 +141,9 @@ says what it leaves out and what it assumes.
   `specs/two_apps_traces.py` for two apps, `specs/queue_traces.py` for the line of an app, and
   `specs/machine_edit_traces.py` for an app whose machine is edited. `specs/windows_start_traces.py`
   and `specs/windows_end_traces.py` record the real `WindowsProvider` and its watcher, on the fake
-  Windows of `tests/windows/fake.py`. Then everystate checks that the
-  spec allows each. A run that it refuses means that the spec no longer describes the code.
+  Windows of `tests/windows/fake.py`. `specs/retrieval_traces.py` and `specs/two_apps_traces.py` run
+  on both providers. Then everystate checks that the spec allows each. A run that it refuses means
+  that the spec no longer describes the code.
 - **everystate is downloaded once** into `specs/vendor/`, which is not committed. Its version and
   the SHA-256 of its archives are in the `Makefile`: change them together.
 - **CI also checks the specs with TLC,** TLA+'s first model checker. It must find the same numbers.
