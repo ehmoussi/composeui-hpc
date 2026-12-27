@@ -425,6 +425,8 @@ for every session of the app, that reads the states of the machine's runs every 
   during a try leaves the reason as it was. While a try fails, the checks of the machine come less
   often, up to ten times `every` apart. A run that can't start holds no core meanwhile.
 - **It stops once none of the machine's runs goes on.**
+- **It also stops when a newer version of your app updates the records,** until the user restarts
+  the app in the new version: see [Two sessions on one run](app-sessions.md#two-sessions-on-one-run).
 - **It reads which computer holds each run.** A run that another computer or app took over
   gets the transfer state `taken_over`: see [Take a run over](app-sessions.md#take-a-run-over).
 - **It sends nothing and retrieves nothing.** Each session's `RunJobs` retrieves the runs that

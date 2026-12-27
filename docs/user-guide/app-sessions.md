@@ -228,6 +228,16 @@ attempt holds the attempt's *claim* until the transfer's last state is written.
 - **An abandon or a removal in another session** gets no call of `transfer_ended` here: the user
   asked for it.
 
+**When a newer version of your app updates the records.** A window of the old version can still be
+open. It then no longer reads or writes the records, and its checking tasks stop. ComposeUI asks the
+user to restart the app.
+
+- **The runs go on,** on their machines. The new version checks them.
+- **A send or a retrieval of the old window is then a cut one,** once its job has stopped. A cut
+  send ends at the next Open of the new version. A cut retrieval goes on there.
+- **For a web app, restart the server:** its sessions share one process.
+- **Version 0.1.0 doesn't know this rule:** close its windows before you update your app.
+
 ## The calls of `transfer_ended`
 
 [Act once the results are back](app.md#act-once-the-results-are-back) gives `RunJobs` the

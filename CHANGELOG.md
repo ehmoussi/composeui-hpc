@@ -43,7 +43,8 @@ release until version 1.0.
 - **`RunJobs.provider` and `RunChecks.provider` give a `Provider`,** no longer typed
   `PlainProvider`. The object is the same. To read its `transport` or its `app`, check first that it
   is a `PlainProvider`, or a type checker refuses it.
-- The records move to version 10 as they open. An app with an older ComposeUI HPC then refuses them.
+- The records move to version 10 as they open. An app with an older ComposeUI HPC then no longer
+  starts on them.
 - **ComposeUI 0.7 is now needed.** Its breaking changes can reach your app's code, such as
   `Job.run_process`, now `Job.run_program`. Before you upgrade, read
   [its changelog](https://github.com/ehmoussi/composeui/blob/main/CHANGELOG.md).
@@ -95,6 +96,9 @@ release until version 1.0.
   a cancel found that another computer held the run, and opening a study as a send failed.
   With every toolkit, an app that called `RunJobs` from the `changed` signal of its records could
   freeze during `relocate` or `abandon`.
+- **A window left open during an update of the app no longer writes in the updated records.** It
+  could also fail to read them. It now stops its checks, removes no run from its machine, and asks
+  you to restart the app. The windows of version 0.1.0 don't: close them before you update.
 - **Two apps on your computer no longer retrieve the same run.** When one took over a run of the
   other, both still followed it, and its results could go to the first one alone. The first app now
   shows the run as taken over, and the second one gets the files. Update ComposeUI HPC in both apps.

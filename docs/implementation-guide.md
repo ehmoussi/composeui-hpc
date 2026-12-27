@@ -1599,6 +1599,11 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
 - Pitfall: `changed` stays in one process. Another app on this computer writes the same file
   without a `changed` here, and Open no longer starts a check. So the service also looks at the
   records every `every` seconds.
+- Pitfall: a newer app can update the records while an old window is open. ComposeUI then raises
+  `DatabaseVersionError` at each use of them, and asks for a restart for each job that fails with
+  it. A repeating task would fail at each round: the service's would log it every `every` seconds,
+  and the session's look would show the message again every 2 s. So the service ends its tasks and
+  says so once in the log, and a session ends its look for the ended runs (§13).
 - Pitfall: a job that raises a programming error, such as a `TypeError`, ends its task's repeat
   without `finished`. The look starts a machine's task again when it no longer repeats.
 - `RunJobs.follow(run_ids)`, from `MainView.loaded`: it starts the look for the ended runs again,
