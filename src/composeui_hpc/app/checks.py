@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Callable, Optional, Union
 
 import attrs
+from composeui.core.model import DatabaseVersionError
 from composeui.core.services import Service, ServiceContext, service
 from composeui.core.sqlitemodel import DatabaseModel, shared
 
@@ -177,12 +178,7 @@ class RunChecks:
                 context.use_model(model)
                 checker = _Checker(self, model.runs.records, context.jobs)
                 model.runs.records.changed.connect(checker.look)
-                # another app on this computer writes the same file, without a ``changed`` here
-                looking = context.jobs.task(_wait, every=self.every)
-                looking.finished.connect(lambda _none: checker.look())
-                # its first round ends at once: a look that raises, such as for machines that
-                # can't be read, is logged then, and doesn't fail the service's start
-                looking.start()
+                checker.start()
                 yield checker
             finally:
                 model.close()
@@ -423,6 +419,19 @@ class _Checker:
         self._records = records
         self._jobs = jobs
         self._tasks: dict[str, Task[int, [str], None]] = {}
+        # another app on this computer writes the same file, without a ``changed`` here
+        self._looking = jobs.task(_wait, every=checks.every)
+        self._looking.finished.connect(self.look)
+        #: whether the log says that a newer version of the app updated the records
+        self._outdated = False
+
+    def start(self) -> None:
+        """Look at the records now, then every ``every`` seconds.
+
+        The first look comes from the task's first round, which ends at once: one that raises,
+        such as for machines that can't be read, is logged, and doesn't fail the service's start.
+        """
+        self._looking.start()
 
     def look(self) -> None:
         """Check each machine that has runs going on, unless it is checked already.
@@ -435,12 +444,35 @@ class _Checker:
         for name in [machine.name for machine in self._checks.machines()]:
             task = self._tasks.get(name)
             # a round's programming error ends the repeat without ``finished``: start it again
-            if (task is None or not task.is_repeating) and self._records.unfinished(name):
+            if (task is None or not task.is_repeating) and self._goes_on(name):
                 if task is None:
                     task = self._jobs.task(self._read_states, every=self._checks.every)
                     task.finished.connect(functools.partial(self._stop, name))
+                    task.failed.connect(self._failed)
                     self._tasks[name] = task
                 task.start(name)
+
+    def _goes_on(self, machine: str) -> bool:
+        """Return whether a run of ``machine`` goes on; not once the records are outdated."""
+        try:
+            return bool(self._records.unfinished(machine))
+        except DatabaseVersionError as error:
+            self._failed(error)
+            return False
+
+    def _failed(self, error: Exception) -> None:
+        """End every check if ``error`` says that a newer version of the app updated the records.
+
+        Each one would fail until the app restarts. The new version checks the runs while it is
+        open.
+        """
+        if self._outdated or not isinstance(error, DatabaseVersionError):
+            return
+        self._outdated = True
+        self._looking.cancel()
+        for task in self._tasks.values():
+            task.cancel()
+        _LOGGER.warning("The app no longer checks the runs until it restarts: %s", error)
 
     def _read_states(self, _job: Job[int, None], machine: str) -> int:
         """Read the states of the machine's runs, and launch the waiting ones; in a job.
@@ -457,7 +489,7 @@ class _Checker:
 
         The round that read none may have read before a run started: read the records again.
         """
-        if going_on > 0 or self._records.unfinished(machine):
+        if going_on > 0 or self._goes_on(machine):
             return
         self._tasks.pop(machine).cancel()
 

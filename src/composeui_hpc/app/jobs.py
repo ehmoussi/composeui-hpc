@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional, TypeVar, Union
 
 import attrs
 from composeui.core.jobs import JobCanceledError, JobSlots
+from composeui.core.model import DatabaseVersionError
 from composeui.core.signal import Signal
 from composeui.core.view import LogType, T
 from typing_extensions import Concatenate, ParamSpec, assert_never
@@ -1148,6 +1149,7 @@ class RunJobs:
         # retrieved from here. A change is read in a job: it doesn't hold up the main thread
         self._looking = main_view.jobs.task(self._ended_records, every=_LOOK_EVERY_S)
         self._looking.finished.connect(self._retrieve_records)
+        self._looking.failed.connect(self._stop_looking)
         # the ends of the jobs of this process that can leave an ended run to retrieve. An Open
         # drops these jobs: they go on, and this session hears nothing of what they write
         self._going_on: set[threading.Event] = set()
@@ -1930,7 +1932,14 @@ class RunJobs:
                 ),
             )
             raise
-        self._launch(provider, attempt)
+        try:
+            self._launch(provider, attempt)
+        finally:
+            # also when the launch can't be recorded: ``cancel`` left the user's cancel to this job
+            self._cancel_if_asked(send, provider, attempt)
+
+    def _cancel_if_asked(self, send: _Send, provider: Provider, attempt: Attempt) -> None:
+        """Cancel a launched run on its machine if the user asked it during the launch."""
         with self._sending_lock:
             send.launched = True  # from here on, a cancel goes to the run on its machine
             asked = send.asked.is_set()
@@ -2190,7 +2199,8 @@ class RunJobs:
         The send removed it, unless the drop cut that removal too, or another computer took the
         run over: raise ``RunTakenOverError`` then. A folder that stays for another reason makes
         the next try fail, with the reason. The folder of a run that another session took back
-        stays, and also when the record can't be read: ``error`` is the job's outcome then.
+        stays, and also when the record can't be read: ``error`` is the job's outcome then, unless
+        a newer version of the app updated the records.
         """
         try:
             if self._taken_back(attempt):
@@ -2323,6 +2333,8 @@ class RunJobs:
             provider = providers.get(machine) or providers.setdefault(
                 machine, self.provider(machine)
             )
+            # refused once a newer app updated the records: this one couldn't record the removal
+            self._records.attempts(run.attempt.run_id)
             try:
                 provider.remove(run.ref)
             except (ProviderError, UnreadableError) as error:
@@ -2549,6 +2561,8 @@ class RunJobs:
                 record = self._records.attempt(attempt.run_id, attempt.number)
             except KeyError:
                 return None  # forgotten, such as an attempt that another computer made first
+            except DatabaseVersionError:
+                return None  # the log says it already: the newer app calls it at its next Open
             except Exception:
                 _LOGGER.exception("The record of the run %s can't be read", attempt.name)
                 return None
@@ -2735,6 +2749,15 @@ class RunJobs:
         self._wait_for(frozenset())
         self._changed.start_latest()
 
+    def _stop_looking(self, error: Exception) -> None:
+        """End the looks if a newer version of the app updated the records; on the main thread.
+
+        ComposeUI asks the user to restart the app at each failure: the message that the user
+        closed would come back every few seconds. The user's next click shows it again.
+        """
+        if isinstance(error, DatabaseVersionError):
+            self._looking.cancel()
+
     def _retrieve_records(self, records: Sequence[RunRecord]) -> None:
         """Retrieve the ended runs that ``_ended_records`` read; on the main thread.
 
@@ -2755,6 +2778,8 @@ class RunJobs:
                     self._put_off(name)
                 if isinstance(error, sqlite3.OperationalError) and "locked" in str(error):
                     return  # each of the others would hold up the main thread too, for a minute
+                if isinstance(error, DatabaseVersionError):
+                    return  # each of the others would fail too: the next look asks for a restart
 
     def _put_off(self, name: str) -> None:
         """Make the looks leave the attempt for a while, longer each time; under the lock.
@@ -2863,7 +2888,11 @@ class RunJobs:
     def _report(self, attempt: Attempt, done: int, total: int) -> None:
         """Show the bytes of a transfer, at most ``total``: tar's headers aren't in it."""
         # the run's row shows its last attempt: an earlier one's bytes would mix with its own
-        if self._records.get(attempt.run_id).attempt != attempt:
+        try:
+            shown = self._records.get(attempt.run_id).attempt
+        except DatabaseVersionError:
+            return  # the user is asked to restart the app as the job ends, not at each report
+        if shown != attempt:
             return
         self.transfer_progress.emit(attempt.run_id, min(done, total), total)
 

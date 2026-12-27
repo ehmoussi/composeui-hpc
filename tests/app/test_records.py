@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Callable, Optional
 
 import attrs
 import pytest
+from composeui.core.model import DatabaseVersionError
 from composeui.core.services import service
 from composeui.core.sqlitemodel import DatabaseModel, shared
 
@@ -46,7 +47,7 @@ from composeui_hpc.runner.model import (
     RunState,
     TransferState,
 )
-from tests.app.runs import DEADLINE_S, RECORDS_FILES, run_service
+from tests.app.runs import DEADLINE_S, RECORDS_FILES, run_service, update_records
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
@@ -926,6 +927,63 @@ def test_a_state_that_another_app_writes_during_a_write_is_kept(
     assert records.attempt("r1", 2).transfer is TransferState.removed
     with connection() as db:
         assert db.execute("SELECT count(*) FROM events").fetchone()[0] == events
+
+
+def _read(records: RunRecordTable, attempt: Attempt) -> None:
+    records.get(attempt.run_id)
+
+
+def _write(records: RunRecordTable, attempt: Attempt) -> None:
+    records.set_transfer(attempt, TransferState.retrieved, T0)
+
+
+def _claim(records: RunRecordTable, attempt: Attempt) -> None:
+    records.claim(attempt)
+
+
+def _write_late(records: RunRecordTable, attempt: Attempt) -> None:
+    with changed_after(records):
+        records.set_transfer(attempt, TransferState.retrieved, T0)
+
+
+@pytest.mark.parametrize(
+    "use",
+    [_read, _write, _write_late, _claim],
+    ids=["read", "write", "write_in_changed_after", "claim"],
+)
+def test_records_that_a_newer_app_updated_meanwhile_are_neither_read_nor_written(
+    records: RunRecordTable, use: Callable[[RunRecordTable, Attempt], None]
+) -> None:
+    """A window left open during the app's update could misread a run, or lose its new fields."""
+    run, attempt = _run("r1")
+    records.add(run, attempt, T0)
+    update_records(records)
+
+    with pytest.raises(DatabaseVersionError):
+        use(records, attempt)
+
+    with contextlib.closing(sqlite3.connect(RECORDS_FILES[records])) as db:
+        assert db.execute("SELECT transfer FROM states").fetchall() == [("waiting_to_send",)]
+
+
+def test_a_write_that_an_update_of_the_app_rolls_back_is_not_said_to_be_recorded(
+    records: RunRecordTable, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The newer app updates the records once the block has begun: its end is refused."""
+    run, attempt = _run("r1")
+    records.add(run, attempt, T0)
+
+    def write() -> None:
+        with changed_after(records), records.connection():
+            update_records(records)
+            records.set_transfer(attempt, TransferState.retrieved, T0)
+
+    with pytest.raises(DatabaseVersionError):
+        write()
+
+    with contextlib.closing(sqlite3.connect(RECORDS_FILES[records])) as db:
+        assert db.execute("SELECT transfer FROM states").fetchall() == [("waiting_to_send",)]
+    assert "is recorded" not in caplog.text
 
 
 def test_an_attempt_recorded_already_or_of_a_run_never_recorded_is_refused(

@@ -342,11 +342,16 @@ class RunRecordTable(SqliteTable):
             with super().connection() as db:
                 yield db
             return
-        with self._database.connection() as db:
-            before = db.total_changes
-            yield db
-            if db.total_changes != before:
-                self._late.written = True
+        written = self._late.written
+        try:
+            with self._database.connection() as db:
+                before = db.total_changes
+                yield db
+                if db.total_changes != before:
+                    self._late.written = True
+        except BaseException:  # such as a commit refused: what the block wrote is rolled back
+            self._late.written = written
+            raise
 
     def add(self, run: Run, attempt: Attempt, at: datetime) -> None:
         """Record a new run and its first attempt, before anything is sent.

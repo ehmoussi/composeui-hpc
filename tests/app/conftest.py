@@ -16,6 +16,7 @@ from tests.app.runs import (
     RECORDS_CLOSES,
     RECORDS_FILES,
     App,
+    close_records,
     services_of_the_test,
     stop_apps,
 )
@@ -58,6 +59,21 @@ def new_records(tmp_path: Path) -> Iterator[Callable[[], RunRecordTable]]:
     finally:
         for model in models:
             model.close()
+
+
+@pytest.fixture
+def updated_records(
+    new_records: Callable[[], RunRecordTable], monkeypatch: pytest.MonkeyPatch
+) -> Callable[[RunRecordTable], RunRecordTable]:
+    """Close an app whose records ``update_records`` updated, and open them in the new version."""
+
+    def restart(old: RunRecordTable) -> RunRecordTable:
+        stop_apps()
+        close_records(old)
+        monkeypatch.setattr(RunRecords, "schema_version", RunRecords.schema_version + 1)
+        return new_records()
+
+    return restart
 
 
 @pytest.fixture

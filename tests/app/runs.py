@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import sqlite3
 import sys
 import threading
 import time
@@ -21,7 +22,7 @@ from composeui.core.services import running_services
 from composeui.core.view import MainView
 from typing_extensions import override
 
-from composeui_hpc.app import RunChecks, RunJobs
+from composeui_hpc.app import RunChecks, RunJobs, RunRecords
 from composeui_hpc.runner.model import (
     Command,
     EarlierInput,
@@ -186,6 +187,15 @@ def _cancel_on_the_page(
 def close_records(records: RunRecordTable) -> None:
     """Close ``records``, as the app's stop does: its ``RunJobs`` hears of no change since."""
     RECORDS_CLOSES[records]()
+
+
+def update_records(records: RunRecordTable) -> None:
+    """Bring the file of ``records`` to a later version, as an updated app does in its process.
+
+    Its tables stay as they are: this version would read them all, and write in them.
+    """
+    with contextlib.closing(sqlite3.connect(RECORDS_FILES[records], timeout=DEADLINE_S)) as db:
+        db.execute(f"PRAGMA user_version = {RunRecords.schema_version + 1}")
 
 
 class CountedChecks(RunChecks):

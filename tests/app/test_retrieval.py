@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 import attrs
 import pytest
 from composeui.core.jobs import JobCanceledError
+from composeui.core.model import DatabaseVersionError
 from composeui.core.view import MainView
 
 from composeui_hpc.app import (
@@ -44,7 +45,15 @@ from composeui_hpc.runner.model import (
 from composeui_hpc.runner.providers import PlainProvider, ProviderError, RequestRefusedError
 from composeui_hpc.runner.transfers import DestinationMissingError, build_file_list, sync_files
 from composeui_hpc.runner.transport import TransportError
-from tests.app.runs import DEADLINE_S, GATE, App, close_records, request, run_checks
+from tests.app.runs import (
+    DEADLINE_S,
+    GATE,
+    App,
+    close_records,
+    request,
+    run_checks,
+    update_records,
+)
 from tests.conftest import posix_only
 
 if TYPE_CHECKING:
@@ -610,6 +619,63 @@ def test_a_run_whose_retrieval_the_app_s_stop_cut_is_retrieved_again(app: App) -
     app.wait_for_transfer(run_id, TransferState.retrieved)
     destination = app.jobs.results_folder(app.records.get(run_id))
     assert sorted(path.name for path in destination.iterdir()) == ["log", "result.json"]
+
+
+def test_a_retrieval_during_the_app_s_update_ends_once_the_app_restarts(
+    app: App,
+    monkeypatch: pytest.MonkeyPatch,
+    updated_records: Callable[[RunRecordTable], RunRecordTable],
+) -> None:
+    """The window left open can't say that the files came: the machine keeps its copy.
+
+    The window asks for a restart, and its looks stop: the message, once closed, doesn't come back.
+    """
+    app.machine = attrs.evolve(app.machine, remove_after_retrieval=True)
+    monkeypatch.setattr(jobs_module, "_LOOK_EVERY_S", 0.05)
+    with _held(monkeypatch, "retrieve") as entered:
+        run_id = app.run("--steps", "1")
+        app.wait(entered.is_set)
+        folder = app.folder(run_id)
+        update_records(app.records)
+    app.wait(lambda: not app.main_view.jobs.is_running and not _looks(app))
+    assert "Restart the app" in app.main_view.notification.message
+    assert (folder / "run" / "log").is_file()
+
+    records = updated_records(app.records)
+    assert records.get(run_id).transfer is TransferState.retrieving
+    restarted = App(records, app.machine, case=app.case)
+    restarted.jobs.follow([run_id])
+
+    restarted.wait(lambda: removed_from_machine(records.get(run_id)))
+    assert records.get(run_id).transfer is TransferState.retrieved
+    assert _names(_case(app) / "results" / run_id) == ["log", "result.json"]
+
+
+def test_a_look_that_the_records_refuse_for_a_moment_doesn_t_end_the_looks(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Such as while another app writes them: only an update of the app ends the looks."""
+    looks: list[None] = []
+
+    def locked_once(*_args: object) -> tuple[RunRecord, ...]:
+        looks.append(None)
+        if len(looks) == 1:
+            msg = "database is locked"
+            raise sqlite3.OperationalError(msg)
+        return ()
+
+    monkeypatch.setattr(jobs_module, "ended_in", locked_once)
+    monkeypatch.setattr(jobs_module, "_LOOK_EVERY_S", 0.05)
+
+    assert app.jobs is not None  # built now: it looks
+
+    app.wait(lambda: len(looks) >= 3)
+
+
+def _looks(app: App) -> bool:
+    """Return whether the session still looks for the ended runs every few seconds."""
+    # nothing else tells it: a look that finds nothing changes nothing
+    return app.jobs._looking.is_repeating  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
 
 
 def test_a_retrieval_that_the_app_s_stop_cut_goes_on_into_the_study_s_new_folder(
@@ -1889,9 +1955,10 @@ def test_a_run_whose_retrieval_can_t_be_recorded_waits_longer_each_time(
     [
         (sqlite3.OperationalError("database or disk is full"), 2),
         (sqlite3.OperationalError("database is locked"), 1),  # each try waits for a minute
+        (DatabaseVersionError("another version updated them"), 1),  # each try would fail
         (RuntimeError("a defect"), 2),
     ],
-    ids=["full", "locked", "defect"],
+    ids=["full", "locked", "updated", "defect"],
 )
 def test_open_goes_on_when_a_retrieval_can_t_start(
     app: App, monkeypatch: pytest.MonkeyPatch, error: Exception, tried: int

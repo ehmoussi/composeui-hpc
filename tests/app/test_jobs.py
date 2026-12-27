@@ -28,6 +28,7 @@ import attrs
 import pytest
 from composeui.core.application import Application
 from composeui.core.jobs import JobCanceledError
+from composeui.core.model import DatabaseVersionError
 from composeui.core.services import ServiceError
 from composeui.core.view import MainView
 
@@ -111,7 +112,16 @@ from composeui_hpc.runner.transport import (
     SSHTransport,
     TransportError,
 )
-from tests.app.runs import DEADLINE_S, GATE, RECORDS_FILES, App, CountedChecks, plain, request
+from tests.app.runs import (
+    DEADLINE_S,
+    GATE,
+    RECORDS_FILES,
+    App,
+    CountedChecks,
+    plain,
+    request,
+    update_records,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterator, Sequence
@@ -603,6 +613,105 @@ def test_a_round_s_programming_error_doesn_t_stop_the_checks_of_its_machine(
 
     assert app.wait_for(run_id, ExecutionState.completed).exit_code == 0
     assert [type(error) for error in app.checks.errors] == [TypeError]
+
+
+def test_the_checks_stop_once_a_newer_app_updated_the_records(
+    app: App,
+    caplog: pytest.LogCaptureFixture,
+    updated_records: Callable[[RunRecordTable], RunRecordTable],
+) -> None:
+    """The log says it once, not at each check, and the run goes on: the new app reads its end."""
+    run_id = app.run("--wait-for", f"../{GATE}")
+    app.wait_for(run_id, ExecutionState.running)
+    folder = app.folder(run_id)
+
+    try:
+        update_records(app.records)
+        _wait_for_the_stop(app, app.checks)
+        assert _stops_said(caplog) == 1
+        restarted = App(updated_records(app.records), app.machine)
+        restarted.wait_checked("server")
+    finally:
+        (folder / GATE).touch()
+    assert restarted.wait_for(run_id, ExecutionState.completed).exit_code == 0
+
+
+def test_the_checks_stop_on_updated_records_also_when_no_run_goes_on(
+    app: App, caplog: pytest.LogCaptureFixture
+) -> None:
+    """No machine is checked then: only the service's look at the records can find the update."""
+    assert app.checked() == frozenset()
+
+    update_records(app.records)
+
+    _wait_for_the_stop(app, app.checks)
+    assert _stops_said(caplog) == 1
+
+
+def test_the_log_says_once_that_the_checks_of_two_machines_stop(
+    app: App, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Both machines are read during the update: each of the two reads fails."""
+    release = threading.Event()
+    reading: set[str] = set()
+    read_states = RunChecks.read_states
+
+    def held(
+        checks: RunChecks,
+        records: RunRecordTable,
+        machine: str,
+        taken_over: Callable[[Attempt], None],
+    ) -> Round:
+        reading.add(machine)
+        assert release.wait(DEADLINE_S)
+        return read_states(checks, records, machine, taken_over)
+
+    monkeypatch.setattr(RunChecks, "read_states", held)
+    machines = [app.machine, attrs.evolve(app.machine, name="other")]
+    monkeypatch.setattr(app.checks, "machines", lambda: machines)
+    now = datetime.now(timezone.utc)
+    try:
+        for machine in machines:
+            attempt = _attempt(app, f"on-{machine.name}")
+            attempt = attrs.evolve(attempt, request=request(machine=machine.name))
+            run = Run(id=attempt.run_id, request=attempt.request, computer="laptop")
+            app.records.add(run, attempt, now)
+            app.records.set_transfer(attempt, TransferState.sent, now)
+            app.records.observe(attempt, RunState(ExecutionState.unknown, now))
+        app.wait(lambda: reading == {"server", "other"})
+        update_records(app.records)
+    finally:
+        release.set()
+
+    _wait_for_the_stop(app, app.checks)
+    assert len(app.checks.errors) == 2
+    assert _stops_said(caplog) == 1
+
+
+def _stops_said(caplog: pytest.LogCaptureFixture) -> int:
+    """Return how many times the log says that the service stops its checks."""
+    messages = [record.getMessage() for record in caplog.records]
+    return sum("no longer checks the runs" in message for message in messages)
+
+
+def _wait_for_the_stop(app: App, checks: RunChecks) -> None:
+    """Wait until the service of ``checks`` looks at nothing, its last rounds over."""
+    deadline = time.monotonic() + DEADLINE_S
+    while app.outcome(app.main_view.jobs.start(_still_checks, checks)):
+        assert time.monotonic() < deadline, "the service still checks"
+
+
+def _still_checks(job: Job[bool, None], checks: RunChecks) -> bool:
+    return checks.service.call(
+        job,
+        lambda checker: (
+            checker._looking.is_repeating  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+            or any(
+                task.is_repeating or task.is_running
+                for task in checker._tasks.values()  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]
+            )
+        ),
+    )
 
 
 def test_a_run_started_next_is_launched_first_also_when_moved_during_a_read(
@@ -1722,6 +1831,33 @@ def _added(app: App, count: int) -> str:
     return app.study[-1]
 
 
+def test_a_send_during_the_app_s_update_is_not_launched_and_fails_once_the_app_restarts(
+    app: App,
+    monkeypatch: pytest.MonkeyPatch,
+    updated_records: Callable[[RunRecordTable], RunRecordTable],
+) -> None:
+    """The window left open can't record its launch: the new app ends the send, for a Retry."""
+    held = HeldSend(monkeypatch, "after")
+    job = app.jobs.run(request())
+    assert held.arrived.wait(DEADLINE_S)
+    try:
+        run_id = _added(app, 1)
+        folder = app.folder(run_id)
+        update_records(app.records)
+    finally:
+        held.release.set()
+
+    assert isinstance(app.outcome(job), DatabaseVersionError)
+    assert folder.is_dir()
+    assert not (folder / "launched").exists()
+
+    restarted = App(updated_records(app.records), app.machine)
+    restarted.jobs.follow([run_id])
+    record = restarted.wait_for_transfer(run_id, TransferState.failed)
+    assert can_retry(record)
+    assert not folder.exists()
+
+
 def test_a_run_started_during_a_send_waits_for_it_and_a_small_one_doesn_t(
     app: App, mesh: FileList, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2063,6 +2199,39 @@ def test_a_cancel_that_crosses_the_launch_cancels_the_run_on_its_machine(
         monkeypatch.setattr(PlainProvider, "cancel", cancel)
         assert app.jobs.cancel(run_id) is not None
         app.wait_for(run_id, ExecutionState.canceled)
+
+
+def test_a_cancel_during_the_launch_reaches_the_machine_when_a_newer_app_updated_the_records(
+    app: App,
+    monkeypatch: pytest.MonkeyPatch,
+    updated_records: Callable[[RunRecordTable], RunRecordTable],
+) -> None:
+    """The window left open can't record the launch, nor the cancel: the new app reads its end."""
+    arrived, release = threading.Event(), threading.Event()
+    launch = PlainProvider.launch
+
+    def launched(provider: PlainProvider, attempt: Attempt) -> RunRef:
+        ref = launch(provider, attempt)
+        arrived.set()
+        assert release.wait(DEADLINE_S)
+        return ref
+
+    monkeypatch.setattr(PlainProvider, "launch", launched)
+    job = app.jobs.run(request("--wait-for", f"../{GATE}"))
+    assert arrived.wait(DEADLINE_S)
+    run_id = app.study[0]
+    folder = app.folder(run_id)
+    try:
+        assert app.jobs.cancel(run_id) is None
+        update_records(app.records)
+    finally:
+        release.set()
+
+    assert isinstance(app.outcome(job), DatabaseVersionError)
+    assert (folder / "exit_code").exists()
+    restarted = App(updated_records(app.records), app.machine)
+    restarted.jobs.follow([run_id])
+    assert restarted.wait_for(run_id, *ENDED).execution is ExecutionState.canceled
 
 
 def test_a_run_that_another_session_sends_can_t_be_canceled_here(app: App) -> None:
@@ -2673,6 +2842,19 @@ def test_a_removed_run_keeps_the_end_that_the_machines_screen_read(
     assert record.execution is not None
     assert record.execution.execution is ExecutionState.failed
     assert can_retry(record)
+
+
+def test_a_window_whose_records_a_newer_app_updated_removes_no_run(app: App) -> None:
+    """It couldn't record the removal: the new app would still look for the folder."""
+    run_id = app.run("--steps", "1")
+    app.wait_for(run_id, ExecutionState.completed)
+    stored, folder = _stored(app)[run_id], app.folder(run_id)
+    update_records(app.records)
+
+    outcome = app.outcome(app.jobs.remove([stored]))
+
+    assert isinstance(outcome, DatabaseVersionError)
+    assert (folder / "run" / "log").is_file()
 
 
 def test_a_removed_run_leaves_the_machine_and_no_longer_holds_it(app: App) -> None:
