@@ -143,10 +143,10 @@ def test_a_log_offset_counts_from_zero() -> None:
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the default for an app on Windows")
 def test_on_windows_the_local_machine_refuses_its_runs_by_default() -> None:
-    """An app on Windows passes nothing: its local machine refuses, and its check fails."""
+    """A plain provider made by hand refuses, and the check fails, without a setting."""
     provider = PlainProvider(MACHINE, LocalTransport())
 
-    with pytest.raises(RequestRefusedError, match="Runs on this computer need Linux"):
+    with pytest.raises(RequestRefusedError, match="Make its provider with provider_for"):
         provider.check(_request())
     results = list(check_machine(MACHINE, LocalTransport()))
     assert [result.step for result in results] == [CheckStep.system]

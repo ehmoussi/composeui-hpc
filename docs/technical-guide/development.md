@@ -120,8 +120,9 @@ the computer. `specs/Queue.tla` models the line of the runs that wait for their 
 next". It also checks that the run started next starts in the end, not only that nothing wrong
 happens. `specs/MachineEdit.tla` models the edit of a machine while a run starts on it, is taken
 over or is followed again. `specs/RunEnd.tla` models the end of a run, by itself, at its time limit
-or by cancels, and the state that shows it. The first comment of each spec says what it leaves out
-and what it assumes.
+or by cancels, and the state that shows it. `specs/WindowsStart.tla` and `specs/WindowsEnd.tla`
+model the start and the end of a run of this computer under Windows. The first comment of each spec
+says what it leaves out and what it assumes.
 
 - **`make specs` checks each spec in every state that it can reach,** with everystate, a TLA+ model
   checker without Java. The spec's `.cfg` file names the properties to check.
@@ -133,7 +134,9 @@ and what it assumes.
   `PlainProvider`, in a `HOME` of their own. `specs/records_traces.py` and `specs/retries_traces.py`
   do so for the `RunJobs` of two computers, `specs/retrieval_traces.py` for the sessions of an app,
   `specs/two_apps_traces.py` for two apps, `specs/queue_traces.py` for the line of an app, and
-  `specs/machine_edit_traces.py` for an app whose machine is edited. Then everystate checks that the
+  `specs/machine_edit_traces.py` for an app whose machine is edited. `specs/windows_start_traces.py`
+  and `specs/windows_end_traces.py` record the real `WindowsProvider` and its watcher, on the fake
+  Windows of `tests/windows/fake.py`. Then everystate checks that the
   spec allows each. A run that it refuses means that the spec no longer describes the code.
 - **everystate is downloaded once** into `specs/vendor/`, which is not committed. Its version and
   the SHA-256 of its archives are in the `Makefile`: change them together.

@@ -16,7 +16,6 @@ import platform
 import re
 import shlex
 import sys
-import time
 from datetime import datetime, timezone
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Callable, Optional, Union
@@ -32,18 +31,15 @@ from composeui_hpc.runner.bookings import (
     cores_wanted,
     count_cores,
 )
-from composeui_hpc.runner.cores import CoreListError, format_cores, parse_cores
+from composeui_hpc.runner.cores import CoreListError, parse_cores
 from composeui_hpc.runner.model import (
     ALL_CORES,
     Attempt,
     ExecutionState,
     Local,
-    MemoryCap,
     Resources,
     RunRef,
     RunState,
-    attempt_name,
-    new_run_id,
 )
 from composeui_hpc.runner.providers.base import (
     LOG_GONE,
@@ -64,14 +60,29 @@ from composeui_hpc.runner.providers.base import (
     UnreadableFolder,
     WaitingForCoresError,
 )
+from composeui_hpc.runner.providers.shared import (
+    EXIT_KILLED,
+    FORMATS,
+    GONE_REASON,
+    FolderFiles,
+    check_cores,
+    check_request,
+    environment_of,
+    first_attempt,
+    folder_state,
+    following_attempt,
+    held_by_other_app,
+    read_cores,
+    read_holder,
+    read_memory_cap,
+    read_request,
+    read_retrievals,
+    wait_for_end,
+)
 from composeui_hpc.runner.runfolder import (
     ALIVE,
     EARLIER_CHECK,
     EARLIER_GONE,
-    EXIT_EARLIER_INPUT,
-    EXIT_NO_RUN_FOLDER,
-    EXIT_SETUP,
-    EXIT_TIME_LIMIT,
     FORMAT_CHOICE,
     FREES_LAUNCHED,
     KILL_AFTER_S,
@@ -84,7 +95,6 @@ from composeui_hpc.runner.runfolder import (
     FolderState,
     RequestFile,
     Retrieval,
-    RetrievedFile,
     RunFolderError,
     app_files,
     create_run_folder,
@@ -113,7 +123,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
     from pathlib import Path
 
-    from composeui_hpc.runner.model import Environment, Machine, RunRequest
+    from composeui_hpc.runner.model import Machine, RunRequest
     from composeui_hpc.runner.transfers import RemoteFile
     from composeui_hpc.runner.transport import Completed, Transport
 
@@ -123,8 +133,6 @@ CANCEL_GRACE_S = 30
 """The grace between ``TERM`` to a canceled run and ``KILL`` to what is left of it."""
 
 _BYTES_PER_KB = 1024
-_SUPPORTED = frozenset(field.name for field in attrs.fields(Resources))
-_EXIT_KILLED = 137  # 128 + KILL
 _TENTHS = 10  # the scripts below wait in steps of 0.1 s
 _AFTER_KILL_S = 10  # how long KILL may take to empty the session
 # how long a run.sh in doubt can wait before its TERM, and a little more
@@ -421,7 +429,7 @@ chpc_goes_on "$pid" && pkill -KILL -s "$pid"
 wait_session "$3"
 [ -e "$d/exit_code" ] && exit 0
 code=$(cat "$d/command_ended" 2>/dev/null) || {{
-  code={_EXIT_KILLED}
+  code={EXIT_KILLED}
   echo 1 > "$d/canceled.cancel.$$" && mv -f "$d/canceled.cancel.$$" "$d/canceled" || exit 1; }}
 echo "$code" > "$d/exit_code.cancel.$$" && mv -f "$d/exit_code.cancel.$$" "$d/exit_code" &&
   echo {FolderState.ended.value} > "$d/state.cancel.$$" && mv -f "$d/state.cancel.$$" "$d/state"
@@ -483,8 +491,6 @@ for d in "$1"/*; do
   done
 done
 """
-# the formats of request.json that this version reads, as a message names them: "1, 2, 3 or 4"
-_FORMATS = ", ".join(map(str, range(FORMAT_VERSION, REQUEST_FORMAT))) + f" or {REQUEST_FORMAT}"
 _STORED_FIELDS = 5  # the name, then request.json, holder, retrieved and taken_over
 
 # The disk space of each entry of the workspace: "+" when du read it whole, else "-", its size in
@@ -682,7 +688,7 @@ class PlainProvider:
     command, and the wait for ``run.sh`` to start. ``cancel_grace`` is the time a canceled
     run gets to end after ``TERM``, before ``KILL``. ``clock`` gives the time of each
     observation. ``windows`` says that this computer runs Windows, where the local machine
-    refuses its runs: they need Linux.
+    refuses its runs here: ``provider_for`` makes the provider that runs them.
 
     ``app`` names this app among those of this computer, such as by the file of its records. The
     runs that it takes over are then its own: another app of this computer that has a name can't
@@ -717,41 +723,15 @@ class PlainProvider:
 
         It may be for another machine, need an environment the machine lacks, take more cores
         than the machine's list holds, or allow cores that aren't in it. For a machine with
-        ``ALL_CORES``, ``send`` reads the cores on the machine, before it sends the inputs. A
-        run on this computer needs Linux: on Windows, the local machine refuses every request.
+        ``ALL_CORES``, ``send`` reads the cores on the machine, before it sends the inputs. On
+        Windows, the local machine refuses every request: ``provider_for`` makes its provider.
         """
-        if request.machine != self.machine.name:
-            msg = f"The request is for the machine {request.machine}, not for {self.machine.name}."
-            raise RequestRefusedError(msg)
-        self._environment(request.environment)
-        request.resources.check(_SUPPORTED)
-        cores = self.machine.kind.cores
-        if cores is not ALL_CORES:
-            self._check_cores(request, cores)
+        check_request(self.machine, request)
         # last: the request's own errors say more, and are the same on each system
         if self._windows and isinstance(self.machine.kind, Local):
             msg = (
-                f"Runs on this computer need Linux, and {self.machine.name} is this computer, "
-                f"which runs Windows. Run on a Linux machine over SSH."
-            )
-            raise RequestRefusedError(msg)
-
-    def _check_cores(self, request: RunRequest, cores: tuple[int, ...]) -> None:
-        """Refuse a request that takes more than the machine's ``cores``, or allows others."""
-        wanted = cores_wanted(request.resources)
-        if wanted > len(cores):
-            msg = (
-                f"The run takes {wanted} cores, and the machine {self.machine.name} has "
-                f"{len(cores)}. Ask for fewer threads or ranks."
-            )
-            raise RequestRefusedError(msg)
-        allowed = request.resources.allowed_cores
-        others = () if allowed is None else sorted(set(allowed).difference(cores))
-        if others:
-            msg = (
-                f"The allowed cores {format_cores(others)} aren't cores of the machine "
-                f"{self.machine.name}, which runs on {format_cores(cores)}. Allow only cores of "
-                "the machine."
+                f"{self.machine.name} is this computer, which runs Windows: a PlainProvider "
+                f"needs Linux. Make its provider with provider_for."
             )
             raise RequestRefusedError(msg)
 
@@ -797,13 +777,7 @@ class PlainProvider:
         The run ID is the request's label, then the provider's clock. Nothing is made on the
         machine.
         """
-        run_id = new_run_id(self._clock(), request.label)
-        return Attempt(
-            run_id=run_id,
-            number=1,
-            request=request,
-            folder=self.machine.workspace / attempt_name(run_id, 1),
-        )
+        return first_attempt(self.machine, request, self._clock())
 
     def next_attempt(self, previous: Attempt, resources: Resources) -> Attempt:
         """Return the attempt after ``previous``, with ``resources``, in a folder of its own.
@@ -812,13 +786,7 @@ class PlainProvider:
         stay those of the run. The folder is ``<run ID>.<number>`` in the workspace. Nothing
         is made on the machine.
         """
-        number = previous.number + 1
-        return Attempt(
-            run_id=previous.run_id,
-            number=number,
-            request=attrs.evolve(previous.request, resources=resources),
-            folder=self.machine.workspace / attempt_name(previous.run_id, number),
-        )
+        return following_attempt(self.machine, previous, resources)
 
     def start(
         self,
@@ -870,7 +838,7 @@ class PlainProvider:
         began = self._clock()
         cores = self._make_workspace()
         if self.machine.kind.cores is ALL_CORES:
-            self._check_cores(attempt.request, cores)
+            check_cores(self.machine, attempt.request, cores)
         needed = self.check_earlier(attempt.request) + (0 if inputs is None else inputs.total)
         if inputs is not None or attempt.request.earlier_inputs:
             check_free_space(self.transport, workspace, needed, timeout=self.timeout)
@@ -924,7 +892,7 @@ class PlainProvider:
         Raise ``RequestRefusedError`` or ``UnsupportedResourcesError`` as ``check`` does.
         """
         self.check(attempt.request)
-        environment = self._environment(attempt.request.environment)
+        environment = environment_of(self.machine, attempt.request.environment)
         request_file = RequestFile(attempt=attempt, computer=self.computer)
         return run_script(
             request_file, environment, self.machine.tmpdir, memory_cgroup=self.machine.memory_cgroup
@@ -1032,22 +1000,7 @@ class PlainProvider:
         seconds, with the last state seen; the run goes on. A transport error is raised as it
         is: the run goes on too, and a later ``wait`` finds it.
         """
-        deadline = None if timeout is None else time.monotonic() + timeout
-        last: Optional[RunState] = None
-        while True:
-            state = self.states([ref]).get(ref)
-            if state is not None:
-                last = state
-                if state.execution.ended or state.execution is ExecutionState.unknown:
-                    return state
-            if deadline is not None and time.monotonic() >= deadline:
-                seen = last.execution.value if last is not None else "nothing"
-                msg = (
-                    f"The run in {ref.folder} hasn't ended after {timeout} s, and goes on. "
-                    f"Last state seen: {seen}."
-                )
-                raise TimeoutError(msg)
-            time.sleep(poll)
+        return wait_for_end(self, ref, poll=poll, timeout=timeout)
 
     def cancel(self, ref: RunRef) -> None:
         """Stop the run: ``TERM``, then ``KILL`` after the grace. Return once it has ended.
@@ -1124,7 +1077,7 @@ class PlainProvider:
                 raise UnreadableError(msg) from error
             msg = (
                 f"The run in {folder} can't be taken over: its request.json isn't written as "
-                f"format {_FORMATS} is."
+                f"format {FORMATS} is."
             )
             raise UnreadableError(msg)
         if taken.returncode != 0:
@@ -1177,13 +1130,15 @@ class PlainProvider:
             msg = f"The results in {ref.folder} couldn't be listed: "
             raise ProviderError(msg + decode_output(completed.stderr))
         holder, retrieved, taken_over, listing = completed.stdout.split(b"\0", 3)
-        retrievals, problem = _retrievals(retrieved)
+        retrievals, problem = read_retrievals(retrieved)
         return RunResults(
             files=parse_listing(listing),
-            holder=_holder(holder),
+            holder=read_holder(holder),
             retrieved=retrievals,
             problem=problem,
-            other_app=_other_app(self, _holder(holder), _holder(taken_over) or ""),
+            other_app=held_by_other_app(
+                self.computer, self.app, read_holder(holder), read_holder(taken_over) or ""
+            ),
         )
 
     def copy(
@@ -1354,16 +1309,6 @@ class PlainProvider:
         with contextlib.suppress(TransportError, ProviderError, UnreadableError):
             _remove(self, ref, launched=False)
 
-    def _environment(self, name: str) -> Environment:
-        for environment in self.machine.environments:
-            if environment.name == name:
-                return environment
-        msg = (
-            f"The environment {name} isn't defined on the machine {self.machine.name}. "
-            "Add it to the machine, or choose another environment."
-        )
-        raise RequestRefusedError(msg)
-
 
 def _locked(provider: PlainProvider, ref: RunRef) -> tuple[str, ...]:
     """Return the argv prefix that runs a command under the run folder's lock."""
@@ -1391,12 +1336,7 @@ def _lock_error(ref: RunRef, returncode: int) -> Optional[ProviderError]:
 
 def _other_app(provider: PlainProvider, holder: Optional[str], taken_over: str) -> bool:
     """Return whether another app of this computer holds the run, as ``_OTHER_APP`` does."""
-    return (
-        provider.app is not None
-        and holder == provider.computer
-        and taken_over.startswith(f"{provider.computer}/")
-        and taken_over != f"{provider.computer}/{provider.app}"
-    )
+    return held_by_other_app(provider.computer, provider.app, holder, taken_over)
 
 
 def _taken_error(
@@ -1431,7 +1371,7 @@ def _remove(provider: PlainProvider, ref: RunRef, *, launched: bool = True) -> N
     if removed.returncode == _NOT_THIS_FORMAT:
         msg = (
             f"The folder {folder} is left as it is: its request.json is missing, or not in "
-            f"format {_FORMATS}, so nothing proves that ComposeUI HPC made it."
+            f"format {FORMATS}, so nothing proves that ComposeUI HPC made it."
         )
         raise UnreadableError(msg)
     if removed.returncode == _LAUNCHED:
@@ -1455,58 +1395,23 @@ def _stored_run(
     """Read one run folder of the listing: its name, then its files, each ``-`` or ``+text``."""
     name, request, holder, retrieved, taken_over = fields
     ref = RunRef(machine=provider.machine.name, folder=workspace / os.fsdecode(name))
-    retrievals, retrieved_problem = _retrievals(retrieved)
-    request_file = _request_file(request)
+    retrievals, retrieved_problem = read_retrievals(retrieved)
+    request_file = read_request(request)
     if isinstance(request_file, UnreadableError):
         return UnreadableFolder(
-            ref=ref, problem=request_file, holder=_holder(holder), retrieved=retrievals
+            ref=ref, problem=request_file, holder=read_holder(holder), retrieved=retrievals
         )
     return StoredRun(
         ref=ref,
         attempt=request_file.attempt,
         computer=request_file.computer,
-        holder=_holder(holder),
+        holder=read_holder(holder),
         retrieved=retrievals,
         problem=retrieved_problem,
-        other_app=_other_app(provider, _holder(holder), _holder(taken_over) or ""),
+        other_app=held_by_other_app(
+            provider.computer, provider.app, read_holder(holder), read_holder(taken_over) or ""
+        ),
     )
-
-
-def _holder(field: bytes) -> Optional[str]:
-    """Read a ``holder`` field of a listing, ``-`` or ``+text``: ``None`` without a holder."""
-    name = field[1:].decode(errors="replace").strip() if field.startswith(b"+") else ""
-    return name or None
-
-
-def _retrievals(
-    field: bytes,
-) -> tuple[tuple[Retrieval, ...], Optional[UnreadableError]]:
-    """Read a ``retrieved`` field of a listing, ``-`` or ``+text``, or say why it can't be."""
-    if not field.startswith(b"+"):
-        return (), None
-    try:
-        text = field[1:].decode(errors="replace")
-        return from_versioned_json(text, RetrievedFile).retrievals, None
-    except NewerFormatError as error:
-        return (), error
-    except UnreadableError as error:
-        return (), UnreadableError(f"retrieved: {error}")
-
-
-def _request_file(request: bytes) -> Union[RequestFile, UnreadableError]:
-    """Read a folder's ``request.json`` from the listing, or say why it can't be read."""
-    if not request.startswith(b"+"):
-        return UnreadableError(
-            "The folder has no request.json: ComposeUI HPC didn't make it, or its creation was cut."
-        )
-    try:
-        return from_versioned_json(
-            request[1:].decode(errors="replace"), RequestFile, REQUEST_FORMAT
-        )
-    except NewerFormatError as error:
-        return error
-    except UnreadableError as error:
-        return UnreadableError(f"request.json: {error}")
 
 
 # a line of the states command; a file's spaces around its value are left out
@@ -1521,26 +1426,6 @@ _LINE = re.compile(
     r"\t(?P<taken_over>[^\t]*)"
     r"\t(?P<why>[^\t]*))"
 )
-
-
-@attrs.frozen
-class _FolderLine:
-    """What the states command read in one run folder."""
-
-    state: Optional[FolderState]
-    exit_code: Optional[int]
-    cancel_requested: bool
-    canceled: bool
-    out_of_memory: bool
-    time_limit_reached: bool
-    started: bool
-    alive: bool
-    launched: bool
-
-    @property
-    def native(self) -> Optional[str]:
-        """The ``state`` file as it is stored, the provider's native state."""
-        return None if self.state is None else self.state.value
 
 
 def _count(output: bytes) -> Optional[int]:
@@ -1558,9 +1443,8 @@ def _parse_line(
         return None
     ref = refs[int(match["index"])]
     if match["missing"]:
-        reason = "The remote copy no longer exists (perhaps retrieved from another computer)."
-        return ref, ObservedRun(RunState(ExecutionState.unknown, observed_at, reason=reason))
-    folder = _FolderLine(
+        return ref, ObservedRun(RunState(ExecutionState.unknown, observed_at, reason=GONE_REASON))
+    folder = FolderFiles(
         state=None if match["state"] == "-" else FolderState(match["state"]),
         exit_code=None if match["exit_code"] == "-" else int(match["exit_code"]),
         cancel_requested=match["cancel_requested"] == "1",
@@ -1571,100 +1455,17 @@ def _parse_line(
         alive=match["alive"] == "1",
         launched=match["launched"] == "1",
     )
-    cores = _cores(match["cores"]) if folder.launched else None
+    cores = read_cores(match["cores"]) if folder.launched else None
     state = attrs.evolve(
-        _folder_state(folder, observed_at), cores=cores, memory_cap=_memory_cap(match["memory_cap"])
+        folder_state(folder, observed_at),
+        cores=cores,
+        memory_cap=read_memory_cap(match["memory_cap"]),
     )
     if state.execution is ExecutionState.waiting_for_cores:
         state = attrs.evolve(state, reason=match["why"].rstrip(" \ufffd") or None)
     holder = match["holder"].strip() or None
     return ref, ObservedRun(
-        state, holder, _other_app(provider, holder, match["taken_over"].strip())
+        state,
+        holder,
+        _other_app(provider, holder, match["taken_over"].strip()),
     )
-
-
-def _memory_cap(text: str) -> Optional[MemoryCap]:
-    """Return how ``run.sh`` capped the run's memory, or ``None`` when its file says nothing known.
-
-    A value of a newer version, as an unreadable one, doesn't hide the run's state.
-    """
-    try:
-        return MemoryCap(text.strip())
-    except ValueError:
-        return None
-
-
-def _cores(text: str) -> Optional[str]:
-    """Return the cores that a ``cores`` file holds, or ``None`` when they can't be read."""
-    try:
-        return format_cores(parse_cores(text))
-    except CoreListError:
-        return None
-
-
-def _folder_state(folder: _FolderLine, observed_at: datetime) -> RunState:
-    """Return the execution state that a run folder's files say."""
-    if folder.exit_code is not None:
-        execution, reason = _ended(folder, folder.exit_code)
-        return RunState(execution, observed_at, folder.native, reason, folder.exit_code)
-    if folder.alive:
-        return RunState(ExecutionState.running, observed_at, folder.native)
-    if not folder.started:
-        return RunState(_before_start(folder), observed_at, folder.native)
-    if folder.cancel_requested:
-        # killed by the cancel, before the cancel wrote exit_code
-        return RunState(ExecutionState.canceled, observed_at, folder.native)
-    return RunState(
-        ExecutionState.machine_stopped,
-        observed_at,
-        folder.native,
-        "The machine stopped during the run: its process is gone, with no exit code.",
-    )
-
-
-def _before_start(folder: _FolderLine) -> ExecutionState:
-    """Return the state of a run whose ``run.sh`` hasn't written its ``pid``.
-
-    A run that is sent and not launched waits for its cores. It may hold a ``cores`` file: its
-    launch booked them, then was stopped on the machine before it started ``run.sh``. ``launch``
-    books them again. A run whose start died, such as with the machine, isn't launched either.
-    """
-    if folder.cancel_requested:
-        # run.sh, if it ever starts, reads the mark and never starts the command
-        return ExecutionState.canceled
-    if folder.state is FolderState.sent and not folder.launched:
-        return ExecutionState.waiting_for_cores
-    # sending, run.sh is starting, or was never started
-    return ExecutionState.submitting
-
-
-# the reasons of the exit codes that run.sh, or a KILL, gives a failed run
-_FAILURES = {
-    EXIT_NO_RUN_FOLDER: "The run's working folder run/ was missing at the start.",
-    EXIT_EARLIER_INPUT: "An input from an earlier run couldn't be copied: see the log.",
-    EXIT_SETUP: "The environment's setup lines ended the run: see the log.",
-    # under systemd-run, the memory cap, among others: the code alone doesn't tell
-    _EXIT_KILLED: "The command was killed (signal KILL).",
-}
-
-
-def _ended(folder: _FolderLine, code: int) -> tuple[ExecutionState, Optional[str]]:
-    """Return the state of a run that ended with ``code``.
-
-    ``canceled`` says that the cancel reached the run before its command ended, and before its
-    time limit. Even then, the exit code 0 wins: the command ended on its own. The time limit's
-    code ``124`` doesn't: version 0.1.0 could write it for a cancel too. Without
-    ``time_limit_reached``, it is the command's own. ``out_of_memory`` says
-    that the kernel killed a process of the run's cgroup for its memory limit: the whole run
-    then ends, and this wins over a cancel or a time limit that crossed it.
-    """
-    if code == 0:
-        return ExecutionState.completed, None
-    if folder.out_of_memory:
-        return ExecutionState.out_of_memory, "The run went past its memory limit."
-    if folder.canceled:
-        return ExecutionState.canceled, None
-    if code == EXIT_TIME_LIMIT and folder.time_limit_reached:
-        return ExecutionState.timeout, "The run reached its time limit."
-    reason = _FAILURES.get(code, f"The command ended with exit code {code}.")
-    return ExecutionState.failed, reason

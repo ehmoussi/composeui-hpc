@@ -38,6 +38,8 @@ RECORDERS = {
     "RunEnd": "run_end_traces",
     "RunFolder": "run_folder_traces",
     "TwoApps": "two_apps_traces",
+    "WindowsEnd": "windows_end_traces",
+    "WindowsStart": "windows_start_traces",
 }
 
 #: the steps of the spec that the code can take between two lines of a trace: a launch books,
@@ -47,7 +49,7 @@ HIDDEN_STEPS = 4
 
 #: the end of a run takes more: run.sh starts watch.py, which starts the command, before a recorder
 #: can read anything
-MORE_HIDDEN_STEPS = {"RunEnd": 6}
+MORE_HIDDEN_STEPS = {"RunEnd": 6, "WindowsEnd": 9, "WindowsStart": 6}
 
 #: the specs whose traces name each step: none is hidden
 NAMES_STEPS = {"Queue"}
@@ -97,7 +99,8 @@ def _check(checker: str, tool: str, name: str) -> bool:
 
 def _conform(everystate: str, name: str, recorder: str) -> bool:
     """Record the real code's runs of `name`, and check that the spec allows each."""
-    sys.path.insert(0, str(SPECS))
+    # the repository too: the recorders of Windows use the fake one of tests/
+    sys.path[:0] = [str(SPECS), str(SPECS.parent)]
     record = importlib.import_module(recorder).record
     passed = True
     with tempfile.TemporaryDirectory() as folder:

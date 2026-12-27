@@ -164,19 +164,22 @@ The paths of a machine are `PurePosixPath`, whatever system your computer runs.
 
 **The local machine's folders on Windows** keep their drive, with `/` between folders. Write a
 `Path` of your computer as `PurePosixPath(folder.as_posix())`, which gives
-`PurePosixPath("C:/Users/me/AppData/Local/my-app/workspace")`, and read it back with
-`Path(str(workspace))`. `machines.json` keeps this form.
+`PurePosixPath("C:/Users/me/my-app/workspace")`, and read it back with
+`Path(str(workspace))`. `machines.json` keeps this form. Keep the workspace out of `AppData`: a
+Python of the Microsoft Store writes there into a copy of its own, which other apps don't see.
 
-**Runs on your computer need Linux.** The local machine runs its commands with `sh`, `setsid`,
-`flock` and `taskset`, as a server does. On Windows:
+**Runs on your computer under Windows** need neither `sh` nor a transport. Make the machine's
+provider with `hpc.provider_for(machine)`: see
+[Your computer under Windows](providers.md#your-computer-under-windows). There:
 
-- **`transport_for` refuses the local machine** with `MachinesError`, as it refuses a WSL
-  machine. Run on a Linux machine over SSH instead.
-- **The local machine still shows in the lists,** with its environments. The machine selector
-  shows it not reachable, with the reason. The Machines screen shows the reason for Test
-  connection and the stored runs.
-- **A `PlainProvider` of the local machine refuses each request** with `RequestRefusedError`,
-  and Test connection stops at its `system` step.
+- **The `setup` lines are lines of `cmd.exe`,** such as `call "C:\solver\env.bat"`. A line that
+  runs a batch file starts with `call`: without it, the batch file ends the setup, and the run fails.
+- **`path` is the environment's folder.** Its `bin` folder, then the folder itself, come first on
+  `PATH`.
+- **`transport_for` refuses the local machine** with `MachinesError`, and a `PlainProvider` of it
+  refuses each request with `RequestRefusedError`.
+- **Test connection doesn't check it yet:** `check_machine` stops at its `system` step. The Machines
+  screen shows the reason.
 
 ## Load and save `machines.json`
 

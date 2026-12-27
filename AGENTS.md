@@ -16,7 +16,7 @@ log streams, the Machines screen and Test connection, the retrieval and its view
 selector, the resources and the preview of a request, the details of a run and Retry (step 13),
 the reference app `examples/app.py` (step 14), the app's files in the run folder and the
 inputs' paths (step 15), the local machine's settings (step 16), the local machine on
-Windows (step 17), and their tests.
+Windows (step 17), the runs of this computer under Windows (step 18), and their tests.
 Some of the layout below is planned, not built: the worker module, the command line, WSL and
 SLURM.
 
@@ -76,6 +76,8 @@ src/composeui_hpc/
     machines.py    # machines.json, export and import, a study's choice (built)
     transport/     # ssh, local, error kinds, remote.log (built); later wsl
     providers/     # the protocol, plain machine (built); slurm, later psij and submitit
+                   # (shared.py: what the providers share)
+    windows/       # the provider of this computer under Windows, and its watcher (built)
     runfolder.py   # run.sh, request.json, the folder's creation (built)
     watch_remote.py  # watch.py of the run folder, run by the machine's python3 (built)
     transfers.py   # file lists, tar streams and their checks, the queue (built)
@@ -96,7 +98,8 @@ src/composeui_hpc/
   cli.py           # the `composeui-hpc` command
 examples/          # the reference app (built: app.py) and its fake solver (built: solver.py)
 tests/             # unit, transport, provider contract (built: contract/), records and jobs
-                   # (built: app/), composeui, end to end (built: sshd/)
+                   # (built: app/), composeui, end to end (built: sshd/), the runs of this computer
+                   # under Windows (built: windows/, with a fake Windows for Linux)
   fake/            # later wsl.exe
 specs/             # TLA+ specs, checked by everystate (`make specs`; it lands in specs/vendor/)
 docs/              # the guides, the API reference and the screenshots (built)
@@ -404,8 +407,14 @@ cases already known to matter are in `ROADMAP.md` §16.
   `put_back` in `app/records.py`, and `check_change`, `load_machines` and `update_machines` in
   `runner/machines.py`.
   `RunEnd.tla` models the end of a run and the state that shows it: `run.sh` in
-  `runner/runfolder.py`, `runner/watch_remote.py`, and `cancel`, `_STATES`, `_folder_state` and
-  `_ended` in `runner/providers/plain.py`.
+  `runner/runfolder.py`, `runner/watch_remote.py`, `cancel` and `_STATES` in
+  `runner/providers/plain.py`, and `folder_state` in `runner/providers/shared.py`.
+  `WindowsStart.tla` models the start of the runs of this computer under Windows, their bookings and
+  their removal: `_begin` in `runner/windows/watcher.py`, `runner/windows/bookings.py`, and `cancel`
+  and `_remove` in `runner/windows/provider.py`.
+  `WindowsEnd.tla` models the end of such a run: `_Run` in `runner/windows/watcher.py`, and
+  `cancel`, `_end_instead` and `_observe` in `runner/windows/provider.py`. Their recorders run on
+  the fake Windows of `tests/windows/fake.py`.
   - The spec's `.cfg` records what checking it finds (`\* checked: N distinct states, depth D`).
     Change the line with the spec: a checker that misses states passes a broken spec.
   - The `specs/*_traces.py` record runs of the real code, and everystate checks that the spec allows

@@ -1632,8 +1632,8 @@ class RunJobs:
 
         Without ``number``, the run's last attempt. Raise ``KeyError`` for an attempt that
         isn't recorded, ``RequestRefusedError`` when its machine is no longer in the list
-        of machines, and ``MachinesError`` for one that this computer can't reach, such as the
-        local machine on Windows.
+        of machines, and ``MachinesError`` for one that this computer can't reach, such as a WSL
+        machine.
         """
         record = (
             self._records.get(run_id) if number is None else self._records.attempt(run_id, number)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import subprocess
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Union
@@ -26,7 +27,7 @@ from tests.conftest import remote_path
 from tests.contract.runs import OBSERVED_AT
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Generator, Iterator
 
     from composeui_hpc.runner.transport import Transport
 
@@ -50,7 +51,16 @@ def transport_of(machine: Machine) -> Transport:
 def provider(
     request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[PlainProvider]:
-    """Return a provider of each kind; kill the session of each run it started, after the test.
+    """Return a plain provider, on this computer and through ``ssh``."""
+    with plain_provider(request, tmp_path, monkeypatch) as plain:
+        yield plain
+
+
+@contextlib.contextmanager
+def plain_provider(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Generator[PlainProvider]:
+    """Give a provider of the fixture's kind; kill the session of each run that it started.
 
     Its runs are booked among all the cores of this computer, in the test's own bookings.
     """

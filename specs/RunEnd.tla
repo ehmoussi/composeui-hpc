@@ -520,7 +520,7 @@ ReadCode ==
                               !.code = IF exited # NoCode \/ check.alive THEN exited ELSE written]
     /\ UNCHANGED <<shown, run, ghosts, cancel, files>>
 
-\* `_folder_state` and `_ended`
+\* `folder_state` and `_ended` of providers/shared.py
 ReadMarks ==
     /\ check.step = "marks"
     /\ shown' = CASE check.code = "zero" -> "completed"

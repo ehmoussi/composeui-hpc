@@ -25,10 +25,11 @@ ComposeUI HPC has two layers:
   `SSH`, a server that `ssh` reaches, or `WSL`, which is planned: no transport reaches it yet.
 - **The workspace** is a folder on the machine. Each run gets a folder of its own there, its
   run folder.
-- **A provider** starts the runs on one sort of machine, and follows them. Today there is one,
-  `PlainProvider`, for a *plain machine*: a machine without a scheduler such as SLURM.
+- **A provider** starts the runs on one sort of machine, and follows them. Today there are two:
+  `PlainProvider`, for a *plain machine*, a Linux machine without a scheduler such as SLURM, and
+  the one of your computer under Windows. `provider_for` chooses.
 - **A transport** carries the provider's commands and files to the machine: `SSHTransport`
-  through `ssh`, or `LocalTransport` on your computer.
+  through `ssh`, or `LocalTransport` on your computer. Your computer under Windows needs none.
 - **The computer that holds a run** is the one that started it, or the last one that took it
   over. Only that computer cancels, retrieves or removes the run. Any computer can follow it.
 

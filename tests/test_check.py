@@ -482,7 +482,7 @@ class _NoCommand(LocalTransport):
 def test_this_computer_on_windows_is_refused_before_any_command(
     reach: tuple[Machine, Transport],
 ) -> None:
-    """Runs here need Linux: on Windows, the local machine stops at the system's step.
+    """Its runs have no transport: on Windows, the local machine stops at the system's step.
 
     A server reached from Windows goes on: the system checked is the server's.
     """
@@ -493,9 +493,9 @@ def test_this_computer_on_windows_is_refused_before_any_command(
         assert _steps(results) == [(CheckStep.system, CheckFailed)]
         failed = _failed(results[-1])
         assert failed.message == (
-            "Runs on this computer need Linux, and server is this computer, which runs Windows."
+            "Test connection can't check server yet: it is this computer, which runs Windows."
         )
-        assert failed.help == (HelpLine("Run on a Linux machine over SSH."),)
+        assert failed.help == (HelpLine("Its runs need no other program: start one."),)
     else:
         assert _results(machine, transport, windows=True)[-1].step is CheckStep.ready
 

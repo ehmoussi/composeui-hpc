@@ -6,7 +6,7 @@ import enum
 import re
 import secrets
 from datetime import datetime, timezone
-from pathlib import PurePosixPath
+from pathlib import PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, NewType, Optional, Union
 
 import attrs
@@ -296,7 +296,9 @@ _FOLDER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 
 def _check_earlier_folder(_instance: object, _attribute: object, folder: PurePosixPath) -> None:
     """Refuse a folder that can't be an attempt's run folder: absolute, named as a run's ID."""
-    if not folder.is_absolute() or ".." in folder.parts or not _FOLDER_NAME.fullmatch(folder.name):
+    # this computer's own runs on Windows: C:/Users/me/...
+    absolute = folder.is_absolute() or PureWindowsPath(str(folder)).is_absolute()
+    if not absolute or ".." in folder.parts or not _FOLDER_NAME.fullmatch(folder.name):
         msg = (
             "An earlier run is named by its run folder on the machine, an absolute path whose "
             f"last part is the run's ID, as its RunRef gives it: {str(folder)!r}"

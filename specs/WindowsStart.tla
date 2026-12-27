@@ -1,8 +1,8 @@
 ---------------------------- MODULE WindowsStart ----------------------------
 (***************************************************************************)
 (* The start of the runs of this computer on Windows, their core bookings  *)
-(* and the removal of their folders. No code yet: the design of the        *)
-(* provider that comes. Bookings.tla and RunFolder.tla have Linux's.       *)
+(* and the removal of their folders: runner/windows/. Bookings.tla and     *)
+(* RunFolder.tla have Linux's.                                             *)
 (*                                                                         *)
 (* The computer has one core, and each run takes it. An app starts a       *)
 (* watcher, a detached process, which runs the command in a job of         *)

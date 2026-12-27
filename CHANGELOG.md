@@ -20,9 +20,15 @@ release until version 1.0.
 - **`PlainProvider` takes the name of its app.** With the new argument `app`, a run that it takes
   over is refused to your computer's other apps that have a name. `RunChecks` gives it by itself.
   `RunTakenOverError`, `ObservedRun`, `StoredRun` and `RunResults` say `other_app`.
-- **`provider_for(machine)` makes the provider of a machine,** with the transport that reaches
-  it. The `Provider` protocol now declares `machine`, `computer`, `reach`, `cores`, `free_cores`,
-  `next_attempt`, `check_earlier` and `remove_failed_send`: a provider of your own needs them.
+- **Runs on your computer under Windows,** without WSL and with nothing to install. Make the
+  provider with `provider_for(machine)`: the runs go on when your app closes, share the cores, and
+  have the same states and results as on Linux. A cancel sends Ctrl+Break. This provider isn't a
+  `PlainProvider`: it has no `transport`. The memory isn't capped, Test connection doesn't check
+  this machine yet, and a packaged app (`.exe`) can't start a run there yet.
+- **`provider_for(machine)` makes the provider of a machine,** with the transport that reaches it,
+  if it needs one. The `Provider` protocol now declares `machine`, `computer`, `reach`, `cores`,
+  `free_cores`, `next_attempt`, `check_earlier` and `remove_failed_send`: a provider of your own
+  needs them.
 - **"Take over" is enabled for a run that your computer holds but doesn't follow,** such as after an
   app that stopped during a takeover. Give `MachinesScreen.show` the new argument `followed`, from
   the new `RunRecordTable.followed`.

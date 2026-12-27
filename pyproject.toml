@@ -193,6 +193,8 @@ omit = [
     "src/composeui_hpc/runner/bookings_remote.py",
     "src/composeui_hpc/runner/watch_remote.py",
     "src/composeui_hpc/testing/_ssh.py",
+    # the calls of Windows: tests/windows/test_win32.py runs them there
+    "src/composeui_hpc/runner/windows/win32.py",
 ]
 exclude_also = [
     "if TYPE_CHECKING:",
