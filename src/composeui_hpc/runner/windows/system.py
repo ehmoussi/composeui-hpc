@@ -137,7 +137,7 @@ class System(Protocol):
         ...
 
     def start_watcher(self, arguments: Sequence[str], way: Way) -> Optional[Started]:
-        """Start a watcher with ``arguments``, or return ``None`` when Windows refuses ``way``."""
+        """Start ``main.py`` with ``arguments``; return ``None`` when Windows refuses ``way``."""
         ...
 
     def ends_with_its_starter(self) -> bool:

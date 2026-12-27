@@ -16,6 +16,8 @@ from typing import TYPE_CHECKING, Optional
 
 import attrs
 
+from composeui_hpc.runner.windows.packaged import without_package
+
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
@@ -111,7 +113,7 @@ def merged(environment: Mapping[str, str], changes: Mapping[str, str]) -> dict[s
 
 def own_variables() -> dict[str, str]:
     """Return this process's variables, for a command that has another Python than its own."""
-    variables = merged(os.environ, {})
+    variables = merged(without_package(os.environ), {})
     # what tells a Python of a virtual environment where it is
     variables.pop("__PYVENV_LAUNCHER__", None)
     return variables

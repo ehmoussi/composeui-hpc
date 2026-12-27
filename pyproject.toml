@@ -77,7 +77,12 @@ docs = [
     "sphinx>=7.4.7",
 ]
 
+[project.entry-points.pyinstaller40]
+# how PyInstaller finds the hooks: the developer of a packaged app writes nothing
+hook-dirs = "composeui_hpc._pyinstaller:get_hook_dirs"
+
 [tool.setuptools.package-data]
+"composeui_hpc._pyinstaller" = ["rthooks.dat"]
 # what the fake ssh prints when it fails
 "composeui_hpc.testing" = ["ssh_errors/*.txt"]
 
@@ -123,6 +128,8 @@ required-imports = ["from __future__ import annotations"]
 # generics of the built-in types, no newer syntax
 "src/composeui_hpc/runner/bookings_remote.py" = ["FA100", "I002", "UP"]
 "src/composeui_hpc/runner/watch_remote.py" = ["FA100", "I002", "UP"]
+# PyInstaller loads its hooks by their path, and gives them their names
+"src/composeui_hpc/_pyinstaller/**" = ["INP001", "N999"]
 
 
 [tool.mypy]
@@ -195,6 +202,9 @@ omit = [
     "src/composeui_hpc/testing/_ssh.py",
     # the calls of Windows: tests/windows/test_win32.py runs them there
     "src/composeui_hpc/runner/windows/win32.py",
+    # PyInstaller runs them as it packages an app, and at the start of its .exe
+    "src/composeui_hpc/_pyinstaller/hook-composeui_hpc.py",
+    "src/composeui_hpc/_pyinstaller/rthooks/*.py",
 ]
 exclude_also = [
     "if TYPE_CHECKING:",

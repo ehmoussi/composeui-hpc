@@ -123,7 +123,7 @@ To send the same run to a server, only the machine and its transport change:
   missing.
 
 > **Status:** pre-alpha. Runs on a Linux server over SSH and on your computer work,
-> with or without ComposeUI. On Windows, a packaged app (`.exe`) can't run on your computer yet.
+> with or without ComposeUI.
 > WSL, SLURM and the `composeui-hpc` command are planned. The API can
 > change in any release: see [the changelog][changelog].
 

@@ -10,9 +10,9 @@ The sidebar holds the case: its folder and the fake solver's settings. Run choos
 the resources and shows the script, then sends the case. The Runs page follows the runs of the
 study, and the Machines page adds, tests and edits the machines.
 
-The app keeps its files in a folder of the user's data, or in the folder that the variable
-``COMPOSEUI_HPC_EXAMPLE_HOME`` names: ``machines.json``, the run records, the workspace of the
-local machine, and the fake solver, installed when the app starts.
+The app keeps its files in a folder of the user's data, or of the home folder on Windows, or in the
+folder that the variable ``COMPOSEUI_HPC_EXAMPLE_HOME`` names: ``machines.json``, the run records,
+the workspace of the local machine, and the fake solver, installed when the app starts.
 """
 
 from __future__ import annotations
@@ -53,7 +53,7 @@ if TYPE_CHECKING:
 
     from composeui_hpc.app import RunRecord
 
-#: the variable that names the app's folder, in place of the one in the user's data
+#: the variable that names the app's folder, in place of the usual one
 HOME_VARIABLE = "COMPOSEUI_HPC_EXAMPLE_HOME"
 #: the fake solver of the examples, which the app installs in its environments
 SOLVER = Path(__file__).resolve().with_name("solver.py")
@@ -68,7 +68,7 @@ CHECK_EVERY_S = 5.0
 
 
 def home() -> Path:
-    """Return the app's folder: ``COMPOSEUI_HPC_EXAMPLE_HOME``, else one in the user's data."""
+    """Return the app's folder: ``COMPOSEUI_HPC_EXAMPLE_HOME``, or its usual folder."""
     named = os.environ.get(HOME_VARIABLE, "")
     if named != "":
         return Path(named)
@@ -91,7 +91,7 @@ def records_file() -> Path:
 
 
 def install_solver(folder: Path) -> Path:
-    """Install the fake solver as ``<folder>/bin/fake-solver``, unless it is there already.
+    """Install the fake solver in ``<folder>/bin``, unless it is there already.
 
     Windows runs no script by its first line: a batch file, ``fake-solver.bat``, starts it there.
     Return the environment's folder, ``folder``.
@@ -135,8 +135,8 @@ def install_help(machine: hpc.Machine, environment: hpc.Environment) -> tuple[hp
     bin_folder = environment.path / "bin"
     solver = bin_folder / SOLVER_NAME
     if isinstance(machine.kind, hpc.Local):
-        text = "Start the app again: it installs the fake solver as {path}."
-        return (hpc.HelpLine(hpc.Message(text, path=solver)),)
+        text = "Start the app again: it installs the fake solver in {folder}."
+        return (hpc.HelpLine(hpc.Message(text, folder=bin_folder)),)
     if isinstance(machine.kind, hpc.WSL):
         text = "Copy {source} to {path}, then make it executable."
         return (hpc.HelpLine(hpc.Message(text, source=SOLVER, path=solver)),)

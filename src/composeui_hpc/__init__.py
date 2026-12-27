@@ -7,6 +7,7 @@ Import it as ``hpc``: ``import composeui_hpc as hpc``, then ``hpc.Machine``, ``h
 from __future__ import annotations
 
 import importlib
+import sys
 from typing import TYPE_CHECKING, Any
 
 # Each name is imported on its first use (PEP 562). So importing a module of the package, such
@@ -379,6 +380,15 @@ if not TYPE_CHECKING:
             raise AttributeError(msg)
         globals()[name] = value
         return value
+
+
+if sys.platform == "win32" and (  # pragma: no cover (in a packaged app: tests/windows makes one)
+    getattr(sys, "frozen", False) or "__compiled__" in globals()
+):
+    # an app packaged by PyInstaller or Nuitka: its .exe also plays the watcher of its runs
+    from composeui_hpc.runner.windows.packaged import play_role
+
+    play_role()
 
 
 def __dir__() -> list[str]:

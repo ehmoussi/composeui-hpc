@@ -27,7 +27,7 @@ such as an empty one to start again. The folder holds:
 - `machines.json`, the machines that you added;
 - `runs.sqlite`, the run records of your computer, shared by every study;
 - `solver/bin/fake-solver`, the fake solver, installed as the app starts: the environment `dev`
-  of the local machine. On Windows, `fake-solver.bat` starts it;
+  of the local machine. On Windows, it is `fake-solver.py`, and `fake-solver.bat` starts it;
 - `workspace/`, the run folders of the local machine.
 
 The study (`.hpcexample`) holds the views' state and the IDs of its runs.

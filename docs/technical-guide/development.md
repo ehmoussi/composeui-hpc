@@ -104,6 +104,11 @@ On a machine short of memory, set fewer test workers: `make test PYTEST_WORKERS=
   `~/.ssh/config`, keys or agent.
 - **The client-side tests** (paths, names, tar, help texts) also pass on Windows.
   The CI job `macos` runs those of the write to the disk.
+- **A packaged app:** `tests/windows/test_packaged.py` packages one with PyInstaller, on Windows,
+  where PyInstaller is installed: `uv run --with pyinstaller pytest tests/windows/test_packaged.py`.
+  Nuitka takes minutes: after a change of `runner/windows/packaged.py`, package an app with it by
+  hand, with the options of the user guide. Start a run, close the app, and check that the run goes
+  on and that no second window opens.
 - **Wait for the work, not for a time.** A test that reads what another process does waits for
   that state explicitly, never for a fixed sleep.
 

@@ -16,7 +16,8 @@ log streams, the Machines screen and Test connection, the retrieval and its view
 selector, the resources and the preview of a request, the details of a run and Retry (step 13),
 the reference app `examples/app.py` (step 14), the app's files in the run folder and the
 inputs' paths (step 15), the local machine's settings (step 16), the local machine on
-Windows (step 17), the runs of this computer under Windows (step 18), and their tests.
+Windows (step 17), the runs of this computer under Windows (step 18), Test connection, the app and
+the packaged apps there (step 19), and their tests.
 Some of the layout below is planned, not built: the worker module, the command line, WSL and
 SLURM.
 
@@ -69,6 +70,7 @@ implementation guide need it. Only the modules marked "built" exist today.
 src/composeui_hpc/
   __init__.py      # `import composeui_hpc as hpc`: the public names, imported on first use (built)
   errors.py        # every error, in one place (built)
+  _pyinstaller/    # the hooks that PyInstaller finds, for a packaged app (built)
   runner/          # the runner layer: attrs, cattrs, typing-extensions (built: __init__.py)
     model.py       # machines, environments, requests, runs, states (built)
     serialization.py  # the one cattrs Converter and its hooks, format versions (built)

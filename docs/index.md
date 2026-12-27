@@ -17,7 +17,7 @@ ComposeUI HPC runs a computation in these places:
 - **WSL**, and later **a cluster's scheduler** such as SLURM: these are planned, not built.
 
 > **Status:** pre-alpha. Runs on a Linux server over SSH and on your computer work,
-> with or without ComposeUI. On Windows, a packaged app (`.exe`) can't run on your computer yet.
+> with or without ComposeUI.
 > WSL, SLURM and the `composeui-hpc` command are planned. The API can change in any release: see
 > [the changelog](../CHANGELOG.md).
 
