@@ -12,7 +12,7 @@ import re
 import shlex
 import shutil
 import sys
-from typing import TYPE_CHECKING, Optional, TextIO, Union
+from typing import TYPE_CHECKING, Optional, Protocol, TextIO, Union
 
 import attrs
 from typing_extensions import assert_never
@@ -27,19 +27,22 @@ from composeui_hpc.runner.transport import (
     ConnectionFailedError,
     SSHErrorKind,
     SSHTransport,
+    Transport,
     TransportError,
 )
 from composeui_hpc.runner.transport.errors import decode_output
+from composeui_hpc.runner.windows.check import WindowsCommands
+from composeui_hpc.runner.windows.system import this_system
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator, Sequence
+    from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
     from pathlib import PurePosixPath
 
     from typing_extensions import TypeAlias
 
     from composeui_hpc.runner.hooks import CheckHooks, ExtraCheck
     from composeui_hpc.runner.model import Environment
-    from composeui_hpc.runner.transport import Completed, Transport
+    from composeui_hpc.runner.transport import Completed
 
 TOOLS = (
     "tar",
@@ -195,30 +198,88 @@ exit $r
 """
 
 
+class _Commands(Protocol):
+    """How the checks run their commands on the machine."""
+
+    def run(
+        self, command: Sequence[str], environment: Optional[Environment], no_folder: int
+    ) -> Completed:
+        """Run ``command``, after the setup of ``environment`` and with its ``bin`` on ``PATH``.
+
+        An empty command checks the environment alone. The code is ``no_folder`` when the
+        environment's folder is missing.
+        """
+        ...
+
+    def make_folder(self, environment: Environment) -> str:
+        """Return the command that makes the environment's folder, for a terminal."""
+        ...
+
+
+@attrs.frozen
+class _ShellCommands:
+    """The commands of a Linux machine: its ``sh`` runs them, through a transport."""
+
+    transport: Transport
+    timeout: float
+
+    def run(
+        self, command: Sequence[str], environment: Optional[Environment], no_folder: int
+    ) -> Completed:
+        if environment is not None:
+            command = _in_environment(environment, command, no_folder)
+        return self.transport.run(command, timeout=self.timeout)
+
+    def make_folder(self, environment: Environment) -> str:
+        return f"mkdir -p {shlex.quote(environment.path.as_posix())}"
+
+
+@attrs.frozen
+class _Checked:
+    """The machine that the steps check, and this computer's system, for the help."""
+
+    machine: Machine
+    commands: _Commands
+    windows: bool
+
+
 def check_machine(
     machine: Machine,
-    transport: Transport,
+    transport: Optional[Transport] = None,
     hooks: Optional[CheckHooks] = None,
     *,
     timeout: float = 60,
     windows: bool = sys.platform == "win32",
 ) -> Iterator[CheckResult]:
-    """Check ``machine`` through ``transport``, and give each step's result as it ends.
+    """Check ``machine``, and give each step's result as it ends.
 
     The steps stop at the first failure; a warning doesn't stop them. The last result is
-    ``ready`` when every step passed. ``hooks`` gives the app's version probe and its own
-    checks: a check of an environment runs with that environment, before its probe fails.
-    Hooks whose ``caps_memory`` is ``False`` skip the ``memory_cap`` step.
-    ``windows`` chooses the help for this computer's system, and fails the local machine at
-    the ``system`` step: its runs need no tool, and no transport reaches it. ``timeout`` bounds
-    each command.
+    ``ready`` when every step passed. ``transport`` reaches the machine: without it,
+    ``transport_for`` makes it, and raises ``MachinesError`` here for a machine that this version
+    can't reach. ``hooks`` gives the app's version probe and its own checks: a check of an
+    environment runs with that environment, before its probe fails. Hooks whose ``caps_memory``
+    is ``False`` skip the ``memory_cap`` step.
+    ``windows`` says that this computer runs Windows: it chooses the help, and the local machine
+    is then checked without a transport, even a given one. ``timeout`` bounds each command.
     """
+    if windows and isinstance(machine.kind, Local):
+        here = WindowsCommands(machine, this_system(), timeout)
+        return _steps(_Checked(machine, here, windows), _windows_facts(machine, here), hooks)
+    if transport is None:
+        transport = transport_for(machine, windows=windows)
+    checked = _Checked(machine, _ShellCommands(transport, timeout), windows)
+    return _steps(checked, _linux_facts(checked, transport, timeout), hooks)
+
+
+def _steps(
+    checked: _Checked,
+    first: Generator[CheckResult, None, dict[str, str]],
+    hooks: Optional[CheckHooks],
+) -> Iterator[CheckResult]:
+    """Run ``first``, the steps that read the machine's facts, then the others."""
+    machine = checked.machine
     try:
-        if _uses_ssh(machine):
-            yield _check_ssh_client(windows)
-            yield _check_login(machine, transport, timeout=timeout, windows=windows)
-        facts = _probe(machine, transport, timeout=timeout, windows=windows)
-        yield _check_system(machine, facts)
+        facts = yield from first
         cores = _cores(machine, facts)
         yield _check_cores(machine, cores)
         yield _check_folder(machine, facts, CheckStep.workspace, machine.workspace.as_posix())
@@ -230,17 +291,15 @@ def check_machine(
             # better than a version probe that fails
             own = [check for check in checks if check.environment == environment.name]
             checks = [check for check in checks if check.environment != environment.name]
-            result = _check_environment(
-                machine, transport, environment, hooks, own, timeout=timeout, windows=windows
-            )
+            result = _check_environment(checked, environment, hooks, own)
             versions.append((environment.name, result.found))
             yield result
             for check in own:
-                yield _check_extra(machine, transport, check, timeout=timeout, windows=windows)
+                yield _check_extra(checked, check)
         for check in checks:
-            yield _check_extra(machine, transport, check, timeout=timeout, windows=windows)
+            yield _check_extra(checked, check)
         if hooks is None or hooks.caps_memory:
-            yield _check_memory_cap(machine, transport, timeout=timeout, windows=windows)
+            yield _check_memory_cap(checked)
     except _Stop as stop:
         yield stop.result
         return
@@ -303,12 +362,12 @@ def run_check_command(
         _print(f"No machine is named {name!r}. The machines: {names}.", sys.stderr)
         return 2
     try:
-        transport = transport_for(machine)
+        results = check_machine(machine, hooks=hooks)
     except MachinesError as error:
         _print(str(error), sys.stderr)
         return 2
     failed = False
-    for result in check_machine(machine, transport, hooks):
+    for result in results:
         _print(_report(result), sys.stdout)
         failed = isinstance(result, CheckFailed)
     return 1 if failed else 0
@@ -397,37 +456,34 @@ def _login_again_verbose(
     return None  # pragma: no cover (a login that works a moment after it was refused)
 
 
-def _probe(
-    machine: Machine, transport: Transport, *, timeout: float, windows: bool
-) -> dict[str, str]:
-    if windows and isinstance(machine.kind, Local):
-        raise _Stop(
-            CheckFailed(
-                CheckStep.system,
-                Message(
-                    "Test connection can't check {machine} yet: it is this computer, which runs "
-                    "Windows.",
-                    machine=machine.name,
-                ),
-                (HelpLine("Its runs need no other program: start one."),),
-            )
-        )
-    completed = _run(
+def _windows_facts(
+    machine: Machine, commands: WindowsCommands
+) -> Generator[CheckResult, None, dict[str, str]]:
+    """Read the facts of this computer under Windows: its runs need no other program."""
+    yield CheckSucceeded(
         CheckStep.system,
-        machine,
-        transport,
-        [
-            "sh",
-            "-c",
-            _PROBE,
-            "sh",
-            machine.workspace.as_posix(),
-            machine.tmpdir.as_posix(),
-            *TOOLS,
-        ],
-        timeout=timeout,
-        windows=windows,
+        Message("{machine} is your computer, which runs Windows.", machine=machine.name),
     )
+    return commands.facts()
+
+
+def _linux_facts(
+    checked: _Checked, transport: Transport, timeout: float
+) -> Generator[CheckResult, None, dict[str, str]]:
+    """Log in to a Linux machine, then read its facts and check its tools."""
+    machine = checked.machine
+    if _uses_ssh(machine):
+        yield _check_ssh_client(checked.windows)
+        yield _check_login(machine, transport, timeout=timeout, windows=checked.windows)
+    facts = _probe(checked)
+    yield _check_system(machine, facts)
+    return facts
+
+
+def _probe(checked: _Checked) -> dict[str, str]:
+    machine = checked.machine
+    folders = (machine.workspace.as_posix(), machine.tmpdir.as_posix())
+    completed = _run(CheckStep.system, checked, ["sh", "-c", _PROBE, "sh", *folders, *TOOLS])
     if completed.returncode != 0:
         raise _Stop(
             CheckFailed(
@@ -606,7 +662,7 @@ def _open_to_others(mode: str) -> bool:
         return False
 
 
-def _in_environment(environment: Environment, command: Sequence[str]) -> list[str]:
+def _in_environment(environment: Environment, command: Sequence[str], no_folder: int) -> list[str]:
     """Return the argv that runs ``command`` after the environment's setup, its bin on PATH.
 
     The setup's output goes to the error output, so that the standard output is the command's.
@@ -617,7 +673,7 @@ def _in_environment(environment: Environment, command: Sequence[str]) -> list[st
         "{ :",  # a group can't be empty: an environment may have no setup line
         *environment.setup,
         "} >&2",
-        f"[ -d {path} ] || exit {_EXIT_NO_FOLDER}",
+        f"[ -d {path} ] || exit {no_folder}",
         f'export PATH={shlex.quote((environment.path / "bin").as_posix())}:"$PATH"',
     ]
     if command:
@@ -625,15 +681,11 @@ def _in_environment(environment: Environment, command: Sequence[str]) -> list[st
     return ["sh", "-c", "\n".join(lines)]
 
 
-def _check_environment(  # noqa: PLR0913 (the step's inputs)
-    machine: Machine,
-    transport: Transport,
+def _check_environment(
+    checked: _Checked,
     environment: Environment,
     hooks: Optional[CheckHooks],
     own: Sequence[ExtraCheck],
-    *,
-    timeout: float,
-    windows: bool,
 ) -> CheckSucceeded:
     """Check the environment's folder and setup, then read its version with the app's probe.
 
@@ -642,16 +694,8 @@ def _check_environment(  # noqa: PLR0913 (the step's inputs)
     """
     probe = hooks.version_probe(environment) if hooks is not None else None
     command = [probe.program, *probe.arguments] if probe is not None else []
-    step = CheckStep.environment
-    completed = _run(
-        step,
-        machine,
-        transport,
-        _in_environment(environment, command),
-        timeout=timeout,
-        windows=windows,
-        subject=environment.name,
-    )
+    step, machine = CheckStep.environment, checked.machine
+    completed = _run(step, checked, command, environment=environment, subject=environment.name)
     help_lines: tuple[HelpLine, ...] = (
         HelpLine("Check the environment's folder and setup lines, in the output below."),
     )
@@ -670,11 +714,11 @@ def _check_environment(  # noqa: PLR0913 (the step's inputs)
                     machine=machine.name,
                 )
             ),
-            HelpLine(f"mkdir -p {shlex.quote(environment.path.as_posix())}", is_command=True),
+            HelpLine(checked.commands.make_folder(environment), is_command=True),
         )
     elif completed.returncode != 0:
         for check in own:
-            _check_extra(machine, transport, check, timeout=timeout, windows=windows)
+            _check_extra(checked, check)
         message = Message(
             "The version of the environment {name} couldn't be read.", name=environment.name
         )
@@ -705,12 +749,12 @@ def _check_environment(  # noqa: PLR0913 (the step's inputs)
     )
 
 
-def _check_extra(
-    machine: Machine, transport: Transport, check: ExtraCheck, *, timeout: float, windows: bool
-) -> CheckSucceeded:
+def _check_extra(checked: _Checked, check: ExtraCheck) -> CheckSucceeded:
+    machine = checked.machine
     # the app may give its name as a plain text: it is one to translate too
     name = check.name if isinstance(check.name, Message) else Message(check.name)
     command = [check.command.program, *check.command.arguments]
+    environment: Optional[Environment] = None
     if check.environment is not None:
         environment = next(
             (env for env in machine.environments if env.name == check.environment), None
@@ -730,16 +774,7 @@ def _check_extra(
                     subject=name,
                 )
             )
-        command = _in_environment(environment, command)
-    completed = _run(
-        CheckStep.extra,
-        machine,
-        transport,
-        command,
-        timeout=timeout,
-        windows=windows,
-        subject=name,
-    )
+    completed = _run(CheckStep.extra, checked, command, environment=environment, subject=name)
     if completed.returncode != 0:
         raise _Stop(
             CheckFailed(
@@ -755,17 +790,21 @@ def _check_extra(
     )
 
 
-def _check_memory_cap(
-    machine: Machine, transport: Transport, *, timeout: float, windows: bool
-) -> Union[CheckSucceeded, CheckWarning]:
-    if machine.memory_cgroup is not None:
-        return _check_memory_cgroup(
-            machine, transport, machine.memory_cgroup, timeout=timeout, windows=windows
+def _check_memory_cap(checked: _Checked) -> Union[CheckSucceeded, CheckWarning]:
+    if isinstance(checked.commands, WindowsCommands):
+        return CheckWarning(
+            CheckStep.memory_cap,
+            Message("Memory is not capped on {machine} yet.", machine=checked.machine.name),
+            (
+                HelpLine(
+                    "A run can take more than its memory limit, and slow your computer down. To "
+                    "cap it, run on a Linux machine."
+                ),
+            ),
         )
-    command = [*_MEMORY_CAP, MEMORY_PROBE]
-    completed = _run(
-        CheckStep.memory_cap, machine, transport, command, timeout=timeout, windows=windows
-    )
+    if checked.machine.memory_cgroup is not None:
+        return _check_memory_cgroup(checked, checked.machine.memory_cgroup)
+    completed = _run(CheckStep.memory_cap, checked, [*_MEMORY_CAP, MEMORY_PROBE])
     if completed.returncode == 0:
         return CheckSucceeded(CheckStep.memory_cap, Message("Memory can be capped."))
     if completed.returncode == NO_MEMORY_LIMIT:
@@ -800,28 +839,18 @@ def _check_memory_cap(
 
 
 def _check_memory_cgroup(
-    machine: Machine,
-    transport: Transport,
-    cgroup: PurePosixPath,
-    *,
-    timeout: float,
-    windows: bool,
+    checked: _Checked, cgroup: PurePosixPath
 ) -> Union[CheckSucceeded, CheckWarning]:
     """Check that the account can cap a run in ``cgroup``, the machine's memory cgroup."""
     command = ["sh", "-c", _MEMORY_CGROUP, "sh", cgroup.as_posix()]
-    completed = _run(
-        CheckStep.memory_cap, machine, transport, command, timeout=timeout, windows=windows
-    )
+    completed = _run(CheckStep.memory_cap, checked, command)
     if completed.returncode == 0:
         return CheckSucceeded(
             CheckStep.memory_cap,
             Message("Memory can be capped in {cgroup}.", cgroup=cgroup.as_posix()),
         )
     # runs try systemd-run --user then: say whether it caps them
-    command = [*_MEMORY_CAP, MEMORY_PROBE]
-    systemd = _run(
-        CheckStep.memory_cap, machine, transport, command, timeout=timeout, windows=windows
-    )
+    systemd = _run(CheckStep.memory_cap, checked, [*_MEMORY_CAP, MEMORY_PROBE])
     if systemd.returncode == 0:
         message = Message(
             "Memory can't be capped in {cgroup}: the account can't make a cgroup there and "
@@ -853,24 +882,25 @@ def _check_memory_cgroup(
     )
 
 
-def _run(  # noqa: PLR0913 (the step's inputs)
+def _run(
     step: CheckStep,
-    machine: Machine,
-    transport: Transport,
+    checked: _Checked,
     command: Sequence[str],
     *,
-    timeout: float,
-    windows: bool,
+    environment: Optional[Environment] = None,
     subject: Optional[str] = None,
 ) -> Completed:
     """Run ``command``; a lost connection or a timeout ends the checks with its help."""
+    machine = checked.machine
     try:
-        return transport.run(command, timeout=timeout)
+        return checked.commands.run(command, environment, _EXIT_NO_FOLDER)
     except ConnectionFailedError as error:
-        result = _connection_failed(step, machine, error.kind, error.stderr, windows)
+        result = _connection_failed(step, machine, error.kind, error.stderr, checked.windows)
     except CommandTimeoutError as error:
         result = _timed_out(step, machine, error)
-    except TransportError as error:  # pragma: no cover (run raises only the two above)
+        if isinstance(checked.commands, WindowsCommands):
+            result = attrs.evolve(result, help=_WAITING_HELP)
+    except TransportError as error:  # on this computer under Windows, such as a full disk
         result = CheckFailed(step, Message(str(error)))
     raise _Stop(attrs.evolve(result, subject=subject))
 
@@ -892,6 +922,9 @@ def _timed_out(step: CheckStep, machine: Machine, error: CommandTimeoutError) ->
     )
 
 
+_WAITING_HELP = (
+    HelpLine("A setup line or the program may wait for an answer: try them in a terminal."),
+)
 _NETWORK_HELP = (HelpLine("Check the machine's address, the network or VPN, and ~/.ssh/config."),)
 
 

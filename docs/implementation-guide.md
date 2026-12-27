@@ -94,7 +94,7 @@ over the fake `ssh`.
 | 14 | `examples/app.py` | The reference app: the fake solver, locally and over SSH, with the three hooks (done) |
 | 15 | `runner/transfers.py`, `app/jobs.py` | The app's files in the run folder, and an input's path on the machine (done) |
 | 16 | `runner/machines.py`, `app/views/machines.py` | The local machine's settings: workspace, cores and environments (done) |
-| 17 | `runner/machines.py`, `runner/check.py`, `runner/providers/plain.py` | The local machine on Windows: its paths, and its runs refused by the plain provider (done) |
+| 17 | `runner/machines.py`, `runner/providers/plain.py` | The local machine on Windows: its paths, and its runs refused by the plain provider (done) |
 | 18 | `runner/windows/` | Runs on this computer under Windows, from a script (done) |
 
 Steps 1 to 11 need no ComposeUI. After step 8 the runner is usable from a script, by any app.
@@ -901,9 +901,10 @@ that a consumer that refuses the whole stream keeps its own error when `tar` suc
 
 Done: `runner/check.py` and `runner/hooks.py`.
 
-- `check_machine(machine, transport, hooks=None, *, timeout, windows) -> Iterator[CheckResult]`
-  is a generator, so the view can show each step as it ends. The steps stop at the first
-  failure; a warning doesn't stop them. The last result is `ready`, such as
+- `check_machine(machine, transport=None, hooks=None, *, timeout, windows) ->
+  Iterator[CheckResult]` gives each step as it ends, for the view. Without a transport, it makes the
+  machine's, and raises `MachinesError` at the call, not at the first step. The steps stop at the
+  first failure; a warning doesn't stop them. The last result is `ready`, such as
   "ready: 64 cores, stable — 18.1.0, dev — 18.1.0".
 - `CheckResult` is `Union[CheckSucceeded, CheckWarning, CheckFailed]`, a class per outcome
   (step 13 split it):
@@ -920,7 +921,8 @@ Done: `runner/check.py` and `runner/hooks.py`.
     The field's type makes mypy refuse an f-string. Write whole sentences: a translator can't use
     a piece of one, such as ", version {version}".
 - `windows` chooses the help for this computer's system: `ssh-copy-id` or its PowerShell
-  equivalent, `chmod 600` or `icacls`, and the agent's service.
+  equivalent, `chmod 600` or `icacls`, and the agent's service. A `Local` machine is then checked
+  without a transport (step 19).
 - The steps of §8, in order:
   1. `ssh_client`: `shutil.which("ssh")`, for an `ssh` machine only.
   2. `login`: `true` through the transport. A refused login runs again with `ssh -v`
@@ -2173,43 +2175,37 @@ Pitfalls:
   install never shows. `_local_settings` rebuilds the list at each save of the local machine;
   `save_machines` without it keeps the list. A file with versions
   read is in format 3 (`_VERSIONS_FORMAT`).
-- **No test of this computer on Windows.** Test connection reads nothing there (step 17), so
-  `environment_row` drops its note for the local machine on Windows.
 
 Tests: `tests/test_machines.py` owns the file: the settings and nothing else written, the app's
 machine of a later start showing through, a setting changed back removed, a version read kept
 while the app's environment is alike, each refused change, and settings written by hand.
-`tests/app/test_choice_views.py` drops the note for the local machine on Windows.
 `tests/app/test_machine_views.py` edits the local machine through the dialog, and refuses the
 removal of an app's environment.
 
 ### Step 17: the local machine on Windows (§8)
 
-Done: a refusal in `transport_for`, in `PlainProvider.check` and in Test connection's probe,
-and the form of the local machine's paths on Windows, in the user guide.
+Done: a refusal in `transport_for` and in `PlainProvider.check`, and the form of the local machine's
+paths on Windows, in the user guide.
 
 - `transport_for` takes `windows`, by default whether this computer runs Windows, and raises
-  `MachinesError` for a `Local` machine with it, as for WSL. The Machines screen shows the reason
-  for Test connection, not an error of `sh`. Step 18 gives this machine its provider.
+  `MachinesError` for a `Local` machine with it, as for WSL. Step 18 gives this machine its
+  provider, and step 19 its Test connection.
 - `PlainProvider` takes `windows`, as `check_machine` does: by default, whether this computer
   runs Windows. With it, `check` refuses every request for a `Local` machine with
   `RequestRefusedError`, after the request's own checks. `send` reaches `check` through
   `script()`, after `app_files`, and before any command: nothing is made.
-- `check_machine` stops a `Local` machine at the `system` step on Windows, before any command,
-  with a help line: its runs need no other program.
 
 Pitfalls:
 
 - **`sh` is missing, and says so badly.** Without the refusal, a local run on Windows fails in
-  `create_run_folder` on `sh`, and Test connection asks "is it a Linux machine with sh?" about
-  the user's own computer.
+  `create_run_folder` on `sh`.
 - **No path type.** `PurePosixPath(path.as_posix())` keeps the drive; `Path(str(p))` reads it
   back. A class of its own would serve one app and one line.
 
-Tests: `tests/test_check.py` and `tests/contract/test_provider.py` run with `windows=True` on
-each kind: the local machine is refused, a server goes on. `tests/test_machines.py` refuses the
-local machine's transport on Windows, by default too. `tests/test_machines.py` keeps
-`C:/...` folders through `machines.json`, and reads them back with `Path` on Windows.
+Tests: `tests/contract/test_provider.py` runs with `windows=True` on each kind: the local machine is
+refused, a server goes on. `tests/test_machines.py` refuses the local machine's transport on
+Windows, by default too. It keeps `C:/...` folders through `machines.json`, and reads them back with
+`Path` on Windows.
 
 ### Step 18: runs on this computer under Windows (§9)
 
@@ -2250,6 +2246,27 @@ where a watcher is a thread. `test_win32.py` checks on Windows what the fake pro
 app whose run goes on. `tests/contract/test_every_provider.py` runs the same tests on each provider.
 `specs/WindowsStart.tla` and `specs/WindowsEnd.tla` hold the start and the end, and
 `specs/windows_start_traces.py` and `specs/windows_end_traces.py` compare the code with them.
+
+### Step 19: apps on this computer under Windows (§8, §9, §14)
+
+Done: Test connection, the app layer and the reference app on this computer under Windows.
+
+- `check_machine` checks a `Local` machine on Windows through `WindowsCommands`
+  (`runner/windows/check.py`), in place of a transport. The steps are the same: `_steps` takes the
+  machine's facts from `_linux_facts` or `_windows_facts`, and each command from a `_Commands`.
+- `WindowsCommands.run` runs a command as a run's: its setup lines through `cmd.exe`, then the
+  program in a job, with a time limit. `runner/windows/command.py` holds what it shares with the
+  watcher. A program that isn't there, or can't run, gives 127 or 126, as a shell does.
+
+Pitfalls:
+
+- **For a bare name, `shutil.which` looks in the working folder first on Windows,** even with a
+  `path`. Test connection runs in the app, whose working folder can hold another version of the
+  solver: `find_program` gives `which` whole paths only.
+- **`Path(PurePosixPath("C:/..."))` loses the drive's root before Python 3.12.** Write
+  `Path(path.as_posix())`.
+
+Tests: `tests/windows/test_check.py` runs each step on the fake Windows, and on Windows.
 
 ## 4. Working rhythm
 

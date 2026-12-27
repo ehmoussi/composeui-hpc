@@ -37,7 +37,7 @@ from tests.conftest import remote_path
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
 
-    from composeui_hpc.runner.transport import Completed, Transport
+    from composeui_hpc.runner.transport import Transport
 
 # A skip of the whole module, before the module reads /sys and calls os.geteuid.
 if sys.platform != "linux":
@@ -468,36 +468,22 @@ def test_a_machine_without_sh_can_t_be_checked(
     assert "sh: not found" in _failed(results[-1]).output
 
 
-class _NoCommand(LocalTransport):
-    """A transport that fails the test on any command."""
+def test_a_server_reached_from_windows_is_checked_as_from_linux(fake_ssh: Path) -> None:
+    """Only the local machine has checks of its own there: the system checked is the server's.
 
-    @override
-    def run(
-        self, command: Sequence[str], *, timeout: float, stdin: Optional[bytes] = None
-    ) -> Completed:
-        msg = f"a command ran: {command}"
-        raise AssertionError(msg)
-
-
-def test_this_computer_on_windows_is_refused_before_any_command(
-    reach: tuple[Machine, Transport],
-) -> None:
-    """Its runs have no transport: on Windows, the local machine stops at the system's step.
-
-    A server reached from Windows goes on: the system checked is the server's.
+    Without a transport given, the machine's kind makes it.
     """
-    machine, transport = reach
+    machine = Machine(
+        name="server",
+        kind=SSH(address="server", cores=ONLINE[:1]),
+        workspace=remote_path(fake_ssh / "workspace"),
+        tmpdir=remote_path(fake_ssh),
+        environments=(),
+    )
 
-    if isinstance(machine.kind, Local):
-        results = _results(machine, _NoCommand(), windows=True)
-        assert _steps(results) == [(CheckStep.system, CheckFailed)]
-        failed = _failed(results[-1])
-        assert failed.message == (
-            "Test connection can't check server yet: it is this computer, which runs Windows."
-        )
-        assert failed.help == (HelpLine("Its runs need no other program: start one."),)
-    else:
-        assert _results(machine, transport, windows=True)[-1].step is CheckStep.ready
+    results = list(check_machine(machine, hooks=Hooks(caps_memory=False), windows=True))
+
+    assert results[-1].step is CheckStep.ready
 
 
 def test_cores_that_don_t_exist_are_named(reach: tuple[Machine, Transport]) -> None:

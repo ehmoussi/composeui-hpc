@@ -473,7 +473,7 @@ ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAli
   machine (section 13). It runs the same POSIX commands, `sh`, `setsid`, `flock` and `taskset`,
   so it needs Linux. On Windows, the local machine has no transport: it has a provider of its
   own (section 9), which `provider_for` chooses. `transport_for`, and a `PlainProvider` made by
-  hand, refuse it. Test connection doesn't check it yet.
+  hand, refuse it.
 - **The local machine's paths on Windows** keep their drive: `PurePosixPath("C:/Users/...")`,
   written from a `Path` with `as_posix()` and read back with `Path(str(path))`. No type of their
   own: the form is one line, and only the local machine's lists use it on Windows.
@@ -504,6 +504,9 @@ Checks in order, stopping at the first failure:
    limits written, and a process moved into it. If not, a warning that says whether `systemd-run
    --user` caps the runs instead. An app whose runs never ask for a memory cap skips this step: the
    warning would only ask an administrator to change the machine for nothing.
+
+This computer under Windows skips steps 1 and 2, and needs none of the tools of step 3: Test
+connection runs its commands there as a run's are, without a transport.
 
 When it succeeds: "ready: 64 cores, stable — 18.1.0, dev — 18.1.0". When it fails, it shows what
 to do:

@@ -265,7 +265,12 @@ if sys.platform == "win32":
 
         @override
         def start(
-            self, program: Program, environment: Mapping[str, str], folder: Path, log: BinaryIO
+            self,
+            program: Program,
+            environment: Mapping[str, str],
+            folder: Path,
+            log: BinaryIO,
+            errors: Optional[BinaryIO] = None,
         ) -> Command:
             shell = os.path.join(os.environ["SYSTEMROOT"], "System32", "cmd.exe")  # noqa: PTH118
             application, line = command_line(program, shell)
@@ -273,15 +278,18 @@ if sys.platform == "win32":
             information = _ProcessInformation()
             with Path(os.devnull).open("rb") as nothing:
                 output = msvcrt.get_osfhandle(log.fileno())
+                told = msvcrt.get_osfhandle((log if errors is None else errors).fileno())
                 silence = msvcrt.get_osfhandle(nothing.fileno())
                 startup = _StartupInfo()
                 startup.size = ctypes.sizeof(startup)
                 startup.flags = _USE_HANDLES
-                startup.stdin, startup.stdout, startup.stderr = silence, output, output
+                startup.stdin, startup.stdout, startup.stderr = silence, output, told
                 # in the job from its creation: there is no moment when it could escape it. It
                 # inherits these handles, and no other
                 jobs = (_HANDLE * 1)(self._handle)
-                handles = (_HANDLE * 2)(output, silence)
+                # Windows refuses a handle that is there twice
+                inherited = sorted({output, told, silence})
+                handles = (_HANDLE * len(inherited))(*inherited)
                 size = ctypes.c_size_t()
                 _KERNEL.InitializeProcThreadAttributeList(None, 2, 0, ctypes.byref(size))
                 attributes = ctypes.create_string_buffer(size.value)
@@ -296,7 +304,7 @@ if sys.platform == "win32":
                             )
                         )
                     startup.attributes = ctypes.addressof(attributes)
-                    for handle in (output, silence):
+                    for handle in inherited:
                         os.set_handle_inheritable(handle, True)  # noqa: FBT003 (positional only)
                     _checked(
                         _KERNEL.CreateProcessW(

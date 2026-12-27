@@ -8,7 +8,6 @@ an app" in ComposeUI's guide).
 from __future__ import annotations
 
 import fnmatch
-import sys
 from typing import TYPE_CHECKING, Optional
 
 import attrs
@@ -37,7 +36,7 @@ from composeui_hpc.app.jobs import NotReachable, Reach, Reachable, check_reachab
 from composeui_hpc.app.views.machines import kind_label
 from composeui_hpc.app.views.texts import text_column
 from composeui_hpc.runner.machines import match_choice
-from composeui_hpc.runner.model import Local, Machine
+from composeui_hpc.runner.model import Machine
 from composeui_hpc.runner.transport.errors import ConnectionFailedError, SSHErrorKind
 
 if TYPE_CHECKING:
@@ -119,24 +118,13 @@ class EnvironmentRow:
     note: str
 
 
-def environment_row(
-    environment: Environment,
-    tested: Sequence[str],
-    machine: Machine,
-    *,
-    windows: bool = sys.platform == "win32",
-) -> EnvironmentRow:
-    """Return the row of ``environment`` on ``machine``: its version, and a note on it.
-
-    A version unknown asks for Test connection, except on the local machine on Windows, where
-    Test connection reads none. ``windows`` says that this computer runs Windows.
-    """
+def environment_row(environment: Environment, tested: Sequence[str]) -> EnvironmentRow:
+    """Return the row of ``environment``: its version, and a note on it."""
     version = environment.version
     if version is None:
-        local_on_windows = windows and isinstance(machine.kind, Local)
         return EnvironmentRow(
             T("{name} — version unknown").format(name=environment.name),
-            "" if local_on_windows else T("Test the connection to read its version."),
+            T("Test the connection to read its version."),
         )
     note = "" if is_tested(version, tested) else T("Not tested with this app.")
     return EnvironmentRow(f"{environment.name} — {version}", note)
@@ -312,8 +300,7 @@ class MachineSelector(ContentDialogView[MachineChoice]):
             return
         self.content.title.text = self.tr("Environments on {machine}").format(machine=machine.name)
         environments.records = [
-            environment_row(environment, self._tested, machine)
-            for environment in machine.environments
+            environment_row(environment, self._tested) for environment in machine.environments
         ]
         environments.selected_rows = [0] if machine.environments else []
 

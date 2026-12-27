@@ -67,11 +67,17 @@ class Job(Protocol):
     """The processes of a run. Windows ends them all once this object's process has ended."""
 
     def start(
-        self, program: Program, environment: Mapping[str, str], folder: Path, log: BinaryIO
+        self,
+        program: Program,
+        environment: Mapping[str, str],
+        folder: Path,
+        log: BinaryIO,
+        errors: Optional[BinaryIO] = None,
     ) -> Command:
         """Start ``program`` in the job, suspended, its output in ``log``.
 
-        Raise ``OSError`` when Windows can't start it.
+        Its error output goes to ``errors``, or to ``log`` too without it. Raise ``OSError``
+        when Windows can't start it.
         """
         ...
 
