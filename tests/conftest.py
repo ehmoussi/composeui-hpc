@@ -45,7 +45,9 @@ def control_root(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
 
     The sockets' folder must stay short (``control_folder``): a test's ``tmp_path`` is too long.
     """
-    root = Path(tempfile.mkdtemp(prefix="chpc-test-", dir="/tmp"))
+    # Windows has no such socket
+    short = None if sys.platform == "win32" else "/tmp"  # noqa: S108 (private: mkdtemp makes it)
+    root = Path(tempfile.mkdtemp(prefix="chpc-test-", dir=short))
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(root))
     try:
         yield root
@@ -60,6 +62,8 @@ def fake_ssh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, control_root: Path
     The folder's real path serves as the remote one too, so that absolute paths work.
     """
     del control_root  # requested for its environment only
+    if sys.platform == "win32":
+        pytest.skip("the fake ssh needs a POSIX shell")
     # monkeypatch ends after this fixture: it must put back the PATH from before the fake ssh,
     # even when the test changes PATH again
     monkeypatch.setenv("PATH", os.environ["PATH"])

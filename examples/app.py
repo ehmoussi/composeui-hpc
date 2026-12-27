@@ -73,7 +73,9 @@ def home() -> Path:
     if named != "":
         return Path(named)
     if sys.platform == "win32":
-        data = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+        # not in AppData: a Python of the Microsoft Store writes there into a copy of its own,
+        # which the solver doesn't see
+        data = Path.home()
     elif sys.platform == "darwin":
         data = Path.home() / "Library" / "Application Support"
     else:
@@ -91,13 +93,18 @@ def records_file() -> Path:
 def install_solver(folder: Path) -> Path:
     """Install the fake solver as ``<folder>/bin/fake-solver``, unless it is there already.
 
+    Windows runs no script by its first line: a batch file, ``fake-solver.bat``, starts it there.
     Return the environment's folder, ``folder``.
     """
-    installed = folder / "bin" / SOLVER_NAME
+    on_windows = sys.platform == "win32"
+    installed = folder / "bin" / (f"{SOLVER_NAME}.py" if on_windows else SOLVER_NAME)
     if not installed.exists() or installed.read_bytes() != SOLVER.read_bytes():
         installed.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(SOLVER, installed)
     installed.chmod(0o755)
+    if on_windows:
+        lines = ("@echo off", "chcp 65001 >nul", f'"{sys.executable}" "%~dp0{installed.name}" %*')
+        installed.with_suffix(".bat").write_bytes("\r\n".join((*lines, "")).encode())
     return folder
 
 
@@ -164,12 +171,18 @@ class Hooks:
 
     def extra_checks(self, machine: hpc.Machine) -> Sequence[hpc.ExtraCheck]:
         """Return a check per environment that the fake solver is installed there."""
+        here_on_windows = sys.platform == "win32" and isinstance(machine.kind, hpc.Local)
+        find = (
+            hpc.Command("where", (SOLVER_NAME,))
+            if here_on_windows
+            else hpc.Command("sh", ("-c", f"command -v {SOLVER_NAME}"))
+        )
         return [
             hpc.ExtraCheck(
                 name=hpc.Message(
                     "{program} in {environment}", program=SOLVER_NAME, environment=environment.name
                 ),
-                command=hpc.Command("sh", ("-c", f"command -v {SOLVER_NAME}")),
+                command=find,
                 environment=environment.name,
                 help=install_help(machine, environment),
             )

@@ -2261,6 +2261,8 @@ Done: Test connection, the app layer and the reference app on this computer unde
   process is needed. `follow_log` stays the way of a script.
 - The run table shows "Running while the app is open" for a run whose watcher couldn't leave the app
   (step 18), and the preview shows `start.json`.
+- The reference app installs its solver as a `.bat` beside the script, and keeps its files in the
+  home folder.
 
 Pitfalls:
 
@@ -2271,7 +2273,9 @@ Pitfalls:
   `Path(path.as_posix())`.
 
 Tests: `tests/windows/test_check.py` runs each step on the fake Windows, and on Windows.
-`tests/app/test_windows.py` drives a run through `RunJobs`: its log, a cancel, and its results.
+`tests/app/test_windows.py` drives a run through `RunJobs`: its log, a stream that
+stops, and its results.
+`tests/app/test_example.py` drives the reference app there. The CI runs both on Windows.
 
 ## 4. Working rhythm
 

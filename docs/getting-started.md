@@ -57,8 +57,9 @@ Your computer is the machine here, so it needs what a run needs on its machine: 
 these tools: `tar`, `taskset`, `timeout`, `setsid`, `nohup`, `flock`, `tail`, `pgrep`, `pkill`
 and `python3` (3.6 or newer). macOS lacks `taskset`. The tutorial's paths and commands are those of
 Linux: on Windows, run it in WSL, or skip to
-[Run it on a server over SSH](#run-it-on-a-server-over-ssh). Your own runs can start on Windows
-itself: see [Your computer under Windows](user-guide/providers.md#your-computer-under-windows).
+[Run it on a server over SSH](#run-it-on-a-server-over-ssh). The
+[reference app](#try-the-reference-app) and your own runs start on Windows itself: see
+[Your computer under Windows](user-guide/providers.md#your-computer-under-windows).
 
 ![first_run.py describes the machine, the provider and the request (steps 1 to 3). Step 4 sends the case folder's files to the run folder on the machine and starts run.sh there. Step 5 brings back the log and the run's state. Step 6 retrieves the results into the case folder.](images/first-run.svg)
 
@@ -338,7 +339,7 @@ Open the address that the app prints. `--backend qt` shows the app in a window, 
 
 The app has two pages, **Runs** and **Machines**. The sidebar holds the case. The machine
 `local` is your computer. The app installs the fake solver there as it starts: the environment
-`dev`. This solver is a script for Linux: on Windows, run the app in WSL, or run on a server.
+`dev`.
 
 ### 2. Describe the case
 

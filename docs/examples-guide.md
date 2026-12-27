@@ -20,13 +20,14 @@ through a run, its log, its results, a retry, and a server, step by step.
 ### Its files
 
 The app keeps its files in `composeui-hpc-example/`, in your user data folder:
-`~/.local/share/` on Linux. Set `COMPOSEUI_HPC_EXAMPLE_HOME` to use another folder, such as an
-empty one to start again. The folder holds:
+`~/.local/share/` on Linux. On Windows, it is in your home folder: a Python of the Microsoft Store
+writes into a copy of `AppData` of its own. Set `COMPOSEUI_HPC_EXAMPLE_HOME` to use another folder,
+such as an empty one to start again. The folder holds:
 
 - `machines.json`, the machines that you added;
 - `runs.sqlite`, the run records of your computer, shared by every study;
 - `solver/bin/fake-solver`, the fake solver, installed as the app starts: the environment `dev`
-  of the local machine;
+  of the local machine. On Windows, `fake-solver.bat` starts it;
 - `workspace/`, the run folders of the local machine.
 
 The study (`.hpcexample`) holds the views' state and the IDs of its runs.

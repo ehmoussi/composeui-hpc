@@ -30,10 +30,11 @@ from composeui_hpc.runner.model import (
     Machine,
     TransferState,
 )
-from composeui_hpc.runner.providers import PlainProvider
+from composeui_hpc.runner.providers import provider_for
+from composeui_hpc.runner.windows.system import ProcessId, this_system
 from examples import app as example
 from tests.app.example import Example, close_apps
-from tests.app.runs import plain, run_service, stop_apps
+from tests.app.runs import run_service, stop_apps
 from tests.conftest import remote_path
 
 if TYPE_CHECKING:
@@ -43,11 +44,12 @@ if TYPE_CHECKING:
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     """Give the app a folder of its own; kill the sessions of its runs after the test."""
-    if sys.platform != "linux":
+    if sys.platform not in {"linux", "win32"}:
         pytest.skip("run.sh and Test connection need Linux, its tools and /proc")
     folder = tmp_path / "home"
     monkeypatch.setenv(example.HOME_VARIABLE, str(folder))
     monkeypatch.setenv("HOME", str(tmp_path))  # the machines' bookings
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # those of this computer under Windows
     monkeypatch.setattr(example.CHECKS, "every", 0.05)
     run_service(example.CHECKS.service)
     yield folder
@@ -55,6 +57,11 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
         stop_apps()  # the app's checks could launch a run after the kill, or read the user's home
     finally:
         for pid in tmp_path.glob("**/workspace/*/pid"):
+            if sys.platform == "win32":
+                watcher = ProcessId.read(pid.read_text())
+                if watcher is not None:
+                    this_system().kill(watcher)
+                continue
             subprocess.run(["pkill", "-KILL", "-s", pid.read_text().strip()], check=False)  # noqa: S603, S607
 
 
@@ -319,9 +326,7 @@ def test_a_run_taken_over_brings_its_results_into_the_case_s_folder(
     run_id = app.run(machine, steps=1)
     app.wait_for_transfer(run_id, TransferState.waiting_for_choice)
     provider = app.app.jobs.provider(machine)
-    PlainProvider(provider.machine, plain(provider).transport, computer="desktop").take_over(
-        app.record(run_id).ref
-    )
+    provider_for(provider.machine, computer="desktop").take_over(app.record(run_id).ref)
     here = tmp_path / "here"
     here.mkdir()
     (stored,) = provider.stored_runs().runs
@@ -429,6 +434,21 @@ def test_test_connection_tells_how_to_install_the_solver_on_a_server(
     assert ready.step is CheckStep.ready
     saved = next(m for m in app.app.machines() if m.name == machine)
     assert saved.environments[0].version == "fake solver 1.0"
+
+
+def test_test_connection_finds_the_solver_that_the_app_installed_here(
+    open_app: Callable[[], Example],
+) -> None:
+    """On your computer, nothing is left to install, also on Windows."""
+    app = open_app()
+    connection = app.main_view.pages.machines.connection
+
+    app.app.test(app.app.machines()[0])
+    app.wait(lambda: not connection.task.is_running)
+
+    assert connection.task.result is not None
+    assert connection.task.result[-1].step is CheckStep.ready
+    assert app.app.machines()[0].environments[0].version == "fake solver 1.0"
 
 
 def test_the_install_commands_reach_the_machine_s_shell_quoted() -> None:
