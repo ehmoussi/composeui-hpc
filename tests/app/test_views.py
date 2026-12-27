@@ -44,6 +44,7 @@ from composeui_hpc.runner.model import (
     TransferState,
 )
 from composeui_hpc.runner.transport.errors import SSHErrorKind
+from composeui_hpc.runner.windows.provider import ENDS_WITH_THE_APP
 from tests.app.runs import GATE, App
 
 if TYPE_CHECKING:
@@ -140,6 +141,8 @@ def test_each_state_of_a_run_shows_in_a_column_of_its_own(records: RunRecordTabl
                 execution_label(
                     RunState(ExecutionState.waiting_for_cores, T0, reason="The disk is full")
                 ),
+                # a run that the end of the app loses
+                execution_label(RunState(ExecutionState.running, T0, reason=ENDS_WITH_THE_APP)),
             ],
             id="execution",
         ),

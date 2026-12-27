@@ -61,6 +61,9 @@ The run table, with the log of the run selected, which goes on:
 - **A run that waits shows "Waiting for cores",** or "Can't start yet" when its last launch failed,
   such as on a full disk. The run's details give the reason: see
   [The details of a run](#the-details-of-a-run).
+- **A run that shows "Running while the app is open" ends with the app.** Only a run on your
+  computer under Windows can: see
+  [Your computer under Windows](providers.md#your-computer-under-windows).
 - **The selection stays on its run** when the records change.
 - **"Cancel run" is enabled only for a run that `can_cancel` accepts.** `cancel_clicked` gives the
   run's ID.
@@ -284,8 +287,8 @@ class App:
 ### The preview
 
 - **`SubmissionPreview.preview(request, provider)` shows the script that starts the run:**
-  `run.sh` on a plain machine, as the provider's `script` writes it. Nothing is sent, and
-  nothing runs on the machine.
+  `run.sh` on a plain machine, `start.json` on your computer under Windows, as the provider's
+  `script` writes it. Nothing is sent, and nothing runs on the machine.
 - **Only the run's ID and its folder differ:** they are drawn again when the run starts.
 - **The user reads, searches and copies the script.** "Run" emits `run_clicked` with the
   request.
