@@ -137,9 +137,9 @@ jobs:
       - run: uv run --locked pytest tests/test_transfers.py -k without_tarfile_s_data_filter
 
   # the client-side tests (paths, names, tar, help texts) on Windows (ROADMAP §16): the tests
-  # that run sh, run.sh or the fake ssh skip there. Without the ui extra: the app layer's
-  # tests need Linux. No coverage: the skipped tests leave lines out. A run started by hand takes
-  # Python 3.9 only
+  # that run sh, run.sh or the fake ssh skip there. The first run has no ui extra: most
+  # tests of the app layer need Linux, and a second run takes the others. No coverage: the
+  # skipped tests leave lines out. A run started by hand takes Python 3.9 only
   windows:
     runs-on: windows-latest
     timeout-minutes: 30
@@ -157,7 +157,13 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
       - run: uv sync --locked --group dev
-      - run: uv run --locked pytest tests -n auto
+      # with PyInstaller, a test packages an app, whose .exe watches its own runs
+      - run: uv run --locked --with pyinstaller python -c "import PyInstaller"
+      - run: uv run --locked --with pyinstaller pytest tests -n auto
+      # the other tests of the app layer play a Linux machine
+      - run: >-
+          uv run --locked --extra ui pytest tests/app/test_windows.py tests/app/test_example.py
+          -n auto --no-cov
 
   # macOS keeps what fsync writes in the disk's own cache: only a run there tests the request
   # that empties this cache, before the last other copy of the results goes

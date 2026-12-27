@@ -96,6 +96,7 @@ over the fake `ssh`.
 | 16 | `runner/machines.py`, `app/views/machines.py` | The local machine's settings: workspace, cores and environments (done) |
 | 17 | `runner/machines.py`, `runner/providers/plain.py` | The local machine on Windows: its paths, and its runs refused by the plain provider (done) |
 | 18 | `runner/windows/` | Runs on this computer under Windows, from a script (done) |
+| 19 | `runner/windows/`, `app/`, `_pyinstaller/` | Test connection, the app and the packaged apps on this computer under Windows (done) |
 
 Steps 1 to 11 need no ComposeUI. After step 8 the runner is usable from a script, by any app.
 
@@ -2226,8 +2227,8 @@ a request, the attempts, and the rules from the folder's files to a state.
 Pitfalls:
 
 - **The `python.exe` of a virtual environment is a launcher.** It starts the real Python in a job
-  that ends with it. `win32._python` starts the real one at once, with `__PYVENV_LAUNCHER__`, as
-  `multiprocessing` does, and the watcher takes this variable out of the command's.
+  that ends with it. `win32._main_program` starts the real one at once, with `__PYVENV_LAUNCHER__`,
+  as `multiprocessing` does, and the watcher takes this variable out of the command's.
 - **Start the watcher by the path of its file,** not with `-m`: `-m` puts the working folder first
   on the import path, and a file of the user could take a module's name.
 - **A process can't leave a job after its start without its permission.** The command is created
@@ -2249,7 +2250,8 @@ app whose run goes on. `tests/contract/test_every_provider.py` runs the same tes
 
 ### Step 19: apps on this computer under Windows (§8, §9, §14)
 
-Done: Test connection, the app layer and the reference app on this computer under Windows.
+Done: Test connection, the app layer, the reference app and the packaged apps on this computer under
+Windows.
 
 - `check_machine` checks a `Local` machine on Windows through `WindowsCommands`
   (`runner/windows/check.py`), in place of a transport. The steps are the same: `_steps` takes the
@@ -2263,9 +2265,22 @@ Done: Test connection, the app layer and the reference app on this computer unde
   (step 18), and the preview shows `start.json`.
 - The reference app installs its solver as a `.bat` beside the script, and keeps its files in the
   home folder.
+- `runner/windows/packaged.py` starts the `.exe` again with `ROLE` as its first argument, in place
+  of `python.exe main.py`. `play_role`, called at the import of `composeui_hpc`, then runs `main`
+  and ends the process. The entry point `pyinstaller40` gives PyInstaller the hooks of
+  `composeui_hpc/_pyinstaller/`: one adds the modules imported by their name and the scripts of a
+  server, the other imports `composeui_hpc` before the app's code.
 
 Pitfalls:
 
+- **A one-file `.exe` that starts itself reuses the files of the first one,** which go when the app
+  closes. `PYINSTALLER_RESET_ENVIRONMENT=1`, or no `NUITKA_*` variable, makes it unpack its own.
+- **`sys.executable` of Nuitka names a `python.exe` that isn't there.** The `.exe` is
+  `sys.argv[0]`, read at the import: the app can change its working folder later.
+- **PyInstaller sets the DLL folder of its process,** and a program that starts gets it.
+  `win32._own_dll_folder` clears it while the watcher or the command starts.
+- **An `.exe` without a console has no `sys.stdout`.** The log's reader then writes to the file
+  descriptor 1.
 - **For a bare name, `shutil.which` looks in the working folder first on Windows,** even with a
   `path`. Test connection runs in the app, whose working folder can hold another version of the
   solver: `find_program` gives `which` whole paths only.
@@ -2273,9 +2288,10 @@ Pitfalls:
   `Path(path.as_posix())`.
 
 Tests: `tests/windows/test_check.py` runs each step on the fake Windows, and on Windows.
-`tests/app/test_windows.py` drives a run through `RunJobs`: its log, a stream that
-stops, and its results.
-`tests/app/test_example.py` drives the reference app there. The CI runs both on Windows.
+`tests/app/test_windows.py` drives a run through `RunJobs`: its log, a stream that stops, and
+its results. `tests/app/test_example.py` drives the reference app there. The CI runs both on Windows.
+`tests/windows/test_packaged.py` packages an app with PyInstaller on Windows, and kills it: its run
+goes on. Nuitka is tried by hand.
 
 ## 4. Working rhythm
 

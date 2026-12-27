@@ -5,11 +5,13 @@ from __future__ import annotations
 import sys
 
 if sys.platform == "win32":
+    import contextlib
     import ctypes
     import json
     import msvcrt
     import os
     import subprocess
+    import threading
     import time
     from ctypes import wintypes
     from pathlib import Path
@@ -19,6 +21,13 @@ if sys.platform == "win32":
     from typing_extensions import override
 
     from composeui_hpc.runner.windows.command import Program, command_line
+    from composeui_hpc.runner.windows.main import MAIN
+    from composeui_hpc.runner.windows.packaged import (
+        OF_A_WATCHER,
+        ROLE,
+        executable,
+        without_package,
+    )
     from composeui_hpc.runner.windows.system import (
         Command,
         Job,
@@ -29,9 +38,10 @@ if sys.platform == "win32":
     )
 
     if TYPE_CHECKING:
-        from collections.abc import Mapping, Sequence
+        from collections.abc import Generator, Mapping, Sequence
 
     _KERNEL = ctypes.WinDLL("kernel32", use_last_error=True)
+    _DLL_FOLDER_LOCK = threading.Lock()
 
     # the flags of a process that starts
     _SUSPENDED = 0x4
@@ -165,6 +175,8 @@ if sys.platform == "win32":
         ("GenerateConsoleCtrlEvent", _BOOL, (_DWORD, _DWORD)),
         ("QueryUnbiasedInterruptTime", _BOOL, (_POINTER,)),
         ("SetThreadExecutionState", _DWORD, (_DWORD,)),
+        ("GetDllDirectoryW", _DWORD, (_DWORD, wintypes.LPWSTR)),
+        ("SetDllDirectoryW", _BOOL, (wintypes.LPCWSTR,)),
     ):
         _function = getattr(_KERNEL, _name)
         _function.restype = _result
@@ -181,6 +193,24 @@ if sys.platform == "win32":
         times = [wintypes.FILETIME() for _ in range(4)]
         _checked(_KERNEL.GetProcessTimes(handle, *map(ctypes.byref, times)))
         return int(times[0].dwHighDateTime << 32 | times[0].dwLowDateTime)
+
+    @contextlib.contextmanager
+    def _own_dll_folder() -> Generator[None]:
+        """Start a program that doesn't look for its DLLs among those of a packaged app.
+
+        PyInstaller names its folder for the whole process, and a program that starts gets it.
+        """
+        if executable() is None:
+            yield
+            return
+        with _DLL_FOLDER_LOCK:
+            folder = ctypes.create_unicode_buffer(1 << 15)
+            _KERNEL.GetDllDirectoryW(len(folder), folder)
+            _KERNEL.SetDllDirectoryW(None)
+            try:
+                yield
+            finally:
+                _KERNEL.SetDllDirectoryW(folder.value or None)
 
     def _has_ended(handle: int, seconds: float = 0) -> bool:
         return bool(_KERNEL.WaitForSingleObject(handle, round(seconds * 1000)) == _WAIT_ENDED)
@@ -306,20 +336,25 @@ if sys.platform == "win32":
                     startup.attributes = ctypes.addressof(attributes)
                     for handle in inherited:
                         os.set_handle_inheritable(handle, True)  # noqa: FBT003 (positional only)
-                    _checked(
-                        _KERNEL.CreateProcessW(
-                            application,
-                            ctypes.create_unicode_buffer(line),
-                            None,
-                            None,
-                            1,
-                            _SUSPENDED | _NEW_GROUP | _UNICODE_VARIABLES | _EXTENDED | _NO_WINDOW,
-                            ctypes.create_unicode_buffer(variables + "\0"),
-                            str(folder),
-                            ctypes.byref(startup),
-                            ctypes.byref(information),
+                    with _own_dll_folder():
+                        _checked(
+                            _KERNEL.CreateProcessW(
+                                application,
+                                ctypes.create_unicode_buffer(line),
+                                None,
+                                None,
+                                1,
+                                _SUSPENDED
+                                | _NEW_GROUP
+                                | _UNICODE_VARIABLES
+                                | _EXTENDED
+                                | _NO_WINDOW,
+                                ctypes.create_unicode_buffer(variables + "\0"),
+                                str(folder),
+                                ctypes.byref(startup),
+                                ctypes.byref(information),
+                            )
                         )
-                    )
                 finally:
                     _KERNEL.DeleteProcThreadAttributeList(attributes)
             process = ProcessId(information.pid, _created(information.process))
@@ -437,20 +472,21 @@ Write-Output $made.ProcessId
 
         @override
         def start_watcher(self, arguments: Sequence[str], way: Way) -> Optional[Started]:
-            python, variables = _python()
-            command = [python, *arguments]
+            program, variables = _main_program()
+            command = [*program, *arguments]
             if way is Way.service:
                 return self._start_by_service(command, variables)
             try:
-                process = subprocess.Popen(  # noqa: S603 (this Python, on this package's own file)
-                    command,
-                    creationflags=_NO_WINDOW | (_BREAKAWAY if way is Way.detached else 0),
-                    env=variables,
-                    cwd=Path(python).parent,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
+                with _own_dll_folder():
+                    process = subprocess.Popen(  # noqa: S603 (this Python, on this package's file)
+                        command,
+                        creationflags=_NO_WINDOW | (_BREAKAWAY if way is Way.detached else 0),
+                        env=variables,
+                        cwd=Path(program[0]).parent,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
             except PermissionError:
                 return None
             return _Child(process)
@@ -466,18 +502,24 @@ Write-Output $made.ProcessId
                 }
             )
             try:
-                done = subprocess.run(  # noqa: S603 (a constant script)
-                    ["powershell", "-NoProfile", "-NonInteractive", "-Command", _SERVICE],  # noqa: S607
-                    input=given.encode("ascii"),
-                    capture_output=True,
-                    timeout=_SERVICE_S,
-                    creationflags=_NO_WINDOW,
-                    check=False,
-                )
-            except (OSError, subprocess.TimeoutExpired):
+                with _own_dll_folder():
+                    service = subprocess.Popen(  # noqa: S603 (a constant script)
+                        ["powershell", "-NoProfile", "-NonInteractive", "-Command", _SERVICE],  # noqa: S607
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        creationflags=_NO_WINDOW,
+                    )
+            except OSError:
                 return None
-            pid = done.stdout.strip()
-            if done.returncode != 0 or not pid.isdigit():
+            with service:
+                try:
+                    output, _ = service.communicate(given.encode("ascii"), _SERVICE_S)
+                except (OSError, subprocess.TimeoutExpired):
+                    service.kill()
+                    return None
+            pid = output.strip()
+            if service.returncode != 0 or not pid.isdigit():
                 return None
             handle = _KERNEL.OpenProcess(_QUERY | _SYNCHRONIZE, 0, int(pid))
             if not handle:
@@ -512,16 +554,20 @@ Write-Output $made.ProcessId
         def keep_awake(self) -> None:
             _KERNEL.SetThreadExecutionState(_STAY_AWAKE)
 
-    def _python() -> tuple[str, dict[str, str]]:
-        """Return the Python to start, and its variables.
+    def _main_program() -> tuple[tuple[str, str], dict[str, str]]:
+        """Return the start of the command that runs ``main.py``, and its variables.
 
+        A packaged app starts itself, with files of its own: those of the app can go before.
         The ``python.exe`` of a virtual environment starts the real one in a job, and ends it with
         itself. The real one is started at once, and told of the environment, as
         ``multiprocessing`` does.
         """
+        packaged = executable()
+        if packaged is not None:
+            return (packaged, ROLE), {**without_package(os.environ), **OF_A_WATCHER}
         variables = dict(os.environ)
         real = getattr(sys, "_base_executable", None)
         if isinstance(real, str) and real and real != sys.executable:
             variables["__PYVENV_LAUNCHER__"] = sys.executable
-            return real, variables
-        return sys.executable, variables
+            return (real, str(MAIN)), variables
+        return (sys.executable, str(MAIN)), variables

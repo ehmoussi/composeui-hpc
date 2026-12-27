@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
 import subprocess
 import sys
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 
 import attrs
 import pytest
@@ -14,8 +15,9 @@ import pytest
 from composeui_hpc.runner.model import ExecutionState, Local, RunRef
 from composeui_hpc.runner.providers import provider_for
 from composeui_hpc.runner.serialization import to_json
+from composeui_hpc.runner.windows.command import Program
 from composeui_hpc.runner.windows.folder import COMMAND_PID, PID
-from composeui_hpc.runner.windows.system import ProcessId
+from composeui_hpc.runner.windows.system import ProcessId, Way
 from tests.contract.runs import DEADLINE_S, folder_of, wait_for_state
 from tests.windows.machine import (
     SOLVER,
@@ -236,3 +238,75 @@ def test_a_cancel_starts_no_other_line_of_a_batch_file(
     assert provider.states([ref])[ref].execution is ExecutionState.canceled
     assert (folder_of(ref) / "run" / "saved.txt").exists()
     assert not (folder_of(ref) / "run" / "next.txt").exists()
+
+
+def _kernel() -> ctypes.CDLL:
+    if sys.platform == "win32":
+        return ctypes.WinDLL("kernel32")
+    msg = "Only Windows runs these tests."
+    raise OSError(msg)
+
+
+def test_a_command_gets_no_dll_folder_of_a_packaged_app(
+    system: System, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PyInstaller sets one for its process, and Windows gives it to what starts: a wrong Qt."""
+    kernel = _kernel()
+    show = (
+        "import ctypes; text = ctypes.create_unicode_buffer(999); "
+        "ctypes.WinDLL('kernel32').GetDllDirectoryW(999, text); print(repr(text.value))"
+    )
+    python = Program(Path(sys.executable), ("-c", show))
+
+    def shown() -> str:
+        job, log = system.new_job(system.cores()), tmp_path / "log"
+        with log.open("wb") as output:
+            command = job.start(python, dict(os.environ), tmp_path, output)
+            command.resume()
+            assert command.ended(DEADLINE_S) == 0
+        job.close()
+        return log.read_text().strip()
+
+    kernel.SetDllDirectoryW(str(tmp_path))
+    try:
+        given = shown()
+        monkeypatch.setattr(sys, "frozen", True, raising=False)
+        packaged = shown()
+        own = ctypes.create_unicode_buffer(999)
+        kernel.GetDllDirectoryW(999, own)
+    finally:
+        kernel.SetDllDirectoryW(None)
+
+    assert given == repr(str(tmp_path))
+    assert packaged == repr("")
+    assert own.value == str(tmp_path)
+
+
+@pytest.mark.parametrize("way", [Way.detached, Way.service])
+def test_the_watcher_of_a_packaged_app_gets_no_splash_screen_and_no_dll_folder(
+    system: System, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, way: Way
+) -> None:
+    """The screen would stay as long as the run, and a DLL of the app could stop the start."""
+    kernel = _kernel()
+    given: list[str] = []
+    started: list[dict[str, str]] = []
+
+    def refused(*_: object, env: Optional[dict[str, str]] = None, **__: object) -> None:
+        folder = ctypes.create_unicode_buffer(999)
+        kernel.GetDllDirectoryW(999, folder)
+        given.append(folder.value)
+        started.append(env or {})
+        raise PermissionError
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(subprocess, "Popen", refused)
+    kernel.SetDllDirectoryW(str(tmp_path))
+    try:
+        assert system.start_watcher(("watch",), way) is None
+    finally:
+        kernel.SetDllDirectoryW(None)
+
+    assert given == [""]
+    if way is Way.detached:  # the service gets its variables from PowerShell's input
+        assert started[0]["PYINSTALLER_SUPPRESS_SPLASH_SCREEN"] == "1"
+        assert started[0]["NUITKA_SPLASH_SCREEN"] == "0"

@@ -666,6 +666,10 @@ changes. The run folder, its files and the rules that turn them into a state are
 - **The watcher leaves the job of the app,** when a terminal or an editor put the app in one that
   ends with it: by a flag at its start, else through Windows' management service (WMI). When both
   are refused, the run starts attached, and its state says so.
+- **A packaged app has no Python to start:** its `.exe` starts again as the watcher, before the
+  app's code. PyInstaller finds a hook of the library by its entry point, which runs first. With
+  Nuitka, the import of `composeui_hpc` does it. The app's developer calls nothing: a call such as
+  `multiprocessing.freeze_support()` is easy to forget, and each run would open a window.
 - **The bookings are in the home folder,** `~/.local/state/composeui-hpc`: the Python of the
   Microsoft Store sees a copy of `AppData` of its own.
 - **The memory isn't capped:** a limit of the job would refuse memory to the solver, not end it.
@@ -1540,7 +1544,8 @@ from the first version:
   - a line of `squeue` that doesn't parse: its job keeps its state, the others are updated;
   - two readers of the same exit-code file: both get the exit code.
 - **Windows and macOS:** the client-side tests (paths, names, tar, help texts) run on Windows in
-  CI, and so do the runs of this computer there. On Linux, these run on a fake of the calls of
+  CI, and so do the runs of this computer there, its Test connection, the reference app, and an app
+  packaged with PyInstaller. On Linux, the runs of this computer run on a fake of the calls of
   Windows, `tests/windows/fake.py`. On macOS, only the tests of the write to the disk
   (`F_FULLFSYNC`) run.
 - **The runner layer imports nothing from ComposeUI:** a test checks it. The worker module
@@ -1601,6 +1606,7 @@ composeui-hpc/
 ├── src/composeui_hpc/
 │   ├── __init__.py      # the `hpc` namespace: the public names, imported on first use
 │   ├── errors.py        # every error, in one place
+│   ├── _pyinstaller/    # the hooks that PyInstaller finds, for a packaged app
 │   ├── runner/          # no ComposeUI
 │   │   ├── model.py     # machines, environments, requests, runs, states
 │   │   ├── cores.py     # core lists in taskset syntax

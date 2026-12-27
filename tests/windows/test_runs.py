@@ -269,16 +269,6 @@ def test_a_batch_file_with_a_quote_in_an_argument_is_refused(provider: WindowsPr
         provider.send(attempt)
 
 
-def test_a_packaged_app_is_told_that_it_can_t_run_here_yet(
-    provider: WindowsProvider, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Started again to watch a run, it would open a second window."""
-    monkeypatch.setattr(sys, "frozen", True, raising=False)
-
-    with pytest.raises(RequestRefusedError, match="packaged app"):
-        provider.check(attempt_of(provider, "0").request)
-
-
 def test_bookings_held_or_damaged_say_so(provider: WindowsProvider, tmp_path: Path) -> None:
     """Another program holds the lock, or the file can't be read: no run starts on taken cores."""
     provider.timeout = 0.1

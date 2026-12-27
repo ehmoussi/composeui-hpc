@@ -18,6 +18,7 @@ from composeui_hpc.runner.windows.watcher import Launch, follow_log, watch
 
 WATCH = "watch"
 FOLLOW = "log"
+MAIN = Path(__file__)
 
 
 def main(arguments: list[str], system: System) -> int:
@@ -28,7 +29,8 @@ def main(arguments: list[str], system: System) -> int:
         os.chdir(bookings_folder())
         watch(system, from_json(rest[0], Launch))
         return 0
-    out = sys.stdout.buffer
+    # a packaged app with windows only has no sys.stdout
+    out = open(1, "wb") if sys.stdout is None else sys.stdout.buffer  # noqa: SIM115
 
     def write(part: bytes) -> None:
         out.write(part)

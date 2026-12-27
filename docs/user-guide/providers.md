@@ -161,12 +161,34 @@ run's cores, and ends with the watcher.
 - **It doesn't cap the memory.** The state's `memory_cap` is `uncapped` for a request with a memory
   limit.
 - **It uses at most 64 logical processors,** as the first group of Windows holds.
-- **It doesn't start from a packaged app** (PyInstaller, Nuitka) yet: `check` refuses the request.
 - **A run ends with your Windows session.** When you sign out or restart, the run shows
   `machine_stopped`, or `failed` when Windows ends the command first.
 - **A removal needs the folder's files closed.** `remove` raises `ProviderError` with the name of a
   file that another program holds open, and keeps the whole folder.
 - **A path of more than 260 characters** needs the setting "Enable Win32 long paths" of Windows.
+
+### From a packaged app
+
+An app packaged in an `.exe` has no `python.exe`: its own `.exe`, started again, is the watcher.
+This second start runs the watcher in place of your app's code, so that no second window opens.
+
+- **With PyInstaller, there is nothing to write and no option to give,** for a folder or for one
+  file. PyInstaller finds the hook that ComposeUI HPC brings, and runs it before your app's code.
+- **With Nuitka, give these two options,** for a folder (`--mode=standalone`) or for one file
+  (`--mode=onefile`). Nuitka doesn't find by itself the modules imported by their name, and the two
+  scripts that a server runs:
+
+  ```bash
+  python -m nuitka --mode=onefile --include-package=composeui_hpc.runner "--include-package-data=composeui_hpc.runner:*_remote.py" app.py
+  ```
+
+- **With Nuitka, import `composeui_hpc` at the top of your app's first file,** before it opens a
+  window or a file. The watcher takes over at this import: the code above it runs at each start of a
+  run too.
+- **The solver doesn't get the variables of the package.** A variable that leads to the files of
+  your app, such as `TCL_LIBRARY`, is removed from the run's, and so is their folder from `PATH`.
+- **A run holds the `.exe`.** Windows doesn't replace a file in use: an update of your app waits for
+  the end of the runs on your computer.
 
 ## SLURM, later
 

@@ -120,7 +120,8 @@ from composeui_hpc.runner.windows.folder import (
     read,
     say_why_not_started,
 )
-from composeui_hpc.runner.windows.main import FOLLOW, WATCH
+from composeui_hpc.runner.windows.main import FOLLOW, MAIN, WATCH
+from composeui_hpc.runner.windows.packaged import ROLE, executable
 from composeui_hpc.runner.windows.system import ProcessId, Started, System, Way
 from composeui_hpc.runner.windows.watcher import (
     START,
@@ -141,7 +142,6 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-_MAIN = Path(__file__).with_name("main.py")
 _STEP_S = 0.05
 _REMOVE_S = 5.0  # how long a removal waits for a file that another program holds open
 _AFTER_KILL_S = 10.0  # how long Windows may take to end the job of a watcher that was killed
@@ -220,12 +220,6 @@ class WindowsProvider:
         problem = batch_problem(request.command.program, request.command.arguments)
         if problem is not None:
             raise RequestRefusedError(problem)
-        if getattr(sys, "frozen", False):
-            msg = (
-                "This version doesn't run computations on this computer from a packaged app. "
-                "Run on a Linux machine over SSH."
-            )
-            raise RequestRefusedError(msg)
 
     def new_attempt(self, request: RunRequest) -> Attempt:
         """Return the first attempt of a new run of ``request``: a new run ID, and its folder."""
@@ -452,7 +446,7 @@ class WindowsProvider:
 
     def _start_watcher(self, launch: Launch, way: Way) -> Optional[Started]:
         try:
-            return self._system.start_watcher((str(_MAIN), WATCH, to_json(launch)), way)
+            return self._system.start_watcher((WATCH, to_json(launch)), way)
         except OSError as error:
             why = f"Windows can't start Python for it: {error}"
             say_why_not_started(Path(launch.folder), why)
@@ -588,7 +582,9 @@ class WindowsProvider:
         if offset < 0:
             msg = f"A log offset counts bytes from 0, not {offset}"
             raise ValueError(msg)
-        return (sys.executable, str(_MAIN), FOLLOW, str(_path(ref.folder)), str(offset))
+        packaged = executable()
+        program = (sys.executable, str(MAIN)) if packaged is None else (packaged, ROLE)
+        return (*program, FOLLOW, str(_path(ref.folder)), str(offset))
 
     def read_log(self, ref: RunRef, offset: int, receive: Callable[[bytes], object]) -> bool:
         """Give ``receive`` what the command of ``follow_log`` prints, without another process.
