@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import sys
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 import attrs
 import pytest
 
 from composeui_hpc.runner.check import CheckStep, check_machine
+from composeui_hpc.runner.machines import MachinesError
 from composeui_hpc.runner.model import (
+    SSH,
+    WSL,
     Command,
     Environment,
     Local,
@@ -19,8 +22,9 @@ from composeui_hpc.runner.model import (
     RunRef,
     RunRequest,
 )
-from composeui_hpc.runner.providers import PlainProvider, RequestRefusedError
-from composeui_hpc.runner.transport import LocalTransport
+from composeui_hpc.runner.providers import PlainProvider, RequestRefusedError, provider_for
+from composeui_hpc.runner.transport import ConnectionFailedError, LocalTransport, SSHTransport
+from tests.conftest import posix_only
 
 MACHINE = Machine(
     name="server",
@@ -45,6 +49,39 @@ def _request(
         input_folder=LocalPath("/home/user/case"),
         resources=resources,
     )
+
+
+def test_the_provider_of_a_machine_reaches_it_with_its_own_settings() -> None:
+    """The caller names no transport: the machine's kind chooses it."""
+    ssh = attrs.evolve(MACHINE, kind=SSH(address="user@server", cores=(0,)), compress=False)
+
+    provider = provider_for(ssh, computer="laptop", app="first", timeout=5, cancel_grace=2)
+
+    assert isinstance(provider, PlainProvider)
+    assert isinstance(provider.transport, SSHTransport)
+    assert (provider.transport.target, provider.transport.compress) == ("user@server", False)
+    assert (provider.machine, provider.computer, provider.app) == (ssh, "laptop", "first")
+    assert (provider.timeout, provider.cancel_grace) == (5, 2)
+
+
+def test_a_machine_that_this_version_can_t_reach_has_no_provider() -> None:
+    """The refusal comes before any run is made for it."""
+    with pytest.raises(MachinesError, match="can't reach yet"):
+        provider_for(attrs.evolve(MACHINE, kind=WSL(address="ubuntu", cores=(0,))))
+
+
+@posix_only
+def test_a_machine_that_does_not_answer_is_not_reached(
+    fake_ssh: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``reach`` says that the machine answers, or raises why it doesn't."""
+    del fake_ssh
+    provider = provider_for(attrs.evolve(MACHINE, kind=SSH(address="server", cores=(0,))))
+    provider.reach()
+
+    monkeypatch.setenv("FAKE_SSH_FAIL", "refused")
+    with pytest.raises(ConnectionFailedError):
+        provider.reach(timeout=5)
 
 
 def test_a_plain_machine_applies_every_resource() -> None:

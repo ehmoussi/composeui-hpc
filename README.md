@@ -106,7 +106,7 @@ state = provider.wait(ref)
 print(state.execution.value, state.exit_code)  # completed 0
 
 # 6. Get the results back
-files = hpc.list_results(provider.transport, ref.folder, timeout=30)
+files = provider.results(ref).files
 provider.retrieve(ref, files, here / "case")
 ```
 

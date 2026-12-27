@@ -60,7 +60,7 @@ if TYPE_CHECKING:
     from composeui.core.jobs import Job
 
     from composeui_hpc.runner.model import RunRef
-    from composeui_hpc.runner.providers.plain import PlainProvider
+    from composeui_hpc.runner.providers.base import Provider
 
 __all__ = [
     "FileRow",
@@ -205,7 +205,7 @@ class SendDialog(ContentDialogView[SendChoice]):
 
 
 def _read_missing(
-    job: Job[tuple[RemoteFile, ...], None], provider: PlainProvider, ref: RunRef, folder: Path
+    job: Job[tuple[RemoteFile, ...], None], provider: Provider, ref: RunRef, folder: Path
 ) -> tuple[RemoteFile, ...]:
     """Return the files of the run to retrieve into ``folder``: the function of a job."""
     return missing_files(read_results(job, provider, ref), provider.computer, folder)
@@ -258,7 +258,7 @@ class RetrieveDialog(ContentDialogView[RetrieveChoice]):
         files.cell_edit_applied.connect(lambda *_: self._show_total())
         self.add_check(self._check, files.cell_edit_applied, self.content.into.text_changed)
         self.accepting.connect(self._retrieve)
-        task: Task[tuple[RemoteFile, ...], [PlainProvider, RunRef, Path], None] = self.build_task(
+        task: Task[tuple[RemoteFile, ...], [Provider, RunRef, Path], None] = self.build_task(
             _read_missing, debounce=0
         )
         task.finished.connect(self._show)
@@ -269,7 +269,7 @@ class RetrieveDialog(ContentDialogView[RetrieveChoice]):
         self.rejected.connect(task.cancel)
 
     def choose(
-        self, record: RunRecord, provider: PlainProvider, into: Path, always: Sequence[str] = ()
+        self, record: RunRecord, provider: Provider, into: Path, always: Sequence[str] = ()
     ) -> None:
         """Open the dialog on the run's files to retrieve into ``into``.
 
@@ -381,7 +381,7 @@ class _FilesRead:
 
 def _read_files(
     job: Job[Optional[_FilesRead], None],
-    provider: PlainProvider,
+    provider: Provider,
     ref: RunRef,
     folders: tuple[Path, ...],
 ) -> Optional[_FilesRead]:
@@ -479,7 +479,7 @@ class RemoteFiles(VerticalView):
         buttons.copy.clicked.connect(self._copy)
         buttons.remove_copies.clicked.connect(self._remove_copies)
         buttons.remove_run.clicked.connect(self._remove_run)
-        task: Task[Optional[_FilesRead], [PlainProvider, RunRef, tuple[Path, ...]], None] = (
+        task: Task[Optional[_FilesRead], [Provider, RunRef, tuple[Path, ...]], None] = (
             self.build_task(_read_files, debounce=0)
         )
         task.finished.connect(self._show)
@@ -498,7 +498,7 @@ class RemoteFiles(VerticalView):
     def read(
         self,
         record: RunRecord,
-        provider: PlainProvider,
+        provider: Provider,
         copies: Sequence[Path] = (),
         *,
         folder: Optional[Path] = None,

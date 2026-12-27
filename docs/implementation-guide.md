@@ -674,6 +674,10 @@ Done: `runner/providers/`, and the fake solver `examples/solver.py`.
 - `base.py`: the `Provider` protocol of §9, `RequestRefusedError` (a `ValueError`) and
   `ProviderError`. The protocol has `follow_log(ref, offset)` beyond the first sketch of §9:
   it returns the argv of the log's stream, which the app layer runs with `Job.run_process`.
+- `choose.py`: `provider_for(machine, *, computer, app, timeout, cancel_grace, clock)` gives the
+  provider of a machine, with its transport. The app layer gets each provider from it, and calls
+  the methods of the protocol alone. `RunChecks.held` and `logged` leave a provider without a
+  transport as it is: it has no command to write to `remote.log`.
 - `plain.py`: `PlainProvider(machine, transport, *, computer, app, timeout, cancel_grace,
   clock)`, for `local` and `ssh` machines. Each method runs one command, with a timeout.
   - `check(request)`: refuses a request for another machine, or with an environment that the
@@ -806,8 +810,10 @@ Pitfalls:
   code alone doesn't tell which, so the run is `failed`. In a cgroup of `memory_cgroup`,
   `out_of_memory` tells them apart.
 
-Tests: `tests/contract/test_provider.py` takes a `provider` fixture, local and over the fake `ssh`,
-and runs the fake solver for real. A solver held by `--wait-for` keeps a run `running` while the
+Tests: `tests/contract/test_every_provider.py` holds what any provider keeps: it uses the
+`Provider` protocol and the run folder alone. `tests/contract/test_provider.py` holds what is
+specific to `run.sh`. Both take a `provider` fixture, local and over the fake `ssh`, and run the
+fake solver for real. A solver held by `--wait-for` keeps a run `running` while the
 test acts. The tests cover: the log followed live until the run ends, and resumed from a byte
 offset; a log that comes after its stream, followed whole; a `run.sh` killed before it makes its
 log, in a folder or a folder gone; the empty log of a run without its `pid`; a log that can't be
@@ -1075,8 +1081,8 @@ whose place a folder or a file takes, a move that fails half-way, and a hostile 
 a fake `tar`: an absolute name, `..`, a file not requested or sent twice, a symbolic link, a
 hard link out, a device, a folder, a file missing. Each hostile stream must leave nothing in
 the destination, or beside it. `tests/contract/test_provider.py` sends a case to the
-fake solver and retrieves its results, refuses inputs bigger than the free space, and checks
-that a send that fails removes the run folder.
+fake solver and retrieves its results, and checks that a send that fails removes the run folder.
+`tests/contract/test_every_provider.py` refuses inputs bigger than the free space.
 
 ### Step 9: core bookings (§9)
 
@@ -1131,8 +1137,8 @@ Done: `runner/bookings.py`, `runner/bookings_remote.py`, and the bookings in `Pl
   writes nothing. `CoreCount(total, free)` refuses a `free` above `total`.
   `PlainProvider.free_cores()` calls it. `PlainProvider.cores()` gives the count alone: the
   length of a core list, without a command, or `nproc` without `OMP_NUM_THREADS` for
-  `ALL_CORES`, the affinity's count. The `Provider` protocol doesn't declare them: SLURM
-  counts its cores in another way.
+  `ALL_CORES`, the affinity's count. The `Provider` protocol declares both, so
+  that an app counts them through `RunJobs.provider`.
 - The queue of waiting runs belongs to the app layer: each launch tries to book, so a small
   run may pass a big one. "Start next" and the line's order are in the records (step 12).
   `started_next(records, machine)` gives the run whose cores are kept: the last one moved, while it
@@ -1271,15 +1277,16 @@ booking with a damaged `bookings.json`, or on a full disk. `tests/contract/test_
 every run, with `ALL_CORES`. It runs a run on its core while the next one waits as
 `waiting_for_cores`, keeps the core of a run whose start is slower than the 5 minutes of its
 booking, frees that of a run whose start failed, shows a run booked and never launched as
-`waiting_for_cores` and starts it on its cores, refuses a second launch, refuses a run bigger than
-all the cores, or with allowed cores off the machine, before its folder is made, runs a run on its
-allowed cores, counts the cores and the free ones while a run holds one, and removes a folder that
+`waiting_for_cores` and starts it on its cores, refuses a run bigger than all the
+cores, or with allowed cores off the machine, before its folder is made, runs a run on its allowed
+cores, counts the cores and the free ones while a run holds one, and removes a folder that
 can't be marked `sent`. A run whose launch can't lock `launched` waits, without its cores. A launch
 waits for a reader of this lock. A launch killed as it makes `launched` leaves a run that waits. The
 start is on the disk also with an old `sync`. A start goes on where a hard link hides its lock. A
 start whose `launched` names another machine, or comes from an older version meanwhile, is left
 alone. A run removed as it starts says so. A launch that can't lock the bookings says why in the run
 folder. Why a launch failed is read on every computer until the next launch, and is cut to its size.
+`tests/contract/test_every_provider.py` refuses a second launch.
 `tests/app/test_jobs.py` checks the line with allowed cores: a run behind starts on its own free
 core, and doesn't take a core freed during the round of the run ahead. A run that can't start behind
 a waiting one is tried at each round. The cores are kept for the run started next, until another one
@@ -1497,7 +1504,8 @@ retrieval is refused and writes nothing, then the first app reads the remote cop
 last of two takeovers holds the run. A folder without `holder` is retrieved once taken over, and
 its run can be canceled. The first computer's cancel of a run taken over is refused and leaves no
 mark, also before `pid` is written; the new holder's cancel ends the run. Two apps of one computer
-do the same with `app=`.
+do the same with `app=`. In `tests/contract/test_every_provider.py`, the holder removes an ended
+run, twice without an error.
 With the lock held by the test, a takeover, a retrieval and a removal raise `RunBusyError` and
 change nothing. A takeover during a retrieval's stream, held by a result bigger than the pipes,
 is refused. A fake `flock` removes the folder just before the real one: the takeover and the
@@ -2069,7 +2077,8 @@ Pitfalls:
 
 Tests: `tests/test_transfers.py` owns `machine_path`: each kind of input and each reason for
 `None`. `tests/contract/test_provider.py` reads an app's file from the command, checks its
-mode, retrieves it with the results, and refuses each bad path with no folder made.
+mode, and retrieves it with the results. `tests/contract/test_every_provider.py` refuses each bad
+path, with no folder made.
 `tests/app/test_jobs.py` gives each attempt, a retry's included, its own files and paths,
 fails a run whose files can't be made, and sends them again after a drop.
 

@@ -80,8 +80,9 @@ it on each.
   codes (`124`, `137` with and without `canceled`), the `TERM`
   forwarding, `finish` running after a signal, and `exit_code` never read empty
   are owned by running the script: locally, then on the `sshd` image.
-- **Providers**: `tests/contract/test_provider.py`, parametrized over the
-  `provider` fixture (local, fake `ssh`, `sshd`). Start, follow, states, cancel
+- **Providers**: `tests/contract/test_every_provider.py` for what any provider
+  keeps, `test_provider.py` for `run.sh`, parametrized over the `provider`
+  fixture (local, fake `ssh`, `sshd`). Start, follow, states, cancel
   and take over are tested there once, not per provider. A provider-only test
   needs a code path only that provider has (`squeue` parsing, `sacct`).
 - **Transfers**: build hostile archives in the test (absolute names, `..`,

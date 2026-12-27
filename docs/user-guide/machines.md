@@ -150,7 +150,8 @@ enough. Both can be translated, as
 
 `hpc.transport_for(server)` makes the transport from the kind: `LocalTransport()` for a local
 machine, and `SSHTransport(address, compress=server.compress)` for an `ssh` one. A WSL machine
-raises `MachinesError`: this version can't reach it yet. To read a field of the kind, such as the
+raises `MachinesError`: this version can't reach it yet. `hpc.provider_for(server)` makes the
+transport and the provider in one call. To read a field of the kind, such as the
 address, check the kind first:
 
 ```python

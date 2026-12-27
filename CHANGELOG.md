@@ -20,6 +20,9 @@ release until version 1.0.
 - **`PlainProvider` takes the name of its app.** With the new argument `app`, a run that it takes
   over is refused to your computer's other apps that have a name. `RunChecks` gives it by itself.
   `RunTakenOverError`, `ObservedRun`, `StoredRun` and `RunResults` say `other_app`.
+- **`provider_for(machine)` makes the provider of a machine,** with the transport that reaches
+  it. The `Provider` protocol now declares `machine`, `computer`, `reach`, `cores`, `free_cores`,
+  `next_attempt`, `check_earlier` and `remove_failed_send`: a provider of your own needs them.
 - **"Take over" is enabled for a run that your computer holds but doesn't follow,** such as after an
   app that stopped during a takeover. Give `MachinesScreen.show` the new argument `followed`, from
   the new `RunRecordTable.followed`.
@@ -37,6 +40,9 @@ release until version 1.0.
 - **At its time limit, only the first process of a run's command gets `TERM`.** The processes that
   it started got it too. They now get theirs once the first one has ended. A shell script that traps
   `TERM` must pass it on to its solver, or the solver can be killed before it saves its results.
+- **`RunJobs.provider` and `RunChecks.provider` give a `Provider`,** no longer typed
+  `PlainProvider`. The object is the same. To read its `transport` or its `app`, check first that it
+  is a `PlainProvider`, or a type checker refuses it.
 - The records move to version 10 as they open. An app with an older ComposeUI HPC then refuses them.
 
 ### Fixed

@@ -15,7 +15,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
     from pathlib import Path, PurePosixPath
 
-    from composeui_hpc.runner.model import RunRequest
+    from composeui_hpc.runner.bookings import CoreCount
+    from composeui_hpc.runner.model import Machine, Resources, RunRequest
     from composeui_hpc.runner.transfers import FileList
 
 
@@ -166,6 +167,13 @@ class RunTakenOverError(ProviderError):
         self.other_app = other_app
 
 
+class KeptRunError(ProviderError):
+    """The folder of a send that didn't end well is kept: its run was launched or taken over.
+
+    The app layer tells it apart from the other errors of ``remove_failed_send``.
+    """
+
+
 class RunBusyError(ProviderError):
     """Another app retrieves the run or takes it over now: try again once it has ended."""
 
@@ -216,12 +224,43 @@ class WaitingForCoresError(Exception):
 
 
 class Provider(Protocol):
-    """Starts, follows and cancels runs on a machine, through its transport.
+    """Starts, follows and cancels runs on a machine.
 
     Each call blocks, and each command it runs has a timeout: call it from a worker thread,
     never from the main thread of an app. A transport error, such as a lost connection, is
     raised as it is: it never changes a run's execution state.
     """
+
+    @property
+    def machine(self) -> Machine:
+        """The machine that the runs are on."""
+        ...
+
+    @property
+    def computer(self) -> str:
+        """The name of this computer in the run folders."""
+        ...
+
+    def reach(self, *, timeout: Optional[float] = None) -> None:
+        """Raise a transport error if the machine doesn't answer.
+
+        It waits for ``timeout`` seconds at most, the provider's own by default.
+        """
+        ...
+
+    def cores(self) -> int:
+        """Return the number of the machine's cores that runs may use.
+
+        Raise ``ProviderError`` when they can't be read.
+        """
+        ...
+
+    def free_cores(self) -> CoreCount:
+        """Return the machine's cores that runs may use, and those that no run of the user holds.
+
+        It books nothing. Raise ``BookingError`` when the bookings can't be read.
+        """
+        ...
 
     def check(self, request: RunRequest) -> None:
         """Raise ``RequestRefusedError`` or ``UnsupportedResourcesError`` if ``request`` can't run.
@@ -232,6 +271,21 @@ class Provider(Protocol):
 
     def new_attempt(self, request: RunRequest) -> Attempt:
         """Return the first attempt of a new run of ``request``: a new run ID, and its folder."""
+        ...
+
+    def next_attempt(self, previous: Attempt, resources: Resources) -> Attempt:
+        """Return the attempt after ``previous``, with ``resources``, in a folder of its own.
+
+        Nothing is made on the machine.
+        """
+        ...
+
+    def check_earlier(self, request: RunRequest) -> int:
+        """Check that the machine can copy the request's inputs from earlier runs; return bytes.
+
+        Raise ``EarlierRunGoneError`` for an earlier run folder that is gone, and
+        ``RequestRefusedError`` with the reason for the others.
+        """
         ...
 
     def start(
@@ -370,6 +424,15 @@ class Provider(Protocol):
         Raise ``RunTakenOverError`` when another computer or app holds it, ``ProviderError`` when
         the run goes on, and ``UnreadableError`` for a folder that nothing proves the companion
         made: the folder is then kept. A folder gone already stays so.
+        """
+        ...
+
+    def remove_failed_send(self, ref: RunRef) -> None:
+        """Remove the folder that a send that didn't end well left, if its run is still its own.
+
+        Raise ``KeptRunError``, the ``ProviderError`` of
+        ``composeui_hpc.runner.providers.base``, for a run that was launched or taken over, and
+        the errors of ``remove``: the folder is then kept.
         """
         ...
 

@@ -20,6 +20,7 @@ from composeui_hpc.runner.providers.base import (
     UnreadableFolder,
     WaitingForCoresError,
 )
+from composeui_hpc.runner.providers.choose import provider_for
 from composeui_hpc.runner.providers.plain import PlainProvider
 
 __all__ = [
@@ -40,4 +41,5 @@ __all__ = [
     "StoredSizes",
     "UnreadableFolder",
     "WaitingForCoresError",
+    "provider_for",
 ]

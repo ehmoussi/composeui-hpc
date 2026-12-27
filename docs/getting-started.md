@@ -165,7 +165,7 @@ print(state.execution.value, state.exit_code)  # completed 0
 
 ### 6. Get the results back
 
-`list_results` lists the files that the command wrote, and `provider.retrieve` copies them into
+`provider.results` lists the files that the command wrote, and `provider.retrieve` copies them into
 a local folder: here, the study's own folder, `case/`. `retrieve` checks every file before it
 writes anything.
 
@@ -174,7 +174,7 @@ than make it: in an app, the study was moved or deleted, and the user chooses wh
 results go.
 
 ```python
-files = hpc.list_results(provider.transport, ref.folder, timeout=30)
+files = provider.results(ref).files
 provider.retrieve(ref, files, here / "case")
 ```
 
@@ -226,7 +226,7 @@ state = provider.wait(ref)
 print(state.execution.value, state.exit_code)  # completed 0
 
 # 6. Get the results back
-files = hpc.list_results(provider.transport, ref.folder, timeout=30)
+files = provider.results(ref).files
 provider.retrieve(ref, files, here / "case")
 ```
 
@@ -270,7 +270,7 @@ ssh user@server.example.org true          # must print nothing and ask nothing
 If you gave the key a passphrase, unlock it once per session with `ssh-add`: ComposeUI HPC
 can't type it for you.
 
-Then change only the machine and the transport. The rest of the script stays the same, with
+Then change only the machine and the provider. The rest of the script stays the same, with
 `machine="server"` in the request.
 
 ```python
@@ -286,7 +286,7 @@ machine = hpc.Machine(
     tmpdir=PurePosixPath("/tmp"),
     environments=(hpc.Environment(name="system", path=PurePosixPath("/usr")),),
 )
-provider = hpc.PlainProvider(machine, hpc.transport_for(machine))
+provider = hpc.provider_for(machine)
 ```
 
 - **`hpc.SSH`** is the kind of a machine reached with `ssh`. It holds the fields that only this
@@ -298,8 +298,8 @@ provider = hpc.PlainProvider(machine, hpc.transport_for(machine))
   of the server. Each run is pinned to its share of them, and two of your runs never share a
   core. When none are free, `start` raises
   `WaitingForCoresError`: see [Wait for cores](user-guide/runs.md#wait-for-cores).
-- **`hpc.transport_for(machine)`** makes the transport from the machine's kind: here an
-  `SSHTransport`, with the machine's `compress`.
+- **`hpc.provider_for(machine)`** makes the provider and its transport from the machine's kind: here
+  a `PlainProvider` through an `SSHTransport`, with the machine's `compress`.
 
 The server needs Linux, `sh`, and these tools: `tar`, `taskset`, `timeout`, `setsid`, `nohup`,
 `flock`, `tail`, `pgrep`, `pkill` and `python3` (3.6 or newer). To cap a run's memory, it also needs

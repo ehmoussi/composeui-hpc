@@ -50,6 +50,7 @@ from composeui_hpc.runner.providers.base import (
     SIZES_TIMEOUT_S,
     EarlierRunGoneError,
     FolderSize,
+    KeptRunError,
     ObservedRun,
     ProviderError,
     RemoteCopyGoneError,
@@ -669,7 +670,8 @@ os.replace(path + ".tmp", path)
 """
 
 
-def _now() -> datetime:
+def utc_now() -> datetime:
+    """Return the time now, in UTC: a provider's clock unless its caller gives another."""
     return datetime.now(timezone.utc)
 
 
@@ -697,7 +699,7 @@ class PlainProvider:
         app: Optional[str] = None,
         timeout: float = 30,
         cancel_grace: float = CANCEL_GRACE_S,
-        clock: Callable[[], datetime] = _now,
+        clock: Callable[[], datetime] = utc_now,
         windows: bool = sys.platform == "win32",
     ) -> None:
         """Run on ``machine`` through ``transport``; ``windows`` says that this computer is."""
@@ -752,6 +754,13 @@ class PlainProvider:
                 "the machine."
             )
             raise RequestRefusedError(msg)
+
+    def reach(self, *, timeout: Optional[float] = None) -> None:
+        """Run ``true`` on the machine: raise a transport error if it doesn't answer.
+
+        ``timeout`` bounds it, the provider's own by default.
+        """
+        self.transport.run(["true"], timeout=self.timeout if timeout is None else timeout)
 
     def cores(self) -> int:
         """Return the number of the machine's cores that runs may use.
@@ -1243,6 +1252,16 @@ class PlainProvider:
         """
         _remove(self, ref)
 
+    def remove_failed_send(self, ref: RunRef) -> None:
+        """Remove the folder that a send that didn't end well left, if its run is still its own.
+
+        Another computer can have taken the run over and computed it since, and another session
+        of this one taken it back: ``remove`` would then remove what they follow, and its
+        results. Raise ``KeptRunError`` for a run that was launched or taken over, and the errors
+        of ``remove``: the folder is then kept.
+        """
+        _remove(self, ref, launched=False)
+
     def _record(self, ref: RunRef, names: Sequence[PurePosixPath], destination: Path) -> None:
         """Add a retrieval of ``names`` by this computer to ``retrieved``, or log why not.
 
@@ -1333,7 +1352,7 @@ class PlainProvider:
         """
         ref = RunRef(machine=self.machine.name, folder=folder)
         with contextlib.suppress(TransportError, ProviderError, UnreadableError):
-            remove_failed_send(self, ref)
+            _remove(self, ref, launched=False)
 
     def _environment(self, name: str) -> Environment:
         for environment in self.machine.environments:
@@ -1424,21 +1443,6 @@ def _remove(provider: PlainProvider, ref: RunRef, *, launched: bool = True) -> N
     if removed.returncode != 0:
         msg = f"The run in {folder} couldn't be removed: {decode_output(removed.stderr)}"
         raise ProviderError(msg)
-
-
-class KeptRunError(ProviderError):
-    """The folder of a send that didn't end well is kept: its run was launched or taken over."""
-
-
-def remove_failed_send(provider: PlainProvider, ref: RunRef) -> None:
-    """Remove the folder that a send that didn't end well left, if its run is still its own.
-
-    Another computer can have taken the run over and computed it since, and another session of
-    this one taken it back: ``remove`` would then remove what they follow, and its results. Raise
-    ``KeptRunError`` for a run that was launched or taken over, and the errors of ``remove``: the
-    folder is then kept.
-    """
-    _remove(provider, ref, launched=False)
 
 
 def _tenths(seconds: float) -> int:

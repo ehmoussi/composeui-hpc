@@ -1,16 +1,22 @@
 # Providers
 
-A *provider* starts, follows and cancels runs on a machine, through its transport. Each kind of
-machine has its provider. They all have the same methods, so the code that starts and follows a
-run doesn't change from one to the other.
+A *provider* starts, follows and cancels runs on a machine. Each kind of machine has its provider.
+They all have the same methods, so the code that starts and follows a run doesn't change from one to
+the other.
 
 The example uses `server`, a `Machine` that [Machines and environments](machines.md) describes:
 
 ```python
 import composeui_hpc as hpc
 
-provider = hpc.PlainProvider(server, hpc.transport_for(server))
+provider = hpc.provider_for(server)
 ```
+
+`hpc.provider_for(machine)` chooses the provider from the machine's kind, with the transport that
+reaches it. It takes [the settings of the provider](#the-plain-provider) except `windows`, such as
+`timeout`, and raises `MachinesError` for a machine that this version can't reach. To give a
+transport of your own, such as a `LoggingTransport`, make the provider yourself:
+`hpc.PlainProvider(server, transport)`.
 
 | Provider | Machines | Status |
 | --- | --- | --- |
@@ -20,13 +26,18 @@ provider = hpc.PlainProvider(server, hpc.transport_for(server))
 ## The methods of a provider
 
 Each method blocks until the machine has answered, and each command it runs has a timeout.
-`check`, `new_attempt` and `script` run nothing on the machine:
+`check`, `new_attempt`, `next_attempt` and `script` run nothing on the machine:
 
 | Method | What it does |
 | --- | --- |
 | `check(request)` | Refuses a request that the machine can't run. Runs nothing on the machine |
 | `new_attempt(request)` | Gives the first attempt of a new run: a run ID and a folder |
+| `next_attempt(previous, resources)` | Gives the attempt after `previous`, with other resources, in a folder of its own. Runs nothing on the machine |
 | `script(attempt)` | Gives the script that `send` writes to start the attempt: `run.sh` on a plain machine. Runs nothing on the machine |
+| `reach(timeout)` | Raises a transport error if the machine doesn't answer |
+| `cores()` | Gives the number of the machine's cores that runs may use. A core list is counted without a command |
+| `free_cores()` | Gives a `CoreCount`: the cores that runs may use (`total`), and those that none of your runs holds now (`free`). It books nothing |
+| `check_earlier(request)` | Checks that the machine can copy the inputs that the request takes from earlier runs, and gives their size in bytes |
 | `start(attempt, inputs, progress)` | Calls `send`, then `launch` |
 | `send(attempt, inputs, progress)` | Makes the run folder and sends the inputs, without starting the run. A failure removes the run folder, if the machine still answers and nobody took the run over |
 | `launch(attempt)` | Starts a run whose inputs are sent. On a plain machine, it books the run's cores first: call it again for a run that waits for them |
@@ -41,18 +52,12 @@ Each method blocks until the machine has answered, and each command it runs has 
 | `retrieve(ref, files, destination, progress)` | Retrieves the results of a run that your computer holds |
 | `copy(ref, files, destination, progress)` | Copies the files of a run that goes on, as they are now. Records no retrieval |
 | `remove(ref)` | Removes the run folder of a run that your computer holds and that has ended |
+| `remove_failed_send(ref)` | Removes the folder that a failed send left, unless its run was launched or taken over |
 | `cancel(ref)` | Stops a run that your computer holds, and returns once it has ended |
 
-The `Provider` protocol declares these methods. Annotate with `hpc.Provider` the code that
-works with any provider.
-
-`PlainProvider` also counts the cores of its machine, as its bookings do. The `Provider`
-protocol doesn't declare these methods: a scheduler counts its cores in another way.
-
-| Method | What it does |
-| --- | --- |
-| `cores()` | Gives the number of the machine's cores that runs may use. A core list is counted without a command |
-| `free_cores()` | Gives a `CoreCount`: the cores that runs may use (`total`), and those that none of your runs holds now (`free`). It books nothing |
+The `Provider` protocol declares these methods, and two attributes: `machine`, and `computer`, the
+name of your computer in the run folders. Annotate with `hpc.Provider` the code that works with any
+provider.
 
 ## The plain provider
 
@@ -85,6 +90,7 @@ no open port. [Test connection](test-connection.md) checks each tool.
 
 - **`computer`** names your computer in `request.json` and in the bookings. By default,
   `platform.node()`.
+- **`app`** names your app among those of your computer: see [Stored runs](stored-runs.md).
 - **`timeout`** bounds each command of the provider, and the wait for `run.sh` to start (30 s by
   default). Some commands can take longer, as they wait for a lock: a launch three times as long,
   and `free_cores`, a takeover, a removal and the record of a retrieval twice. A cancel adds its

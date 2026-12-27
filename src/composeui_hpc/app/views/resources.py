@@ -29,8 +29,7 @@ from typing_extensions import override
 
 from composeui_hpc.runner.cores import format_cores, parse_cores
 from composeui_hpc.runner.model import Resources, RunRequest, UnsupportedResourcesError
-from composeui_hpc.runner.providers.base import RequestRefusedError
-from composeui_hpc.runner.providers.plain import PlainProvider
+from composeui_hpc.runner.providers.base import Provider, RequestRefusedError
 
 __all__ = ["ResourcesDialog", "duration_value", "memory_text", "memory_value", "time_text"]
 
@@ -147,7 +146,7 @@ class _Editing:
     """The request whose resources the dialog shows, and its machine's provider."""
 
     request: RunRequest
-    provider: PlainProvider
+    provider: Provider
 
 
 @define_view
@@ -183,7 +182,7 @@ class ResourcesDialog(ContentDialogView[ResourcesForm]):
         )
         self.accepting.connect(self._choose)
 
-    def edit(self, request: RunRequest, provider: PlainProvider) -> None:
+    def edit(self, request: RunRequest, provider: Provider) -> None:
         """Open the dialog on the resources of ``request``, for its machine's ``provider``."""
         self._editing = _Editing(request, provider)
         resources = request.resources

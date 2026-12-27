@@ -56,7 +56,7 @@ if TYPE_CHECKING:
     from composeui_hpc.app import RunRecord
     from composeui_hpc.runner.locks import FileClaim
     from composeui_hpc.runner.model import Attempt, Machine, RunRef
-    from composeui_hpc.runner.providers import RunResults
+    from composeui_hpc.runner.providers import Provider, RunResults
     from composeui_hpc.runner.transfers import RemoteFile
 
 ENDED_TRANSFERS = (
@@ -258,7 +258,7 @@ def test_a_retry_right_after_the_choice_of_files_is_accepted(
     entered, release = threading.Event(), threading.Event()
     provider = RunJobs.provider
 
-    def held(jobs: RunJobs, name: str) -> PlainProvider:
+    def held(jobs: RunJobs, name: str) -> Provider:
         # the retrieval's thread asks for the provider first: it waits before it records
         if threading.current_thread() is not threading.main_thread() and not entered.is_set():
             entered.set()

@@ -20,9 +20,10 @@ starts, follows and cancels runs through a transport.
 | `hpc.SSH` | `SSHTransport(address)`: the system's `ssh`, as a process | `PlainProvider` |
 | `hpc.Local` | `LocalTransport()`: a process on your computer, from its argv, without a shell | `PlainProvider` |
 
-`hpc.transport_for(machine)` makes the transport that the machine's kind needs. The examples of
-this page use a server reached over SSH. [Machines and environments](machines.md) explains each
-field of a machine:
+`hpc.transport_for(machine)` makes the transport that the machine's kind needs.
+[`hpc.provider_for(machine)`](providers.md) makes the transport and the provider in one call. The
+examples of this page use a server reached over SSH. [Machines and environments](machines.md)
+explains each field of a machine:
 
 ```python
 from pathlib import PurePosixPath

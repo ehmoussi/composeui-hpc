@@ -33,7 +33,7 @@ from composeui_hpc.runner.model import (
 from composeui_hpc.runner.providers import PlainProvider
 from examples import app as example
 from tests.app.example import Example, close_apps
-from tests.app.runs import run_service, stop_apps
+from tests.app.runs import plain, run_service, stop_apps
 from tests.conftest import remote_path
 
 if TYPE_CHECKING:
@@ -319,7 +319,7 @@ def test_a_run_taken_over_brings_its_results_into_the_case_s_folder(
     run_id = app.run(machine, steps=1)
     app.wait_for_transfer(run_id, TransferState.waiting_for_choice)
     provider = app.app.jobs.provider(machine)
-    PlainProvider(provider.machine, provider.transport, computer="desktop").take_over(
+    PlainProvider(provider.machine, plain(provider).transport, computer="desktop").take_over(
         app.record(run_id).ref
     )
     here = tmp_path / "here"
