@@ -507,6 +507,15 @@ def test_a_kind_without_its_fields_or_with_others_is_refused(
         serialization.from_json(json.dumps(data), Machine)
 
 
+def test_a_machine_without_its_kind_is_refused() -> None:
+    """A file written by hand can leave ``kind`` out: the message names it."""
+    data = json.loads(serialization.to_json(SSH_MACHINE))
+    del data["kind"]
+
+    with pytest.raises(serialization.UnreadableError, match=r"required field missing @ \$\.kind"):
+        serialization.from_json(json.dumps(data), Machine)
+
+
 def test_cores_left_out_are_all_the_cores_of_a_local_machine_only() -> None:
     """A remote machine needs its cores in the file, a core list or all; a local one doesn't."""
     data = json.loads(serialization.to_json(SSH_MACHINE))

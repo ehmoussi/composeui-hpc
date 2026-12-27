@@ -440,9 +440,8 @@ def _probe(
         )
     facts: dict[str, str] = {}
     for line in decode_output(completed.stdout).splitlines():
-        key, sep, value = line.partition("=")
-        if sep:
-            facts[key] = value.strip()
+        key, _, value = line.partition("=")
+        facts[key] = value.strip()
     return facts
 
 

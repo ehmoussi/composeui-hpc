@@ -104,6 +104,15 @@ def test_wait_for_a_run_folder_gone_gives_unknown_at_once(provider: Provider) ->
     assert provider.wait(gone, timeout=DEADLINE_S).execution is ExecutionState.unknown
 
 
+def test_wait_goes_on_while_the_state_of_the_run_can_t_be_read(provider: Provider) -> None:
+    """A state that can't be read isn't an end: the timeout says that none was seen."""
+    ref = ended_run(provider)
+    (folder_of(ref) / "exit_code").write_text("x\ty\n")
+
+    with pytest.raises(TimeoutError, match="Last state seen: nothing"):
+        provider.wait(ref, poll=0.02, timeout=0.1)
+
+
 def test_request_json_names_the_computer_that_started_the_run(provider: Provider) -> None:
     """Another computer that finds the run reads who started it, and the attempt."""
     attempt = make_attempt(provider)

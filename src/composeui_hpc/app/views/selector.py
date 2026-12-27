@@ -335,5 +335,6 @@ class MachineSelector(ContentDialogView[MachineChoice]):
 
     def _choose(self) -> None:
         machine, environment = self.selected_machine, self.selected_environment
-        if machine is not None and environment is not None:
+        # the check refuses the dialog without both
+        if machine is not None and environment is not None:  # pragma: no branch
             self.chosen.emit(machine.name, environment.name)

@@ -118,6 +118,17 @@ def test_the_file_list_leaves_out_the_exclusions_and_adds_the_external_inputs(
     assert files.local_files()[0].path == tmp_path / "library" / "a.txt"
 
 
+@posix_only
+def test_a_pipe_in_the_input_folder_is_no_input(tmp_path: Path) -> None:
+    """A pipe that a solver left behind is skipped, and doesn't stop the send."""
+    _write(tmp_path, {"case.json": b"{}"})
+    os.mkfifo(tmp_path / "solver.pipe")
+
+    files = build_file_list(tmp_path)
+
+    assert [file.name for file in files.files] == [P("inputs/case.json")]
+
+
 @needs_links
 def test_links_inside_the_folder_are_sent_as_their_files(tmp_path: Path) -> None:
     """A link to a file or a folder inside is sent under its own name; a loop is skipped."""
@@ -601,6 +612,20 @@ def test_the_results_land_in_place_and_nothing_is_left_beside(
     assert sorted(path.name for path in destination.iterdir()) == ["kept.txt", "log", "results"]
     assert counts
     assert counts[-1] >= 256 * 9
+
+
+@posix_only
+def test_the_retrieval_of_no_file_leaves_the_destination_as_it_is(
+    transport: Transport, tmp_path: Path
+) -> None:
+    """``tar`` refuses to make an empty archive: nothing to retrieve is no failure."""
+    folder = remote_path(_run_folder(tmp_path, {"log": b"done\n"}))
+    destination = tmp_path / "study"
+    _write(destination, {"kept.txt": b"mine"})
+
+    retrieve(transport, folder, [], destination, "run-1")
+
+    assert [path.name for path in destination.iterdir()] == ["kept.txt"]
 
 
 @posix_only

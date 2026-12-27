@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import errno
 import fnmatch
+import itertools
 import os
 import platform
 import re
@@ -583,11 +584,10 @@ def _check_place(destination: Path, name: PurePosixPath) -> None:
     """
     target = destination.joinpath(*name.parts)
     taken = target if target.is_dir() else None
-    for parent in target.parents:
-        if parent == destination:
-            break
-        if parent.exists() and not parent.is_dir():
-            taken = parent
+    for parent in name.parents:  # up to ``destination`` itself, which is a folder
+        place = destination.joinpath(*parent.parts)
+        if place.exists() and not place.is_dir():
+            taken = place
     if taken is not None:
         what = "folder" if taken.is_dir() else "file"
         msg = f"The {what} {taken} takes the place of the result {name}. Nothing was retrieved."
@@ -617,10 +617,8 @@ def sync_files(
     folders: set[Path] = set()
     for path, root in files:
         _sync(path, os.O_RDWR if windows else os.O_RDONLY)  # Windows refuses it read-only
-        for folder in path.parents:
-            folders.add(folder)
-            if folder == root:
-                break
+        folders.add(root)
+        folders.update(itertools.takewhile(root.__ne__, path.parents))
     if not windows:
         for folder in folders:
             _sync_folder(folder)

@@ -184,7 +184,7 @@ class SendDialog(ContentDialogView[SendChoice]):
         return FileList(tuple(file for file in self._files.files if file.name not in left_out))
 
     def _send(self) -> None:
-        if self._request is not None:
+        if self._request is not None:  # pragma: no branch (it opens from ``confirm`` only)
             self.send_clicked.emit(self._request, self.kept())
 
     def _show_total(self) -> None:

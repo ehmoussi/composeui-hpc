@@ -180,6 +180,9 @@ markers = [
     "sshd: end to end on a real sshd (tests/sshd/); skipped without Docker or a machine",
 ]
 
+[tool.coverage.run]
+branch = true
+
 [tool.coverage.report]
 # every line and branch: a new one comes with its test, or a pragma saying why
 fail_under = 100
@@ -197,4 +200,7 @@ exclude_also = [
     "if __name__ == .__main__.:",
     # reached only by a value that mypy already refuses
     "assert_never\\(",
+]
+partial_also = [
+    "if not TYPE_CHECKING:",  # always true when the code runs
 ]

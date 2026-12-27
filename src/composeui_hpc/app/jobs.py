@@ -1000,20 +1000,18 @@ class _FewReports:
     def __init__(self, report: Callable[[int], None]) -> None:
         self._report = report
         self._shown_at = -math.inf
-        self._held: Optional[int] = None  # the last count, while it isn't reported
+        self._done = 0
 
     def __call__(self, done: int) -> None:
+        self._done = done
         now = time.monotonic()
-        if now - self._shown_at < _SHOW_EVERY_S:
-            self._held = done
-            return
-        self._shown_at, self._held = now, None
-        self._report(done)
+        if now - self._shown_at >= _SHOW_EVERY_S:
+            self._shown_at = now
+            self._report(done)
 
     def last(self) -> None:
-        """Report the last count, unless it is reported already."""
-        if self._held is not None:
-            self._report(self._held)
+        """Report the last count, also when it is reported already."""
+        self._report(self._done)
 
 
 class RunJobs:

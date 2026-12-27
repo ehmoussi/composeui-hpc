@@ -373,8 +373,8 @@ cases already known to matter are in `ROADMAP.md` §16.
   or `docs/` runs there, or follows `<!-- not run -->`. The `documentation-style` skill says
   how to write one.
 - `make test` fails below 100% coverage of lines and branches (`fail_under` in
-  `pyproject.toml`). A new line comes with its test, or with a `# pragma: no cover` that says
-  why no test reaches it.
+  `pyproject.toml`). A new line or branch comes with its test, or with a `# pragma: no cover` or
+  `# pragma: no branch` that says why no test reaches it.
 - **No network in the ordinary tests.** The fake `ssh` of `composeui_hpc.testing`, and later the
   fake `wsl.exe` of `tests/fake/` (§16), play the machine in a temporary folder, and a test makes
   them fail in a given way. Tests that need the `sshd` image or ComposeUI are marked, and skip
