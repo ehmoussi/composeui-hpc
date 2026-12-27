@@ -29,7 +29,7 @@ from composeui_hpc.runner.model import RunRequest, UnsupportedResourcesError
 from composeui_hpc.runner.providers.base import RequestRefusedError
 
 if TYPE_CHECKING:
-    from composeui_hpc.runner.providers.plain import PlainProvider
+    from composeui_hpc.runner.providers.base import Provider
 
 __all__ = ["SubmissionPreview"]
 
@@ -68,7 +68,7 @@ class SubmissionPreview(ContentDialogView[PreviewContent]):
         self.add_check(self._check_request)
         self.accepting.connect(self._run)
 
-    def preview(self, request: RunRequest, provider: PlainProvider) -> None:
+    def preview(self, request: RunRequest, provider: Provider) -> None:
         """Open the dialog on the script of ``request``, written by its machine's ``provider``.
 
         A request that the machine refuses, such as for an environment it lacks, shows why,

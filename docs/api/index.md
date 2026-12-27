@@ -28,11 +28,11 @@ provider = hpc.PlainProvider(machine, hpc.LocalTransport())
 | Machines | `Machine`, `Local`, `SSH`, `WSL`, `ALL_CORES`, `MachineKind`, `Environment`, `load_machines`, `update_machines`, `save_machines`, `export_machine`, `import_machine`, `SharedMachine`, `diff_machine`, `check_change`, `with_versions`, `transport_for` | [machines](machines.md), [model](model.md) |
 | A study's choice | `choose_machine`, `match_choice`, `MachineChoice`, `EnvironmentChoice`, `ChoiceMatch` | [machines](machines.md) |
 | Core lists | `parse_cores`, `format_cores` | [cores](cores.md) |
-| Core counts | `CoreCount`, `PlainProvider.cores`, `PlainProvider.free_cores` | [bookings](bookings.md), [providers](providers.md) |
-| Runs and states | `RunRequest`, `Command`, `Resources`, `LocalPath`, `Run`, `Attempt`, `RunRef`, `new_run_id`, `RunState`, `ExecutionState`, `TransferState`, `ConnectionState`, `PlainProvider`, `Provider` | [model](model.md), [providers](providers.md) |
+| Core counts | `CoreCount`, `Provider.cores`, `Provider.free_cores` | [bookings](bookings.md), [providers](providers.md) |
+| Runs and states | `RunRequest`, `Command`, `Resources`, `LocalPath`, `Run`, `Attempt`, `RunRef`, `new_run_id`, `RunState`, `ExecutionState`, `TransferState`, `ConnectionState`, `Provider`, `provider_for`, `PlainProvider` | [model](model.md), [providers](providers.md) |
 | Transports | `SSHTransport`, `LocalTransport`, `LoggingTransport`, `Transport` | [transport](transport.md) |
 | Transfers | `build_file_list`, `FileList`, `list_results`, `machine_path`, `RemoteFile` | [transfers](transfers.md) |
-| Inputs from an earlier run | `EarlierInput`, `earlier_path`, `PlainProvider.check_earlier` | [model](model.md), [runfolder](runfolder.md), [providers](providers.md) |
+| Inputs from an earlier run | `EarlierInput`, `earlier_path`, `Provider.check_earlier` | [model](model.md), [runfolder](runfolder.md), [providers](providers.md) |
 | The app's queues | `next_transfers`, `QueuedTransfer` | [transfers](transfers.md) |
 | Test connection | `check_machine`, `CheckResult`, `CheckSucceeded`, `CheckWarning`, `CheckFailed`, `CheckStep`, `found_versions`, `CheckHooks`, `ExtraCheck`, `HelpLine`, `Message` | [check](check.md), [hooks](hooks.md) |
 | Saving | `to_json`, `from_json` | [serialization](serialization.md) |

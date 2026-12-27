@@ -1,4 +1,4 @@
-"""The provider contract: start, follow, states, cancel and finding a run again, on each provider.
+"""The plain provider's contract: what is specific to ``run.sh``, on each transport.
 
 Each test runs the fake solver of ``examples/`` for real, detached, on the local machine and
 over the fake ``ssh``.
@@ -7,7 +7,6 @@ over the fake ``ssh``.
 from __future__ import annotations
 
 import contextlib
-import functools
 import json
 import logging
 import os
@@ -22,7 +21,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Callable, Optional, Union
+from typing import TYPE_CHECKING, Callable, Optional
 
 import attrs
 import pytest
@@ -40,8 +39,6 @@ from composeui_hpc.runner.bookings import (
 )
 from composeui_hpc.runner.bookings_remote import LAUNCH_GRACE_S
 from composeui_hpc.runner.model import (
-    ALL_CORES,
-    SSH,
     Attempt,
     Command,
     EarlierInput,
@@ -49,7 +46,6 @@ from composeui_hpc.runner.model import (
     ExecutionState,
     Local,
     LocalPath,
-    Machine,
     MemoryCap,
     Resources,
     RunRef,
@@ -72,12 +68,10 @@ from composeui_hpc.runner.providers import (
     WaitingForCoresError,
     plain,
 )
-from composeui_hpc.runner.providers.plain import remove_failed_send
 from composeui_hpc.runner.runfolder import (
     EXIT_CANCELED_BEFORE_START,
     NEVER_SENT,
     NEVER_SENT_DAYS,
-    FolderState,
     RequestFile,
     Retrieval,
     RunFolderError,
@@ -89,14 +83,10 @@ from composeui_hpc.runner.runfolder import (
 from composeui_hpc.runner.serialization import (
     NewerFormatError,
     UnreadableError,
-    from_versioned_json,
     to_json,
     to_versioned_json,
 )
 from composeui_hpc.runner.transfers import (
-    FileList,
-    ListedFile,
-    NotEnoughSpaceError,
     PartlyRetrievedError,
     RemoteFile,
     build_file_list,
@@ -105,123 +95,32 @@ from composeui_hpc.runner.transfers import (
 from composeui_hpc.runner.transport import (
     CommandTimeoutError,
     ConnectionFailedError,
-    LocalTransport,
     SSHErrorKind,
-    SSHTransport,
     TransferError,
 )
 from composeui_hpc.runner.watch_remote import TERM_SENDING, TERM_SENT
 from tests.conftest import CAPS_MEMORY, has_waiter, kill_starting, remote_path
+from tests.contract.conftest import transport_of
+from tests.contract.runs import DEADLINE_S, GATE, OBSERVED_AT
+from tests.contract.runs import booked as _booked
+from tests.contract.runs import ended_run as _ended
+from tests.contract.runs import folder_of as _folder
+from tests.contract.runs import make_attempt as _attempt
+from tests.contract.runs import start as _start
+from tests.contract.runs import wait_for_state as _wait_for_state
 
 if sys.platform == "linux":
     import fcntl
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Iterator, Sequence
+    from collections.abc import Generator, Sequence
     from concurrent.futures import Future
 
-    from composeui_hpc.runner.transport import Completed, Transport
+    from composeui_hpc.runner.transport import Completed
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "linux", reason="run.sh needs setsid, GNU tail and timeout, and /proc"
 )
-
-SOLVER = Path(__file__).resolve().parents[2] / "examples" / "solver.py"
-OBSERVED_AT = datetime(2026, 12, 5, 14, 0, tzinfo=timezone.utc)
-DEADLINE_S = 30
-GATE = "release"  # the file in the run folder that lets a held solver end
-
-
-_HOLDING_KILL = (
-    "kill() { "
-    'if [ "$1" = -0 ] && [ -e ../hold_reaped ] && ! command kill -0 "$2" 2>/dev/null; then '
-    ": > ../holding_reaped; "
-    "while [ -e ../hold_reaped ]; do sleep 0.02; done; "
-    "fi; "
-    'command kill "$@"; }'
-)
-
-
-def _transport(machine: Machine) -> Transport:
-    kind = machine.kind
-    return SSHTransport(kind.address) if isinstance(kind, SSH) else LocalTransport()
-
-
-@pytest.fixture(params=["local", "ssh"])
-def provider(
-    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> Iterator[PlainProvider]:
-    """Return a provider of each kind; kill the session of each run it started, after the test.
-
-    Its runs are booked among all the cores of this computer, in the test's own bookings.
-    """
-    monkeypatch.setenv("HOME", str(tmp_path))  # the machine's bookings
-    kind: Union[Local, SSH]
-    if request.param == "ssh":
-        root = request.getfixturevalue("fake_ssh")
-        assert isinstance(root, Path)
-        kind = SSH(address="server", cores=ALL_CORES)
-    else:
-        root, kind = tmp_path / "machine", Local()
-        root.mkdir()
-    workspace = root / "workspace"
-    workspace.mkdir()
-    machine = Machine(
-        name="server",
-        kind=kind,
-        workspace=remote_path(workspace),
-        tmpdir=remote_path(root),
-        environments=(
-            Environment(name="dev", path=PurePosixPath("/opt/solver")),
-            # a setup line that blocks, as a slow module load: run.sh's trap waits for its end
-            Environment(
-                name="slow setup",
-                path=PurePosixPath("/opt/solver"),
-                setup=("touch ../in_setup; sleep 600",),
-            ),
-            # each kill of run.sh, its trap's included, written to the run folder's "kills"
-            Environment(
-                name="kill logged",
-                path=PurePosixPath("/opt/solver"),
-                setup=('kill() { echo "kill $*" >> ../kills; command kill "$@"; }',),
-            ),
-            # run.sh's check that its child is gone, held while the run folder's "hold_reaped"
-            # exists: the command has ended, and run.sh has not reached chpc_finish
-            Environment(
-                name="reap held",
-                path=PurePosixPath("/opt/solver"),
-                setup=(_HOLDING_KILL,),
-            ),
-        ),
-    )
-    yield PlainProvider(
-        machine,
-        _transport(machine),
-        computer="laptop",
-        cancel_grace=1,
-        clock=lambda: OBSERVED_AT,
-    )
-    # the session outlives run.sh: the solver is in it too
-    for pid in workspace.glob("*/pid"):
-        subprocess.run(["pkill", "-KILL", "-s", pid.read_text().strip()], check=False)  # noqa: S603, S607
-
-
-def _attempt(
-    provider: PlainProvider, *solver_args: str, run_id: str = "run-1", environment: str = "dev"
-) -> Attempt:
-    request = RunRequest(
-        machine="server",
-        environment=environment,
-        command=Command(sys.executable, (str(SOLVER), *solver_args)),
-        input_folder=LocalPath("/home/user/case"),
-    )
-    return Attempt(
-        run_id=run_id, number=1, request=request, folder=provider.machine.workspace / run_id
-    )
-
-
-def _start(provider: PlainProvider, *solver_args: str, run_id: str = "run-1") -> RunRef:
-    return provider.start(_attempt(provider, *solver_args, run_id=run_id))
 
 
 def _start_held(provider: PlainProvider, *solver_args: str) -> RunRef:
@@ -244,10 +143,6 @@ def _make_folder(provider: PlainProvider, *solver_args: str, run_id: str = "run-
         f"{min(os.sched_getaffinity(0))}\n"
     )
     return RunRef("server", attempt.folder)
-
-
-def _folder(ref: RunRef) -> Path:
-    return Path(ref.folder.as_posix())  # the fake machine shares this file system
 
 
 def _wait_for_file(path: Path) -> None:
@@ -274,32 +169,6 @@ def _wait_for_log(ref: RunRef, text: str) -> None:
     while not (log.exists() and text in log.read_text(encoding="utf-8")):
         if time.monotonic() > deadline:
             msg = f"{text!r} never reached the log of {ref.folder}"
-            raise AssertionError(msg)
-        time.sleep(0.02)
-
-
-def _booked(ref: RunRef) -> str:
-    """Return the cores that the run's booking wrote for ``run.sh``."""
-    return (_folder(ref) / "cores").read_text().strip()
-
-
-def _wait_for_state(provider: PlainProvider, ref: RunRef, *wanted: ExecutionState) -> RunState:
-    """Wait until the run is in one of ``wanted``, and its folder has written all of it.
-
-    ``run.sh`` writes ``exit_code``, then ``state``: a read between the two has the end, and
-    the native state before it. A later read would differ.
-    """
-    deadline = time.monotonic() + DEADLINE_S
-    while True:
-        state = provider.states([ref]).get(ref)
-        if (
-            state is not None
-            and state.execution in wanted
-            and (state.exit_code is None or state.native == FolderState.ended.value)
-        ):
-            return state
-        if time.monotonic() > deadline:
-            msg = f"{ref.folder} never reached {wanted}; last seen: {state}"
             raise AssertionError(msg)
         time.sleep(0.02)
 
@@ -484,44 +353,6 @@ def test_a_log_that_can_t_be_read_fails_its_stream(provider: PlainProvider) -> N
     assert b"run/log" in completed.stderr
 
 
-def test_a_new_attempt_is_the_first_of_a_new_run_in_the_workspace(
-    provider: PlainProvider,
-) -> None:
-    """Its run ID comes from the provider's clock; two runs of one second get two IDs."""
-    request = _attempt(provider).request
-
-    first = provider.new_attempt(request)
-    second = provider.new_attempt(request)
-
-    assert first.number == 1
-    assert first.request == request
-    assert first.run_id.startswith(f"{OBSERVED_AT:%Y%m%d-%H%M%S}-")
-    assert first.folder == provider.machine.workspace / first.run_id
-    assert second.run_id != first.run_id
-    labelled = provider.new_attempt(attrs.evolve(request, label="beam"))
-    assert labelled.run_id.startswith(f"beam-{OBSERVED_AT:%Y%m%d-%H%M%S}-")
-
-
-@pytest.mark.parametrize(
-    ("solver_args", "execution", "exit_code"),
-    [((), ExecutionState.completed, 0), (("--exit-code", "3"), ExecutionState.failed, 3)],
-)
-def test_wait_returns_the_state_once_the_run_has_ended(
-    provider: PlainProvider,
-    solver_args: tuple[str, ...],
-    execution: ExecutionState,
-    exit_code: int,
-) -> None:
-    """The first state that no longer changes, the exit code with it."""
-    attempt = provider.new_attempt(_attempt(provider, "--step-time", "0.1", *solver_args).request)
-    ref = provider.start(attempt)
-
-    state = provider.wait(ref, poll=0.02, timeout=DEADLINE_S)
-
-    assert state.execution is execution
-    assert state.exit_code == exit_code
-
-
 def test_wait_gives_up_after_its_timeout_and_the_run_goes_on(provider: PlainProvider) -> None:
     """The error names the last state seen; the run is left running."""
     ref = _start_held(provider)
@@ -532,34 +363,6 @@ def test_wait_gives_up_after_its_timeout_and_the_run_goes_on(provider: PlainProv
     finally:
         (_folder(ref) / GATE).touch()
     assert provider.wait(ref, poll=0.02, timeout=DEADLINE_S).execution is ExecutionState.completed
-
-
-def test_wait_for_a_run_folder_gone_gives_unknown_at_once(provider: PlainProvider) -> None:
-    """A removed run never ends: ``wait`` says so rather than wait for ever."""
-    gone = RunRef("server", provider.machine.workspace / "gone")
-
-    assert provider.wait(gone, timeout=DEADLINE_S).execution is ExecutionState.unknown
-
-
-def test_request_json_names_the_computer_that_started_the_run(provider: PlainProvider) -> None:
-    """Another computer that finds the run reads who started it, and the attempt."""
-    attempt = _attempt(provider)
-
-    provider.start(attempt)
-
-    request_json = (_folder(RunRef("server", attempt.folder)) / "request.json").read_text()
-    assert from_versioned_json(request_json, RequestFile) == RequestFile(attempt, "laptop")
-
-
-def test_a_failed_command_gives_its_exit_code(provider: PlainProvider) -> None:
-    """A command that exits with 3 is ``failed``, with its code and a reason that says it."""
-    ref = _start(provider, "--exit-code", "3")
-
-    state = _wait_for_state(provider, ref, ExecutionState.failed)
-
-    assert state.exit_code == 3
-    assert state.reason is not None
-    assert "3" in state.reason
 
 
 def test_the_script_of_an_attempt_is_the_run_sh_that_send_writes(provider: PlainProvider) -> None:
@@ -670,50 +473,6 @@ def test_the_app_s_files_are_beside_the_command_and_come_back_with_the_results(
     ]
     assert (tmp_path / "settings" / "mesh.txt").read_bytes() == b"fine"
     assert json.loads((tmp_path / "result.json").read_text())["steps"] == 2
-
-
-@pytest.mark.parametrize("provider", ["local"], indirect=True)
-@pytest.mark.parametrize(
-    "names",
-    [
-        ("",),
-        ("/etc/x",),
-        ("../x",),
-        ("a/../../x",),
-        ("log",),
-        ("log/x",),
-        ("log\0x",),
-        ("a\\b",),
-        ("a", "./a"),
-        ("a/b", "a"),
-    ],
-)
-def test_an_app_s_file_outside_the_working_folder_is_refused_before_the_send(
-    provider: PlainProvider, names: tuple[str, ...]
-) -> None:
-    """No path leaves ``run/`` or takes the log's place, and none is given twice.
-
-    Nor is a file the folder of another: ``tar`` would fail on the machine, after the folder.
-    """
-    with pytest.raises(ValueError, match="app's file"):
-        provider.send(_attempt(provider), files=dict.fromkeys(names, b""))
-
-    assert list(Path(provider.machine.workspace.as_posix()).iterdir()) == []
-
-
-def test_inputs_bigger_than_the_free_space_make_no_run_folder(
-    provider: PlainProvider, tmp_path: Path
-) -> None:
-    """The refusal gives both sizes, before anything is made on the machine."""
-    (tmp_path / "case.json").write_text("{}")
-    inputs = FileList(
-        (ListedFile(tmp_path / "case.json", PurePosixPath("inputs/case.json"), 10**18),)
-    )
-
-    with pytest.raises(NotEnoughSpaceError, match="GB needed"):
-        provider.send(_attempt(provider), inputs=inputs)
-
-    assert list(Path(provider.machine.workspace.as_posix()).iterdir()) == []
 
 
 @pytest.mark.parametrize("provider", ["ssh"], indirect=True)
@@ -910,19 +669,6 @@ def test_a_run_folder_that_can_t_be_marked_sent_is_removed(
     assert list(Path(provider.machine.workspace.as_posix()).iterdir()) == []
 
 
-def test_a_run_sent_waits_unlaunched_until_launch_starts_it(provider: PlainProvider) -> None:
-    """``send`` books and starts nothing: the app decides when the run starts."""
-    attempt = _attempt(provider)
-    ref = RunRef(provider.machine.name, attempt.folder)
-
-    provider.send(attempt)
-
-    assert provider.states([ref])[ref].execution is ExecutionState.waiting_for_cores
-    assert not (_folder(ref) / "cores").exists()
-    assert provider.launch(attempt) == ref
-    _wait_for_state(provider, ref, ExecutionState.completed)
-
-
 def _pinned(provider: PlainProvider, cores: tuple[int, ...]) -> PlainProvider:
     """Return the provider of the same machine with a core list: its runs are booked."""
     machine = attrs.evolve(provider.machine, kind=attrs.evolve(provider.machine.kind, cores=cores))
@@ -1040,15 +786,6 @@ def test_a_run_booked_and_never_launched_waits_and_starts_on_its_cores(
     pinned.launch(attempt)
     assert _wait_for_state(pinned, ref, ExecutionState.completed).cores == str(core)
     assert (_folder(ref) / "run" / "log").read_text().splitlines()[0].endswith(f"cores {core}")
-
-
-def test_a_run_that_has_started_is_never_launched_again(provider: PlainProvider) -> None:
-    """A second launch would run the command twice: its booking refuses it."""
-    attempt = _attempt(provider, "--wait-for", f"../{GATE}")
-    provider.start(attempt)
-
-    with pytest.raises(BookingError, match="started already"):
-        provider.launch(attempt)
 
 
 def _refuse_its_pid(provider: PlainProvider, attempt: Attempt) -> Path:
@@ -1686,7 +1423,7 @@ def test_a_second_provider_finds_the_run_from_its_folder_alone(provider: PlainPr
     It cancels the run once it has taken it over.
     """
     _start_held(provider)
-    other = PlainProvider(provider.machine, _transport(provider.machine), computer="desktop")
+    other = PlainProvider(provider.machine, transport_of(provider.machine), computer="desktop")
     ref = RunRef("server", provider.machine.workspace / "run-1")
 
     assert other.states([ref])[ref].execution is ExecutionState.running
@@ -1707,33 +1444,6 @@ def test_a_second_provider_finds_the_run_from_its_folder_alone(provider: PlainPr
 
 # ---------------------------------------------------------------------------------------------
 # States
-
-
-def test_states_reads_each_run_apart(
-    provider: PlainProvider, caplog: pytest.LogCaptureFixture
-) -> None:
-    """A folder gone is ``unknown``; a file that doesn't parse leaves only its run out, logged."""
-    good = _start(provider, run_id="good")
-    bad = _start(provider, run_id="bad")
-    _wait_for_state(provider, good, ExecutionState.completed)
-    _wait_for_state(provider, bad, ExecutionState.completed)
-    (_folder(bad) / "exit_code").write_text("x\ty\n")
-    gone = RunRef("server", provider.machine.workspace / "gone")
-
-    with caplog.at_level(logging.WARNING):
-        states = provider.states([gone, bad, good])
-
-    assert states == {
-        gone: RunState(
-            ExecutionState.unknown,
-            OBSERVED_AT,
-            reason="The remote copy no longer exists (perhaps retrieved from another computer).",
-        ),
-        good: RunState(
-            ExecutionState.completed, OBSERVED_AT, native="ended", exit_code=0, cores=_booked(good)
-        ),
-    }
-    assert "x y" in caplog.text
 
 
 @pytest.mark.parametrize("cores", ["", "-", "3-1", "x\ty\n", None])
@@ -2830,15 +2540,6 @@ def test_a_cancel_refuses_a_pid_file_without_a_process_id(provider: PlainProvide
         provider.cancel(ref)
 
 
-def test_a_cancel_of_a_folder_gone_does_nothing(provider: PlainProvider) -> None:
-    """A run folder removed, or retrieved and removed elsewhere: nothing is left to stop."""
-    gone = RunRef("server", provider.machine.workspace / "gone")
-
-    provider.cancel(gone)
-
-    assert not _folder(gone).exists()
-
-
 # ---------------------------------------------------------------------------------------------
 # The orders of writes and reads that a reader on the machine relies on. A fake tool first on
 # PATH holds a process at the exact step, while the test acts.
@@ -3334,18 +3035,12 @@ def _other(provider: PlainProvider, computer: str, *, timeout: float = DEADLINE_
     """Return the provider of another app, on ``computer``, with its own connection."""
     return PlainProvider(
         provider.machine,
-        _transport(provider.machine),
+        transport_of(provider.machine),
         computer=computer,
         timeout=timeout,
         cancel_grace=1,
         clock=lambda: OBSERVED_AT,
     )
-
-
-def _ended(provider: PlainProvider) -> RunRef:
-    ref = _start(provider)
-    _wait_for_state(provider, ref, ExecutionState.completed)
-    return ref
 
 
 def _app(provider: PlainProvider, app: str) -> PlainProvider:
@@ -3479,7 +3174,7 @@ def test_a_run_taken_over_by_an_app_leaves_the_other_apps_of_its_computer(
     study = _empty_folder(tmp_path / "study")
     with pytest.raises(RunTakenOverError, match="Another app on this computer"):
         first.retrieve(ref, files, study)
-    for remove in (first.remove, functools.partial(remove_failed_send, first)):
+    for remove in (first.remove, first.remove_failed_send):
         with pytest.raises(RunTakenOverError, match="Another app on this computer"):
             remove(ref)
     assert [run.other_app for run in first.stored_runs().runs] == [True]
@@ -3720,29 +3415,6 @@ def test_a_run_that_can_t_be_read_is_never_taken_over(
     assert (_folder(ref) / "holder").read_text() == "laptop\n"
 
 
-def test_a_run_folder_gone_can_t_be_taken_over_or_retrieved(
-    provider: PlainProvider, tmp_path: Path
-) -> None:
-    """Removed, perhaps after a retrieval elsewhere: a state to show, not a failure.
-
-    A folder without its working folder has no results to list: that one is an error.
-    """
-    ref = RunRef("server", provider.machine.workspace / "gone")
-    empty = RunRef("server", provider.machine.workspace / "empty")
-    _folder(empty).mkdir()
-
-    with pytest.raises(RemoteCopyGoneError):
-        provider.results(ref)
-    with pytest.raises(ProviderError, match="couldn't be listed"):
-        provider.results(empty)
-    with pytest.raises(RemoteCopyGoneError):
-        provider.take_over(ref)
-    with pytest.raises(RemoteCopyGoneError):
-        provider.retrieve(
-            ref, (RemoteFile(PurePosixPath("log"), 1),), _empty_folder(tmp_path / "study")
-        )
-
-
 @pytest.mark.parametrize("operation", ["take over", "retrieve", "remove"])
 def test_a_run_folder_removed_just_before_the_lock_is_gone(
     provider: PlainProvider,
@@ -3844,7 +3516,7 @@ def test_a_takeover_that_a_full_disk_refuses_leaves_the_folder_to_its_send(
         _app(_other(provider, "desktop"), "first").take_over(ref)
 
     assert (_folder(ref) / "holder").read_text() == "laptop\n"
-    remove_failed_send(provider, ref)
+    provider.remove_failed_send(ref)
     assert not _folder(ref).exists()
 
 
@@ -3898,17 +3570,6 @@ def test_a_tar_that_fails_on_the_machine_is_a_transfer_error(
 
 # ---------------------------------------------------------------------------------------------
 # Remove
-
-
-def test_the_holder_removes_a_run_that_has_ended(provider: PlainProvider) -> None:
-    """The remote copy goes; a second removal, as from another app, does nothing."""
-    ref = _ended(provider)
-
-    provider.remove(ref)
-    provider.remove(ref)
-
-    assert not _folder(ref).exists()
-    assert provider.stored_runs() == StoredRuns()
 
 
 _KEPT: dict[str, tuple[type[Exception], str]] = {
@@ -3990,7 +3651,7 @@ def test_an_attempt_canceled_or_removed_is_never_sent_again(
         desktop.cancel(ref)
         provider.take_over(ref)
     if how == "canceled":
-        remove_failed_send(provider, ref)  # what the send does before its next try
+        provider.remove_failed_send(ref)  # what the send does before its next try
     elif not ended:
         provider.remove(ref)
 
@@ -4000,13 +3661,6 @@ def test_an_attempt_canceled_or_removed_is_never_sent_again(
     assert not isinstance(raised.value, RunFolderExistsError)
     assert not _folder(ref).exists()
     assert provider.stored_runs() == StoredRuns()  # what the removal left isn't a run
-
-
-def test_the_removal_of_an_ended_run_by_its_sender_leaves_nothing(provider: PlainProvider) -> None:
-    """Its computer knows that the run ended: the workspace doesn't fill with a file per run."""
-    provider.remove(_ended(provider))
-
-    assert list(Path(provider.machine.workspace.as_posix()).iterdir()) == []
 
 
 def test_a_run_that_goes_on_is_seen_alive_through_another_path(
@@ -4105,7 +3759,7 @@ def test_a_send_that_slept_for_more_than_a_day_makes_no_folder(
 def test_an_attempt_whose_send_failed_is_sent_again(provider: PlainProvider) -> None:
     """Nobody canceled it: the next try makes its folder again."""
     ref = _make_folder(provider)
-    remove_failed_send(provider, ref)
+    provider.remove_failed_send(ref)
 
     provider.send(_attempt(provider))
 
@@ -4175,19 +3829,6 @@ def test_an_attempt_is_made_beside_one_that_can_t_compute(
     provider.send(second)
 
     assert Path(second.folder.as_posix()).is_dir()
-
-
-def test_an_attempt_isn_t_made_once_a_later_one_is_on_the_machine(
-    provider: PlainProvider,
-) -> None:
-    """Its computer slept during its send: another one tried the run again meanwhile."""
-    second = provider.next_attempt(_attempt(provider), Resources())
-    provider.send(second)
-
-    with pytest.raises(RunFolderError, match="The attempt 2 of the run is on the machine already"):
-        provider.send(_attempt(provider))
-
-    assert not Path(_attempt(provider).folder.as_posix()).exists()
 
 
 def _holding(tool: str, name: str) -> str:

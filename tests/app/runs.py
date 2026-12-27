@@ -33,6 +33,7 @@ from composeui_hpc.runner.model import (
     RunState,
     TransferState,
 )
+from composeui_hpc.runner.providers import PlainProvider
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
@@ -44,6 +45,7 @@ if TYPE_CHECKING:
     from composeui_hpc.app import RunRecord, RunRecordTable
     from composeui_hpc.app.checks import Round
     from composeui_hpc.runner.model import Attempt
+    from composeui_hpc.runner.providers import Provider
     from composeui_hpc.runner.transfers import FileList
 
 SOLVER = Path(__file__).resolve().parents[2] / "examples" / "solver.py"
@@ -70,6 +72,12 @@ class _StopsLate(logging.Handler):
         message = record.getMessage()
         if "still run after the stop" in message or "doesn't stop" in message:
             self.messages.append(message)
+
+
+def plain(provider: Provider) -> PlainProvider:
+    """Return ``provider``, which runs ``run.sh`` through a transport, as each machine here."""
+    assert isinstance(provider, PlainProvider)
+    return provider
 
 
 @contextlib.contextmanager

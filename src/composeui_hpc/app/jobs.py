@@ -61,6 +61,8 @@ from composeui_hpc.runner.model import (
 )
 from composeui_hpc.runner.providers.base import (
     LOG_GONE,
+    KeptRunError,
+    Provider,
     ProviderError,
     RemoteCopyGoneError,
     RequestRefusedError,
@@ -68,7 +70,7 @@ from composeui_hpc.runner.providers.base import (
     RunTakenOverError,
     WaitingForCoresError,
 )
-from composeui_hpc.runner.providers.plain import KeptRunError, PlainProvider, remove_failed_send
+from composeui_hpc.runner.providers.choose import provider_for
 from composeui_hpc.runner.runfolder import LOG, SEND_LIMIT, RunFolderExistsError
 from composeui_hpc.runner.serialization import UnreadableError
 from composeui_hpc.runner.transfers import (
@@ -96,7 +98,12 @@ if TYPE_CHECKING:
     from composeui_hpc.runner.hooks import CheckHooks
     from composeui_hpc.runner.locks import FileClaim
     from composeui_hpc.runner.model import Attempt, Machine, Resources, RunRequest
-    from composeui_hpc.runner.providers.base import RunResults, StoredRun, StoredRuns, StoredSizes
+    from composeui_hpc.runner.providers.base import (
+        RunResults,
+        StoredRun,
+        StoredRuns,
+        StoredSizes,
+    )
     from composeui_hpc.runner.transfers import ListedFile, RemoteFile
 
 __all__ = [
@@ -284,7 +291,7 @@ class LogStream:
     after its retrieval.
     """
 
-    provider: PlainProvider
+    provider: Provider
     ref: RunRef
     retrieved: Optional[Path] = None
     #: seconds before the first new try of a stream that stopped
@@ -438,7 +445,7 @@ Reach = Union[Reachable, NotReachable]
 
 
 def check_reachable(job: Job[None, Reach], machines: Sequence[Machine]) -> None:
-    """Run ``true`` on each of ``machines`` at once, and report each answer as it comes.
+    """Try to reach each of ``machines`` at once, and report each answer as it comes.
 
     The function of a job. Each machine waits ``REACH_TIMEOUT_S`` at most. A cancel ends the
     job at the next answer; the checks still going end on their own, unreported.
@@ -454,7 +461,7 @@ def check_reachable(job: Job[None, Reach], machines: Sequence[Machine]) -> None:
 
 def _reach(machine: Machine) -> Reach:
     try:
-        transport_for(machine).run(["true"], timeout=REACH_TIMEOUT_S)
+        provider_for(machine).reach(timeout=REACH_TIMEOUT_S)
     except (TransportError, MachinesError) as error:
         return NotReachable(machine.name, error)
     return Reachable(machine.name)
@@ -479,7 +486,7 @@ def check_connection(
     return tuple(results)
 
 
-def read_stored_runs(job: Job[StoredRuns, None], provider: PlainProvider) -> StoredRuns:
+def read_stored_runs(job: Job[StoredRuns, None], provider: Provider) -> StoredRuns:
     """Return the run folders of the provider's machine: the function of a job.
 
     A read canceled meanwhile raises ``JobCanceledError``, whatever its outcome: its machine
@@ -491,7 +498,7 @@ def read_stored_runs(job: Job[StoredRuns, None], provider: PlainProvider) -> Sto
         job.raise_if_canceled()
 
 
-def read_stored_sizes(job: Job[StoredSizes, None], provider: PlainProvider) -> StoredSizes:
+def read_stored_sizes(job: Job[StoredSizes, None], provider: Provider) -> StoredSizes:
     """Return the disk space of the workspace of the provider's machine: the function of a job.
 
     A read canceled meanwhile raises ``JobCanceledError``, as ``read_stored_runs`` does.
@@ -638,14 +645,14 @@ def _dated(inputs: Optional[FileList]) -> Optional[FileList]:
     return None if inputs is None else inputs.dated()
 
 
-def _remove_unless_taken(provider: PlainProvider, ref: RunRef) -> None:
+def _remove_unless_taken(provider: Provider, ref: RunRef) -> None:
     """Remove the folder of a send that didn't end well; raise ``RunTakenOverError`` if it is taken.
 
     The other computer can hold the folder's lock, such as while it retrieves the results: the
     removal then can't read the holder, which this reads without the lock.
     """
     try:
-        remove_failed_send(provider, ref)
+        provider.remove_failed_send(ref)
     except RunBusyError as busy:
         # not results(): its list of the files fails when the run removes one meanwhile
         taken = taken_error(ref, provider.observe([ref]).get(ref), provider.computer)
@@ -792,7 +799,7 @@ def always_retrieved(name: PurePosixPath, patterns: Sequence[str]) -> bool:
     return name == LOG or any(name.match(pattern) for pattern in patterns)
 
 
-def read_results(job: Job[Any, None], provider: PlainProvider, ref: RunRef) -> RunResults:
+def read_results(job: Job[Any, None], provider: Provider, ref: RunRef) -> RunResults:
     """Return the results of the run in ``ref`` on the provider's machine: the function of a job.
 
     A read canceled meanwhile raises ``JobCanceledError``, whatever its outcome: its run may
@@ -1737,7 +1744,7 @@ class RunJobs:
     def _is_result(self, file: ListedFile) -> bool:
         return file.name.parts[:2] == (*INPUTS.parts, self.results)
 
-    def provider(self, name: str) -> PlainProvider:
+    def provider(self, name: str) -> Provider:
         """Return the provider of the machine ``name``, which acts as this app's computer.
 
         Raise ``RequestRefusedError`` when the machine is no longer in the list of machines,
@@ -1765,7 +1772,7 @@ class RunJobs:
             self._end_send(send, attempt)
         return run_id
 
-    def _refuse_changed(self, provider: PlainProvider, send: _Send, attempt: Attempt) -> None:
+    def _refuse_changed(self, provider: Provider, send: _Send, attempt: Attempt) -> None:
         """Refuse an attempt just recorded if its machine changed during its checks.
 
         Nothing of it stays: its folder would be where no check looks for it.
@@ -1777,14 +1784,12 @@ class RunJobs:
             self._let_go(send, attempt, forget, ask=False)
             raise
 
-    def _check_start(
-        self, job: Job[str, int], provider: PlainProvider, request: RunRequest
-    ) -> None:
+    def _check_start(self, job: Job[str, int], provider: Provider, request: RunRequest) -> None:
         """Refuse a run before it is recorded: nothing of it stays."""
         provider.check(request)
         # a machine that doesn't answer refuses the run before it is recorded (§13), and so
         # does an input from an earlier run that can't be copied, such as one removed since
-        provider.transport.run(["true"], timeout=provider.timeout)
+        provider.reach()
         provider.check_earlier(request)
         # Open or New came during the checks: the study that asked for the run is gone
         job.raise_if_canceled()
@@ -1851,7 +1856,7 @@ class RunJobs:
 
     def _next_attempt(
         self, job: Job[str, int], record: RunRecord, resources: Resources
-    ) -> tuple[PlainProvider, Attempt]:
+    ) -> tuple[Provider, Attempt]:
         """Check the run's next attempt before it is recorded: nothing of it stays.
 
         A send that failed here can have left its folder on the machine. It is removed: no
@@ -1881,7 +1886,7 @@ class RunJobs:
     def _deliver(
         self,
         send: _Send,
-        provider: PlainProvider,
+        provider: Provider,
         attempt: Attempt,
         inputs: Optional[FileList],
         first: Callable[[], None] = lambda: None,
@@ -1959,7 +1964,7 @@ class RunJobs:
             ),
         )
 
-    def _end_canceled(self, send: _Send, provider: PlainProvider, attempt: Attempt) -> None:
+    def _end_canceled(self, send: _Send, provider: Provider, attempt: Attempt) -> None:
         """Record that the user canceled the attempt before its launch, its folder removed.
 
         Raise ``RunTakenOverError``, once recorded, for a run that another computer holds, and
@@ -2046,7 +2051,7 @@ class RunJobs:
             self._call_in_turn(send.ended)
 
     def _record(
-        self, job: Job[str, int], provider: PlainProvider, request: RunRequest
+        self, job: Job[str, int], provider: Provider, request: RunRequest
     ) -> tuple[Attempt, _Send]:
         """Record a new run of ``request``, with a new ID while the one drawn is taken.
 
@@ -2070,7 +2075,7 @@ class RunJobs:
                 return attempt, send
         raise AssertionError  # pragma: no cover (the loop returns or raises)
 
-    def _launch(self, provider: PlainProvider, attempt: Attempt) -> None:
+    def _launch(self, provider: Provider, attempt: Attempt) -> None:
         """Launch a sent run; a run that can't start yet is left for the checking job.
 
         So is any run while the cores are kept for the one that the user started next: the check
@@ -2094,7 +2099,7 @@ class RunJobs:
         self._records.observe(attempt, state)
 
     def _send_in_line(
-        self, send: _Send, provider: PlainProvider, attempt: Attempt, inputs: Optional[FileList]
+        self, send: _Send, provider: Provider, attempt: Attempt, inputs: Optional[FileList]
     ) -> None:
         """Send the attempt once the machine's other sends have ended."""
 
@@ -2109,7 +2114,7 @@ class RunJobs:
             self._send(send, provider, attempt, inputs)
 
     def _send(
-        self, send: _Send, provider: PlainProvider, attempt: Attempt, inputs: Optional[FileList]
+        self, send: _Send, provider: Provider, attempt: Attempt, inputs: Optional[FileList]
     ) -> None:
         """Send the run and its app's files, again from the start after a dropped connection.
 
@@ -2179,7 +2184,7 @@ class RunJobs:
         if (send.retry or failure is not None) and self._taken_back(attempt):
             raise failure or RequestRefusedError(_not_its_own(attempt))
 
-    def _remove_failed(self, provider: PlainProvider, attempt: Attempt, error: Exception) -> None:
+    def _remove_failed(self, provider: Provider, attempt: Attempt, error: Exception) -> None:
         """Remove the folder of a send that failed with ``error``, if it is still there.
 
         The send removed it, unless the drop cut that removal too, or another computer took the
@@ -2292,7 +2297,7 @@ class RunJobs:
                 self._canceling.discard(record.run.id)
             self._ended(record.attempt)  # a run that another computer took over
 
-    def _cancel_launched(self, provider: PlainProvider, attempt: Attempt) -> None:
+    def _cancel_launched(self, provider: Provider, attempt: Attempt) -> None:
         """Cancel a launched attempt, then record the state it ended in.
 
         Raise ``RunTakenOverError``, once recorded, for a run that another computer holds.
@@ -2311,7 +2316,7 @@ class RunJobs:
 
     def _remove(self, _job: Job[None, None], runs: Sequence[StoredRun]) -> None:
         """Remove each run's folder, and record the runs removed; in a job's thread."""
-        providers: dict[str, PlainProvider] = {}
+        providers: dict[str, Provider] = {}
         refusals: list[Exception] = []
         for run in runs:
             machine = run.ref.machine
@@ -2329,7 +2334,7 @@ class RunJobs:
 
     def _remove_retrieved(self, _job: Job[None, None], runs: Sequence[StoredRun]) -> None:
         """Remove the retrieved runs whose files are still here; in a job's thread."""
-        providers: dict[str, PlainProvider] = {}
+        providers: dict[str, Provider] = {}
         #: the runs that stay, by reason
         stay: dict[str, list[str]] = {}
         for run in runs:
@@ -2347,7 +2352,7 @@ class RunJobs:
             reasons = [f"{', '.join(names)}: {reason}" for reason, names in stay.items()]
             raise RequestRefusedError("\n".join(["These runs stay on their machine.", *reasons]))
 
-    def _remove_whole(self, provider: PlainProvider, run: StoredRun) -> Optional[str]:
+    def _remove_whole(self, provider: Provider, run: StoredRun) -> Optional[str]:
         """Remove the folder of a retrieved ``run`` if its files are still here, and record it.
 
         Else, return why it stays: a file still to come would go with the folder, or a file here
@@ -2380,7 +2385,7 @@ class RunJobs:
         finally:
             claim.release()
 
-    def _still_here(self, provider: PlainProvider, ref: RunRef, record: RunRecord) -> bool:
+    def _still_here(self, provider: Provider, ref: RunRef, record: RunRecord) -> bool:
         """Return whether the files that this computer retrieved from the run are whole here.
 
         ``ref`` is the folder to remove: the record can name it by a path that is gone.
@@ -2453,7 +2458,7 @@ class RunJobs:
             self._checks.end_takeover(run_id, ended)
 
     def _refuse_changed_takeover(
-        self, provider: PlainProvider, attempt: Attempt, before: Sequence[RunRecord]
+        self, provider: Provider, attempt: Attempt, before: Sequence[RunRecord]
     ) -> None:
         """Refuse a takeover if its machine changed meanwhile, and put its run back.
 
@@ -2628,7 +2633,7 @@ class RunJobs:
         )
 
     def _cut_end(
-        self, record: RunRecord, provider: Optional[PlainProvider] = None
+        self, record: RunRecord, provider: Optional[Provider] = None
     ) -> tuple[TransferState, str, bool]:
         """Remove the folder of a cut send; return how its transfer ended, and why.
 
@@ -2984,7 +2989,7 @@ class RunJobs:
                 self._records.set_choice(attempt, before.choice)
 
     def _wanted(
-        self, job: Job[None, int], provider: PlainProvider, retrieval: _Retrieval
+        self, job: Job[None, int], provider: Provider, retrieval: _Retrieval
     ) -> Optional[tuple[RemoteFile, ...]]:
         """Return the files of the run to retrieve now, or ``None`` when none is, with why.
 
@@ -3035,7 +3040,7 @@ class RunJobs:
     def _transfer(
         self,
         job: Job[None, int],
-        provider: PlainProvider,
+        provider: Provider,
         retrieval: _Retrieval,
         files: tuple[RemoteFile, ...],
     ) -> None:
@@ -3114,7 +3119,7 @@ class RunJobs:
 
     def _retrieved(
         self,
-        provider: PlainProvider,
+        provider: Provider,
         retrieval: _Retrieval,
         results: Optional[RunResults] = None,
     ) -> None:

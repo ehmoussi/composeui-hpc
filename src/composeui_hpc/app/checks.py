@@ -22,7 +22,7 @@ from composeui_hpc.app.records import (
     started_next,
 )
 from composeui_hpc.runner.bookings import BookingError, StartedAlreadyError, cores_wanted
-from composeui_hpc.runner.machines import RUN_FIELDS, MachinesError, diff_machine, transport_for
+from composeui_hpc.runner.machines import RUN_FIELDS, MachinesError, diff_machine
 from composeui_hpc.runner.model import Attempt, ConnectionState, ExecutionState, TransferState
 from composeui_hpc.runner.providers.base import (
     ProviderError,
@@ -30,6 +30,7 @@ from composeui_hpc.runner.providers.base import (
     RunTakenOverError,
     WaitingForCoresError,
 )
+from composeui_hpc.runner.providers.choose import provider_for
 from composeui_hpc.runner.providers.plain import PlainProvider
 from composeui_hpc.runner.serialization import UnreadableError
 from composeui_hpc.runner.transport.errors import TransportError
@@ -43,7 +44,7 @@ if TYPE_CHECKING:
 
     from composeui_hpc.app.records import RunRecord, RunRecordTable
     from composeui_hpc.runner.model import Machine, RunRef
-    from composeui_hpc.runner.providers.base import ObservedRun
+    from composeui_hpc.runner.providers.base import ObservedRun, Provider
     from composeui_hpc.runner.transport import Transport
 
 __all__ = ["RunChecks"]
@@ -75,7 +76,7 @@ def taken_error(
     return None
 
 
-def refuse_changed(checks: RunChecks, provider: PlainProvider) -> None:
+def refuse_changed(checks: RunChecks, provider: Provider) -> None:
     """Raise ``RequestRefusedError`` if the machine of ``provider`` has moved, or is gone.
 
     It has moved when a setting that it keeps while it has runs (``RUN_FIELDS``) changed. Call
@@ -189,7 +190,7 @@ class RunChecks:
         #: the service of the app that checks the machines: pass it to ``run``
         self.service: Service[_Checker] = service(run_checks)
 
-    def provider(self, name: str) -> PlainProvider:
+    def provider(self, name: str) -> Provider:
         """Return the provider of the machine ``name``, which acts as this app's computer.
 
         Raise ``RequestRefusedError`` when the machine is no longer in the list of machines,
@@ -199,7 +200,7 @@ class RunChecks:
         if machine is None:
             msg = f"The machine {name} is no longer in the list of machines."
             raise RequestRefusedError(msg)
-        return self.through(machine, transport_for(machine))
+        return provider_for(machine, computer=self.computer, app=self._app, clock=self.clock)
 
     def through(self, machine: Machine, transport: Transport) -> PlainProvider:
         """Return the provider of ``machine`` through ``transport``."""
@@ -218,18 +219,21 @@ class RunChecks:
         path = os.path.normcase(location.resolve())
         return hashlib.sha256(os.fsencode(path)).hexdigest()[:16]
 
-    def held(self, provider: PlainProvider) -> PlainProvider:
-        """Return ``provider`` with its commands held, for ``logged`` to write them later."""
-        if self._remote_log is None:
+    def held(self, provider: Provider) -> Provider:
+        """Return ``provider`` with its commands held, for ``logged`` to write them later.
+
+        Only a provider that runs commands on its machine has some to write.
+        """
+        if self._remote_log is None or not isinstance(provider, PlainProvider):
             return provider
         return self.through(provider.machine, HeldTransport(provider.transport))
 
-    def logged(self, provider: PlainProvider, attempt: Attempt) -> PlainProvider:
+    def logged(self, provider: Provider, attempt: Attempt) -> Provider:
         """Return ``provider`` with its commands written to the attempt's ``remote.log``.
 
         The commands that ``held`` kept are written there first.
         """
-        if self._remote_log is None:
+        if self._remote_log is None or not isinstance(provider, PlainProvider):
             return provider
         transport = provider.transport
         held = transport if isinstance(transport, HeldTransport) else HeldTransport(transport)
@@ -387,7 +391,7 @@ class RunChecks:
         return Round(going_on=len(going_on), refusal=refusal)
 
     def _launch_waiting(
-        self, records: RunRecordTable, provider: PlainProvider, attempt: Attempt
+        self, records: RunRecordTable, provider: Provider, attempt: Attempt
     ) -> Union[WaitingForCoresError, ProviderError, BookingError, None]:
         """Launch a waiting run, as ``_try_launch`` does, and log it unless it still waits.
 
@@ -470,7 +474,7 @@ def _follows(records: RunRecordTable, record: RunRecord) -> bool:
 
 
 def _try_launch(
-    provider: PlainProvider, attempt: Attempt
+    provider: Provider, attempt: Attempt
 ) -> Union[WaitingForCoresError, ProviderError, BookingError, None]:
     """Launch a waiting run; return why it can't start or waits, or ``None`` when it starts."""
     try:

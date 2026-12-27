@@ -85,7 +85,6 @@ from composeui_hpc.runner.providers import (
     StoredRun,
     WaitingForCoresError,
 )
-from composeui_hpc.runner.providers.plain import remove_failed_send
 from composeui_hpc.runner.runfolder import (
     RequestFile,
     RunFolderExistsError,
@@ -112,7 +111,7 @@ from composeui_hpc.runner.transport import (
     SSHTransport,
     TransportError,
 )
-from tests.app.runs import DEADLINE_S, GATE, RECORDS_FILES, App, CountedChecks, request
+from tests.app.runs import DEADLINE_S, GATE, RECORDS_FILES, App, CountedChecks, plain, request
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterator, Sequence
@@ -2665,7 +2664,7 @@ def test_a_removed_run_keeps_the_end_that_the_machines_screen_read(
     _no_check_reads(app, monkeypatch)
     (app.folder(run_id) / GATE).touch()
     app.wait((app.folder(run_id) / "exit_code").exists)
-    ended = attrs.evolve(going_on, state=observe(provider, [ref])[ref].state)
+    ended = attrs.evolve(going_on, state=observe(plain(provider), [ref])[ref].state)
 
     assert app.outcome(app.jobs.remove([ended])) is None
 
@@ -3025,7 +3024,7 @@ OTHER_HOLDERS = pytest.mark.parametrize(
 
 def _take_elsewhere(app: App, run_id: str, computer: str = "desktop") -> None:
     """Make another app hold the run, on ``computer``, without following it there."""
-    transport = app.jobs.provider("server").transport
+    transport = plain(app.jobs.provider("server")).transport
     other = PlainProvider(app.machine, transport, computer=computer, app="other")
     other.take_over(app.records.get(run_id).ref)
 
@@ -3189,7 +3188,7 @@ def test_a_run_taken_over_is_no_failure_while_its_holder_retrieves_it(
         raise ConnectionFailedError(SSHErrorKind.refused, "refused")
 
     monkeypatch.setattr(PlainProvider, "send", drops)
-    monkeypatch.setattr(jobs_module, "remove_failed_send", _busy)
+    monkeypatch.setattr(PlainProvider, "remove_failed_send", _busy)
     monkeypatch.setattr(jobs_module, "SEND_RETRIES", 0)
 
     error = app.outcome(app.jobs.run(request()))
@@ -3207,7 +3206,7 @@ def test_a_canceled_send_says_that_its_folder_stays_while_another_app_holds_its_
     job = app.jobs.run(request())
     assert held.arrived.wait(DEADLINE_S)
     run_id = app.study[0]
-    monkeypatch.setattr(jobs_module, "remove_failed_send", _busy)
+    monkeypatch.setattr(PlainProvider, "remove_failed_send", _busy)
     try:
         app.jobs.cancel(run_id)
     finally:
@@ -3249,7 +3248,7 @@ def test_a_run_that_another_session_takes_back_during_its_send_stays_here(
     app: App, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The send read the desktop as the holder just before: that answer comes too late."""
-    send, remove = PlainProvider.send, remove_failed_send
+    send, remove = PlainProvider.send, PlainProvider.remove_failed_send
 
     def drops(provider: PlainProvider, attempt: Attempt, *args: Any) -> None:  # noqa: ANN401 (send's own)
         send(provider, attempt, *args)
@@ -3264,7 +3263,7 @@ def test_a_run_that_another_session_takes_back_during_its_send_stays_here(
             app.records.set_transfer(taken, TransferState.sent, datetime.now(timezone.utc))
 
     monkeypatch.setattr(PlainProvider, "send", drops)
-    monkeypatch.setattr(jobs_module, "remove_failed_send", answers_late)
+    monkeypatch.setattr(PlainProvider, "remove_failed_send", answers_late)
     monkeypatch.setattr(jobs_module, "SEND_RETRIES", 0)
 
     error = app.outcome(app.jobs.run(request()))
@@ -3438,7 +3437,7 @@ def test_a_run_canceled_and_removed_elsewhere_during_its_send_is_not_sent_again(
 ) -> None:
     """Its computer slept between two tries. It would compute the run beside its next attempt."""
     send = PlainProvider.send
-    transport = app.jobs.provider("server").transport
+    transport = plain(app.jobs.provider("server")).transport
     desktop = PlainProvider(app.machine, transport, computer="desktop")
     tries: list[Attempt] = []
 
@@ -3457,7 +3456,7 @@ def test_a_run_canceled_and_removed_elsewhere_during_its_send_is_not_sent_again(
         raise ConnectionFailedError(SSHErrorKind.refused, "refused")
 
     monkeypatch.setattr(PlainProvider, "send", drops)
-    monkeypatch.setattr(jobs_module, "remove_failed_send", dropped)
+    monkeypatch.setattr(PlainProvider, "remove_failed_send", dropped)
     monkeypatch.setattr(jobs_module, "SEND_RETRY_DELAY_S", 0.01)
 
     error = app.outcome(app.jobs.run(request()))
@@ -3541,7 +3540,7 @@ def test_a_retry_refused_as_another_session_takes_the_run_back_leaves_it_here(
         _fails_out_of_reach(patch, lambda attempt: _take_elsewhere(app, attempt.run_id))
         app.outcome(app.jobs.run(request()))
     run_id = app.study[0]
-    remove = remove_failed_send
+    remove = PlainProvider.remove_failed_send
 
     def answers_late(provider: PlainProvider, ref: RunRef) -> None:
         try:
@@ -3550,7 +3549,7 @@ def test_a_retry_refused_as_another_session_takes_the_run_back_leaves_it_here(
             taken = provider.take_over(ref)
             app.records.set_transfer(taken, TransferState.sent, datetime.now(timezone.utc))
 
-    monkeypatch.setattr(jobs_module, "remove_failed_send", answers_late)
+    monkeypatch.setattr(PlainProvider, "remove_failed_send", answers_late)
 
     error = app.outcome(app.jobs.retry(run_id, Resources(threads=2)))
 
@@ -3617,7 +3616,7 @@ def test_a_retry_that_finds_its_own_folder_is_failed_and_can_be_tried_again(
     with monkeypatch.context() as patch:
         patch.setattr(jobs_module, "SEND_RETRY_DELAY_S", 0.01)
         patch.setattr(PlainProvider, "send", drops_once)
-        patch.setattr(jobs_module, "remove_failed_send", dropped)
+        patch.setattr(PlainProvider, "remove_failed_send", dropped)
         error = app.outcome(app.jobs.retry(run_id, Resources(threads=2)))
 
     assert isinstance(error, RunFolderExistsError)
@@ -3638,7 +3637,7 @@ def test_a_retry_keeps_the_results_of_a_run_that_came_back(
 
     Such as from another app: here, the send still shows ``failed``.
     """
-    transport = app.jobs.provider("server").transport
+    transport = plain(app.jobs.provider("server")).transport
     with monkeypatch.context() as patch:
         _fails_out_of_reach(patch, lambda attempt: _take_elsewhere(app, attempt.run_id))
         app.outcome(app.jobs.run(request("--steps", "1")))
@@ -3690,7 +3689,7 @@ def test_a_retry_waits_while_the_folder_that_the_failed_send_left_is_in_use(
         app.outcome(app.jobs.run(request()))
     run_id = app.study[0]
     with monkeypatch.context() as patch:
-        patch.setattr(jobs_module, "remove_failed_send", _busy)
+        patch.setattr(PlainProvider, "remove_failed_send", _busy)
 
         error = app.outcome(app.jobs.retry(run_id, Resources(threads=2)))
 
@@ -3709,7 +3708,7 @@ def test_the_cancel_of_a_send_leaves_a_run_taken_over_to_its_holder(
 ) -> None:
     """The desktop took the run over before the cancel removed its folder: the cancel fails."""
     if busy:
-        monkeypatch.setattr(jobs_module, "remove_failed_send", _busy)
+        monkeypatch.setattr(PlainProvider, "remove_failed_send", _busy)
     held = HeldSend(monkeypatch, "after")
     job = app.jobs.run(request())
     assert held.arrived.wait(DEADLINE_S)
@@ -3735,7 +3734,7 @@ def test_open_leaves_a_cut_send_that_another_computer_took_over_to_it(
 ) -> None:
     """The app stopped during the send: at Open, the run is the desktop's, not a failed one."""
     if busy:
-        monkeypatch.setattr(jobs_module, "remove_failed_send", _busy)
+        monkeypatch.setattr(PlainProvider, "remove_failed_send", _busy)
     run = _record(app, "cut", TransferState.sending)
     _take_elsewhere(app, run.id)
 
@@ -3756,7 +3755,7 @@ def test_a_run_taken_back_while_open_ends_its_cut_send_stays_here(
     run = _record(app, "cut", TransferState.sending)
     _take_elsewhere(app, run.id)
     refused, release = threading.Event(), threading.Event()
-    remove = remove_failed_send
+    remove = PlainProvider.remove_failed_send
 
     def answers_late(provider: PlainProvider, ref: RunRef) -> None:
         try:
@@ -3765,7 +3764,7 @@ def test_a_run_taken_back_while_open_ends_its_cut_send_stays_here(
             refused.set()
             assert release.wait(DEADLINE_S)
 
-    monkeypatch.setattr(jobs_module, "remove_failed_send", answers_late)
+    monkeypatch.setattr(PlainProvider, "remove_failed_send", answers_late)
     app.jobs.follow([run.id])
     try:
         assert refused.wait(DEADLINE_S)
@@ -3784,7 +3783,9 @@ def test_an_attempt_made_elsewhere_and_taken_over_keeps_its_own_resources(
     """A retry from here failed before it found the desktop's: its resources were never sent."""
     run_id = app.run("--steps", "1", "--exit-code", "3")
     first = app.wait_for_transfer(run_id, TransferState.retrieved).attempt
-    desktop = PlainProvider(app.machine, app.jobs.provider("server").transport, computer="desktop")
+    desktop = PlainProvider(
+        app.machine, plain(app.jobs.provider("server")).transport, computer="desktop"
+    )
     theirs = desktop.next_attempt(first, Resources(threads=2))
     desktop.send(theirs)
 
@@ -4351,7 +4352,9 @@ def test_an_attempt_that_another_computer_started_first_is_forgotten_here(
     run_id = app.run("--steps", "1", "--exit-code", "3")
     app.wait_for_transfer(run_id, TransferState.retrieved)
     theirs = app.folder(run_id).with_name(f"{run_id}.2")
-    maker = PlainProvider(app.machine, app.jobs.provider("server").transport, computer=computer)
+    maker = PlainProvider(
+        app.machine, plain(app.jobs.provider("server")).transport, computer=computer
+    )
     maker.send(maker.next_attempt(app.records.get(run_id).attempt, Resources(threads=2)))
 
     error = app.outcome(app.jobs.retry(run_id, Resources(threads=2)))
@@ -4371,7 +4374,7 @@ def test_a_retry_leaves_its_attempt_that_another_session_took_over_first(
     run_id = app.run("--steps", "1", "--exit-code", "3")
     app.wait_for_transfer(run_id, TransferState.retrieved)
     here = app.jobs.provider("server")
-    desktop = PlainProvider(app.machine, here.transport, computer="desktop")
+    desktop = PlainProvider(app.machine, plain(here).transport, computer="desktop")
     send = PlainProvider.send
     add_attempt = RunRecordTable.add_attempt
 
@@ -4548,7 +4551,7 @@ def test_a_takeover_is_recorded_at_once_for_the_other_apps(
     run_id = app.run("--steps", "1", "--exit-code", "3")
     app.wait_for_transfer(run_id, TransferState.retrieved)
     here = app.jobs.provider("server")
-    desktop = PlainProvider(app.machine, here.transport, computer="desktop")
+    desktop = PlainProvider(app.machine, plain(here).transport, computer="desktop")
     second = here.next_attempt(app.records.get(run_id).attempt, Resources())
     desktop.send(second)
     app.records.add_attempt(second, datetime.now(timezone.utc))
@@ -4673,14 +4676,14 @@ def test_a_run_without_a_state_stays_as_it_is_while_another_app_holds_its_lock(
 ) -> None:
     """Such as for a retrieval: ``failed``, it would hide a run that computes or has ended."""
     _record(app, "busy", TransferState.sending)
-    remove = remove_failed_send
+    remove = PlainProvider.remove_failed_send
 
     def busy(provider: PlainProvider, ref: RunRef) -> None:
         if ref.folder.name == "busy":
             raise RunBusyError(ref)
         remove(provider, ref)
 
-    monkeypatch.setattr(jobs_module, "remove_failed_send", busy)
+    monkeypatch.setattr(PlainProvider, "remove_failed_send", busy)
     before = TransferState.sending
     if click == "open":
         _record(app, "cut", TransferState.sending)
@@ -5192,15 +5195,17 @@ def test_an_app_keeps_its_name_while_it_runs_when_its_records_move(
     """The sessions open keep their file: the runs that they took over must stay theirs."""
     location = tmp_path / "first.sqlite"
     checks = RunChecks(lambda: location, lambda: [machine], computer="laptop")
-    name = checks.provider("server").app
+    name = plain(checks.provider("server")).app
     restarted = RunChecks(location, lambda: [machine], computer="laptop")
     location = tmp_path / "second.sqlite"
 
     assert name is not None
-    assert restarted.provider("server").app == name  # else its own runs would be another app's
-    assert checks.provider("server").app == name
+    assert (
+        plain(restarted.provider("server")).app == name
+    )  # else its own runs would be another app's
+    assert plain(checks.provider("server")).app == name
     later = RunChecks(location, lambda: [machine], computer="laptop")
-    assert later.provider("server").app != name
+    assert plain(later.provider("server")).app != name
 
 
 def _workspace_moved(machine: Machine) -> Machine:
@@ -5354,7 +5359,7 @@ def test_a_run_taken_back_as_its_machine_changes_keeps_its_record(
         link.symlink_to(app.machine.workspace)
         laptop = app.jobs.provider("server")
         linked = attrs.evolve(app.machine, workspace=PurePosixPath(link))
-        desktop = PlainProvider(linked, laptop.transport, computer="desktop")
+        desktop = PlainProvider(linked, plain(laptop).transport, computer="desktop")
         made = desktop.next_attempt(attempt, Resources(threads=1))
         attempt = laptop.next_attempt(attempt, Resources(threads=2))
         app.records.add_attempt(attempt, now)

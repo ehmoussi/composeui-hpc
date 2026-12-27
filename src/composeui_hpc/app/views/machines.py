@@ -71,12 +71,12 @@ from composeui_hpc.runner.model import (
     MachineKind,
 )
 from composeui_hpc.runner.providers.base import (
+    Provider,
     StoredRun,
     StoredRuns,
     StoredSizes,
     UnreadableFolder,
 )
-from composeui_hpc.runner.providers.plain import PlainProvider
 from composeui_hpc.runner.serialization import UnreadableError
 
 if TYPE_CHECKING:
@@ -991,7 +991,7 @@ class MachinesScreen(VerticalView):
         factory=dict, init=False, repr=False, eq=False, metadata={OMIT: True}
     )
     #: the provider of the machine whose runs show, or ``None`` when none is selected
-    _provider: Optional[PlainProvider] = attrs.field(
+    _provider: Optional[Provider] = attrs.field(
         default=None, init=False, repr=False, eq=False, metadata={OMIT: True}
     )
     #: the runs shown, and the sizes on their machine: why they can't be read, or ``None``
@@ -1027,18 +1027,14 @@ class MachinesScreen(VerticalView):
         self.stored_buttons.take_over.clicked.connect(self._take_over)
         self.stored_buttons.remove.clicked.connect(self._remove_runs)
         self.stored_buttons.remove_retrieved.clicked.connect(self._remove_retrieved)
-        task: Task[StoredRuns, [PlainProvider], None] = self.build_task(
-            read_stored_runs, debounce=0
-        )
+        task: Task[StoredRuns, [Provider], None] = self.build_task(read_stored_runs, debounce=0)
         task.finished.connect(self._show_stored)
         task.failed.connect(self._stored_failed)
         task.disables(self.stored_buttons.refresh)
         #: the task that reads the runs stored on a machine. Not a field: the state never
         #: saves it, and its type can't be read at run time on Python 3.9
         self.reading = task
-        sizing: Task[StoredSizes, [PlainProvider], None] = self.build_task(
-            read_stored_sizes, debounce=0
-        )
+        sizing: Task[StoredSizes, [Provider], None] = self.build_task(read_stored_sizes, debounce=0)
         sizing.finished.connect(self._show_sizes)
         sizing.failed.connect(self._sizes_failed)
         #: the task that reads the sizes, apart: ``du`` can be slow, and the runs don't wait
@@ -1132,7 +1128,7 @@ class MachinesScreen(VerticalView):
         self.notice.text = text
         self.notice.is_visible = True
 
-    def read_stored(self, provider: PlainProvider) -> None:
+    def read_stored(self, provider: Provider) -> None:
         """Read the runs stored on the provider's machine, in place of those shown."""
         name = provider.machine.name
         if name != self._stored_machine:

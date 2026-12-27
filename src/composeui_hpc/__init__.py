@@ -89,6 +89,7 @@ _EXPORTS = {
         "StoredSizes",
         "UnreadableFolder",
         "WaitingForCoresError",
+        "provider_for",
     ),
     "composeui_hpc.runner.runfolder": (
         "Retrieval",
@@ -211,6 +212,7 @@ if TYPE_CHECKING:
         StoredSizes,
         UnreadableFolder,
         WaitingForCoresError,
+        provider_for,
     )
     from composeui_hpc.runner.runfolder import (
         Retrieval,
@@ -352,6 +354,7 @@ __all__ = [
     "new_run_id",
     "next_transfers",
     "parse_cores",
+    "provider_for",
     "run_check_command",
     "save_machines",
     "to_json",

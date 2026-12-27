@@ -526,11 +526,21 @@ names the service account and shows its public key, for the administrator.
 
 ## 9. Providers
 
-A provider starts, follows and cancels runs on a machine, through its transport:
+A provider starts, follows and cancels runs on a machine:
 
 ```python
 class Provider(Protocol):
+    machine: Machine  # read only, as computer
+    computer: str  # this computer's name in the run folders
+
+    def reach(self, *, timeout: Optional[float] = None) -> None: ...  # raises without an answer
+    def cores(self) -> int: ...
+    def free_cores(self) -> CoreCount: ...  # books nothing
     def check(self, request: RunRequest) -> None: ...
+    def new_attempt(self, request: RunRequest) -> Attempt: ...  # its run ID and its folder
+    def next_attempt(self, previous: Attempt, resources: Resources) -> Attempt: ...  # a retry
+    def check_earlier(self, request: RunRequest) -> int: ...  # the inputs from earlier runs
+    def script(self, attempt: Attempt) -> str: ...  # what send writes, such as run.sh
     def start(
         self, attempt: Attempt, inputs: Optional[FileList] = None, progress=None, files=None
     ) -> RunRef: ...  # sends, then launches
@@ -541,16 +551,26 @@ class Provider(Protocol):
     def launch(self, attempt: Attempt) -> RunRef: ...  # a sent run, such as one that waited
     def states(self, refs: Sequence[RunRef]) -> dict[RunRef, RunState]: ...  # one call for all
     def observe(self, refs: Sequence[RunRef]) -> dict[RunRef, ObservedRun]: ...  # and its holder
+    def wait(self, ref: RunRef, *, poll=1, timeout=None) -> RunState: ...  # its end
     def cancel(self, ref: RunRef) -> None: ...  # only by the computer that holds the run
     def follow_log(self, ref: RunRef, offset: int = 0) -> tuple[str, ...]: ...  # an argv
     def stored_runs(self) -> StoredRuns: ...  # the workspace's run folders, read or not
     def stored_sizes(self, *, timeout=300) -> StoredSizes: ...  # each folder's disk space
     def take_over(self, ref: RunRef) -> Attempt: ...  # this computer holds the run now
+    def results(self, ref: RunRef) -> RunResults: ...  # its files, and who retrieved them
     def retrieve(
         self, ref: RunRef, files: Sequence[RemoteFile], destination: Path, progress=None
     ) -> None: ...  # only by the computer that holds the run
+    def copy(
+        self, ref: RunRef, files: Sequence[RemoteFile], destination: Path, progress=None
+    ) -> None: ...  # of a run that goes on
     def remove(self, ref: RunRef) -> None: ...  # the remote copy, by its holder
+    def remove_failed_send(self, ref: RunRef) -> None: ...  # unless launched or taken over
 ```
+
+The app layer uses this protocol alone, never a provider's own class, but in two places that need a
+transport: the `remote.log` of a run, which holds its commands, and Test connection.
+`provider_for(machine)` chooses the provider.
 
 Each call blocks, and runs in a ComposeUI job, never on the main thread. Each command has a
 timeout.

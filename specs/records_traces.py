@@ -90,7 +90,9 @@ class Computer:
         self.jobs = RunJobs(
             self.main_view, self.records, self.checks, self.study.append, retry_delay=0.01
         )
-        self.provider = self.jobs.provider(machine().name)
+        provider = self.jobs.provider(machine().name)
+        assert isinstance(provider, PlainProvider)  # noqa: S101 (narrows the type)
+        self.provider = provider
 
     def outcome(self, job: Optional[Job[Any, Any]]) -> object:
         """Wait for the end of `job`; return its result, or its error, which a trace expects."""
