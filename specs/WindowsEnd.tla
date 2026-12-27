@@ -1,8 +1,7 @@
 ----------------------------- MODULE WindowsEnd -----------------------------
 (***************************************************************************)
 (* The end of one run of this computer on Windows, and the state that the  *)
-(* app shows for it. No code yet: the design of the provider that comes.   *)
-(* RunEnd.tla has Linux's.                                                 *)
+(* app shows for it: runner/windows/. RunEnd.tla has Linux's.              *)
 (*                                                                         *)
 (* One process, the watcher, runs the command in a job of Windows, and     *)
 (* decides alone how it ends: by itself, at its time limit or by a cancel. *)
@@ -259,7 +258,7 @@ ReadSecond ==
                 ELSE [check EXCEPT !.step = "marks", !.alive = Alive]
     /\ UNCHANGED <<process, cancel, files, shown>>
 
-\* `_ended` and `_folder_state` of providers/plain.py, whose rules stay
+\* `_ended` and `folder_state` of providers/shared.py, whose rules stay
 ReadMarks ==
     /\ check.step = "marks" /\ check' = NoCheck
     /\ shown' = IF check.code # NoCode

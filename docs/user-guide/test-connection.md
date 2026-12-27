@@ -64,8 +64,8 @@ A warning and a failure also have:
   the details. It keeps the last 4000 characters.
 
 `timeout` bounds each command (60 s by default). `windows` chooses the help for your computer's
-system, and fails the local machine at its `system` step: runs on your computer need Linux. By
-default, it is the system that runs the app.
+system, and fails the local machine at its `system` step: Test connection can't check it on Windows
+yet. By default, it is the system that runs the app.
 
 ## The steps
 
@@ -90,8 +90,8 @@ The steps run in this order:
   `python3` must be 3.6 or newer: it books the cores, and runs `watch.py`, which holds the time
   limit. Machines that run a Python solver have it anyway.
 - **The local machine on Windows.** `check_machine` fails it at the `system` step, before any
-  command: runs on your computer need Linux. An app that reaches it through `transport_for`
-  gets `MachinesError` instead, and the test doesn't start.
+  command: it can't check it yet. Runs there need no other program. An app that reaches it through
+  `transport_for` gets `MachinesError` instead, and the test doesn't start.
 - **The cores.** The `cores` step reads `/sys/devices/system/cpu/online`. With `hpc.ALL_CORES`,
   it counts the cores that the account may use (`taskset -cp`), as the booking counts them. A
   container started with `--cpuset-cpus` allows fewer cores than are online. The result's

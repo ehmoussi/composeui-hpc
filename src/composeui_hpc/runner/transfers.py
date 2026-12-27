@@ -542,6 +542,33 @@ def retrieve(  # noqa: PLR0913 (each setting is a keyword argument)
             "3.10.12, 3.11.4 or a later release of the same series, or Python 3.12 or newer."
         )
         raise RetrievalError(msg)
+
+    def fill(partial: Path) -> None:
+        names = [file.name for file in files]
+        if names:
+            transport.receive_tar(
+                names,
+                folder / RESULTS,
+                lambda stream: _unpack(stream, partial, set(names)),
+                progress,
+                wrapper=wrapper,
+            )
+
+    place_results(files, destination, run_id, fill, windows=windows)
+
+
+def place_results(
+    files: Sequence[RemoteFile],
+    destination: Path,
+    run_id: str,
+    fill: Callable[[Path], None],
+    *,
+    windows: bool = sys.platform == "win32",
+) -> None:
+    """Let ``fill`` write ``files`` into a partial folder, then move them into ``destination``.
+
+    The names, the space and the places are checked first. It raises as ``retrieve`` does.
+    """
     names = [file.name for file in files]
     partial = destination / f".{run_id}.partial"
     for name in names:
@@ -564,14 +591,7 @@ def retrieve(  # noqa: PLR0913 (each setting is a keyword argument)
         shutil.rmtree(partial)
     partial.mkdir()
     try:
-        if names:
-            transport.receive_tar(
-                names,
-                folder / RESULTS,
-                lambda stream: _unpack(stream, partial, set(names)),
-                progress,
-                wrapper=wrapper,
-            )
+        fill(partial)
         _move_into_place(partial, destination, names)
     finally:
         shutil.rmtree(partial, ignore_errors=True)

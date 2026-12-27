@@ -13,12 +13,13 @@ Each example of this page goes on from the ones before it.
 ## Reach the machine
 
 Two objects reach a machine. A *transport* runs commands on it and moves files. A *provider*
-starts, follows and cancels runs through a transport.
+starts, follows and cancels runs, through a transport if the machine needs one.
 
 | Machine kind | Transport | Provider |
 | --- | --- | --- |
 | `hpc.SSH` | `SSHTransport(address)`: the system's `ssh`, as a process | `PlainProvider` |
-| `hpc.Local` | `LocalTransport()`: a process on your computer, from its argv, without a shell | `PlainProvider` |
+| `hpc.Local`, on Linux | `LocalTransport()`: a process on your computer, from its argv, without a shell | `PlainProvider` |
+| `hpc.Local`, on Windows | None | The one that `provider_for` makes |
 
 `hpc.transport_for(machine)` makes the transport that the machine's kind needs.
 [`hpc.provider_for(machine)`](providers.md) makes the transport and the provider in one call. The
@@ -48,10 +49,9 @@ and the provider for SLURM that is planned.
 
 - **A WSL machine** makes `transport_for` raise `MachinesError`: this version can't reach it
   yet.
-- **Runs on the local machine need Linux,** as on a server. On Windows, `transport_for` raises
-  `MachinesError` for the local machine: run on a Linux machine over SSH. A `PlainProvider` of
-  the local machine that runs on Windows refuses each request in `check` with
-  `RequestRefusedError`, before anything is made.
+- **On Windows, a run on the local machine has no transport:** `transport_for` raises
+  `MachinesError`, and `provider_for` makes the provider. See
+  [Your computer under Windows](providers.md#your-computer-under-windows).
 - **Each call blocks until the machine answers,** and each command that it runs has a timeout.
   In an app, call the runner from a worker thread, such as a ComposeUI job, never from the main
   thread.

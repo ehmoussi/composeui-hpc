@@ -94,7 +94,8 @@ over the fake `ssh`.
 | 14 | `examples/app.py` | The reference app: the fake solver, locally and over SSH, with the three hooks (done) |
 | 15 | `runner/transfers.py`, `app/jobs.py` | The app's files in the run folder, and an input's path on the machine (done) |
 | 16 | `runner/machines.py`, `app/views/machines.py` | The local machine's settings: workspace, cores and environments (done) |
-| 17 | `runner/machines.py`, `runner/check.py`, `runner/providers/plain.py` | The local machine on Windows: its paths, and its runs refused (done) |
+| 17 | `runner/machines.py`, `runner/check.py`, `runner/providers/plain.py` | The local machine on Windows: its paths, and its runs refused by the plain provider (done) |
+| 18 | `runner/windows/` | Runs on this computer under Windows, from a script (done) |
 
 Steps 1 to 11 need no ComposeUI. After step 8 the runner is usable from a script, by any app.
 
@@ -2188,15 +2189,14 @@ Done: a refusal in `transport_for`, in `PlainProvider.check` and in Test connect
 and the form of the local machine's paths on Windows, in the user guide.
 
 - `transport_for` takes `windows`, by default whether this computer runs Windows, and raises
-  `MachinesError` for a `Local` machine with it, as for WSL. The app reaches every machine
-  through it: the selector shows the local machine not reachable, and the Machines screen
-  shows the reason for Test connection and the stored runs, not an error of `sh`.
+  `MachinesError` for a `Local` machine with it, as for WSL. The Machines screen shows the reason
+  for Test connection, not an error of `sh`. Step 18 gives this machine its provider.
 - `PlainProvider` takes `windows`, as `check_machine` does: by default, whether this computer
   runs Windows. With it, `check` refuses every request for a `Local` machine with
   `RequestRefusedError`, after the request's own checks. `send` reaches `check` through
   `script()`, after `app_files`, and before any command: nothing is made.
 - `check_machine` stops a `Local` machine at the `system` step on Windows, before any command,
-  with a help line: run on a Linux machine over SSH.
+  with a help line: its runs need no other program.
 
 Pitfalls:
 
@@ -2210,6 +2210,46 @@ Tests: `tests/test_check.py` and `tests/contract/test_provider.py` run with `win
 each kind: the local machine is refused, a server goes on. `tests/test_machines.py` refuses the
 local machine's transport on Windows, by default too. `tests/test_machines.py` keeps
 `C:/...` folders through `machines.json`, and reads them back with `Path` on Windows.
+
+### Step 18: runs on this computer under Windows (§9)
+
+Done: the package `runner/windows/`, which `provider_for` uses for a `Local` machine on Windows.
+What it shares with the plain provider moved from `plain.py` to `providers/shared.py`: the checks of
+a request, the attempts, and the rules from the folder's files to a state.
+
+- `system.py` declares the calls of Windows that the rest needs, as protocols: `System`, `Job`,
+  `Command`, `Started`. `win32.py` makes them with `ctypes`, and is the only module that needs
+  Windows. `make mypy` reads it again with `--platform win32`: elsewhere, mypy skips it.
+- `watcher.py` is the program of a run: `watch` books, answers the app by a file, then follows the
+  run to its end. `main.py` is the file that the app starts, by its path.
+- `provider.py` is `WindowsProvider`. `bookings.py`, `earlier.py`, `command.py` and `folder.py` hold
+  the bookings, the inputs from earlier runs, the command line, and the files.
+- `transfers.place_results` checks the names, the space and the places, then moves the files. Both
+  providers use it: one fills the partial folder from `tar`, the other from copies.
+
+Pitfalls:
+
+- **The `python.exe` of a virtual environment is a launcher.** It starts the real Python in a job
+  that ends with it. `win32._python` starts the real one at once, with `__PYVENV_LAUNCHER__`, as
+  `multiprocessing` does, and the watcher takes this variable out of the command's.
+- **Start the watcher by the path of its file,** not with `-m`: `-m` puts the working folder first
+  on the import path, and a file of the user could take a module's name.
+- **A process can't leave a job after its start without its permission.** The command is created
+  suspended, in its job, by an attribute list: there is no moment when what it starts escapes.
+- **Windows doesn't rename a folder that holds an open file.** The folder's lock is beside it, the
+  log is opened for each read, and the watcher works in another folder.
+- **A `.bat` goes through `cmd.exe`,** which reads `%` and `"` before the batch file does.
+- **After Ctrl+Break, `cmd.exe` goes on with the next line of its batch file:** it asks whether to
+  stop, and reads no answer from an empty input. The next step then starts, and the run can end with
+  0. `interrupt` ends each `cmd.exe` of the job first, then sends Ctrl+Break: the solver that it
+  ran has the rest of the grace to save.
+- **`conhost.exe` counts among the processes of the job,** so the log doesn't give their number.
+
+Tests: `tests/windows/` runs with the real calls on Windows, and with those of `fake.py` on Linux,
+where a watcher is a thread. `test_win32.py` checks on Windows what the fake promises, and kills an
+app whose run goes on. `tests/contract/test_every_provider.py` runs the same tests on each provider.
+`specs/WindowsStart.tla` and `specs/WindowsEnd.tla` hold the start and the end, and
+`specs/windows_start_traces.py` and `specs/windows_end_traces.py` compare the code with them.
 
 ## 4. Working rhythm
 

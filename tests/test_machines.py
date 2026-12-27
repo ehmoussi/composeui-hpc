@@ -768,14 +768,14 @@ def test_each_kind_of_machine_gets_its_transport() -> None:
 
 
 def test_on_windows_this_computer_has_no_transport() -> None:
-    """Runs here need Linux: on Windows, the local machine is refused, by default too.
+    """Its runs have no transport: on Windows, the local machine is refused, by default too.
 
     The app's views then show why, as for a machine that can't be reached.
     """
-    with pytest.raises(MachinesError, match="Runs on this computer need Linux, and local is"):
+    with pytest.raises(MachinesError, match="No transport reaches local: it is this computer"):
         transport_for(LOCAL, windows=True)
     if sys.platform == "win32":
-        with pytest.raises(MachinesError, match="need Linux"):
+        with pytest.raises(MachinesError, match="No transport"):
             transport_for(LOCAL)
     else:
         assert isinstance(transport_for(LOCAL), LocalTransport)

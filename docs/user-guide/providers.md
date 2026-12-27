@@ -13,14 +13,15 @@ provider = hpc.provider_for(server)
 ```
 
 `hpc.provider_for(machine)` chooses the provider from the machine's kind, with the transport that
-reaches it. It takes [the settings of the provider](#the-plain-provider) except `windows`, such as
-`timeout`, and raises `MachinesError` for a machine that this version can't reach. To give a
-transport of your own, such as a `LoggingTransport`, make the provider yourself:
+reaches it, if it needs one. It takes [the settings of the provider](#the-plain-provider) except
+`windows`, such as `timeout`, and raises `MachinesError` for a machine that this version can't
+reach. To give a transport of your own, such as a `LoggingTransport`, make the provider yourself:
 `hpc.PlainProvider(server, transport)`.
 
 | Provider | Machines | Status |
 | --- | --- | --- |
-| `PlainProvider` | A machine without a scheduler: `local`, `ssh`, and later `wsl` | Built |
+| `PlainProvider` | A Linux machine without a scheduler: `local`, `ssh`, and later `wsl` | Built |
+| [The one of your computer under Windows](#your-computer-under-windows) | `local`, on Windows | Built |
 | A SLURM provider | A cluster whose jobs SLURM schedules | Planned, not built |
 
 ## The methods of a provider
@@ -33,7 +34,7 @@ Each method blocks until the machine has answered, and each command it runs has 
 | `check(request)` | Refuses a request that the machine can't run. Runs nothing on the machine |
 | `new_attempt(request)` | Gives the first attempt of a new run: a run ID and a folder |
 | `next_attempt(previous, resources)` | Gives the attempt after `previous`, with other resources, in a folder of its own. Runs nothing on the machine |
-| `script(attempt)` | Gives the script that `send` writes to start the attempt: `run.sh` on a plain machine. Runs nothing on the machine |
+| `script(attempt)` | Gives the script that `send` writes to start the attempt: `run.sh` on a plain machine, `start.json` on Windows. Runs nothing on the machine |
 | `reach(timeout)` | Raises a transport error if the machine doesn't answer |
 | `cores()` | Gives the number of the machine's cores that runs may use. A core list is counted without a command |
 | `free_cores()` | Gives a `CoreCount`: the cores that runs may use (`total`), and those that none of your runs holds now (`free`). It books nothing |
@@ -99,7 +100,72 @@ no open port. [Test connection](test-connection.md) checks each tool.
 - **`clock`** gives the time of each observation and of each new run ID. By default, the UTC
   time now. A test gives a fixed time.
 - **`windows`** says that your computer runs Windows: by default, whether it does. Then a local
-  machine refuses each request in `check`, because its runs need Linux.
+  machine refuses each request in `check`: `run.sh` needs Linux. `provider_for` makes the provider
+  that runs there.
+
+## Your computer under Windows
+
+On Windows, `hpc.provider_for(machine)` gives a `local` machine a provider of its own. It has the
+methods and the settings above, except `windows`, and the same run folder, states and errors. It
+needs nothing installed: no WSL, no service, no administrator.
+
+<!-- not run -->
+```python
+from pathlib import Path, PurePosixPath
+
+home = PurePosixPath(Path.home().as_posix())  # C:/Users/me
+machine = hpc.Machine(
+    name="local",
+    kind=hpc.Local(),
+    workspace=home / "my-app" / "workspace",
+    tmpdir=home / "my-app" / "tmp",
+    environments=(
+        hpc.Environment(
+            name="stable",
+            path=PurePosixPath("C:/solver/1.0"),
+            setup=('call "C:\\solver\\1.0\\env.bat"',),
+        ),
+    ),
+)
+provider = hpc.provider_for(machine)
+```
+
+**How it runs a command.** `launch` starts a *watcher*: a small program, in your app's own Python,
+that goes on without your app. The watcher books the cores, runs the setup lines and the command,
+and writes the run's state into the run folder. It keeps the computer from sleeping by itself
+meanwhile. Windows holds the command and all that it starts in a *job*: the job keeps them to the
+run's cores, and ends with the watcher.
+
+- **A cancel sends Ctrl+Break to the command,** in place of `TERM`, and ends the job after
+  `cancel_grace`. A time limit does the same, with 30 s. A Python solver catches Ctrl+Break with
+  `signal.signal(signal.SIGBREAK, ...)` to save its results. A solver that ignores it, or that has
+  windows only, is ended without a save.
+- **What the command leaves in the background** has 5 s to end, then ends with the job. After a
+  cancel or a time limit, it has the rest of the grace.
+- **A watcher that doesn't answer a cancel** is ended, and the run with it, 15 s after the
+  grace. A grace shorter than 30 s counts as 30 s here.
+- **`script(attempt)` gives `start.json`,** which says what the watcher runs.
+- **A batch file (`.bat`, `.cmd`) can be the command.** `check` then refuses an argument with a
+  quote, a `%` or a new line: `cmd.exe` would read it as something else. Write the suffix: without
+  it, the run fails at its start instead, with a line in its log.
+- **A cancel ends a batch file at once,** before its next line. The solver that it runs still has the
+  grace to save. The run shows `canceled`, also when the solver then ends with 0.
+- **Your app can close, or be ended.** Some programs, such as a terminal or an editor, end with them
+  all that they started. The watcher leaves them. When Windows refuses it, the run starts all the
+  same, a warning goes to the log of Python, and the state's `reason` says that the run ends with
+  the app.
+
+**What it doesn't do.**
+
+- **It doesn't cap the memory.** The state's `memory_cap` is `uncapped` for a request with a memory
+  limit.
+- **It uses at most 64 logical processors,** as the first group of Windows holds.
+- **It doesn't start from a packaged app** (PyInstaller, Nuitka) yet: `check` refuses the request.
+- **A run ends with your Windows session.** When you sign out or restart, the run shows
+  `machine_stopped`, or `failed` when Windows ends the command first.
+- **A removal needs the folder's files closed.** `remove` raises `ProviderError` with the name of a
+  file that another program holds open, and keeps the whole folder.
+- **A path of more than 260 characters** needs the setting "Enable Win32 long paths" of Windows.
 
 ## SLURM, later
 

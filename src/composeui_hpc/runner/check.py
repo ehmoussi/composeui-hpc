@@ -210,7 +210,8 @@ def check_machine(
     checks: a check of an environment runs with that environment, before its probe fails.
     Hooks whose ``caps_memory`` is ``False`` skip the ``memory_cap`` step.
     ``windows`` chooses the help for this computer's system, and fails the local machine at
-    the ``system`` step: runs here need Linux. ``timeout`` bounds each command.
+    the ``system`` step: its runs need no tool, and no transport reaches it. ``timeout`` bounds
+    each command.
     """
     try:
         if _uses_ssh(machine):
@@ -404,11 +405,11 @@ def _probe(
             CheckFailed(
                 CheckStep.system,
                 Message(
-                    "Runs on this computer need Linux, and {machine} is this computer, which "
-                    "runs Windows.",
+                    "Test connection can't check {machine} yet: it is this computer, which runs "
+                    "Windows.",
                     machine=machine.name,
                 ),
-                (HelpLine("Run on a Linux machine over SSH."),),
+                (HelpLine("Its runs need no other program: start one."),),
             )
         )
     completed = _run(

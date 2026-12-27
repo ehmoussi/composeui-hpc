@@ -471,11 +471,9 @@ ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAli
   is much slower.
 - **Local:** `subprocess` on this computer. Its runs are staged in its workspace, as on a remote
   machine (section 13). It runs the same POSIX commands, `sh`, `setsid`, `flock` and `taskset`,
-  so it needs Linux. On Windows, `transport_for` refuses the local machine, as it refuses WSL
-  today, so the views show it not reachable, with a clear reason. A provider and Test
-  connection on a local transport made by hand refuse it too. Runs go to a Linux machine over
-  SSH, or later to WSL (section 19). A provider of its own for Windows would be a stage of its
-  own.
+  so it needs Linux. On Windows, the local machine has no transport: it has a provider of its
+  own (section 9), which `provider_for` chooses. `transport_for`, and a `PlainProvider` made by
+  hand, refuse it. Test connection doesn't check it yet.
 - **The local machine's paths on Windows** keep their drive: `PurePosixPath("C:/Users/...")`,
   written from a `Path` with `as_posix()` and read back with `Path(str(path))`. No type of their
   own: the form is one line, and only the local machine's lists use it on Windows.
@@ -641,6 +639,33 @@ ssh <target> "setsid nohup sh <dir>/run.sh </dev/null >/dev/null 2>&1 &
   watcher ends once `run.sh` has, also where nothing reaps it. N is the number of bytes already
   received. A dropped stream shows "Connection lost, reconnecting…" and starts again from N: after
   1 s at first, then every 30 s at most.
+
+### This computer under Windows
+
+A run on this computer under Windows is always local: a Windows computer is never a server. Its
+code has a package of its own, `runner/windows/`, behind the `Provider` protocol: nothing of Linux
+changes. The run folder, its files and the rules that turn them into a state are the same.
+
+- **A watcher per run,** in place of `run.sh` and `watch.py`: a detached process of the app's own
+  Python. It books the cores and writes `pid` under one lock, runs the command, decides alone how
+  the run ends, and writes it. So no booking waits for a start, and `launched` and the 5 minutes of
+  Linux aren't needed.
+- **A job of Windows holds the command,** from its creation. The job keeps the command to the booked
+  cores, and ends when its last handle closes: only the watcher has one. A watcher that dies ends
+  its run, a moment later. A run goes on while its watcher or its command does: until then, its
+  cores stay booked.
+- **A process is its `pid` and its creation time:** Windows gives a `pid` again soon.
+- **A cancel writes `cancel_requested`,** with its grace. The watcher sends one Ctrl+Break, then
+  ends the job after the grace. A watcher that hangs is killed by the cancel, which writes the end
+  in its place. A time limit does the same as a cancel.
+- **A stop ends each `cmd.exe` of the job before the Ctrl+Break.** Else `cmd.exe` goes on with the
+  next line of its batch file, and a run stopped in the middle can end with 0.
+- **The watcher leaves the job of the app,** when a terminal or an editor put the app in one that
+  ends with it: by a flag at its start, else through Windows' management service (WMI). When both
+  are refused, the run starts attached, and its state says so.
+- **The bookings are in the home folder,** `~/.local/state/composeui-hpc`: the Python of the
+  Microsoft Store sees a copy of `AppData` of its own.
+- **The memory isn't capped:** a limit of the job would refuse memory to the solver, not end it.
 
 ### Caps
 
@@ -1262,7 +1287,8 @@ request: asking before the window closes).
 
 With the local transport, a local run goes through `run.sh` like a remote one, so that it
 survives the app too. The caps apply locally. ComposeUI's "Programs that outlive the app" may
-then be unnecessary: an app that needs it uses the companion.
+then be unnecessary: an app that needs it uses the companion. On Windows, a watcher takes the
+place of `run.sh` (section 9).
 
 A local run is staged as a remote one: its inputs are copied to the workspace, and its results
 retrieved. It costs a copy of the study on the same disk, and gives a lot back:
@@ -1493,8 +1519,9 @@ from the first version:
   when `run.sh` is killed. In both cases, the command gets one `TERM`, and a cancel's `KILL` comes
   only a grace after it, also when `run.sh`, `watch.py` or an earlier cancel was killed on the way.
   A second `TERM` never comes in the grace of an earlier one, except from an older app's cancel
-  (section 13). The spec of a later provider, such as SLURM's, can come before its code. Runs of the
-  real code are checked against each spec.
+  (section 13). `WindowsStart.tla` and `WindowsEnd.tla` hold the start and the end of the runs of
+  this computer under Windows (section 9). The spec of a later provider, such as SLURM's, can come
+  before its code. Runs of the real code are checked against each spec.
 - **A SLURM in a container** runs the SLURM provider's contract tests. It doesn't replace a test
   on a real cluster: accounting, file systems and policies differ between sites.
 - **The cases found so far**, each a test:
@@ -1510,7 +1537,9 @@ from the first version:
   - a line of `squeue` that doesn't parse: its job keeps its state, the others are updated;
   - two readers of the same exit-code file: both get the exit code.
 - **Windows and macOS:** the client-side tests (paths, names, tar, help texts) run on Windows in
-  CI. On macOS, only the tests of the write to the disk (`F_FULLFSYNC`) run.
+  CI, and so do the runs of this computer there. On Linux, these run on a fake of the calls of
+  Windows, `tests/windows/fake.py`. On macOS, only the tests of the write to the disk
+  (`F_FULLFSYNC`) run.
 - **The runner layer imports nothing from ComposeUI:** a test checks it. The worker module
   imports only the standard library: a test checks it too.
 
@@ -1575,6 +1604,7 @@ composeui-hpc/
 │   │   ├── machines.py  # the JSON files, export and import
 │   │   ├── transport/   # ssh, wsl, local, error kinds
 │   │   ├── providers/   # plain machine, slurm, later psij and submitit
+│   │   ├── windows/     # the provider of this computer under Windows, and its watcher
 │   │   ├── runfolder.py # run.sh, request.json, state, format versions
 │   │   ├── watch_remote.py  # watch.py of the run folder, run by the machine's python3
 │   │   ├── transfers.py # file lists, tar streams and their checks, the queue

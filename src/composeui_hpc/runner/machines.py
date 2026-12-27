@@ -144,14 +144,14 @@ def transport_for(machine: Machine, *, windows: bool = sys.platform == "win32") 
     A local machine runs its commands here, and an ``ssh`` one through the system's ``ssh``, with
     the machine's ``compress``. Raise ``MachinesError`` for a WSL machine: this version can't
     reach it yet. Raise it also for the local machine when ``windows`` says that this computer
-    runs Windows: runs here need Linux.
+    runs Windows: its runs have no transport. ``provider_for`` makes its provider.
     """
     kind = machine.kind
     if isinstance(kind, Local):
         if windows:
             msg = (
-                f"Runs on this computer need Linux, and {machine.name} is this computer, which "
-                f"runs Windows. Run on a Linux machine over SSH."
+                f"No transport reaches {machine.name}: it is this computer, which runs Windows. "
+                f"Its runs don't need one."
             )
             raise MachinesError(msg)
         return LocalTransport()

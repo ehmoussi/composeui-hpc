@@ -17,6 +17,7 @@ planned.
 | `runner.machines` | `machines.json`, export and import, a study's choice (§7) |
 | `runner.transport` | The `Transport` protocol, `SSHTransport`, `LocalTransport`, the error kinds, `LoggingTransport` (§8) |
 | `runner.providers` | The `Provider` protocol, `provider_for`, which chooses one, and `PlainProvider` for plain machines (§9) |
+| `runner.windows` | The provider of this computer under Windows, and the watcher of its runs (§9) |
 | `runner.runfolder` | `run.sh`, `request.json`, the run folder's creation (§10) |
 | `runner.transfers` | File lists, free space, safe unpacking, the transfer queue (§11) |
 | `runner.bookings` | Core bookings under `flock`, the queue of waiting runs (§9) |
@@ -43,7 +44,7 @@ planned.
   its copy, `watch.py`, sent with `run.sh`: a run keeps the version that sent it.
 - **Nothing solver-specific in the library.** A solver enters only through the three hooks: the
   command, the version probe, the extra checks (§3).
-- **The providers and the checks use the `Transport` protocol**, never a transport class. So the
+- **`PlainProvider` and the checks use the `Transport` protocol**, never a transport class. So the
   same code runs on `ssh` and `local` machines, and on the fake `ssh` of the tests.
 
 ## A run, from start to end

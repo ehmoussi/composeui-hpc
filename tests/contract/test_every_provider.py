@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import sys
 from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING
 
 import attrs
 import pytest
@@ -41,6 +42,7 @@ from composeui_hpc.runner.transfers import (
     NotEnoughSpaceError,
     RemoteFile,
 )
+from tests.contract.conftest import plain_provider
 from tests.contract.runs import (
     DEADLINE_S,
     GATE,
@@ -52,10 +54,31 @@ from tests.contract.runs import (
     start,
     wait_for_state,
 )
+from tests.windows.machine import own_windows, windows_provider
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 pytestmark = pytest.mark.skipif(
-    sys.platform != "linux", reason="run.sh needs setsid, GNU tail and timeout, and /proc"
+    sys.platform not in {"linux", "win32"},
+    reason="run.sh needs setsid, GNU tail and timeout, and /proc",
 )
+
+#: Linux has the calls of Windows too, by a fake
+KINDS = ["windows"] if sys.platform == "win32" else ["local", "ssh", "windows"]
+
+
+@pytest.fixture(params=KINDS)
+def provider(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Provider]:
+    """Return a provider of each kind; end each run that it started, after the test."""
+    if request.param != "windows":
+        with plain_provider(request, tmp_path, monkeypatch) as plain:
+            yield plain
+        return
+    with own_windows(tmp_path, monkeypatch) as system:
+        yield windows_provider(tmp_path / "machine", system)
 
 
 def test_a_new_attempt_is_the_first_of_a_new_run_in_the_workspace(
@@ -134,7 +157,7 @@ def test_a_failed_command_gives_its_exit_code(provider: Provider) -> None:
     assert "3" in state.reason
 
 
-@pytest.mark.parametrize("provider", ["local"], indirect=True)
+@pytest.mark.parametrize("provider", KINDS[:1], indirect=True)
 @pytest.mark.parametrize(
     "names",
     [

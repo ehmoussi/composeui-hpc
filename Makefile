@@ -19,6 +19,9 @@ mypy:
 		--package examples \
 		--show-traceback
 	uv run --locked --extra ui mypy --config-file pyproject.toml specs --show-traceback
+	# the calls of Windows, which mypy skips on another platform
+	uv run --locked --extra ui mypy --config-file pyproject.toml --platform win32 \
+		--follow-imports=silent src/composeui_hpc/runner/windows
 
 # pyright, pyrefly and ty check the tests (`[tool.pyright]`, `[tool.pyrefly]` and `[tool.ty]` in
 # pyproject.toml); pyright also checks the package's __init__.py

@@ -117,13 +117,14 @@ To send the same run to a server, only the machine and its transport change:
 
 - **On your computer:** Python 3.9 or newer. To get results back,
   [3.9.17, 3.10.12, 3.11.4 or newer][install], which unpack files
-  safely. To run on your computer, Linux; on Windows, run on a Linux server over SSH.
+  safely. To run on your computer, Linux or Windows.
 - **On the server:** Linux, with `python3` and its usual tools, and an SSH login with a key that
   needs no prompt. Test connection checks the rest, and says what to do when something is
   missing.
 
 > **Status:** pre-alpha. Runs on a Linux server over SSH and on your computer work,
-> with or without ComposeUI. WSL, SLURM and the `composeui-hpc` command are planned. The API can
+> with or without ComposeUI. On Windows, a packaged app (`.exe`) can't run on your computer yet.
+> WSL, SLURM and the `composeui-hpc` command are planned. The API can
 > change in any release: see [the changelog][changelog].
 
 ## Documentation

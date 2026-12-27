@@ -94,6 +94,16 @@ def test_an_input_from_an_earlier_run_that_can_t_name_its_files_is_refused(
         EarlierInput(PurePosixPath(folder), PurePosixPath(path))
 
 
+def test_an_earlier_run_of_this_computer_on_windows_keeps_its_drive() -> None:
+    """Its folder is absolute there; ``C:runs`` is not, even on Windows."""
+    path = PurePosixPath("results")
+    folder = PurePosixPath("C:/Users/me/workspace/run-1")
+
+    assert EarlierInput(folder, path).folder == folder
+    with pytest.raises(ValueError, match="an absolute path"):
+        EarlierInput(PurePosixPath("C:runs/run-1"), path)
+
+
 def test_a_path_of_an_earlier_run_inside_another_of_the_same_run_is_refused() -> None:
     """It would be copied twice; the same path twice, or of another run, is fine."""
     base = EarlierInput(PurePosixPath("/w/run-1"), PurePosixPath("results/base"))

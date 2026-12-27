@@ -40,7 +40,8 @@ on the case file `case.json`. To try it, put two files in that folder:
 - a case file, `case.json`, such as `{"steps": 5, "step_time": 1.0}`.
 
 The run's results come back into `~/studies/plate/results/<run ID>/`. Your computer is the
-machine here: it needs Linux, as in [Getting started](../getting-started.md). On Windows, use WSL.
+machine here. The fake solver starts as a script of Linux, as in
+[Getting started](../getting-started.md): on Windows, use WSL.
 
 ```python
 """A minimal app: Run sends the case folder to the machine, and the table follows the runs."""
