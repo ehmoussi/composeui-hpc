@@ -208,45 +208,79 @@ it without them:
 - **List the public names that the change adds or changes,** and the tests and the documents that
   it changes, with the `CHANGELOG.md` line.
 - **Say what can't be checked before the merge,** and the limits that remain, each with its
-  obstacle, as "Fix a limit before you document it" says.
+  reason.
 - **Check that each question is still needed.** Explaining it again often shows that one option is
   worse on every point, or that the decision can wait. Then drop the question.
 
 Ask the plan's open questions as "Questions to the user" says. Once the user approves the plan,
 do all of it, tests and documentation included, without asking again. Ask again only when the
 work must leave the plan: another design, a public name that the plan did not name, a test or
-a document that the plan did not name, or a limit that you would leave (see "Fix a limit before you
-document it").
+a document that the plan did not name, or a finding that "Handle a finding" says to ask about.
 
-## Fix a limit before you document it
+## Handle a finding
 
-A limit that you find while you plan, write or review is first a defect to fix. So is an old
-defect in what the diff touches, such as a sentence or a screenshot that was wrong before the
-branch. Find out what its fix needs before you push:
+A finding is a limit or a defect that you or a subagent found, while you plan, write or review. Two
+kinds need no rating:
 
-- **Fix it in the same pull request,** in its plan when you know it then. Only a defect that the
-  diff neither touches, causes nor makes worse goes into a separate pull request: tell the user as
-  soon as you find it, and ask whether to start that one.
-- **When you can't, give the obstacle,** such as "a full disk refuses the file". "It is rare", "it
-  was there before", "it is out of scope" and "the tests must run again" are no obstacles.
-- **Ask the user before you leave a limit that can be fixed,** and before a fix that needs what the
-  plan did not name, such as a line in another document. Ask when you find it: the report at the
-  end of the work is too late. For a review, wait until all its subagents finish, then ask for all
-  the changes of documents and tests in one question.
+- **A broken rule in what the change adds or changes,** such as a rule of this file or of a skill,
+  or a text or a screenshot that no longer matches the code: fix it.
+- **A limit that the approved plan states:** the user decided it. Give it a line in the final
+  report.
+
+Rate each other finding, so that the work goes to what people meet:
+
+1. **The scenario.** Say what the user of an app, or a developer who uses ComposeUI HPC, does to
+   meet the problem, with a plausible app and machine. If you find no such scenario, say so.
+2. **The likelihood** that real use meets it:
+   - **Common:** normal use meets it, such as a run that shows the wrong state after each cancel.
+   - **Occasional:** it needs a particular but credible situation, such as a connection that drops
+     during a transfer, or a machine that restarts during a run.
+   - **Rare:** it needs several coincidences, such as two computers that take over the same run in
+     the same second while the connection drops, or you found no real use that meets it.
+3. **The severity** if it happens. These are severe: lost results, a security hole, a wrong state or
+   result that nothing signals, cores that stay booked, a run that nobody can stop, and an app that
+   stops or stays blocked. An inconvenience is not.
+
+Rate from the code and the scenario, not from how hard the fix is. When you hesitate between two
+likelihoods, give the higher one. A test that fails by chance is common: CI runs it each time.
+
+Then act on the rating, and on where the problem comes from:
+
+| | The change made it, or made it worse | It was there before |
+| --- | --- | --- |
+| Common or occasional | Fix it | Fix it if the fix is small, else an issue |
+| Rare and severe | Fix it if the fix is small, else ask the user | Fix it if the fix is small, else an issue |
+| Rare and not severe | A line in the final report | A line in the final report |
+
+- A fix is small when it changes a few lines, in a file that the change already touches, without a
+  change of the API. The fix of a finding that was there before gets a commit of its own.
+- When the table says to fix a finding and you can't, say what prevents it, and ask the user.
+  "It takes long" and "the tests must run again" prevent nothing.
+- Ask at once when the answer can change the design. Keep the other questions, and the issues to
+  open, for one list. Give it after the last review and before the full test run, because a fix
+  after the run needs a new run. Check the fixes that the user chooses from this list yourself, as
+  after the second review. Give each one its scenario, its rating and your advice. Include the tests
+  and the documents that a fix changes and that the plan did not name. Open the issues once the user
+  agrees.
+- Never open an issue for a security hole: issues are public. Tell the user only.
 
 **Do each check that you can do before the pull request:** those of the plan and of the skills that
 apply, and a try in the real app, such as in a browser, when the diff changes what its user sees or
-does. "It takes long" and "the tests cover it" are no obstacles. A check that only the CI can run
-waits for the CI: look there that it ran and passed.
+does. "It takes long" and "the tests cover it" are no reasons to skip one. When something prevents a
+check, tell the user before you ask to open the pull request. A check that only the CI can run waits
+for the CI: look there that it ran and passed.
 
-**Settle what is left before you ask to open the pull request.** List for yourself each limit, each
-true finding not fixed and each check not done, then fix or do each one. Three kinds are already
-settled: a limit that the approved plan names with its obstacle, one that the user agreed to
-leave, and a check that only the CI can run. When an obstacle prevents another one, tell the user
-the obstacle in a message of its own, and wait for the answer: a "yes" to the pull request is no
-agreement to leave something. When nothing is left, ask for the pull request directly. Do the same
-for what is new before you report the pull request ready. When a skill asks you to report
-follow-ups or what you did not check, report only what was settled in this way.
+### Label an issue
+
+An issue for a finding holds its scenario, its rating, its cause in the code and what a fix needs.
+Search the open issues first. When the problem is already there, propose what to add, and open
+nothing. Give an issue these labels:
+
+- **Its kind:** `bug`, `enhancement`, `performance`, `documentation` or `tests`.
+- **Its part:** `runner`, `app`, both, or no label when it is in neither.
+- **Its likelihood:** `common`, `occasional` or `rare`.
+- **Its severity:** `severe`, or no label.
+- **Its origin:** `found in review`, for one that an agent found and no user reported.
 
 ## Have the diff reviewed by subagents
 
@@ -264,24 +298,37 @@ the diff and its task, not your conclusions, so that it does not only confirm th
     `CHANGELOG.md`, this file and `.agents/skills/` for each name and behavior that the diff
     changes, and reports the text that no longer matches the code.
   - **The screenshots.** When the diff changes what a view shows (a view, a label, a message, a
-    state, `examples/app.py` or `docs/screenshots.py`), it finds the scenes of
-    `docs/screenshots.py` that show it, opens their images in `docs/images/`, and reports each
-    image that no longer matches the code, with its scene. It also checks the steps of the
-    tutorial of `docs/getting-started.md` against the example app. Take the reported scenes
-    again with `make screenshots SCENES="..."`, also those that were wrong before the branch. Then
-    compare the new images with the old ones before you commit them: keep the old ones when they
-    show the same.
+    state, `examples/app.py` or `docs/screenshots.py`), it finds the scenes of `docs/screenshots.py`
+    that show it, opens their images in `docs/images/`, and reports each image that no longer
+    matches the code, with its scene. It also checks the steps of the tutorial of
+    `docs/getting-started.md` against the example app. Take the reported scenes again with
+    `make screenshots SCENES="..."`. A scene that the diff doesn't change, but that was wrong before
+    the branch, is a finding to rate. Then compare the new images with the old ones before you
+    commit them: keep the old ones when they show the same.
   - **The changelog.** It reads the whole "Unreleased" section of `CHANGELOG.md`, and reports two
     lines that contradict each other or say the same change twice.
 
   It applies the `documentation-style` skill to the text that it reads.
 
-Check each finding in the code before you act on it: a subagent can be wrong. Reject a finding only
-when it is false, or when it is a matter of taste that breaks no written rule. Fix the true ones,
-rare or old ones included, in the commit that they belong to: "Fix a limit before you document it"
-says what to do when you can't. Run the subagents again when a fix changes behavior or adds code
-that they did not review. Report which subagents ran, what you fixed, and which findings you
-rejected, with the reason.
+Ask each subagent to rate its findings, as "Handle a finding" says. Then judge each finding
+yourself, in the code: a subagent can be wrong.
+
+- **Check that the problem is real.** Reject a finding only when it is false, or when it is a matter
+  of taste that breaks no written rule.
+- **Rate it yourself,** with your own scenario, likelihood and severity. Do not take the subagent's
+  rating as it is: you know the change and what the user asked for, and it does not.
+- **When the two ratings differ, look for the fact that explains it,** such as a caller that the
+  subagent did not read. Without one, keep the higher rating.
+
+Put each fix in the commit that it belongs to.
+
+**Review twice at most, with one exception.** The first review reads the whole diff. Start the
+second one only when a fix changes behavior or adds code. It reads those fixes only, with the
+subagents whose skill they concern. After it, check your fixes yourself. The exception is the fix of
+a finding that is common or severe: start a subagent again for it.
+
+Report which subagents ran, what you fixed, which findings you rejected, with the reason, which ones
+became an issue, and which ones you left, with a line for each. Give both ratings when they differ.
 
 ## Questions to the user
 
@@ -295,7 +342,8 @@ this order, in the same message as the question:
    the calling code before and after.
 4. **Your recommendation,** its reason and its cost.
 
-- Ask one question at a time. Don't list the later ones.
+- Ask one question at a time. Don't list the later ones. The list of findings of "Handle a finding"
+  is the exception.
 - Explain a class, a state or a function before you use its name.
 - Repeat what the question needs: don't write "point 3" or "option B" alone.
 - When a request goes against a written rule (`ROADMAP.md`, the guide, this file), say so first.
@@ -386,7 +434,7 @@ skill. It holds the writing rules, which document owns what, and the checks.
 - **Write the docs with each code change,** a fix included, not only with a new feature. Check
   each document that describes the code you change: the user guide, `ROADMAP.md` (§13's
   recovery rules for a new case), the implementation guide (its pitfalls and tests), the
-  docstrings. Say what changes, and the limits that can't be fixed. Ask for permission first (see
+  docstrings. Say what changes, and the limits that remain. Ask for permission first (see
   "Permission for documentation and tests"), then write them.
 - **Change the docs in the commit that changes the behavior.** A change that users see gets a
   line under "Unreleased" in `CHANGELOG.md`, written as the `documentation-style` skill says.
@@ -400,7 +448,7 @@ skill. It holds the writing rules, which document owns what, and the checks.
 ## Commits
 
 - Before you say that a change is done, have its diff reviewed (see "Have the diff reviewed by
-  subagents") and fix what the subagents find. Then ask the user as "Pull requests" says.
+  subagents") and handle what the subagents find. Then ask the user as "Pull requests" says.
 - A branch's name uses hyphens, not slashes (`step-3-transports`). A commit's message is its
   subject alone: short, imperative, capitalized, no trailing period (`Add the domain model`).
 - Never add AI attribution or signatures anywhere: no `Co-Authored-By` or "Generated with"
@@ -424,14 +472,14 @@ skill. It holds the writing rules, which document owns what, and the checks.
 Every change goes through a pull request. Never commit or push on `main`. The user merges each
 pull request; never merge one yourself.
 
-- **First settle each limit, finding and check that is left,** as "Fix a limit before you document
-  it" says.
+- **First handle each finding, and do each check that you can do,** as "Handle a finding" says.
 - **Ask once, before you open the pull request:** "Open the pull request?", with the commit's
   subject. A push of a branch without a pull request, to check it on GitHub, needs no question. Nor
   do the later pushes that fix what the pull request's CI and review find.
 - A pull request holds closely related changes, a commit each. Put unrelated changes in separate
-  pull requests. One step of the implementation guide is one pull request, with its tests. Don't
-  start step N+1 while step N's contract tests fail.
+  pull requests, except the small fix of a finding (see "Handle a finding"). One step of the
+  implementation guide is one pull request, with its tests. Don't start step N+1 while step N's
+  contract tests fail.
 - Start the branch from an up-to-date `origin/main`.
 - Before you open or update a pull request, check its final commit as "Check the branch on GitHub"
   says. Check it again after a rebase, unless its only conflicts were in `CHANGELOG.md` or other
