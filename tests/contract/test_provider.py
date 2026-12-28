@@ -2152,7 +2152,9 @@ def test_run_sh_gives_a_grace_to_a_command_whose_watch_py_was_killed_in_its_save
         "sleep",
         '[ "$1" = 0.1 ] || exec /bin/sleep "$@"\n'
         + _until(f"[ ! -e {shlex.quote(str(held))} ]")
-        + "[ -e ../exit_code ] || [ ! -e ../terms ] || {\n"
+        # until TERM, a true wait: the launch counts its own, and run.sh can be slow to start
+        + '[ -e ../terms ] || exec /bin/sleep "$@"\n'
+        + "[ -e ../exit_code ] || {\n"
         + f"{_until(taken)}wc -l < ../terms >> {shlex.quote(str(waits))}; }}\n",
     )
     ref = _start_saving(provider)
