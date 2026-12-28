@@ -44,8 +44,14 @@ provider = hpc.PlainProvider(server, transport)
 
 `PlainProvider` runs on a machine without a scheduler. It needs no service and no agent there,
 only the standard Linux tools that [The plain provider](providers.md#the-plain-provider) lists.
-[Providers](providers.md) also explains how it runs a command, its methods and its settings,
-and the provider for SLURM that is planned.
+[Providers](providers.md) also explains how it runs a command, its methods and its settings.
+For [a SLURM cluster](providers.md#a-slurm-cluster), `hpc.provider_for` makes another provider, with
+the same methods.
+
+**On a SLURM cluster, some details of this page differ.** `launch` returns once SLURM has the run.
+Nothing is booked, and `check` refuses `allowed_cores`. SLURM holds the run to its cores and memory,
+so `RunState.cores` and `RunState.memory_cap` stay `None`. A cancel can take 180 s with the default
+values.
 
 - **A WSL machine** makes `transport_for` raise `MachinesError`: this version can't reach it
   yet.
@@ -257,6 +263,8 @@ takes only the cores that were free when the run ahead was refused: cores freed 
 the run ahead. "Start next" also keeps the cores for its run: no other run of the app takes them
 while it waits.
 
+- **On a SLURM cluster, nothing is booked:** the run is submitted at once, and waits in SLURM's
+  queue in the state `pending`. `free_cores` returns `None` there.
 - **A run bigger than all the machine's cores** is refused, so it never waits. `check` refuses
   it for a core list. With `hpc.ALL_CORES`, `start` refuses it before it sends the inputs, as it
   reads the cores on the machine. The booking refuses it too, with `BookingError`.
@@ -299,6 +307,16 @@ The execution states of a run on a plain machine:
 | `machine_stopped` | The run's process is gone and no exit code was written, such as after a reboot |
 | `unknown` | The remote copy no longer exists (perhaps retrieved from another computer) |
 
+On [a SLURM cluster](providers.md#a-slurm-cluster), these states differ:
+
+| State | Meaning on a cluster |
+| --- | --- |
+| `waiting_for_cores` | The run is sent, and isn't submitted yet, or SLURM refused it, or its SLURM is too old: `reason` says why |
+| `submitting` | SLURM doesn't show the run yet |
+| `pending` | The run waits in SLURM's queue. `reason` says why |
+| `machine_stopped` | The node of the run stopped |
+| `unknown` | The run folder is gone, or neither its files nor SLURM say how the run stands. `reason` says which |
+
 [How the state is read](how-runs-work.md#how-the-state-is-read) gives the files behind each
 state. `state.execution.ended` is true for the states that no longer change: `completed`,
 `failed`, `canceled`, `timeout`, `out_of_memory` and `machine_stopped`.
@@ -322,8 +340,9 @@ To block until a run has ended, call `wait`. It reads the state every `poll` sec
 state = provider.wait(ref, poll=5, timeout=3600)
 ```
 
-- **It returns the first state that has ended**, or `unknown` at once when the run folder is
-  gone.
+- **It returns the first state that has ended**, or `unknown` at once: when the run folder is gone,
+  or, on a SLURM cluster, when nothing says yet how the run stands. Read `reason`, and call `wait`
+  again if the folder is still there.
 - **It never launches a run** that waits for its cores: such a run stays `waiting_for_cores`,
   and `wait` goes on until its `timeout`, or for ever without one.
 - **After `timeout` seconds, it raises `TimeoutError`.** Its message names the last state seen.

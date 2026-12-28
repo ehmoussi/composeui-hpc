@@ -27,6 +27,7 @@ from composeui.core.view import (
     DownloadView,
     FileUploadView,
     FormCheckBoxView,
+    FormComboBoxView,
     FormInputView,
     FormIntInputView,
     FormLabel,
@@ -69,6 +70,7 @@ from composeui_hpc.runner.model import (
     Local,
     Machine,
     MachineKind,
+    Slurm,
 )
 from composeui_hpc.runner.providers.base import (
     Provider,
@@ -83,6 +85,13 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
     from composeui.core.view import UploadedFile
+    from typing_extensions import TypeAlias
+
+    _Kind: TypeAlias = Union[Local, SSH, WSL, Slurm]
+    _Field: TypeAlias = Union[
+        FormInputView, FormIntInputView, FormCheckBoxView, FormComboBoxView[MachineKind]
+    ]
+    """A field of the machine's form."""
 
 __all__ = ["MachineDialog", "MachineRow", "MachinesScreen", "StoredRow"]
 
@@ -99,7 +108,7 @@ _NEW_MACHINE = SharedMachine(
 )
 
 
-def kind_label(kind: Union[Local, SSH, WSL]) -> str:
+def kind_label(kind: _Kind) -> str:
     """Return the name of a machine's kind, as the table shows it."""
     if isinstance(kind, Local):
         return T("This computer")
@@ -107,25 +116,27 @@ def kind_label(kind: Union[Local, SSH, WSL]) -> str:
         return T("SSH")
     if isinstance(kind, WSL):
         return T("WSL")
+    if isinstance(kind, Slurm):
+        return T("SLURM")
     assert_never(kind)
 
 
-def _editable(kind: Union[Local, SSH, WSL]) -> bool:
+def _editable(kind: _Kind) -> bool:
     """Return whether the screen edits a machine of ``kind``.
 
     The app gives the local machine: only its workspace, cores and environments are edited.
     This version can't reach a WSL machine yet.
     """
-    if isinstance(kind, (SSH, Local)):
+    if isinstance(kind, (SSH, Local, Slurm)):
         return True
     if isinstance(kind, WSL):
         return False
     assert_never(kind)
 
 
-def _shared(kind: Union[Local, SSH, WSL]) -> bool:
+def _shared(kind: _Kind) -> bool:
     """Return whether a machine of ``kind`` is exported: every app has the local one."""
-    if isinstance(kind, (SSH, WSL)):
+    if isinstance(kind, (SSH, WSL, Slurm)):
         return True
     if isinstance(kind, Local):
         return False
@@ -133,6 +144,8 @@ def _shared(kind: Union[Local, SSH, WSL]) -> bool:
 
 
 def _cores_text(machine: Machine) -> str:
+    if isinstance(machine.kind, Slurm):
+        return ""  # SLURM chooses them
     cores = machine.kind.cores
     return _ALL if cores is ALL_CORES else format_cores(cores)
 
@@ -293,9 +306,18 @@ def _environment(name: str, path: str, setup: str, before: Optional[Environment]
 
 @define_view
 class ConnectionForm(FormView):
-    """How to reach the machine: its name, its address, its folders, its cores, its cgroup."""
+    """How to reach the machine: its name, its kind, its address and its folders.
+
+    Then what its kind needs: the cores and the cgroup, or the settings of the SLURM cluster.
+    """
 
     name: FormInputView = child(FormInputView, label=T("Name"))
+    kind: FormComboBoxView[MachineKind] = child(
+        FormComboBoxView[MachineKind],
+        label=FormLabel(
+            T("Kind"), T("SSH: a Linux machine. SLURM: a cluster, reached on its login node")
+        ),
+    )
     address: FormInputView = child(
         FormInputView,
         label=FormLabel(T("Address"), T("user@host, or a Host of ~/.ssh/config")),
@@ -318,6 +340,29 @@ class ConnectionForm(FormView):
                 "A cgroup that the administrator gave the account, such as /sys/fs/cgroup/runs. "
                 "Empty: systemd-run --user caps the memory, where it works"
             ),
+        ),
+    )
+    partition: FormInputView = child(
+        FormInputView,
+        label=FormLabel(T("Partition"), T("Empty: the cluster's default partition")),
+    )
+    account: FormInputView = child(
+        FormInputView,
+        label=FormLabel(T("Account"), T("The account that SLURM charges. Empty: your default")),
+    )
+    qos: FormInputView = child(
+        FormInputView,
+        label=FormLabel(T("QOS"), T("The quality of service. Empty: your default")),
+    )
+    constraint: FormInputView = child(
+        FormInputView,
+        label=FormLabel(T("Constraint"), T("What the nodes must have. Empty: any node")),
+    )
+    options: FormInputView = child(
+        FormInputView,
+        label=FormLabel(
+            T("Other options"),
+            T("Long options of sbatch, separated by spaces, such as --gres=gpu:1"),
         ),
     )
 
@@ -489,7 +534,7 @@ class MachineTabs(TabView):
 
 @define_view
 class MachineForm(FormView):
-    """The settings of an SSH machine: how to reach it, its environments, its transfers."""
+    """The settings of a machine: how to reach it, its environments, its transfers."""
 
     tabs: MachineTabs = Factory(MachineTabs)
     #: whether the form holds the local machine. Private: a renderer draws each public field
@@ -501,6 +546,12 @@ class MachineForm(FormView):
     def __attrs_post_init__(self) -> None:
         """Check each field as the user types."""
         super().__attrs_post_init__()
+        self.kind.values = {T("SSH"): MachineKind.ssh, T("SLURM"): MachineKind.slurm}
+        self.kind.value = MachineKind.ssh
+        self.kind.value_changed.connect(self._choose_kind)
+        for row in (self.partition, self.account, self.qos, self.constraint, self.options):
+            row.set_validator(self._check_slurm(row), row.text_edited)
+        self._show_kind()
         for row in (self.name, self.address):
             row.set_validator(_required(row), row.text_edited)
         # a row keeps one validator
@@ -522,6 +573,36 @@ class MachineForm(FormView):
     def address(self) -> FormInputView:
         """The machine's address, on the Connection tab."""
         return self.tabs.connection.form.address
+
+    @property
+    def kind(self) -> FormComboBoxView[MachineKind]:
+        """The machine's kind, on the Connection tab: SSH or SLURM."""
+        return self.tabs.connection.form.kind
+
+    @property
+    def partition(self) -> FormInputView:
+        """The cluster's partition, on the Connection tab."""
+        return self.tabs.connection.form.partition
+
+    @property
+    def account(self) -> FormInputView:
+        """The account that SLURM charges, on the Connection tab."""
+        return self.tabs.connection.form.account
+
+    @property
+    def qos(self) -> FormInputView:
+        """The cluster's quality of service, on the Connection tab."""
+        return self.tabs.connection.form.qos
+
+    @property
+    def constraint(self) -> FormInputView:
+        """What the cluster's nodes must have, on the Connection tab."""
+        return self.tabs.connection.form.constraint
+
+    @property
+    def options(self) -> FormInputView:
+        """The other options of ``sbatch``, on the Connection tab."""
+        return self.tabs.connection.form.options
 
     @property
     def workspace(self) -> FormInputView:
@@ -590,20 +671,68 @@ class MachineForm(FormView):
             self.address.text = machine.address
             self.workspace.text = ""
             self.cores.text = ""
+            self._fill_slurm(machine if machine.kind is MachineKind.slurm else None)
         else:
             kind = machine.kind
             self.address.text = "" if isinstance(kind, Local) else kind.address
             self.workspace.text = machine.workspace.as_posix()
             self.cores.text = _cores_text(machine)
+            self._fill_slurm(kind if isinstance(kind, Slurm) else None)
 
-    def machine(self) -> Machine:
-        """Return the SSH machine of the fields, once the form's checks pass."""
+    def _fill_slurm(self, cluster: Union[Slurm, SharedMachine, None]) -> None:
+        """Fill the kind and the settings of a cluster, or empty them for another machine."""
+        self.kind.value = MachineKind.ssh if cluster is None else MachineKind.slurm
+        self.partition.text = (cluster and cluster.partition) or ""
+        self.account.text = (cluster.account or "") if isinstance(cluster, Slurm) else ""
+        self.qos.text = (cluster and cluster.qos) or ""
+        self.constraint.text = (cluster and cluster.constraint) or ""
+        self.options.text = " ".join(cluster.options) if cluster else ""
+        self._show_kind()
+
+    def _choose_kind(self, *_args: object) -> None:
+        """Show the fields of the kind that the user chose: a cluster left the cores empty."""
+        self._show_kind()
+        if self.kind.value is MachineKind.ssh and not self.cores.text.strip():
+            self.cores.text = _ALL
+
+    def _show_kind(self) -> None:
+        """Show the fields of the kind chosen. The checks leave out a hidden field."""
+        slurm = self.kind.value is MachineKind.slurm
+        self.kind.is_visible = not self._local
+        for row in (self.cores, self.memory_cgroup):
+            row.is_visible = not slurm
+        for row in (self.partition, self.account, self.qos, self.constraint, self.options):
+            row.is_visible = slurm
+
+    def _slurm(self) -> Slurm:
+        """Return the cluster of the fields. Raise ``ValueError`` for a value that it refuses."""
+
+        def text(row: FormInputView) -> Optional[str]:
+            return row.text.strip() or None
+
+        return Slurm(
+            address=self.address.text.strip(),
+            partition=text(self.partition),
+            account=text(self.account),
+            qos=text(self.qos),
+            constraint=text(self.constraint),
+            options=tuple(self.options.text.split()),
+        )
+
+    def _machine_kind(self) -> Union[SSH, Slurm]:
+        if self.kind.value is MachineKind.slurm:
+            return self._slurm()
         text = self.cores.text.strip()
         cores = ALL_CORES if text == _ALL else parse_cores(text)
-        cgroup = self.memory_cgroup.text.strip()
+        return SSH(address=self.address.text.strip(), cores=cores)
+
+    def machine(self) -> Machine:
+        """Return the machine of the fields, SSH or SLURM, once the form's checks pass."""
+        kind = self._machine_kind()
+        cgroup = "" if isinstance(kind, Slurm) else self.memory_cgroup.text.strip()
         return Machine(
             name=self.name.text.strip(),
-            kind=SSH(address=self.address.text.strip(), cores=cores),
+            kind=kind,
             workspace=PurePosixPath(self.workspace.text.strip()),
             tmpdir=PurePosixPath(self.tmpdir.text.strip()),
             compress=self.compress.is_checked,
@@ -624,7 +753,8 @@ class MachineForm(FormView):
         def check() -> Optional[str]:
             text = row.text.strip()
             # a field that the dialog locks keeps the machine's value
-            if row.is_enabled and text and not _is_folder(text, local=self._local):
+            checked = row.is_enabled and row.is_visible and text
+            if checked and not _is_folder(text, local=self._local):
                 # a change of language checks the row again before it reaches the form
                 return row.tr("A folder on the machine starts with /.")
             return None
@@ -634,9 +764,28 @@ class MachineForm(FormView):
     def _check_workspace(self) -> Optional[str]:
         return _required(self.workspace)() or self._absolute(self.workspace)()
 
+    def _check_slurm(self, row: FormInputView) -> Callable[[], Optional[str]]:
+        def check() -> Optional[str]:
+            if not row.is_visible:
+                return None
+            options = row.text.split() if row is self.options else ()
+            text = None if row is self.options else row.text.strip() or None
+            try:
+                Slurm(address="", partition=text, options=tuple(options))
+            except ValueError:
+                if row is self.options:
+                    return row.tr(
+                        "Write long options with their value after =, such as --gres=gpu:1. "
+                        "ComposeUI HPC sets the job's name, output and requeue itself."
+                    )
+                return row.tr("No space, quote, backslash or # here.")
+            return None
+
+        return check
+
     def _check_cores(self) -> Optional[str]:
         text = self.cores.text.strip()
-        if text == _ALL:
+        if text == _ALL or not self.cores.is_visible:
             return None
         try:
             parse_cores(text)
@@ -669,7 +818,7 @@ def _count(row: FormIntInputView) -> Callable[[], Optional[str]]:
 class MachineDialog(TypedFormDialogView[MachineForm]):
     """The dialog that adds a machine, imports one, or edits one by the rules of its runs.
 
-    While the machine has runs that hold it, its name, address and workspace can't change:
+    While the machine has runs that hold it, its name, kind, address and workspace can't change:
     their fields are disabled, and the dialog's text names the runs. Of the local machine, which
     the app gives, only the workspace, the cores and the environments can change.
 
@@ -726,7 +875,13 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
         self._lock()
         self._open(
             self.tr("Import a machine"),
-            self.tr("Add your user name to the address, then fill in the workspace and the cores."),
+            self.tr(
+                "Add your user name to the address, then fill in the workspace and the account."
+            )
+            if shared.kind is MachineKind.slurm
+            else self.tr(
+                "Add your user name to the address, then fill in the workspace and the cores."
+            ),
             None,
             taken,
             shared,
@@ -746,13 +901,13 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
         if holding:
             texts.append(
                 T(
-                    "The name, the address and the workspace can't change while these runs go "
-                    "on or aren't retrieved: {runs}."
+                    "The name, the kind, the address and the workspace can't change while these "
+                    "runs go on or aren't retrieved: {runs}."
                 ).format(runs=", ".join(holding))
             )
         self._lock(
             *(self._app_fields if isinstance(machine.kind, Local) else ()),
-            *((self.form.name, self.form.address, self.form.workspace) if holding else ()),
+            *(self._run_fields if holding else ()),
         )
         self._open(
             self.tr("Edit {name}").format(name=machine.name),
@@ -771,21 +926,27 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
         editing = self._editing
         if editing is None or not isinstance(editing.kind, Local):
             return machine
+        text = self.form.cores.text.strip()
         return attrs.evolve(
             editing,
-            kind=Local(cores=machine.kind.cores),
+            kind=Local(cores=ALL_CORES if text == _ALL else parse_cores(text)),
             workspace=machine.workspace,
             environments=machine.environments,
         )
 
     @property
-    def _app_fields(
-        self,
-    ) -> tuple[Union[FormInputView, FormIntInputView, FormCheckBoxView], ...]:
+    def _run_fields(self) -> tuple[_Field, ...]:
+        """Return the fields that find the machine's runs (``RUN_FIELDS``)."""
+        form = self.form
+        return (form.name, form.kind, form.address, form.workspace)
+
+    @property
+    def _app_fields(self) -> tuple[_Field, ...]:
         """Return the fields of the local machine that the app gives, which never change."""
         form = self.form
         return (
             form.name,
+            form.kind,
             form.address,
             form.tmpdir,
             form.memory_cgroup,
@@ -812,7 +973,7 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
         self.form.fill(filled)
         self.open()
 
-    def _lock(self, *fields: Union[FormInputView, FormIntInputView, FormCheckBoxView]) -> None:
+    def _lock(self, *fields: _Field) -> None:
         """Disable ``fields`` and no other.
 
         Call it before the dialog opens: the opening runs again the checks that failed, and they
@@ -970,7 +1131,7 @@ class MachinesScreen(VerticalView):
     )
     #: the cores that Test connection found during this session, by machine name, with the
     #: machine's kind as tested: they show while the machine keeps that kind, address and all
-    _allowed: dict[str, tuple[Union[Local, SSH, WSL], tuple[int, ...]]] = attrs.field(
+    _allowed: dict[str, tuple[Union[Local, SSH, WSL, Slurm], tuple[int, ...]]] = attrs.field(
         factory=dict, init=False, repr=False, eq=False, metadata={OMIT: True}
     )
     #: the names of the attempts whose results this computer retrieved, by machine
@@ -1073,7 +1234,7 @@ class MachinesScreen(VerticalView):
         """Show ``machines``, with the runs that hold each one, and the attempts retrieved.
 
         A machine with runs that go on or aren't retrieved (``holding``, their IDs) can't be
-        removed, and its name, address and workspace can't change. "Remove all retrieved"
+        removed, and its name, kind, address and workspace can't change. "Remove all retrieved"
         removes the attempts that ``retrieved`` names (``RunRecordTable.retrieved``). A run
         stored there that ``cannot_start_yet`` names shows its reason
         (``RunRecordTable.cannot_start_yet``). The others show the reason of their folder. A run
@@ -1103,7 +1264,7 @@ class MachinesScreen(VerticalView):
         address and cores that it was tested with. A machine with a core list shows its list
         alone: the call does nothing.
         """
-        if machine.kind.cores is not ALL_CORES:
+        if isinstance(machine.kind, Slurm) or machine.kind.cores is not ALL_CORES:
             return
         self._allowed[machine.name] = (machine.kind, cores)
         self._show_machines()

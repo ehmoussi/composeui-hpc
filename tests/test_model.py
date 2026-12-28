@@ -22,6 +22,7 @@ from composeui_hpc.runner.model import (
     LocalPath,
     Resources,
     RunRequest,
+    Slurm,
     UnsupportedResourcesError,
     new_run_id,
 )
@@ -259,3 +260,28 @@ def test_cores_that_are_neither_a_core_list_nor_all_cores_are_refused(
     """
     with pytest.raises(TypeError, match=r"a tuple of core numbers, or ALL_CORES, not"):
         make(cores)
+
+
+@pytest.mark.parametrize("value", ["", "two words", "a#b", 'a"b', "a\nb"])
+def test_a_slurm_setting_that_would_change_its_line_is_refused(value: str) -> None:
+    """``sbatch`` cuts a line of the script at a space or a ``#``, and reads quotes."""
+    with pytest.raises(ValueError, match="partition of a SLURM machine"):
+        Slurm(address="login", partition=value)
+
+
+@pytest.mark.parametrize(
+    ("option", "message"),
+    [
+        ("-N2", "one long option"),
+        ("--gres gpu:1", "one long option"),
+        ("--comment=a b", "one long option"),
+        ("--job-name=mine", "sets this option of sbatch itself"),
+        ("--array=1-3", "sets this option of sbatch itself"),
+        # sbatch takes the start of a name for the whole name
+        ("--outp=x", "sets this option of sbatch itself"),
+    ],
+)
+def test_an_option_that_isn_t_the_machine_s_to_set_is_refused(option: str, message: str) -> None:
+    """It would hide the run's job, or make several of it."""
+    with pytest.raises(ValueError, match=message):
+        Slurm(address="login", options=("--gres=gpu:1", option))

@@ -30,6 +30,7 @@ from composeui_hpc.runner.providers import (
     StoredRuns,
 )
 from composeui_hpc.runner.runfolder import (
+    REQUEST_FORMAT,
     RequestFile,
     RunFolderError,
 )
@@ -42,7 +43,7 @@ from composeui_hpc.runner.transfers import (
     NotEnoughSpaceError,
     RemoteFile,
 )
-from tests.contract.conftest import plain_provider
+from tests.contract.conftest import plain_provider, slurm_provider
 from tests.contract.runs import (
     DEADLINE_S,
     GATE,
@@ -65,7 +66,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 #: Linux has the calls of Windows too, by a fake
-KINDS = ["windows"] if sys.platform == "win32" else ["local", "ssh", "windows"]
+KINDS = ["windows"] if sys.platform == "win32" else ["local", "ssh", "slurm", "windows"]
 
 
 @pytest.fixture(params=KINDS)
@@ -73,6 +74,11 @@ def provider(
     request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[Provider]:
     """Return a provider of each kind; end each run that it started, after the test."""
+    if request.param == "slurm":
+        root = request.getfixturevalue("fake_ssh")
+        with slurm_provider(root, tmp_path / "slurm") as (cluster, _):
+            yield cluster
+        return
     if request.param != "windows":
         with plain_provider(request, tmp_path, monkeypatch) as plain:
             yield plain
@@ -143,7 +149,9 @@ def test_request_json_names_the_computer_that_started_the_run(provider: Provider
     provider.start(attempt)
 
     request_json = (folder_of(RunRef("server", attempt.folder)) / "request.json").read_text()
-    assert from_versioned_json(request_json, RequestFile) == RequestFile(attempt, "laptop")
+    assert from_versioned_json(request_json, RequestFile, REQUEST_FORMAT) == RequestFile(
+        attempt, "laptop"
+    )
 
 
 def test_a_failed_command_gives_its_exit_code(provider: Provider) -> None:

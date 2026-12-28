@@ -24,7 +24,13 @@ from composeui_hpc.app.records import (
 )
 from composeui_hpc.runner.bookings import BookingError, StartedAlreadyError, cores_wanted
 from composeui_hpc.runner.machines import RUN_FIELDS, MachinesError, diff_machine
-from composeui_hpc.runner.model import Attempt, ConnectionState, ExecutionState, TransferState
+from composeui_hpc.runner.model import (
+    Attempt,
+    ConnectionState,
+    ExecutionState,
+    Slurm,
+    TransferState,
+)
 from composeui_hpc.runner.providers.base import (
     ProviderError,
     RequestRefusedError,
@@ -32,7 +38,8 @@ from composeui_hpc.runner.providers.base import (
     WaitingForCoresError,
 )
 from composeui_hpc.runner.providers.choose import provider_for
-from composeui_hpc.runner.providers.plain import PlainProvider
+from composeui_hpc.runner.providers.plain import PlainProvider, RunFolderProvider
+from composeui_hpc.runner.providers.slurm import SlurmProvider
 from composeui_hpc.runner.serialization import UnreadableError
 from composeui_hpc.runner.transport.errors import TransportError
 from composeui_hpc.runner.transport.remotelog import HeldTransport
@@ -198,11 +205,10 @@ class RunChecks:
             raise RequestRefusedError(msg)
         return provider_for(machine, computer=self.computer, app=self._app, clock=self.clock)
 
-    def through(self, machine: Machine, transport: Transport) -> PlainProvider:
+    def through(self, machine: Machine, transport: Transport) -> RunFolderProvider:
         """Return the provider of ``machine`` through ``transport``."""
-        return PlainProvider(
-            machine, transport, computer=self.computer, app=self._app, clock=self.clock
-        )
+        provider = SlurmProvider if isinstance(machine.kind, Slurm) else PlainProvider
+        return provider(machine, transport, computer=self.computer, app=self._app, clock=self.clock)
 
     @functools.cached_property
     def _app(self) -> str:
@@ -220,7 +226,7 @@ class RunChecks:
 
         Only a provider that runs commands on its machine has some to write.
         """
-        if self._remote_log is None or not isinstance(provider, PlainProvider):
+        if self._remote_log is None or not isinstance(provider, RunFolderProvider):
             return provider
         return self.through(provider.machine, HeldTransport(provider.transport))
 
@@ -229,7 +235,7 @@ class RunChecks:
 
         The commands that ``held`` kept are written there first.
         """
-        if self._remote_log is None or not isinstance(provider, PlainProvider):
+        if self._remote_log is None or not isinstance(provider, RunFolderProvider):
             return provider
         transport = provider.transport
         held = transport if isinstance(transport, HeldTransport) else HeldTransport(transport)

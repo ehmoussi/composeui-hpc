@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import os
+import shlex
 import sys
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Callable, Optional, Union
@@ -30,14 +31,16 @@ from composeui_hpc.runner.check import (
 )
 from composeui_hpc.runner.cores import parse_cores
 from composeui_hpc.runner.hooks import ExtraCheck, HelpLine, Message
-from composeui_hpc.runner.model import SSH, WSL, Command, Environment, Local, Machine
+from composeui_hpc.runner.model import SSH, WSL, Command, Environment, Local, Machine, Slurm
 from composeui_hpc.runner.transport import LocalTransport, SSHTransport
+from composeui_hpc.testing import fake_slurm
 from tests.conftest import remote_path
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
 
     from composeui_hpc.runner.transport import Transport
+    from composeui_hpc.testing import FakeSlurm
 
 # A skip of the whole module, before the module reads /sys and calls os.geteuid.
 if sys.platform != "linux":
@@ -491,9 +494,10 @@ def test_cores_that_don_t_exist_are_named(reach: tuple[Machine, Transport]) -> N
     machine, transport = reach
     absent = max(ONLINE) + 1
 
-    results = _results(
-        attrs.evolve(machine, kind=attrs.evolve(machine.kind, cores=(0, absent))), transport
-    )
+    kind = machine.kind
+    assert isinstance(kind, (Local, SSH))
+
+    results = _results(attrs.evolve(machine, kind=attrs.evolve(kind, cores=(0, absent))), transport)
 
     assert _steps(results)[-1] == (CheckStep.cores, CheckFailed)
     assert results[-1].message.startswith(f"The cores {absent} don't exist on server")
@@ -938,3 +942,154 @@ def test_a_command_that_can_t_start_the_test_says_why(
     assert run_check_command([here, wsl], name) == 2
 
     assert capsys.readouterr() == ("", said)
+
+
+# ---------------------------------------------------------------------------------------------
+# A SLURM cluster
+
+
+@pytest.fixture
+def cluster(fake_ssh: Path, tmp_path: Path) -> Iterator[tuple[Machine, FakeSlurm]]:
+    """Return a cluster whose login node is the fake ``ssh``'s folder, and its fake SLURM."""
+    machine = Machine(
+        name="cluster",
+        kind=Slurm(address="login", partition="main"),
+        workspace=remote_path(fake_ssh / "workspace"),
+        tmpdir=PurePosixPath("/on/the/nodes/only"),
+        environments=(Environment(name="dev", path=PurePosixPath(sys.prefix)),),
+    )
+    with fake_slurm(tmp_path / "slurm") as slurm:
+        yield machine, slurm
+
+
+def test_a_cluster_is_tried_without_a_run(cluster: tuple[Machine, FakeSlurm]) -> None:
+    """``sbatch --test-only`` tries the options; the caps and the cores are SLURM's.
+
+    The temporary folder is on the nodes: the login node can't make it.
+    """
+    machine, slurm = cluster
+
+    results = _results(machine, SSHTransport("login"))
+
+    assert _steps(results) == [
+        (step, CheckSucceeded)
+        for step in (
+            CheckStep.ssh_client,
+            CheckStep.login,
+            CheckStep.system,
+            CheckStep.scheduler,
+            CheckStep.cores,
+            CheckStep.workspace,
+            CheckStep.environment,
+            CheckStep.ready,
+        )
+    ]
+    assert results[4].message == f"The nodes of cluster have up to {os.cpu_count()} cores."
+    assert results[-1].message == "ready: dev — fake solver 1.0"
+    assert found_cores(results) is None
+    assert slurm.options("run-1") == ()
+    without = attrs.evolve(machine, environments=())
+    assert _results(without, SSHTransport("login"))[-1].message == "ready"
+
+
+def test_a_partition_that_the_cluster_lacks_fails_with_the_names_it_has(
+    cluster: tuple[Machine, FakeSlurm],
+) -> None:
+    """The words of ``sbatch`` show, and the user reads which partitions to choose from."""
+    machine, _ = cluster
+    wrong = attrs.evolve(machine, kind=Slurm(address="login", partition="nope"))
+
+    *_, result = _results(wrong, SSHTransport("login"))
+
+    assert isinstance(result, CheckFailed)
+    assert result.step is CheckStep.scheduler
+    assert "invalid partition specified: nope" in result.output
+    assert any(line.text == "The cluster's partitions: main." for line in result.help)
+
+
+def test_a_slurm_that_is_too_old_fails_the_test(
+    cluster: tuple[Machine, FakeSlurm], on_path: Callable[[str, str], None]
+) -> None:
+    """It can say that a killed run completed: the user reads the version, and what is needed."""
+    on_path("scontrol", "echo 'SLURM_VERSION           = 17.11.0'")
+
+    *_, result = _results(cluster[0], SSHTransport("login"))
+
+    assert isinstance(result, CheckFailed)
+    assert result.step is CheckStep.scheduler
+    assert result.message == (
+        "SLURM 17.11.0 on cluster is too old: ComposeUI HPC needs 17.11.1 or newer."
+    )
+
+
+def test_nodes_that_can_t_take_a_run_now_are_a_warning(
+    cluster: tuple[Machine, FakeSlurm],
+) -> None:
+    """The nodes can be down for a maintenance: the machine's settings may be right."""
+    machine, slurm = cluster
+    slurm.refuse("Requested node configuration is not available")
+
+    results = _results(machine, SSHTransport("login"))
+
+    assert (CheckStep.scheduler, CheckWarning) in _steps(results)
+    assert _steps(results)[-1] == (CheckStep.ready, CheckSucceeded)
+
+
+def test_a_cluster_without_accounts_is_a_warning(cluster: tuple[Machine, FakeSlurm]) -> None:
+    """Without them, a run that SLURM ends can stay without its reason."""
+    machine, slurm = cluster
+    slurm.account("disabled")
+
+    results = _results(machine, SSHTransport("login"))
+
+    warning = next(result for result in results if isinstance(result, CheckWarning))
+    assert warning.message == "SLURM shows no accounts of its jobs on cluster."
+
+
+def test_a_controller_that_doesn_t_answer_fails_the_test(
+    cluster: tuple[Machine, FakeSlurm],
+) -> None:
+    """The output says why, and the help gives a command to try."""
+    machine, slurm = cluster
+    slurm.stop()
+
+    *_, result = _results(machine, SSHTransport("login"))
+
+    assert isinstance(result, CheckFailed)
+    assert "Unable to contact slurm controller" in result.output
+
+
+def test_a_machine_without_slurm_s_commands_says_which_are_missing(
+    fake_ssh: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Such as the address of another machine than the login node.
+
+    A login shell can give the commands when ``PATH`` doesn't: here its ``PATH`` is the same.
+    """
+    monkeypatch.setenv("BASH_ENV", "")
+    (fake_ssh / ".bash_profile").write_text(f"PATH={shlex.quote(os.environ['PATH'])}\n")
+    machine = Machine(
+        name="cluster",
+        kind=Slurm(address="login"),
+        workspace=remote_path(tmp_path / "workspace"),
+        tmpdir=remote_path(tmp_path),
+    )
+
+    *_, result = _results(machine, SSHTransport("login"))
+
+    assert isinstance(result, CheckFailed)
+    assert result.message == (
+        "cluster lacks these commands of SLURM: sbatch, squeue, scancel, sinfo, sacct."
+    )
+
+
+def test_nodes_whose_cores_can_t_be_counted_leave_their_step_out(
+    cluster: tuple[Machine, FakeSlurm], on_path: Callable[[str, str], None]
+) -> None:
+    """The test goes on: SLURM alone needs to know the cores."""
+    on_path("sinfo", 'case "$*" in *%R*) echo main;; esac')
+
+    results = _results(cluster[0], SSHTransport("login"))
+
+    assert CheckStep.cores not in [result.step for result in results]
+    assert results[-1].step is CheckStep.ready

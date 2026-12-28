@@ -97,6 +97,7 @@ over the fake `ssh`.
 | 17 | `runner/machines.py`, `runner/providers/plain.py` | The local machine on Windows: its paths, and its runs refused by the plain provider (done) |
 | 18 | `runner/windows/` | Runs on this computer under Windows, from a script (done) |
 | 19 | `runner/windows/`, `app/`, `_pyinstaller/` | Test connection, the app and the packaged apps on this computer under Windows (done) |
+| 20 | `runner/providers/slurm.py`, `runner/slurm_remote.py` | Runs on a SLURM cluster: a command starts once at most, and its end is the true one (done) |
 
 Steps 1 to 11 need no ComposeUI. After step 8 the runner is usable from a script, by any app.
 
@@ -113,12 +114,12 @@ Done: `runner/model.py` and `runner/serialization.py`.
   UTC). `cattrs` reads and writes the enums by their values without a hook. `to_json` and
   `from_json` turn an object into JSON text and back; `from_json` raises `UnreadableError`.
 - The classes:
-  - `Machine` and `Environment` (§7). A machine's `kind` is one class per kind, `Local`, `SSH`
-    or `WSL`, with only the fields of that kind: an `SSH` machine can't be written without its
-    address and cores. `MachineKind` names the kinds as `machines.json` stores them.
+  - `Machine` and `Environment` (§7). A machine's `kind` is one class per kind, `Local`, `SSH`,
+    `Slurm` or `WSL`, with only the fields of that kind: an `SSH` machine can't be written without
+    its address and cores. `MachineKind` names the kinds as `machines.json` stores them.
   - `Resources`: `threads` (from 1), `ranks` (0 for a program without MPI), `memory_mb` and
     `time_limit_s` (`None` sets no limit), and `allowed_cores` (`None` allows all the machine's
-    cores; step 9). The scheduler fields (nodes, GPUs) come with SLURM.
+    cores; step 9). On a SLURM cluster, nodes and GPUs are options of the machine (step 20).
   - `Command`: `program` and `arguments`, never one shell string.
   - `RunRequest`: `machine` and `environment` by name, `command`, `input_folder`, `resources`,
     `external_inputs`, `exclusions`. The input paths are `LocalPath`, a `NewType` of `str`: a
@@ -127,7 +128,7 @@ Done: `runner/model.py` and `runner/serialization.py`.
     `Path` where it opens the files.
   - `Run`: `id`, `request`, `computer`.
   - `Attempt`: `run_id`, `number` (from 1), the effective `request`, `folder` on the machine.
-  - `RunRef`: `machine`, `folder`, and for a scheduler `job_id` and `submitted_at`.
+  - `RunRef`: `machine`, `folder`. The SLURM provider finds a job by its name (step 20).
 - The states are `enum.Enum`s with string values: `ExecutionState`, `TransferState`,
   `ConnectionState`. A `RunState` is one observation of the execution by a provider:
   `execution`, `observed_at`, then `native`, `reason`, `exit_code` and `cores`, which may be
@@ -146,15 +147,9 @@ Done: `runner/model.py` and `runner/serialization.py`.
 - Left for later, each with a default so that older files still read: `RunRequest`'s
   parameters, `Attempt`'s provenance (§6: it needs steps 2, 4 and 9), and the request state
   `cancel_requested` (with cancel).
-- Left for the SLURM provider: `RunRef.job_id` and `RunRef.submitted_at` are set together or
-  not at all, because a cluster gives a job ID again to a later job. No provider sets them yet.
-  When SLURM lands, replace the two fields with one `Optional` class whose two fields are
-  required, so that a job ID without its time can't be written.
-- Left for the SLURM provider and `RunRecords`: `RunState.exit_code` belongs to an ended run
+- Left for later: `RunState.exit_code` belongs to an ended run
   only, and nothing stops a `running` state with one. Split `RunState` into a run that goes on
-  and a run that has ended, which alone has `exit_code`. Do it when SLURM builds `RunState`s
-  from `sacct` and `RunRecords` stores them: these two show which fields each kind holds. Today,
-  one function builds it and nothing reads `exit_code`.
+  and a run that has ended, which alone has `exit_code`.
 
 Pitfalls:
 
@@ -2295,6 +2290,83 @@ Tests: `tests/windows/test_check.py` runs each step on the fake Windows, and on 
 its results. `tests/app/test_example.py` drives the reference app there. The CI runs both on Windows.
 `tests/windows/test_packaged.py` packages an app with PyInstaller on Windows, and kills it: its run
 goes on. Nuitka is tried by hand.
+
+### Step 20: runs on a SLURM cluster (§9, §10, §13)
+
+Done: `SlurmProvider`, Test connection and the Machines screen for a cluster.
+
+- `Slurm` is a kind of machine: the login node's address, a partition, an account, a QOS, a
+  constraint and other options. `machines.json` is then in format 5, and an export in format 3,
+  without the account.
+- `RunFolderProvider` (`providers/plain.py`) holds what the two providers share: the send, the
+  results, the takeover, the removal, the stored runs. `PlainProvider` and `SlurmProvider` add the
+  launch, the states, the cancel and the log.
+- `slurm_script` (`runfolder.py`) makes the `run.sh` that `sbatch` submits: the options, the claim,
+  the setup lines, then `watch.py`. `watch.py` gets `slurm` as its third argument: `USR1` is then a
+  cancel's signal, and `TERM` is SLURM's.
+- `slurm_remote.py` runs on the login node, with `python3 -c`. Its modes are `launch`, `states`,
+  `cancel`, `over`, `shown`, `refresh`, `cores` and `check`. `states` asks `squeue`, reads the
+  folders, then asks `sacct`, once for all the runs. The provider decides the state from what it
+  prints (`_state`).
+- `composeui_hpc.testing.fake_slurm` puts fake commands on `PATH`. A job really runs its script, in
+  a session of its own.
+
+The states that the run folder's files and SLURM give. The first row that matches gives the state:
+
+| Files and SLURM | Execution state |
+| --- | --- |
+| No `slurm`: a plain machine's run | `unknown` |
+| `exit_code` with `limit` | `timeout` |
+| `exit_code` with `cancel` | `completed` with 0, else `canceled` |
+| `exit_code` with `slurm`, or 137 or 143 alone | SLURM's word: `timeout`, `canceled`, `out_of_memory`, `machine_stopped` or `failed`. `completed` with 0, unless SLURM's limit ended the run. The code alone decides when SLURM says `COMPLETED` or `FAILED`, or keeps no accounts: then `slurm`, with a code other than 0, is `canceled` with `cancel_requested` |
+| `exit_code` alone | `completed` with 0, else `failed` |
+| `claim` of a cancel | `canceled` |
+| `claim` settled by a check | SLURM's word: the command never started |
+| No `claim`, every job ended, and the folder refuses the check's claim | `unknown`: the disk is full |
+| No `launched` | `canceled` with `cancel_requested`. `waiting_for_cores` once sent, with the words of a refusal, else `submitting` |
+| `squeue` shows the job | `pending` without a claim, else `running` |
+| No claim, and no job | `submitting` for 90 s, then `unknown` |
+| A claim, no job for 90 s, and `command_ended` | as the rows of `exit_code`, with its line |
+| A claim, and no job | `running` for 90 s, then SLURM's word, else `canceled` with `cancel_requested`, else `unknown` |
+
+Pitfalls:
+
+- **`scancel --signal=TERM` reaches every process of the job.** The solver then gets a `TERM` from
+  SLURM, and another from `watch.py`: the second one breaks its save. `--batch --signal=USR1`
+  reaches `run.sh` alone. SLURM refuses it for a job that is `PENDING` or `SUSPENDED`, which needs a
+  plain `scancel`.
+- **`sbatch` fails, and the job exists.** Look for the job by its name before you call it a refusal.
+  The job can also show later: a cancel looks for it once more, and the claim stops it.
+- **`sacct` says `CANCELLED` while the job completes.** Ask `squeue` first, and believe `sacct` once
+  the job has left the queue.
+- **SLURM forgets a job in some minutes,** and `sacct` can lack it. The first check that finds the
+  end keeps it in `slurm_end`.
+- **Two providers can see the same folder,** such as when a machine changes kind. Each one refuses
+  to act on the other's run: the file `slurm` tells them apart. `run.sh` starts nothing without
+  `SLURM_JOB_ID`, and `request.json` is in format 5, which version 0.2.0 leaves alone.
+- **`sigtimedwait` gives the signal with the lowest number first.** A cancel's `USR1` then hides
+  SLURM's `TERM`: `watch.py` looks for it before it sends its own.
+- **`scancel` can fail for a moment.** The grace of a cancel starts once `USR1` is sent, not at the
+  first try.
+- **NFS answers from the login node's memory.** Measured with Linux 7.0: `exit_code` was missing for
+  29 s with NFS 3 and 4.0, and for more than 75 s with NFS 4.2. A new `ssh` login sees it at once,
+  but `ControlMaster` keeps one login open. `refresh` (`slurm_remote.py`) asks the server with
+  `statx`. Where the C library has none, it makes a file in the folder and removes it, which has the
+  same effect, but needs a folder that takes a new file: a read-only one, or a full quota, then
+  refuses the retrieval. Call it before you read what a compute node wrote.
+- **What the command left can outlast the grace of a cancel.** The `KILL` then comes after the end
+  of the command: read `command_ended` before you write `137 cancel`.
+- **The clocks differ.** The age of `left_queue` compares two times of the login node, never the
+  time of a file that a compute node wrote.
+- **`SBATCH_*` variables win over the script's lines.** `launch` gives `sbatch` only those that say
+  where the run goes, and that the script doesn't set.
+
+Tests: `tests/contract/` runs the shared tests on a cluster of the fake SLURM, and
+`tests/contract/test_slurm.py` holds the queue, the lost answers and the ends that SLURM gives.
+`tests/app/test_slurm.py` drives an app's runs there. `tests/slurm/` runs the main cases on a real
+SLURM, in a container: `COMPOSEUI_HPC_SLURM=1 uv run pytest tests/slurm`. No test has an NFS: they
+check that the file server is asked. `specs/SlurmStart.tla` and
+`specs/SlurmEnd.tla` hold the order of the events, and their recorders run the real provider.
 
 ## 4. Working rhythm
 

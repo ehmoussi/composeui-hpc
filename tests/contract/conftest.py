@@ -15,14 +15,17 @@ from composeui_hpc.runner.model import (
     Environment,
     Local,
     Machine,
+    Slurm,
 )
 from composeui_hpc.runner.providers import (
     PlainProvider,
+    SlurmProvider,
 )
 from composeui_hpc.runner.transport import (
     LocalTransport,
     SSHTransport,
 )
+from composeui_hpc.testing import fake_slurm
 from tests.conftest import remote_path
 from tests.contract.runs import OBSERVED_AT
 
@@ -30,6 +33,7 @@ if TYPE_CHECKING:
     from collections.abc import Generator, Iterator
 
     from composeui_hpc.runner.transport import Transport
+    from composeui_hpc.testing import FakeSlurm
 
 _HOLDING_KILL = (
     "kill() { "
@@ -113,3 +117,31 @@ def plain_provider(
     # the session outlives run.sh: the solver is in it too
     for pid in workspace.glob("*/pid"):
         subprocess.run(["pkill", "-KILL", "-s", pid.read_text().strip()], check=False)  # noqa: S603, S607
+
+
+@contextlib.contextmanager
+def slurm_provider(
+    root: Path, folder: Path, *, grace: float = 1
+) -> Generator[tuple[SlurmProvider, FakeSlurm]]:
+    """Give the provider of a fake cluster whose login node is ``root``, the fake ``ssh``'s folder.
+
+    The jobs that go on after the test are killed.
+    """
+    workspace = root / "workspace"
+    workspace.mkdir()
+    machine = Machine(
+        name="server",
+        kind=Slurm(address="login"),
+        workspace=remote_path(workspace),
+        tmpdir=remote_path(root / "node" / "tmp"),
+        environments=(Environment(name="dev", path=PurePosixPath("/opt/solver")),),
+    )
+    with fake_slurm(folder) as slurm:
+        provider = SlurmProvider(
+            machine,
+            SSHTransport("login"),
+            computer="laptop",
+            cancel_grace=grace,
+            clock=lambda: OBSERVED_AT,
+        )
+        yield provider, slurm

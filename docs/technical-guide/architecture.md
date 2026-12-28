@@ -6,8 +6,7 @@ reasons, is in the [roadmap](../../ROADMAP.md): this page links to its sections 
 ## The modules
 
 The runner layer, `composeui_hpc.runner`, is built. The app layer, `composeui_hpc.app`, holds
-the run records, the jobs and the views. The worker module, the command line, WSL and SLURM are
-planned.
+the run records, the jobs and the views. The worker module, the command line and WSL are planned.
 
 | Module | Holds |
 | --- | --- |
@@ -16,7 +15,7 @@ planned.
 | `runner.cores` | Core lists in `taskset` syntax: pure functions |
 | `runner.machines` | `machines.json`, export and import, a study's choice (§7) |
 | `runner.transport` | The `Transport` protocol, `SSHTransport`, `LocalTransport`, the error kinds, `LoggingTransport` (§8) |
-| `runner.providers` | The `Provider` protocol, `provider_for`, which chooses one, and `PlainProvider` for plain machines (§9) |
+| `runner.providers` | The `Provider` protocol, `provider_for`, which chooses one, `PlainProvider` for plain machines, and `SlurmProvider` for a SLURM cluster (§9) |
 | `runner.windows` | The provider of this computer under Windows, and the watcher of its runs (§9) |
 | `runner.runfolder` | `run.sh`, `request.json`, the run folder's creation (§10) |
 | `runner.transfers` | File lists, free space, safe unpacking, the transfer queue (§11) |
@@ -25,8 +24,10 @@ planned.
 | `runner.watch_remote` | `watch.py` of the run folder, run by the machine's `python3`: it runs the command, and ends it at its time limit or by a cancel |
 | `runner.locks` | Locks on files of this computer, which a crash releases: `machines.json`, the claims of the transfers |
 | `runner.check` | Test connection and its help (§8) |
+| `runner.slurm` | What the provider and Test connection share for a SLURM cluster: the options of `sbatch`, and the command of `slurm_remote` |
+| `runner.slurm_remote` | The script that submits, reads and cancels the runs of a cluster, run by the login node's `python3` |
 | `runner.hooks` | The app's version probe and checks (§3) |
-| `testing` | `fake_ssh`: the fake `ssh` of the library's tests and of the apps' (§16) |
+| `testing` | `fake_ssh` and `fake_slurm`: the fake `ssh` and the fake SLURM of the library's tests and of the apps' (§16) |
 | `app.records` | `RunRecords`: the local record of each run, in a `shared` ComposeUI database (§12) |
 | `app.checks` | `RunChecks`: how this computer reaches the machines, and the app's service that checks the machines' runs (§13) |
 | `app.jobs` | `RunJobs`: the ComposeUI jobs that start the runs, retrieve them, and find them after Open (§13) |
@@ -42,6 +43,8 @@ planned.
   lock with `flock`, then runs it with `python3 -c`.
 - **`runner.watch_remote` runs on the machine too,** under the same limits. Each run folder holds
   its copy, `watch.py`, sent with `run.sh`: a run keeps the version that sent it.
+- **`runner.slurm_remote` runs on the login node of a cluster,** under the same limits, with
+  `python3 -c`. One command answers for all the runs, so that a check asks SLURM once.
 - **Nothing solver-specific in the library.** A solver enters only through the three hooks: the
   command, the version probe, the extra checks (§3).
 - **`PlainProvider` and the checks use the `Transport` protocol**, never a transport class. So the

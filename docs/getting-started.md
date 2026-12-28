@@ -435,10 +435,10 @@ folders stored on the machine selected, with the disk space that each one uses.
 
 ![The Machines page](images/machines-web.png)
 
-1. Click **Add…**. In the **Connection** tab, fill in the server's name, its address, such as
-   `user@server.example.org`, its workspace and its temporary folder. The address is anything
-   that `ssh` accepts, such as a `Host` of your `~/.ssh/config`. **Cores** is a core list, such
-   as `0-7`, or `all` for all the cores that your account may use.
+1. Click **Add…**. In the **Connection** tab, leave **Kind** on SSH, and fill in the server's name,
+   its address, such as `user@server.example.org`, its workspace and its temporary folder. The
+   address is anything that `ssh` accepts, such as a `Host` of your `~/.ssh/config`. **Cores** is a
+   core list, such as `0-7`, or `all` for all the cores that your account may use.
 
    ![The connection of a machine](images/machine-dialog-web.png)
 

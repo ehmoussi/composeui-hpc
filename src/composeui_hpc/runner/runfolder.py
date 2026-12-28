@@ -1,4 +1,4 @@
-"""The run folder on a plain machine: its ``request.json``, its wrapper ``run.sh``, its creation.
+"""The run folder on a Linux machine or a cluster: ``request.json``, ``run.sh``, its creation.
 
 The run folder is the authority on a run (ROADMAP §10). ``run.sh`` writes the files that the
 provider reads: ``boot_id``, ``pid``, ``state``, ``command_ended``, ``exit_code``,
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import enum
 import io
+import math
 import re
 import shlex
 import tarfile
@@ -32,11 +33,13 @@ from composeui_hpc.runner.model import (
     attempt_name,
 )
 from composeui_hpc.runner.serialization import FORMAT_VERSION, to_versioned_json
+from composeui_hpc.runner.slurm import cluster_options
+from composeui_hpc.runner.watch_remote import SLURM
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from composeui_hpc.runner.model import Environment
+    from composeui_hpc.runner.model import Environment, Slurm
     from composeui_hpc.runner.transport import Transport
 
 LOG = PurePosixPath("log")
@@ -82,18 +85,19 @@ EXIT_SETUP = 92
 EXIT_TIME_LIMIT = 124
 """The exit code of a run that its time limit ended, whatever the command's: ``timeout``'s."""
 
-REQUEST_FORMAT = FORMAT_VERSION + 3
+REQUEST_FORMAT = FORMAT_VERSION + 4
 """The newest format of ``request.json``.
 
 2 adds the request's ``label`` and ``input_paths``; 3 its ``earlier_inputs`` and
-``keep_on_machine``; 4 the ``allowed_cores`` of its resources. A request is written in the
-oldest format that holds the fields it sets, so that an older version reads it.
+``keep_on_machine``; 4 the ``allowed_cores`` of its resources; 5 is a run of a SLURM
+cluster. A request is written in the oldest format that holds the fields it sets, so that an older
+version reads it.
 """
 
 EARLIER = PurePosixPath("earlier")
 """The run folder's copies of the inputs from earlier runs, under each earlier folder's name."""
 
-# the formats of request.json that this version reads, as grep -E matches them: "1|2|3|4"
+# the formats of request.json that this version reads, as grep -E matches them: "1|2|3|4|5"
 FORMAT_CHOICE = "|".join(map(str, range(FORMAT_VERSION, REQUEST_FORMAT + 1)))
 
 # chpc_lives <pid>: whether the process goes on. A zombie has ended: its parent, or a container
@@ -158,6 +162,15 @@ SYNC = r"""chpc_sync() {
 }
 """
 
+# chpc_slurm_over <folder>: whether a run of a SLURM cluster without an exit_code is over. A cancel
+# or a check has its claim: its command never starts. Or its job left squeue long ago. This asks
+# SLURM nothing: a compute node can lack its commands.
+_SLURM_OVER = r"""chpc_slurm_over() {
+  case $(cat "$1/claim" 2>/dev/null) in cancel*|settled*) return 0;; esac
+  [ -n "$(find "$1/left_queue" -mmin +1 2>/dev/null)" ]
+}
+"""
+
 EARLIER_GONE = 92
 """``chpc_earlier``'s code when the earlier run folder is gone: no code of ``sh`` itself."""
 
@@ -169,13 +182,17 @@ EARLIER_GONE = 92
 # gone. Its variables start with chpc_, as run.sh's do. Needs ALIVE.
 EARLIER_CHECK = (
     ALIVE
+    + _SLURM_OVER
     + rf"""chpc_earlier() {{
   chpc_e=$1; chpc_p=$2; chpc_n=${{1##*/}}
   [ -d "$chpc_e" ] || {{
     echo "The earlier run $chpc_n is no longer on the machine." >&2; return {EARLIER_GONE}; }}
   grep -qxE '  "format_version": ({FORMAT_CHOICE}),' "$chpc_e/request.json" 2>/dev/null || {{
     echo "The folder $chpc_e is no run of this version." >&2; return 1; }}
-  if [ ! -e "$chpc_e/exit_code" ]; then
+  if [ -e "$chpc_e/slurm" ]; then
+    [ -e "$chpc_e/exit_code" ] || chpc_slurm_over "$chpc_e" || {{
+      echo "The earlier run $chpc_n hasn't ended: wait for its end." >&2; return 1; }}
+  elif [ ! -e "$chpc_e/exit_code" ]; then
     chpc_pid=$(cat "$chpc_e/pid" 2>/dev/null) || {{
       echo "The earlier run $chpc_n hasn't run." >&2; return 1; }}
     case $chpc_pid in ''|0|*[!0-9]*) ;; *)
@@ -267,6 +284,19 @@ _SETUP_ENDED = (
     f"  chpc_finish {EXIT_SETUP}\n}}\n"
 )
 
+# A trapped signal interrupts wait, which then gives the signal's code: wait again until the child
+# has ended. The shell can reap it during the handler's own commands: kill fails then, and only one
+# more wait gives its code. 127 says that the shell has forgotten the child, as bash does once a
+# wait gave its code: that code is the right one.
+_WAIT = (
+    "chpc_wait() {",
+    '  wait "$chpc_child"; chpc_code=$?',
+    '  while kill -0 "$chpc_child" 2>/dev/null; do wait "$chpc_child"; chpc_code=$?; done',
+    '  wait "$chpc_child" 2>/dev/null; chpc_again=$?',
+    '  [ "$chpc_again" -eq 127 ] || chpc_code=$chpc_again',
+    "}",
+)
+
 WATCH = "watch.py"
 """The script of the run folder that runs the command, and ends it (``watch_remote``)."""
 
@@ -320,8 +350,13 @@ class RequestFile:
     computer: str
 
 
-def request_format(request_file: RequestFile) -> int:
-    """Return the format to write ``request_file`` in: the oldest that holds what it uses."""
+def request_format(request_file: RequestFile, *, slurm: bool = False) -> int:
+    """Return the format to write ``request_file`` in: the oldest that holds what it uses.
+
+    An older version can't follow or cancel the run of a SLURM cluster: it leaves the folder alone.
+    """
+    if slurm:
+        return FORMAT_VERSION + 4
     request = request_file.attempt.request
     if request.resources.allowed_cores is not None:
         return FORMAT_VERSION + 3
@@ -492,16 +527,7 @@ def run_script(
         '    kill -TERM "$chpc_watch" 2>/dev/null || kill -TERM "$chpc_child" 2>/dev/null',
         "}",
         "trap chpc_on_signal TERM INT HUP",
-        # A trapped signal interrupts wait, which then gives the signal's code: wait again until
-        # the child has ended. The shell can reap it during the handler's own commands: kill
-        # fails then, and only one more wait gives its code. 127 says that the shell has
-        # forgotten the child, as bash does once a wait gave its code: that code is the right one.
-        "chpc_wait() {",
-        '  wait "$chpc_child"; chpc_code=$?',
-        '  while kill -0 "$chpc_child" 2>/dev/null; do wait "$chpc_child"; chpc_code=$?; done',
-        '  wait "$chpc_child" 2>/dev/null; chpc_again=$?',
-        '  [ "$chpc_again" -eq 127 ] || chpc_code=$chpc_again',
-        "}",
+        *_WAIT,
         # pid is written under the run folder's lock, which a removal holds: the removal finds
         # pid, or run.sh finds the folder gone and starts nothing. Without command, a lock file
         # that can't be opened, in a folder gone, would end sh with its own code.
@@ -575,6 +601,184 @@ def run_script(
         'chpc_finish "$chpc_code"',
     ]
     return "\n".join(lines) + "\n"
+
+
+SLURM_MARGIN_S = 300
+"""What SLURM's time limit adds to the run's: the setup, the copies and the save of the results.
+
+``watch.py`` ends the command at the run's own limit first, with one ``TERM``.
+"""
+
+EXIT_CLAIMED = 75
+"""The exit code of a SLURM job that finds that its run isn't its own to run.
+
+It writes nothing in the run folder: SLURM alone shows this code.
+"""
+
+# chpc_claims: whether this job is the one that runs the command (ROADMAP §9). The file claim gets
+# its name by a hard link, which one process only can make, also when the file system shows it late.
+# A file system without hard links gets it by noclobber. The same job started again by SLURM finds
+# its first claim, and doesn't start the command again.
+_CLAIM = r"""chpc_claims() {
+  # without SLURM, such as started by the provider of a plain machine: on the login node
+  [ -n "${SLURM_JOB_ID:-}" ] || return 1
+  [ -e "$chpc_dir/request.json" ] && [ ! -e "$chpc_dir/claim" ] || return 1
+  chpc_mine="job $SLURM_JOB_ID $(uname -n) $$"
+  chpc_new=$chpc_dir/claim.$(uname -n).$$
+  echo "$chpc_mine" > "$chpc_new" || return 1
+  ln "$chpc_new" "$chpc_dir/claim" 2>/dev/null || [ -e "$chpc_dir/claim" ] ||
+    (set -C; echo "$chpc_mine" > "$chpc_dir/claim") 2>/dev/null
+  rm -f "$chpc_new"
+  [ "$(cat "$chpc_dir/claim" 2>/dev/null)" = "$chpc_mine" ]
+}
+"""
+
+
+def slurm_job_name(folder: PurePosixPath) -> str:
+    """Return the name of the SLURM job of the run in ``folder``: the job is found by it."""
+    return f"chpc-{folder.name}"
+
+
+def slurm_script(
+    request_file: RequestFile, environment: Environment, tmpdir: PurePosixPath, cluster: Slurm
+) -> str:
+    """Return the text of the ``run.sh`` that ``sbatch`` submits to ``cluster``.
+
+    SLURM gives the job its cores and its memory, and ends what the command leaves. ``watch.py``
+    ends the command at its time limit, before SLURM's own, and writes ``exit_code``: ``run.sh``
+    writes it only when ``watch.py`` can't. A cancel sends ``USR1``. SLURM sends ``TERM``, to the
+    command too.
+    """
+    attempt = request_file.attempt
+    folder = attempt.folder
+    if not folder.is_absolute():
+        msg = f"A run folder must be an absolute path: {folder}"
+        raise ValueError(msg)
+    limits = attempt.request.resources
+    command = attempt.request.command
+    limit = "-" if limits.time_limit_s is None else limits.time_limit_s
+    watch = [
+        # as in run_script. The session is what watch.py ends once the command has ended
+        'LD_LIBRARY_PATH="$chpc_libraries" LD_PRELOAD="$chpc_preload"',
+        f'setsid "$chpc_python" -I -S "$chpc_dir/{WATCH}" {limit} {KILL_AFTER_S} {SLURM}',
+        '"${LD_LIBRARY_PATH+LD_LIBRARY_PATH=$LD_LIBRARY_PATH}"',
+        '"${LD_PRELOAD+LD_PRELOAD=$LD_PRELOAD}"',
+        shlex.join([command.program, *command.arguments]),
+    ]
+    bin_folder = shlex.quote(str(environment.path / "bin"))
+    lines = [
+        "#!/bin/sh",
+        f"# composeui-hpc wrapper for SLURM, format {FORMAT_VERSION}",
+        *(f"#SBATCH {option}" for option in _slurm_options(attempt, cluster)),
+        "umask 077",
+        f"chpc_dir={shlex.quote(str(folder))}",
+        (
+            'chpc_put() { echo "$2" > "$chpc_dir/$1.tmp" && '
+            'mv -f "$chpc_dir/$1.tmp" "$chpc_dir/$1"; }'
+        ),
+        # chpc_cancel says that the command must not start, or was told to end, and chpc_cause by
+        # whom: a cancel, or SLURM. A cancel read in cancel_requested has no signal
+        "chpc_finish() {",
+        '  [ -z "$chpc_cancel" ] || chpc_cause=${chpc_cause:-cancel}',
+        f'  chpc_put exit_code "$1 ${{chpc_cause:--}}"; chpc_put state {FolderState.ended.value}',
+        "}",
+        *_SETUP_ENDED.splitlines(),
+        *_CLAIM.splitlines(),
+        "chpc_cancel=; chpc_cause=; chpc_child=; chpc_watching=; chpc_ended=",
+        "chpc_on_cancel() {",
+        '  [ -z "$chpc_ended" ] || return 0',
+        "  chpc_cancel=1; chpc_cause=${chpc_cause:-cancel}",
+        '  [ -z "$chpc_child" ] || chpc_end_child',
+        "}",
+        "chpc_on_slurm() {",
+        '  [ -z "$chpc_ended" ] || return 0',
+        f"  chpc_cancel=1; chpc_cause=${{chpc_cause:-{SLURM}}}",
+        "}",
+        # a copy of the inputs has no watch.py
+        "chpc_end_child() {",
+        '  if [ -n "$chpc_watching" ]; then',
+        '    chpc_watch=$(cat "$chpc_dir/watch_pid" 2>/dev/null) &&',
+        '      kill -USR1 "$chpc_watch" 2>/dev/null || kill -USR1 "$chpc_child" 2>/dev/null',
+        '  else kill -TERM "$chpc_child" 2>/dev/null; fi',
+        "}",
+        # before the claim: a cancel that finds the claim sends USR1
+        *_SLURM_TRAPS,
+        *_WAIT,
+        "if ! chpc_claims; then",
+        '  echo "The run was canceled, removed or started already: this job doesn\'t start it."',
+        f"  exit {EXIT_CLAIMED}",
+        "fi",
+        f"chpc_put state {FolderState.running.value}",
+        (
+            f'cd "$chpc_dir/run" || {{ chpc_finish {EXIT_NO_RUN_FOLDER}; '
+            f"exit {EXIT_NO_RUN_FOLDER}; }}"
+        ),
+        f'exec >> "$chpc_dir/run/{LOG}" 2>&1',
+        *_copy_lines(attempt),
+        "",
+        "chpc_python=$(command -v python3) || chpc_python=python3",
+        "chpc_libraries=${LD_LIBRARY_PATH-} chpc_preload=${LD_PRELOAD-}",
+        "chpc_setup=1",
+        "trap 'chpc_setup_ended \"$?\"' EXIT",
+        "# the environment's setup lines, as given (trusted)",
+        *environment.setup,
+        "set +eu; unset IFS; chpc_setup=",
+        *_SLURM_TRAPS,
+        "",
+        (
+            f"export OMP_NUM_THREADS={limits.threads} TMPDIR={shlex.quote(str(tmpdir))} "
+            f'PATH={bin_folder}:"$PATH"'
+        ),
+        "",
+        'if [ -n "$chpc_cancel" ] || [ -e "$chpc_dir/cancel_requested" ]; then',
+        (
+            f"  chpc_cancel=1; chpc_finish {EXIT_CANCELED_BEFORE_START}; "
+            f"exit {EXIT_CANCELED_BEFORE_START}"
+        ),
+        "fi",
+        # the node has its own temporary folder, which Test connection can't make
+        'mkdir -p "$TMPDIR"',
+        # in the background, so that the traps run meanwhile
+        " \\\n  ".join(watch) + " </dev/null &",
+        "chpc_child=$! chpc_watching=1",
+        # a cancel that came before the child has a pid is passed on here
+        '[ "$chpc_cause" != cancel ] || chpc_end_child',
+        "chpc_wait",
+        "chpc_ended=1",
+        'if [ ! -e "$chpc_dir/exit_code" ]; then',
+        # watch.py was killed, such as for the memory: the command ends before exit_code says so
+        '  pkill -KILL -s "$chpc_child" 2>/dev/null',
+        # it can have noted the command's own end before
+        '  if chpc_noted=$(cat "$chpc_dir/command_ended" 2>/dev/null); then',
+        f'    chpc_put exit_code "$chpc_noted"; chpc_put state {FolderState.ended.value}',
+        '  else chpc_finish "$chpc_code"; fi',
+        "fi",
+        'exit "$chpc_code"',
+    ]
+    return "\n".join(lines) + "\n"
+
+
+_SLURM_TRAPS = ("trap chpc_on_cancel USR1", "trap chpc_on_slurm TERM INT HUP")
+
+
+def _slurm_options(attempt: Attempt, cluster: Slurm) -> list[str]:
+    """Return the options of ``sbatch`` for the attempt, the machine's first: the last one wins."""
+    limits = attempt.request.resources
+    options = [
+        *cluster_options(cluster),
+        f"--job-name={slurm_job_name(attempt.folder)}",
+        # in the run folder, where sbatch runs: a path here would need its own quoting
+        "--output=slurm.log",
+        "--open-mode=append",
+        "--no-requeue",
+    ]
+    options += [f"--ntasks={max(limits.ranks, 1)}", f"--cpus-per-task={limits.threads}"]
+    if limits.memory_mb is not None:
+        options.append(f"--mem={limits.memory_mb}M")
+    if limits.time_limit_s is not None:
+        minutes = math.ceil((limits.time_limit_s + SLURM_MARGIN_S) / 60)
+        options.append(f"--time={minutes}")
+    return options
 
 
 def _cgroup_lines(cgroup: PurePosixPath, memory_mb: int) -> list[str]:
@@ -765,8 +969,9 @@ _CREATE = (
     + f"""umask 077
 d=$1
 chpc_refuse() {{ rm -rf -- "$d"; echo "$1" >&2; exit {_EXIT_REFUSED}; }}
-chpc_over() {{
+{_SLURM_OVER}chpc_over() {{
   [ ! -e "$1/exit_code" ] || return 0
+  if [ -e "$1/slurm" ]; then chpc_slurm_over "$1"; return; fi
   if pid=$(cat "$1/pid" 2>/dev/null); then
     case $pid in ''|0|*[!0-9]*) return 0; esac
     boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
@@ -795,13 +1000,14 @@ done
 )
 
 
-def create_run_folder(
+def create_run_folder(  # noqa: PLR0913 (each setting is a keyword argument)
     transport: Transport,
     request_file: RequestFile,
     script: str,
     *,
     timeout: float,
     files: Optional[Mapping[PurePosixPath, bytes]] = None,
+    slurm: bool = False,
 ) -> None:
     """Make the attempt's run folder, with ``request.json``, ``run.sh`` and ``watch.py``.
 
@@ -811,7 +1017,8 @@ def create_run_folder(
     the run holds it. The folder is readable by the account only. Raise ``RunFolderExistsError``
     when the folder exists, and ``RunFolderError`` when it can't be made; a folder half made is
     removed. ``RunFolderError`` too for an attempt that a removal left never to send, while an
-    earlier attempt of the run goes on, and when a later one is on the machine.
+    earlier attempt of the run goes on, and when a later one is on the machine. ``slurm`` writes
+    the name of the run's SLURM job too, by which it is found.
     """
     attempt = request_file.attempt
     folder = attempt.folder
@@ -828,12 +1035,14 @@ def create_run_folder(
             "holder": f"{request_file.computer}\n".encode(),
             CANNOT_START: b" " * CANNOT_START_SIZE,
             "request.json": (
-                to_versioned_json(request_file, request_format(request_file)) + "\n"
+                to_versioned_json(request_file, request_format(request_file, slurm=slurm)) + "\n"
             ).encode(),
             WATCH: _WATCH_SCRIPT,
             "run.sh": script.encode(),
         }
     )
+    if slurm:
+        members["slurm"] = f"{slurm_job_name(folder)}\n".encode()
     completed = transport.run(
         [
             *("sh", "-c", _CREATE, "sh", str(folder)),

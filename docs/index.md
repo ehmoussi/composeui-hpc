@@ -14,11 +14,12 @@ ComposeUI HPC runs a computation in these places:
 
 - **A Linux machine over SSH**, with the system's OpenSSH client and your `~/.ssh/config`.
 - **Your computer**, under Linux or Windows, detached, so that the run outlives the app.
-- **WSL**, and later **a cluster's scheduler** such as SLURM: these are planned, not built.
+- **A SLURM cluster**, through its login node over SSH: SLURM's queue starts the run.
+- **WSL**: planned, not built.
 
-> **Status:** pre-alpha. Runs on a Linux server over SSH and on your computer work,
-> with or without ComposeUI.
-> WSL, SLURM and the `composeui-hpc` command are planned. The API can change in any release: see
+> **Status:** pre-alpha. Runs on a Linux server over SSH, on a SLURM cluster and on your computer
+> work, with or without ComposeUI.
+> WSL and the `composeui-hpc` command are planned. The API can change in any release: see
 > [the changelog](../CHANGELOG.md).
 
 ## Start here

@@ -77,16 +77,17 @@ The steps run in this order:
 
 | Step | What it checks |
 | --- | --- |
-| `ssh_client` | The `ssh` command exists on your computer. `ssh` machines only |
-| `login` | The login works, with no prompt. `ssh` machines only |
+| `ssh_client` | The `ssh` command exists on your computer. `ssh` machines and clusters only |
+| `login` | The login works, with no prompt. `ssh` machines and clusters only |
 | `system` | The machine runs Linux, with the tools that runs need. Your computer under Windows needs none |
-| `cores` | The machine's cores exist. With `hpc.ALL_CORES`, the cores that the account may use |
+| `scheduler` | On a SLURM cluster only: SLURM's commands answer, its version is 17.11.1 or newer, and `sbatch --test-only` takes a run with the machine's options. It submits nothing. A cluster without accounting is a warning |
+| `cores` | The machine's cores exist. With `hpc.ALL_CORES`, the cores that the account may use. On a SLURM cluster, the most cores that a node has |
 | `workspace` | The workspace exists or can be made, can be written to, and its free space. A workspace that other accounts can open is a warning |
-| `tmpdir` | The same for `tmpdir`, without the warning |
+| `tmpdir` | The same for `tmpdir`, without the warning. Skipped on a SLURM cluster: the folder is on the compute nodes |
 | `environment` | Each environment, after its setup lines: its folder, then the app's version probe. The app's checks of the environment come with it (see below) |
 | `extra` | Each of the app's own checks |
-| `memory_cap` | Whether a run's memory can be capped. If not, a warning. Skipped for hooks whose `caps_memory` is `False` |
-| `ready` | The summary: the cores, and each environment with its version |
+| `memory_cap` | Whether a run's memory can be capped. If not, a warning. Skipped for hooks whose `caps_memory` is `False`, and on a SLURM cluster |
+| `ready` | The summary: the cores, except on a SLURM cluster, and each environment with its version |
 
 - **The tools of the `system` step** are `tar`, `taskset`, `timeout`, `setsid`, `nohup`,
   `flock`, `tail`, `pgrep`, `pkill` and `python3`.
@@ -103,6 +104,11 @@ The steps run in this order:
   it counts the cores that the account may use (`taskset -cp`), as the booking counts them. A
   container started with `--cpuset-cpus` allows fewer cores than are online. The result's
   `found` gives these cores, such as `0-5`.
+- **A SLURM cluster.** Every step runs on the login node, which needs only `tar`, `setsid`, `flock`,
+  `tail`, `pkill`, `timeout` and `python3`, beside SLURM's commands. An environment that only the
+  compute nodes have fails there. When SLURM refuses the machine's options, the step shows its words
+  and the cluster's partitions. When no node can take the run now, such as during a maintenance, it
+  is a warning.
 - **The memory cap.** A *cgroup* is a Linux group of processes that the kernel holds to a memory
   limit. With the machine's `memory_cgroup`, the step checks that a cgroup can be made there and
   a process moved into it. If not, its warning says whether `systemd-run --user` caps the runs

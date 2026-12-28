@@ -18,6 +18,7 @@ import attrs
 import pytest
 from composeui.core.jobs import JobCanceledError
 from composeui.core.view import (
+    FormComboBoxView,
     FormInputView,
     FormTextAreaView,
     InputView,
@@ -28,6 +29,7 @@ from composeui.core.view import (
 
 from composeui_hpc.app.records import note_launch
 from composeui_hpc.app.views.connection import CheckView
+from composeui_hpc.app.views.machines import MachineRow
 from composeui_hpc.runner.check import CheckStep
 from composeui_hpc.runner.cores import format_cores
 from composeui_hpc.runner.hooks import ExtraCheck, HelpLine, Message
@@ -42,10 +44,12 @@ from composeui_hpc.runner.model import (
     ExecutionState,
     Local,
     Machine,
+    MachineKind,
     Resources,
     Run,
     RunRef,
     RunState,
+    Slurm,
     TransferState,
 )
 from composeui_hpc.runner.providers import PlainProvider
@@ -172,8 +176,9 @@ def test_each_step_shows_as_it_passed_and_the_versions_found_are_saved(
 
     connection = _test(machines_app)
 
-    # no check of the app's own
-    steps = [step for step in CheckStep if step is not CheckStep.extra]
+    # no check of the app's own, nor of a cluster
+    others = {CheckStep.extra, CheckStep.scheduler}
+    steps = [step for step in CheckStep if step not in others]
     assert [result.step for result in connection.steps.items] == steps
     roles = {view.message.role for view in _views(connection).values()}
     assert roles == {TextRole.SUCCESS}
@@ -1576,3 +1581,67 @@ def test_a_run_held_here_that_no_record_follows_can_be_taken_over_again(
     machines_app.wait(lambda: run_id in machines_app.records.followed("server"))
     machines_app.show()
     assert not screen.stored_buttons.take_over.is_enabled
+
+
+def test_a_cluster_is_added_edited_and_imported_with_its_own_settings(
+    machines_app: MachinesApp, tmp_path: Path
+) -> None:
+    """The kind chosen shows its fields: the cores of an SSH machine, or SLURM's settings."""
+    screen = machines_app.screen
+    screen.machine_buttons.add.clicked.emit()
+    form = screen.editor.form
+    ssh_fields = (form.cores, form.memory_cgroup)
+    slurm_fields = (form.partition, form.account, form.qos, form.constraint, form.options)
+    shown = [row.is_visible for row in (*ssh_fields, *slurm_fields)]
+    _choose(form.kind, MachineKind.slurm)
+    _fill(screen, name="cluster", address="login", partition="two words")
+    _fill(screen, workspace="/scratch/me", tmpdir="/local/tmp")
+    _fill(screen, options="--gres=gpu:1 --array=3")
+    screen.editor.accept()
+    refused = (form.partition.log_message, form.options.log_message)
+    _fill(screen, partition="long", account="beams", options="--gres=gpu:1  --exclusive")
+
+    screen.editor.accept()
+
+    assert shown == [True] * 2 + [False] * 5
+    assert [row.is_visible for row in (*ssh_fields, *slurm_fields)] == [False] * 2 + [True] * 5
+    assert refused[0] == "No space, quote, backslash or # here."
+    assert "ComposeUI HPC sets the job's name" in refused[1]
+    kind = Slurm(
+        address="login",
+        partition="long",
+        account="beams",
+        options=("--gres=gpu:1", "--exclusive"),
+    )
+    saved = machines_app.machines()[-1]
+    assert (saved.name, saved.kind, saved.memory_cgroup) == ("cluster", kind, None)
+    row = MachineRow.of(saved)
+    assert (row.kind, row.address, row.cores) == ("SLURM", "login", "")
+    screen.show_cores(saved, (0, 1))  # SLURM's cores are the nodes'
+    _select(screen, "cluster")
+    screen.machine_buttons.edit.clicked.emit()
+    assert (form.kind.value, form.options.text) == (MachineKind.slurm, "--gres=gpu:1 --exclusive")
+    screen.editor.reject()
+    path = tmp_path / "cluster.json"
+    path.write_text(export_machine(saved))
+    screen.machine_buttons.import_.uploaded.emit(
+        UploadedFile(name="cluster.json", size=0, media_type="", path=path, is_temporary=False)
+    )
+    assert "the account" in screen.editor.text
+    assert (form.kind.value, form.partition.text, form.account.text) == (
+        MachineKind.slurm,
+        "long",
+        "",
+    )
+    _fill(screen, partition="two words", workspace="/scratch/me")
+    _choose(form.kind, MachineKind.ssh)
+    assert form.cores.text == "all"
+    _fill(screen, name="server-2")
+    screen.editor.accept()
+    assert machines_app.machines()[-1].kind == SSH(address="login", cores=ALL_CORES)
+
+
+def _choose(row: FormComboBoxView[MachineKind], kind: MachineKind) -> None:
+    """Choose a kind, as a user does."""
+    row.value = kind
+    row.value_changed.emit(kind)

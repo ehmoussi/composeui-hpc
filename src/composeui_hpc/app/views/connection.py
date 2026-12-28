@@ -73,6 +73,8 @@ def step_label(result: CheckResult) -> str:  # noqa: C901, PLR0911
         return T("Login")
     if step is CheckStep.system:
         return T("System and tools")
+    if step is CheckStep.scheduler:
+        return T("SLURM")
     if step is CheckStep.cores:
         return T("Cores")
     if step is CheckStep.workspace:

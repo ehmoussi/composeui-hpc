@@ -1,9 +1,9 @@
 # Machines and environments
 
-A machine is where runs go: your computer, or a Linux machine over SSH. An environment is an
-installation of the solver on a machine. This page shows how to describe a machine, save it in
-`machines.json`, share it with colleagues, and find a study's machine again on another
-computer. New to these words, or to the workspace, the provider and the transport? Read
+A machine is where runs go: your computer, a Linux machine over SSH, or a SLURM cluster. An
+environment is an installation of the solver on a machine. This page shows how to describe a
+machine, save it in `machines.json`, share it with colleagues, and find a study's machine again on
+another computer. New to these words, or to the workspace, the provider and the transport? Read
 [Core concepts](core-concepts.md) first.
 
 `import composeui_hpc as hpc` gives the classes and functions of this page. The examples
@@ -40,7 +40,7 @@ The fields of a machine:
 | Field | Meaning | Default |
 | --- | --- | --- |
 | `name` | The machine's name, unique among the machines. A request finds its machine by it | required |
-| `kind` | How the app reaches the machine: `hpc.Local`, `hpc.SSH` or `hpc.WSL`, with the fields of that kind (see below) | required |
+| `kind` | How the app reaches the machine: `hpc.Local`, `hpc.SSH`, `hpc.Slurm` or `hpc.WSL`, with the fields of that kind (see below) | required |
 | `workspace` | The folder of the run folders on the machine | required |
 | `tmpdir` | The run's `TMPDIR` | required |
 | `compress` | Turn on `ssh -C` | `True` |
@@ -64,6 +64,7 @@ Each kind has only its own fields, so a remote machine without an address can't 
 | --- | --- |
 | `hpc.Local(cores=hpc.ALL_CORES)` | `cores`: the cores that runs may use (see [Cores](#cores)). By default, all the cores of your computer |
 | `hpc.SSH(address, cores)` | `address`: anything `ssh` accepts, such as `user@host` or a `Host` alias of `~/.ssh/config` with its `ProxyJump`, port and key. `cores`: the cores that runs may use, required (see [Cores](#cores)) |
+| `hpc.Slurm(address, partition, account, qos, constraint, options)` | `address`: the cluster's login node, as for `SSH`. The others are optional: see [A SLURM cluster](providers.md#a-slurm-cluster). SLURM chooses the cores of each run, so there are none here |
 | `hpc.WSL(address, cores)` | `address`: the WSL distribution. `cores`: as for `SSH`. Not reachable in this version |
 
 In `machines.json`, the fields of the kind sit beside the other fields:
@@ -114,14 +115,16 @@ shared_server = hpc.SSH(address="user@server.example.org", cores=tuple(range(16)
 Any other value raises `TypeError` when the kind is made, such as a list, or the class
 `AllCores` in place of its value `hpc.ALL_CORES`.
 
-To read the cores of a machine, check for `hpc.ALL_CORES` first:
+To read the cores of a machine, check for a cluster, then for `hpc.ALL_CORES`:
 
 ```python
-cores = server.kind.cores
-if cores is hpc.ALL_CORES:
+kind = server.kind
+if isinstance(kind, hpc.Slurm):
+    print("SLURM chooses the cores")
+elif kind.cores is hpc.ALL_CORES:
     print("all the cores")
 else:
-    print(f"{len(cores)} cores")
+    print(f"{len(kind.cores)} cores")
 ```
 
 `machines.json` writes `all`, or a core list in `taskset` syntax, such as `0-15` or `0-7,32-39`.
@@ -149,10 +152,10 @@ enough. Both can be translated, as
 ### Reach the machine
 
 `hpc.transport_for(server)` makes the transport from the kind: `LocalTransport()` for a local
-machine, and `SSHTransport(address, compress=server.compress)` for an `ssh` one. A WSL machine
-raises `MachinesError`: this version can't reach it yet. `hpc.provider_for(server)` makes the
-transport and the provider in one call. To read a field of the kind, such as the
-address, check the kind first:
+machine, and `SSHTransport(address, compress=server.compress)` for an `ssh` one or a cluster. A WSL
+machine raises `MachinesError`: this version can't reach it yet. `hpc.provider_for(server)` makes
+the transport and the provider in one call. To read a field of the kind, such as the address, check
+the kind first:
 
 ```python
 kind = server.kind
@@ -232,10 +235,10 @@ file.
 
 `load_machines` refuses the same, and a machine of kind `local` saved in `"machines"`.
 
-**Errors when reading.** `UnreadableError` says what is wrong in the file, and where. A
-remote machine without an address or without `"cores"`, or a local machine with an address,
-is such an error. `NewerFormatError` says that a newer version of ComposeUI HPC wrote the file:
-the file is left alone, and the app asks the user to update.
+**Errors when reading.** `UnreadableError` says what is wrong in the file, and where. A remote
+machine without an address, an `ssh` or `wsl` machine without `"cores"`, a cluster with `"cores"`,
+or a local machine with an address, is such an error. `NewerFormatError` says that a newer version
+of ComposeUI HPC wrote the file: the file is left alone, and the app asks the user to update.
 
 **The format of the file.** A file holds the format of what it keeps:
 
@@ -243,6 +246,7 @@ the file is left alone, and the app asks the user to update.
 - **Format 2:** with settings of the local machine.
 - **Format 3:** with versions read of the app's local environments.
 - **Format 4:** with a machine's `memory_cgroup`, whatever the local settings.
+- **Format 5:** with a SLURM cluster, whatever the rest.
 
 An older version of ComposeUI HPC leaves a file in a format newer than its own alone.
 
@@ -348,7 +352,7 @@ machines.
 ## Share a machine with colleagues
 
 An export holds the settings that colleagues can share. It leaves out the personal settings:
-the user name, the workspace and the cores.
+the user name, the workspace, the cores, and the account of a cluster.
 
 ```python
 text = hpc.export_machine(server)  # JSON, with "server.example.org" as the address
@@ -363,9 +367,12 @@ mine = shared.to_machine(
 
 - **`export_machine` refuses the local machine,** which every app has.
 - **`import_machine` refuses a local machine** and a machine without an address.
-- **`to_machine` puts `user` into an `ssh` address only,** in place of any user name there.
-- **An export is in format 1,** or in format 2 with a `memory_cgroup`, which an older version
-  refuses.
+- **`to_machine` puts `user` into the address of an `ssh` machine or of a cluster,** in place of
+  any user name there.
+- **For a cluster, give `to_machine` the `account` too, if it needs one.** `cores` is still
+  required, and is left out of the machine: give `hpc.ALL_CORES`.
+- **An export is in format 1,** in format 2 with a `memory_cgroup`, or in format 3 for a SLURM
+  cluster. An older version refuses a format newer than its own.
 
 After an import, the user fills in the personal settings, then runs
 [Test connection](test-connection.md).

@@ -1,7 +1,7 @@
 ----------------------------- MODULE SlurmStart -----------------------------
 (***************************************************************************)
 (* The start of one run on a SLURM cluster, its cancel and its removal,    *)
-(* before the code. See ROADMAP.md, sections 9, 10 and 13. The spec starts *)
+(* as ROADMAP.md, sections 9, 10 and 13, has them. The spec starts         *)
 (* once the inputs are sent: RunFolder.tla has what comes before.          *)
 (*                                                                         *)
 (* A launch notes that it submits the run (`tried`), then runs `sbatch`.   *)
@@ -58,7 +58,7 @@ TheCancel == "cancel"  \* the claim of a cancel, or of a check that settles the 
 
 VARIABLES
     folder,    \* "there" or "gone"
-    tried,     \* `submitted`: a launch is about to run `sbatch`, or did
+    tried,     \* `launched`: a launch is about to run `sbatch`, or did
     claim,     \* `claim`: the job that runs the command, TheCancel, or Nobody
     asked,     \* `cancel_requested`
     exited,    \* `exit_code`
@@ -115,9 +115,9 @@ NoneShown == \A j \in Jobs : ~Shown(j)
 \* the launch, under the folder's lock
 
 \* never for a run that was submitted, canceled or claimed, nor when `squeue` shows a job of its
-\* name
+\* name. The claim of a job can be missed: a compute node made it
 Launch ==
-    /\ launch = "none" /\ There /\ ~tried /\ ~asked /\ Free /\ NoneShown
+    /\ launch = "none" /\ There /\ ~tried /\ ~asked /\ (Free \/ claim \in Jobs) /\ NoneShown
     /\ tried' = TRUE /\ launch' = "submits"
     /\ UNCHANGED <<folder, claim, asked, exited, slurm, cancel, marks>>
 
@@ -132,7 +132,8 @@ Answer ==
     /\ launch' = "none"
     /\ UNCHANGED <<files, slurm, cancel, marks>>
 
-\* SLURM refuses the job, such as past a quota: the run waits, and is launched again
+\* SLURM refuses the job, such as past a quota: the run waits, and is launched again. A launch
+\* on a SLURM that is too old leaves the same files, without `tried` meanwhile
 Refuse ==
     /\ launch = "submits"
     /\ launch' = "none" /\ tried' = FALSE
@@ -265,21 +266,28 @@ Settle ==
     /\ settled' = TRUE /\ claim' = IF SettleClaims THEN TheCancel ELSE claim
     /\ UNCHANGED <<folder, tried, asked, exited, launch, slurm, cancel, canceled, starts>>
 
-\* the state that a check shows
-View ==
-    IF exited THEN "ended"
-    ELSE IF claim = TheCancel THEN "canceled"
-    ELSE IF claim \in Jobs THEN IF Shown(claim) THEN "running" ELSE "stopped"
+\* the state that a check shows, from the claim and the `exit_code` that it sees
+ViewOf(seen, ended) ==
+    IF ended THEN "ended"
+    ELSE IF seen = TheCancel THEN "canceled"
+    ELSE IF seen \in Jobs THEN IF Shown(seen) THEN "running" ELSE "stopped"
     ELSE IF ~NoneShown THEN "pending"
     ELSE IF tried THEN "unknown"
     ELSE "waiting"
+View == ViewOf(claim, exited)
 
-\* the folder's lock keeps the launch out. The run can't go on: it has ended, a cancel has the
-\* claim,
-\* its job is gone from `squeue`, or it was never submitted
+\* the login node can miss, for a while, what a compute node wrote. A cancel's claim is its own
+Views == {ViewOf(seen, ended) : seen \in {claim} \cup (IF claim \in Jobs THEN {Nobody} ELSE {}),
+                                ended \in {exited, FALSE}}
+
+\* the folder's lock keeps the launch out. The run can't go on: it has ended, or a cancel has the
+\* claim, or its job is gone from `squeue`, or it was never submitted. Once `exit_code` is there,
+\* SLURM can still be ending the job. With the claim of a cancel, a job can wait in the queue: the
+\* cancel was cut before it ended the job. The removal ends it (`Kill`) if SLURM answers
 Remove ==
     /\ There /\ launch = "none"
-    /\ View \in {"ended", "canceled", "stopped", "waiting"} /\ NoneShown
+    /\ Views \cap {"ended", "canceled", "stopped", "waiting"} # {}
+    /\ exited \/ claim = TheCancel \/ NoneShown
     /\ folder' = "gone"
     /\ UNCHANGED <<tried, claim, asked, exited, launch, slurm, cancel, marks>>
 
@@ -320,8 +328,11 @@ RunKeepsItsFolder == Computing # {} => There
 
 \* a run that a check shows ended, or still to submit, doesn't compute
 ViewIsTrue ==
-    /\ View \in {"canceled", "stopped", "waiting"} => Computing = {}
+    /\ Views \cap {"canceled", "stopped", "waiting"} # {} => Computing = {}
     /\ View = "canceled" => starts = 0
+
+\* a cancel that has ended leaves an end to show, not a doubt
+CanceledIsShown == canceled /\ There => View \in {"ended", "canceled", "stopped"}
 
 \* an end shown stays an end: never "running" or "pending" again
 Final == {"ended", "canceled"}

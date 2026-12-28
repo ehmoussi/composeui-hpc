@@ -17,6 +17,7 @@ import sys
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 
+import attrs
 import composeui_hpc as hpc
 import pytest
 from composeui_hpc.testing import FakeSSH, fake_ssh
@@ -119,6 +120,51 @@ def test_a_locked_key_tells_what_to_do(ssh: FakeSSH, server: hpc.Machine) -> Non
   [SSH failures and their help](test-connection.md#ssh-failures-and-their-help)).
 - **`timeout` fails at once,** with the message of a machine that didn't answer.
 - **`fail` can't make a connection drop during a command.** Test that case on a real machine.
+
+## A SLURM cluster
+
+`fake_slurm` puts fake `sbatch`, `squeue`, `sacct`, `scancel`, `sinfo` and `scontrol` first on
+`PATH`. With `fake_ssh`, a machine of the kind `hpc.Slurm` then runs its jobs on your computer. You
+decide when the queue starts a job, and how SLURM ends it:
+
+```python
+from composeui_hpc.testing import FakeSlurm, fake_slurm
+
+
+@pytest.fixture
+def slurm(ssh: FakeSSH, tmp_path: Path) -> Iterator[FakeSlurm]:
+    with fake_slurm(tmp_path / "slurm") as slurm:
+        yield slurm
+
+
+def test_a_run_waits_in_the_queue_then_completes(
+    slurm: FakeSlurm, server: hpc.Machine, tmp_path: Path
+) -> None:
+    cluster = attrs.evolve(server, kind=hpc.Slurm(address="login"))
+    provider = hpc.provider_for(cluster)
+    request = hpc.RunRequest(
+        machine="server",
+        environment="system",
+        command=hpc.Command("python3", ("-c", "print('done')")),
+        input_folder=hpc.LocalPath(str(tmp_path)),
+    )
+    slurm.hold("Priority")
+    ref = provider.start(provider.new_attempt(request))
+
+    assert provider.states([ref])[ref].execution is hpc.ExecutionState.pending
+
+    slurm.go()
+    assert provider.wait(ref, timeout=60).execution is hpc.ExecutionState.completed
+```
+
+- **`hold(reason)` keeps the jobs in the queue,** and `go()` starts them.
+- **`end(run_folder, state)` ends a job as SLURM does,** with a state such as `TIMEOUT`,
+  `OUT_OF_MEMORY` or `NODE_FAIL`. `run_folder` is the name of the run's folder, `ref.folder.name`.
+- **`refuse(message)`, `lose_answers()` and `stop()` make the commands fail,** until `work()`.
+- **`account(...)` and `forget_ended_jobs()`** choose what `sacct` and `squeue` say of a job that
+  has ended.
+- **Nothing limits a job:** the fake SLURM has one partition, `main`, and doesn't hold a job to its
+  cores, memory or time.
 
 ## Limits
 

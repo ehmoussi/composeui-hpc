@@ -255,10 +255,11 @@ class Provider(Protocol):
         """
         ...
 
-    def free_cores(self) -> CoreCount:
+    def free_cores(self) -> Optional[CoreCount]:
         """Return the machine's cores that runs may use, and those that no run of the user holds.
 
-        It books nothing. Raise ``BookingError`` when the bookings can't be read.
+        ``None`` on a SLURM cluster, which books the cores itself: its queue decides when a run
+        starts. It books nothing. Raise ``BookingError`` when the bookings can't be read.
         """
         ...
 

@@ -60,7 +60,8 @@ The run table, with the log of the run selected, which goes on:
   the time the execution state was read.
 - **A run that waits shows "Waiting for cores",** or "Can't start yet" when its last launch failed,
   such as on a full disk. The run's details give the reason: see
-  [The details of a run](#the-details-of-a-run).
+  [The details of a run](#the-details-of-a-run). On a SLURM cluster, a run in the queue shows
+  "Pending", and its details give SLURM's reason.
 - **A run that shows "Running while the app is open" ends with the app.** Only a run on your
   computer under Windows can: see
   [Your computer under Windows](providers.md#your-computer-under-windows).
@@ -286,8 +287,8 @@ class App:
 
 ### The preview
 
-- **`SubmissionPreview.preview(request, provider)` shows the script that starts the run:**
-  `run.sh` on a plain machine, `start.json` on your computer under Windows, as the provider's
+- **`SubmissionPreview.preview(request, provider)` shows the script that starts the run:** `run.sh`
+  on a Linux machine or a cluster, `start.json` on your computer under Windows, as the provider's
   `script` writes it. Nothing is sent, and nothing runs on the machine.
 - **Only the run's ID and its folder differ:** they are drawn again when the run starts.
 - **The user reads, searches and copies the script.** "Run" emits `run_clicked` with the
@@ -692,19 +693,21 @@ class App:
 ### The dialog of a machine
 
 - **"Add…", "Edit…" and "Import…" open one dialog.** "Import…" fills it with the shared
-  settings of the file; the user fills in the user name, workspace and cores.
+  settings of the file; the user fills in the user name, workspace and cores, or the account of a
+  SLURM cluster.
 - **"Save" checks the fields:** a name, an address, a workspace, folders that start with `/`, a
   core list, environments with a name and a folder each. Then the screen emits
   `machine_saved`. After an add or an import, start Test connection on the new machine, as
   `save_machine` does.
 - **The dialog has a tab per topic.** It opens on Connection.
-  - **Connection** holds the name, the address, the workspace, the temporary folder, the cores,
-    and the memory cgroup.
+  - **Connection** holds the name, the kind (SSH or SLURM), the address, the workspace and the
+    temporary folder. An SSH machine then has its cores and its memory cgroup. A SLURM cluster has
+    its partition, account, QOS, constraint and other options of `sbatch`.
   - **Environments** holds a table, a row per environment, whose name and folder the user edits
     in place. The setup lines of the row selected are under it.
   - **Transfers** holds the compression, the sizes above which a send or a retrieval asks first,
     the removal after retrieval, and "Warn when the workspace passes", in GB.
-- **The dialog of a machine with runs locks its name, address and workspace,** and names the
+- **The dialog of a machine with runs locks its name, kind, address and workspace,** and names the
   runs. Remove is disabled.
 - **A run can start while the dialog is open:** check again with `check_change` in
   `update_machines`, as `save_machine` does. A `RefusedError` from `save_machine` keeps the

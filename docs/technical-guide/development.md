@@ -91,6 +91,7 @@ On a machine short of memory, set fewer test workers: `make test PYTEST_WORKERS=
 | Transport | `tests/test_transport.py`, `tests/test_ssh_*.py` | The fake `ssh`: each error kind, a drop after N bytes, timeouts |
 | Provider contract | `tests/contract/` | Start, states, cancel and take over, the same tests on each transport |
 | End to end | `tests/sshd/` | A real `sshd`: a real run, its caps, its cores |
+| Real SLURM | `tests/slurm/` | The provider of a cluster on a real SLURM: its queue, its signals, its accounts |
 
 - **No network in the ordinary tests.** `composeui_hpc.testing` ships a fake `ssh`, `_ssh.py`,
   for the apps' tests too. The `fake_ssh` fixture puts it first on `PATH`. It skips the options
@@ -102,6 +103,11 @@ On a machine short of memory, set fewer test workers: `make test PYTEST_WORKERS=
   or use the machine of the `ssh` config file that `COMPOSEUI_HPC_SSHD_CONFIG` names, with
   `Host composeui-hpc-sshd`. Without either, they are skipped. Their `ssh` never reads your own
   `~/.ssh/config`, keys or agent.
+- **The tests on a real SLURM** are marked `slurm`.
+  `COMPOSEUI_HPC_SLURM=1 uv run pytest tests/slurm` builds the image of `tests/slurm/` with Docker,
+  a cluster of two nodes in one container, and starts it with the capabilities that `slurmd` needs.
+  Without the variable, they are skipped. The other tests of the provider use the fake SLURM of
+  `composeui_hpc.testing`, `_slurm.py`.
 - **The client-side tests** (paths, names, tar, help texts) also pass on Windows.
   The CI job `macos` runs those of the write to the disk.
 - **A packaged app:** `tests/windows/test_packaged.py` packages one with PyInstaller, on Windows,
@@ -142,9 +148,10 @@ first comment of each spec says what it leaves out and what it assumes.
   `specs/two_apps_traces.py` for two apps, `specs/queue_traces.py` for the line of an app, and
   `specs/machine_edit_traces.py` for an app whose machine is edited. `specs/windows_start_traces.py`
   and `specs/windows_end_traces.py` record the real `WindowsProvider` and its watcher, on the fake
-  Windows of `tests/windows/fake.py`. `specs/retrieval_traces.py` and `specs/two_apps_traces.py` run
-  on both providers. Then everystate checks that the spec allows each. A run that it refuses means
-  that the spec no longer describes the code.
+  Windows of `tests/windows/fake.py`. `specs/slurm_start_traces.py` and `specs/slurm_end_traces.py`
+  record the real `SlurmProvider`, on the fake SLURM. `specs/retrieval_traces.py` and
+  `specs/two_apps_traces.py` run on both providers. Then everystate checks that the spec allows
+  each. A run that it refuses means that the spec no longer describes the code.
 - **everystate is downloaded once** into `specs/vendor/`, which is not committed. Its version and
   the SHA-256 of its archives are in the `Makefile`: change them together.
 - **CI also checks the specs with TLC,** TLA+'s first model checker. It must find the same numbers.

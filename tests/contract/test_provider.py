@@ -39,6 +39,7 @@ from composeui_hpc.runner.bookings import (
 )
 from composeui_hpc.runner.bookings_remote import LAUNCH_GRACE_S
 from composeui_hpc.runner.model import (
+    SSH,
     Attempt,
     Command,
     EarlierInput,
@@ -671,7 +672,9 @@ def test_a_run_folder_that_can_t_be_marked_sent_is_removed(
 
 def _pinned(provider: PlainProvider, cores: tuple[int, ...]) -> PlainProvider:
     """Return the provider of the same machine with a core list: its runs are booked."""
-    machine = attrs.evolve(provider.machine, kind=attrs.evolve(provider.machine.kind, cores=cores))
+    kind = provider.machine.kind
+    assert isinstance(kind, (Local, SSH))
+    machine = attrs.evolve(provider.machine, kind=attrs.evolve(kind, cores=cores))
     return PlainProvider(machine, provider.transport, computer="laptop", cancel_grace=1)
 
 
@@ -2802,9 +2805,9 @@ def test_stored_runs_reads_each_run_folder_of_the_workspace(provider: PlainProvi
     ("files", "error", "message", "readable"),
     [
         (
-            {"request.json": '{"format_version": 5, "a key of version 5": 1}'},
+            {"request.json": '{"format_version": 6, "a key of version 6": 1}'},
             NewerFormatError,
-            "Written by a newer version, in format 5",
+            "Written by a newer version, in format 6",
             False,
         ),
         ({"request.json": None}, UnreadableError, "The folder has no request.json", False),
@@ -2991,7 +2994,7 @@ def _request_text(provider: PlainProvider, name: str, content: str) -> str:
     return {
         "broken": '{"format',
         "nul": '{"format_version": 1\0}',
-        "newer": '{"format_version": 5}',
+        "newer": '{"format_version": 6}',
     }[content]
 
 
@@ -3386,9 +3389,9 @@ def test_a_connection_dropped_under_the_lock_leaves_it_free(
 @pytest.mark.parametrize(
     ("request_json", "error", "message"),
     [
-        ('{"format_version": 5}', NewerFormatError, "in format 5"),
+        ('{"format_version": 6}', NewerFormatError, "in format 6"),
         (None, UnreadableError, "request.json: not valid JSON"),
-        ("REWRITTEN", UnreadableError, "isn't written as format 1, 2, 3 or 4 is"),
+        ("REWRITTEN", UnreadableError, "isn't written as format 1, 2, 3, 4 or 5 is"),
     ],
     ids=["a newer version's run", "no request.json", "request.json written by hand"],
 )
@@ -3595,7 +3598,7 @@ def test_a_run_folder_is_removed_only_when_nothing_is_lost(
     elif case == "no request.json":
         (folder / "request.json").unlink()
     elif case == "newer request.json":
-        (folder / "request.json").write_text('{\n  "format_version": 5,\n  "a": 1\n}\n')
+        (folder / "request.json").write_text('{\n  "format_version": 6,\n  "a": 1\n}\n')
     error, message = _KEPT[case]
 
     with pytest.raises(error, match=message) as raised:

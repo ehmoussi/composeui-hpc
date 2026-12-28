@@ -34,10 +34,12 @@ from composeui_hpc.runner.model import (
     RunState,
 )
 from composeui_hpc.runner.providers import PlainProvider, RunTakenOverError, WaitingForCoresError
+from composeui_hpc.runner.providers.shared import machine_cores
 from composeui_hpc.runner.runfolder import MEMORY_PROBE, NO_MEMORY_LIMIT, earlier_path
 from composeui_hpc.runner.transfers import build_file_list, list_results
 from composeui_hpc.runner.transport import SSHTransport
-from tests.sshd.conftest import HOST, skip, unique_folder
+from tests.images import skip
+from tests.sshd.conftest import HOST, unique_folder
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -172,7 +174,7 @@ def _wait_for_log(provider: PlainProvider, ref: RunRef, text: str) -> None:
 
 
 def _core_list(provider: PlainProvider) -> tuple[int, ...]:
-    cores = provider.machine.kind.cores
+    cores = machine_cores(provider.machine)
     assert isinstance(cores, tuple)  # the fixture's machine has a core list
     return cores
 

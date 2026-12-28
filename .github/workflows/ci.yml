@@ -62,6 +62,25 @@ jobs:
         env:
           COMPOSEUI_HPC_SSHD_BASE: "ubuntu:26.04"
 
+  # the provider of a SLURM cluster on a real SLURM: the image of tests/slurm/, with its accounting
+  slurm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # setuptools-scm makes the version from the history
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          python-version: "3.9"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --locked --group dev --extra ui
+      # one worker: the cluster has two nodes, and a test fills them
+      - run: uv run --locked pytest tests/slurm -m slurm -n 0
+        env:
+          COMPOSEUI_HPC_SLURM: "1"
+
   # pyright, pyrefly and ty check the tests, and pyright also the package's __init__.py, against
   # Python 3.9 (`[tool.pyright]`)
   typecheck:
@@ -216,7 +235,7 @@ jobs:
     # for that of the pull request's own run, which tests more versions of Python
     name: ${{ github.event_name == 'workflow_dispatch' && 'Checks started by hand' || 'Required checks' }}
     if: always()
-    needs: [check, sshd-ubuntu, typecheck, specs, old-tarfile, windows, macos, docs]
+    needs: [check, sshd-ubuntu, slurm, typecheck, specs, old-tarfile, windows, macos, docs]
     runs-on: ubuntu-latest
     permissions:
       actions: read  # whether a Mac took the job macos

@@ -22,12 +22,13 @@ ComposeUI HPC has two layers:
 ## Machines, providers and transports
 
 - **A machine** is a computer that runs your computations. Its kind is `Local`, your computer,
-  `SSH`, a server that `ssh` reaches, or `WSL`, which is planned: no transport reaches it yet.
+  `SSH`, a server that `ssh` reaches, `Slurm`, a cluster whose login node `ssh` reaches, or `WSL`,
+  which is planned: no transport reaches it yet.
 - **The workspace** is a folder on the machine. Each run gets a folder of its own there, its
   run folder.
-- **A provider** starts the runs on one sort of machine, and follows them. Today there are two:
-  `PlainProvider`, for a *plain machine*, a Linux machine without a scheduler such as SLURM, and
-  the one of your computer under Windows. `provider_for` chooses.
+- **A provider** starts the runs on one sort of machine, and follows them. There are three:
+  `PlainProvider`, for a *plain machine*, a Linux machine without a scheduler, `SlurmProvider`, for
+  a SLURM cluster, and the one of your computer under Windows. `provider_for` chooses.
 - **A transport** carries the provider's commands and files to the machine: `SSHTransport`
   through `ssh`, or `LocalTransport` on your computer. Your computer under Windows needs none.
 - **The computer that holds a run** is the one that started it, or the last one that took it
@@ -42,7 +43,7 @@ classes: change one with `attrs.evolve`.
 
 | Class | Holds |
 | --- | --- |
-| `Machine` | A name, a kind, a workspace, a temporary folder (`tmpdir`) and its settings. The kind holds its own fields: the cores that runs may use for `Local`, an address and the cores for `SSH` |
+| `Machine` | A name, a kind, a workspace, a temporary folder (`tmpdir`) and its settings. The kind holds its own fields: the cores that runs may use for `Local`, an address and the cores for `SSH`, an address and SLURM's settings for `Slurm` |
 | `Environment` | A solver installation on a machine: its name, its folder, its setup lines, its version |
 | `Resources` | Threads, MPI ranks, memory in MB, time limit in seconds, and the cores that the run may use (`allowed_cores`) |
 | `Command` | A program and its arguments, as a list, never one shell string |
@@ -63,10 +64,10 @@ a run folder that exists already.
 
 ## The run folder is the authority
 
-On a plain machine, each attempt has a run folder in the machine's workspace. The run's wrapper,
-`run.sh`, writes the files that tell the run's state there: `pid`, `exit_code`, `state`. The
-run folder is the authority on the run, not a record in the app. So another computer can take a
-run over, and a newer app can follow an older app's runs.
+On a Linux machine or a cluster, each attempt has a run folder in the machine's workspace. The run's
+wrapper, `run.sh`, writes the files that tell the run's state there, such as `exit_code` and
+`state`. The run folder is the authority on the run, not a record in the app. So another computer
+can take a run over, and a newer app can follow an older app's runs.
 [The run folder](how-runs-work.md#the-run-folder) lists its files.
 
 ## Four states, kept apart
