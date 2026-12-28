@@ -213,7 +213,9 @@ To release a version, for example 0.2.0:
 
 1. In a pull request, give the version its entry in `CHANGELOG.md`: put
    `## [0.2.0] - 2027-01-20`, with the day's date, below `## [Unreleased]`. At the end of the
-   file, add the version's link, and make the `[Unreleased]` link start at `v0.2.0`.
+   file, add the version's link, and make the `[Unreleased]` link start at `v0.2.0`. In
+   `docs/getting-started.md`, change the versions that an app should depend on, such as
+   `composeui-hpc>=0.2.0,<0.3`.
 2. Once the pull request is merged, run the Release workflow by hand on `main`, in the
    repository's Actions, and approve the deployment to `testpypi`. This dry run stops after the
    install from TestPyPI. It publishes a development version, such as `0.1.1.dev12` after
