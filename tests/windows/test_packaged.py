@@ -49,6 +49,8 @@ def exe(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.Monk
         monkeypatch.setattr(packaged, "__compiled__", nuitka, raising=False)
         monkeypatch.setattr(packaged, "_STARTED_AS", str(path))
         file = files / "composeui_hpc" / "runner" / "windows" / "packaged.py"
+        # coverage reads __file__ once, at the module's first call, to decide whether to measure it
+        packaged.executable()
         monkeypatch.setattr(packaged, "__file__", str(file))
     return path
 
