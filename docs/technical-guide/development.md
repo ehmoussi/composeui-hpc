@@ -125,9 +125,10 @@ the computer. `specs/Queue.tla` models the line of the runs that wait for their 
 next". It also checks that the run started next starts in the end, not only that nothing wrong
 happens. `specs/MachineEdit.tla` models the edit of a machine while a run starts on it, is taken
 over or is followed again. `specs/RunEnd.tla` models the end of a run, by itself, at its time limit
-or by cancels, and the state that shows it. `specs/WindowsStart.tla` and `specs/WindowsEnd.tla`
-model the start and the end of a run of this computer under Windows. The first comment of each spec
-says what it leaves out and what it assumes.
+or by cancels, and the state that shows it. `specs/SlurmStart.tla` and `specs/SlurmEnd.tla` model
+the start and the end of a run on a SLURM cluster. `specs/WindowsStart.tla` and
+`specs/WindowsEnd.tla` model the start and the end of a run of this computer under Windows. The
+first comment of each spec says what it leaves out and what it assumes.
 
 - **`make specs` checks each spec in every state that it can reach,** with everystate, a TLA+ model
   checker without Java. The spec's `.cfg` file names the properties to check.

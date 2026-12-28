@@ -198,7 +198,7 @@ Frozen `attrs` classes in the runner layer, serialized with `cattrs`, with no Co
 | `RunRequest` | Machine, environment, command, resources, inputs, exclusions, parameters, a label for the run's ID: frozen at Run |
 | `Run` | A stable ID, its request, the computer that started it |
 | `Attempt` | One start of a run: its number, its effective request, its remote folder, its provenance |
-| `RunRef` | Machine, remote folder, and for a scheduler its job ID and submission time |
+| `RunRef` | Machine and remote folder. On a scheduler too: the job is found by its name (section 9) |
 | `RunState` | One observation of the execution state by a provider: the normalized state, the native state, reason, exit code and observation time. The transfer, connection and request states stay apart |
 
 A "Run again on…" makes a new run from an old run's request, on another machine or environment,
@@ -849,28 +849,62 @@ overlapping, across all their apps and computers:
 ### SLURM (second stage)
 
 The scheduler replaces the wrapper's start, `pid` and `kill`, and its queue replaces the core
-bookings. Start with the command-line tools, not PSI/J:
+bookings. The commands run on the cluster's login node, through the SSH transport. The workspace is
+on a file system that the compute nodes share. The command-line tools are used, not PSI/J:
 
-- `sbatch --parsable` gives the ID. `squeue` follows active jobs. `sacct` gives the end of a job
-  that left the queue. `scancel` cancels.
-- The tools are small to wrap, and run through the same transports. Accounting delays and the
-  reuse of IDs need code of our own in either case.
+- `sbatch` submits `run.sh`. `squeue` follows the jobs. `sacct` says how a job ended when the run
+  folder can't. `scancel` cancels.
+- The tools are small to wrap, and run through the same transports. Accounting delays and jobs
+  started twice need code of our own in either case.
 - PSI/J comes back as an optional provider (`psij` extra) for other schedulers.
+
+**What SLURM does,** as seen on SLURM 22.05 in a container, and what follows from it:
+
+| What SLURM does | What the provider does |
+| --- | --- |
+| A node no longer answers: SLURM queues the job again under the same ID, while the command can go on there | `--no-requeue`, and the `claim` below: the command never starts twice |
+| `sbatch` can fail for its caller though SLURM took the job | The job is found by its name |
+| `scancel` sends `TERM` to every process of the job at once, the solver included | A cancel sends `USR1` to `run.sh` alone, so that the solver gets one `TERM` |
+| `scancel` succeeds for a job that doesn't exist, and `squeue` leaves an unknown job out without a word | Neither answer proves anything alone |
+| `sacct` says `CANCELLED` while the command still saves its results | A run goes on for as long as `squeue` shows it |
+| The user's `SBATCH_*` variables win over the script's `#SBATCH` lines | The launch removes those that the script sets |
 
 **Rules of the provider:**
 
-- **`sacct` decides the end.** A job that left `squeue` is asked to `sacct`. Neither knows it:
-  the state is `unknown`, never `completed` or `failed`.
-- **The exit code in a file**, as on a plain machine: written with a `trap`, never deleted on
-  read. `sacct` wins over it when both answer.
-- **A timeout on every command.** A timeout of `sbatch` makes the state `unknown`.
-- **Only our jobs.** `squeue -j <ids>` and `sacct -j <ids>`, not every job of the user.
+- **The run folder decides who runs the command, not SLURM.** `run.sh` makes the file `claim`
+  before the command, and only one process can make it. A job that finds a claim ends at once: a
+  second job of the run, or the same one started again. A cancel makes the claim too: no job can
+  then start the command, also one that SLURM shows later.
+- **Jobs are found by their name,** `chpc-<run folder's name>`, not by their ID: SLURM gives an ID
+  again to a later job, and never this name. So a `RunRef` needs no job ID, and another computer
+  that takes the run over finds its job.
+- **A cancel** makes the claim, then ends the jobs with `scancel`. When a job has the claim, it
+  writes `cancel_requested`, and sends `USR1` to `run.sh` alone (`scancel --batch`), which passes it
+  on to `watch.py`: the command gets its one `TERM`. A grace later, `KILL` to the whole job.
+- **A `TERM` that `run.sh` or `watch.py` gets is SLURM's:** its time limit, a preemption, or a
+  `scancel` typed by hand. The command got its own already, so none is sent.
+- **The exit code decides the end,** with what ended the command beside it in the same file. SLURM's
+  own word decides in two cases only: SLURM ended the run, which the file says; or the file is
+  missing, as after a `KILL`. A run that ended by itself with `0` as a cancel came is `completed`,
+  though `sacct` says `CANCELLED`.
+- **The time limit is `watch.py`'s,** as on a plain machine. `--time` asks SLURM for a little more,
+  so that the command saves its results after one `TERM`.
+- **`squeue` first, then the files, then `sacct`.** A file that a compute node wrote can take a while
+  to show on the login node: a run whose job has left `squeue` without an `exit_code` shows
+  `running` for 90 s more, then `sacct` decides.
+- **Neither `sacct` nor the folder knows how it ended:** the state is `unknown`, never `completed` or
+  `failed`.
+- **A timeout on every command.** An error of the check is a connection state. It never changes an
+  execution state.
 - **A bad line is skipped, not fatal.** It leaves its job's state as it was, and is logged.
-- **An error of the poll is a connection state.** It never changes an execution state.
-- **Timeout, out of memory and preemption keep their states.** `TO`, `OOM` and `PR` map to
-  `timeout`, `out_of_memory`, and `pending` (requeued) or `failed`, with the native state beside.
-- **Quoting by one rule.** Values go into the script through `shlex.quote` in an unquoted place,
-  never inside double quotes as well.
+- **Timeout, out of memory and a lost node keep their states:** `timeout`, `out_of_memory` and
+  `machine_stopped`. A preemption is `failed`. The native state stays beside.
+- **Values go into the script's `#SBATCH` lines only once checked:** SLURM's options hold no space,
+  quote or line end. The other values go through `shlex.quote`, in an unquoted place.
+
+A command on a node cut from the cluster can go on: nobody can stop it. It writes in its own run
+folder until it ends. SLURM limits the memory and the cores where the cluster is set up to do so:
+`allowed_cores` is refused.
 
 **What the PSI/J spike found.** A read of `psij-python` 0.9.11 (2025-05-30, the latest on PyPI
 on 2026-11-26), its SLURM executor and its batch base. The code was read, not run on a cluster.
@@ -939,6 +973,19 @@ app follow an older app's runs.
   taken_over      <computer>/<app>, the last that took the run over; empty for an app without a name
   retrieved       which files have been retrieved, by which computer and when; a format version
   lock            flock's lock: a takeover, a retrieval, a removal, or run.sh's pid, at a time
+```
+
+On a SLURM cluster, `launched` says that `sbatch` was called, and there is no `pid`, `boot_id` or
+`cores`. The folder also holds:
+
+```
+  slurm           the name of the run's SLURM job. Made with the folder
+  claim           who decides whether the command starts: a job of SLURM, a cancel, or a check that
+                  found every job ended before the command. Made once, never changed
+  exit_code       the code, and what ended the command: cancel, limit or slurm, if anything did
+  left_queue      made by a check that finds the job gone from squeue without an exit_code. Its age
+                  says when a file that a compute node wrote can no longer be late
+  slurm.log       what SLURM itself prints about the job
 ```
 
 - **One folder per attempt.** A retry runs in `<workspace>/<run-id>.2/`, then `.3`: the first
@@ -1341,13 +1388,17 @@ command that started in another folder than on a server.
 | The machine never comes back | The user abandons the run: transfer `abandoned`, the last execution state stays, and the machine is free to remove. A check that reads the machine after the abandon doesn't check, launch or retrieve it, also after Open, and it can't be canceled. Refused while the session's `RunJobs` sends or retrieves it; another session's send or retrieval leaves it abandoned. "Follow again" is refused while another session sends the run. It reads every folder first: a folder gone, for a run whose state was read, or a machine that doesn't answer leaves the run abandoned, and a cut send ends as Open ends it, unless the run was sent whole, launched or taken over: it is then `sent` |
 | The log stream fails while the machine answers, also once the run has ended | 3 tries in a row with nothing new, then the stream stops, with its errors. A run that goes on isn't stopped |
 | The process is gone without `exit_code` or `command_ended` | `machine_stopped`: "the machine stopped during the run" |
-| `sbatch` gave no answer | `unknown`. Look for the job by its name and the run's folder before any retry. Not found: the user decides |
-| A job ID used again by the cluster | A `RunRef` matches only with its submission time too |
-| `sacct` not set up on the cluster | The end state is `unknown`, said so in the view, never `failed` |
+| `sbatch` gave no answer | The check looks for the job by its name. Found: the run is followed. Not found: `unknown`, and the user decides. A cancel ends the doubt: the run is `canceled`, also if a job shows up later, and Retry makes a new attempt |
+| `sbatch` refuses the run, such as past a quota or for an unknown partition | The run stays `sent`, and is submitted again at each check. The run's reason has SLURM's words. A cancel ends it |
+| A job ID used again by the cluster | No effect: jobs are found by their name |
+| SLURM starts a run's job again, such as after a node that stopped | The second start finds the claim, and ends without the command: `machine_stopped`. Retry makes a new attempt |
+| A job of the run ends before the command, such as by a `scancel` typed by hand while it waits | `canceled`, or `failed` with SLURM's reason. The check makes the claim: the command never starts after it |
+| SLURM kills a run, and the cluster has no accounting | `unknown`, with the reason: nobody knows how it ended. A cancel makes it `canceled` |
+| The controller of SLURM doesn't answer | Connection `lost`: the execution state stays |
 | Out of memory, timeout | Their own states, with the native reason |
 | The command ends and leaves processes, such as a solver's in the background | `run.sh` ends them, then writes `exit_code`: the run goes on until then, about 10 s at most, or 35 s after a time limit or a cancel, and keeps its cores. The exit code is the command's, or `124` after the time limit, also when `run.sh` is killed meanwhile |
 | A setup line ends `run.sh`, by `exit` or by failing under its own `set -e` | `failed`, exit code `92`, the reason and the line's code in the log; the command never starts |
-| Cancel at the end of the run | The exit code, or the state `sacct` gives, wins |
+| Cancel at the end of the run | The exit code wins |
 | Cancel after the time limit, while the command saves its results | Ignored by `watch.py`: the run is `timeout` |
 | A second cancel, or the time limit after a cancel, while the command saves its results | No second `TERM`: the run is `canceled`, or `completed` if the command ends with `0`. 30 s after the limit, `KILL` |
 | `run.sh` is killed alone, and its command goes on | The run stays `running`. `watch.py` goes on: it holds the time limit, takes a cancel, writes how the command ended, and ends what it left. The state is the same as with `run.sh`. Only the cancel of an app of an older version sends the command a second `TERM`, which can break its save |
@@ -1527,8 +1578,12 @@ from the first version:
   only a grace after it, also when `run.sh`, `watch.py` or an earlier cancel was killed on the way.
   A second `TERM` never comes in the grace of an earlier one, except from an older app's cancel
   (section 13). `WindowsStart.tla` and `WindowsEnd.tla` hold the start and the end of the runs of
-  this computer under Windows (section 9). The spec of a later provider, such as SLURM's, can come
-  before its code. Runs of the real code are checked against each spec.
+  this computer under Windows (section 9). `SlurmStart.tla` holds the submission of a run to SLURM,
+  its cancel and its removal (section 9): its command starts once at most, also when SLURM makes two
+  jobs or starts one again, and never after a cancel. `SlurmEnd.tla` holds the end of such a run: the
+  command gets one `TERM` from ComposeUI HPC, and the state shown is the true one, though `squeue`,
+  `sacct` and the files are late, each in its own way. Runs of the real code are checked against each
+  spec.
 - **A SLURM in a container** runs the SLURM provider's contract tests. It doesn't replace a test
   on a real cluster: accounting, file systems and policies differ between sites.
 - **The cases found so far**, each a test:
@@ -1537,7 +1592,7 @@ from the first version:
   - the app closed and reopened in each phase; the process killed without `exit_code`;
   - a second app instance takes a run over and retrieves it; the first then shows "remote copy no
     longer exists";
-  - a SLURM job that timed out and was purged from `squeue` while the app was closed, with no
+  - a SLURM job that its time limit ended, purged from `squeue` while the app was closed, with no
     exit-code file: `sacct` gives `timeout`; without `sacct`, `unknown`;
   - a `squeue` that fails once, or hangs past its timeout: the connection changes, the jobs keep
     their states;

@@ -107,10 +107,10 @@ These are common answers, grouped by kind. Your table can need another one.
   decides; it never deletes it on read.
 - **"Cancel asked" is not "has stopped".** `cancel_requested` is a request state. The run ends when
   `exit_code` appears or the process is gone. Until then, a check can still see it `running`.
-- **The end of a run and a cancel can cross.** The exit code, or the state that `sacct` gives,
-  wins over the cancel (ROADMAP §13).
+- **The end of a run and a cancel can cross.** The exit code wins over the cancel (ROADMAP §13).
 - **A `pid` or a job ID is not an identity alone.** A reboot reuses `pid`s; a cluster reuses job
-  IDs. Match a `RunRef` with its submission time, and a process with its run folder.
+  IDs. Find a SLURM job by its name, which holds the run ID, and match a process with its run
+  folder.
 - **Detached means detached from everything local.** A run that must survive the app starts with
   `setsid nohup`, and nothing in it waits for the `ssh` that started it.
 
