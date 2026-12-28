@@ -425,6 +425,9 @@ for every session of the app, that reads the states of the machine's runs every 
   this one isn't tried then. In every other case, each check tries it again. A connection that drops
   during a try leaves the reason as it was. While a try fails, the checks of the machine come less
   often, up to ten times `every` apart. A run that can't start holds no core meanwhile.
+- **On a SLURM cluster, the runs wait in SLURM's queue,** in the state `pending`: SLURM chooses
+  their order, and "Start next" doesn't act on them. The checks submit again only the runs that
+  SLURM refused, such as past a quota.
 - **It stops once none of the machine's runs goes on.**
 - **It also stops when a newer version of your app updates the records,** until the user restarts
   the app in the new version: see [Two sessions on one run](app-sessions.md#two-sessions-on-one-run).

@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import enum
 import functools
+import json
 import re
 import shlex
 import shutil
 import sys
-from typing import TYPE_CHECKING, Optional, Protocol, TextIO, Union
+from typing import TYPE_CHECKING, Any, Optional, Protocol, TextIO, Union
 
 import attrs
 from typing_extensions import assert_never
@@ -20,8 +21,11 @@ from typing_extensions import assert_never
 from composeui_hpc.runner.cores import CoreListError, format_cores, parse_cores
 from composeui_hpc.runner.hooks import HelpLine, Message
 from composeui_hpc.runner.machines import MachinesError, transport_for
-from composeui_hpc.runner.model import ALL_CORES, SSH, WSL, Local, Machine
+from composeui_hpc.runner.model import ALL_CORES, SSH, WSL, Local, Machine, Slurm
+from composeui_hpc.runner.providers.shared import machine_cores
 from composeui_hpc.runner.runfolder import MEMORY_PROBE, NO_MEMORY_LIMIT
+from composeui_hpc.runner.slurm import cluster_options, remote_command
+from composeui_hpc.runner.slurm_remote import OLDEST
 from composeui_hpc.runner.transport import (
     CommandTimeoutError,
     ConnectionFailedError,
@@ -58,6 +62,9 @@ TOOLS = (
 )
 """The tools that a plain machine needs: the run folder, the caps, the cancel, the bookings."""
 
+_SLURM_TOOLS = ("tar", "setsid", "flock", "tail", "pkill", "timeout", "python3")
+"""The tools that a cluster needs, beside SLURM's: it books the cores and caps the runs."""
+
 _OUTPUT_LIMIT = 4000  # the characters of a command's output kept in a result
 _EXIT_NO_FOLDER = 97  # the environment script's code when the environment's folder is missing
 _KB_PER_GB = 1024 * 1024
@@ -72,6 +79,7 @@ class CheckStep(enum.Enum):
     ssh_client = "ssh_client"
     login = "login"
     system = "system"
+    scheduler = "scheduler"
     cores = "cores"
     workspace = "workspace"
     tmpdir = "tmpdir"
@@ -280,10 +288,17 @@ def _steps(
     machine = checked.machine
     try:
         facts = yield from first
-        cores = _cores(machine, facts)
-        yield _check_cores(machine, cores)
+        count: Optional[int] = None
+        if isinstance(machine.kind, Slurm):
+            yield from _check_slurm(checked, machine.kind)
+        else:
+            cores = _cores(machine, facts)
+            yield _check_cores(machine, cores)
+            count = len(cores if machine.kind.cores is ALL_CORES else machine.kind.cores)
         yield _check_folder(machine, facts, CheckStep.workspace, machine.workspace.as_posix())
-        yield _check_folder(machine, facts, CheckStep.tmpdir, machine.tmpdir.as_posix())
+        if not isinstance(machine.kind, Slurm):
+            # that of a cluster is on its nodes: run.sh makes it there
+            yield _check_folder(machine, facts, CheckStep.tmpdir, machine.tmpdir.as_posix())
         versions: list[tuple[str, Optional[str]]] = []
         checks = list(hooks.extra_checks(machine)) if hooks is not None else []
         for environment in machine.environments:
@@ -298,20 +313,27 @@ def _steps(
                 yield _check_extra(checked, check)
         for check in checks:
             yield _check_extra(checked, check)
-        if hooks is None or hooks.caps_memory:
+        caps = not isinstance(machine.kind, Slurm) and (hooks is None or hooks.caps_memory)
+        if caps:
             yield _check_memory_cap(checked)
     except _Stop as stop:
         yield stop.result
         return
-    count = len(cores if machine.kind.cores is ALL_CORES else machine.kind.cores)
     found = [f"{name} — {version}" if version else name for name, version in versions]
-    if found:
-        ready = Message(
-            "ready: {cores} cores, {environments}", cores=count, environments=", ".join(found)
+    yield CheckSucceeded(CheckStep.ready, _ready(count, ", ".join(found)))
+
+
+def _ready(cores: Optional[int], environments: str) -> Message:
+    """Return the last message. A cluster has no count of cores: SLURM books them."""
+    if cores is None:
+        if environments:
+            return Message("ready: {environments}", environments=environments)
+        return Message("ready")
+    if environments:
+        return Message(
+            "ready: {cores} cores, {environments}", cores=cores, environments=environments
         )
-    else:
-        ready = Message("ready: {cores} cores", cores=count)
-    yield CheckSucceeded(CheckStep.ready, ready)
+    return Message("ready: {cores} cores", cores=cores)
 
 
 def found_versions(results: Iterable[CheckResult]) -> dict[str, str]:
@@ -403,7 +425,7 @@ def _print(text: str, stream: TextIO) -> None:
 def _uses_ssh(machine: Machine) -> bool:
     """Return whether the app reaches ``machine`` with ``ssh``, which it checks first."""
     kind = machine.kind
-    if isinstance(kind, SSH):
+    if isinstance(kind, (SSH, Slurm)):
         return True
     # WSL's own check, that WSL and the distribution start, comes with its transport (ROADMAP §8)
     if isinstance(kind, (Local, WSL)):
@@ -483,7 +505,8 @@ def _linux_facts(
 def _probe(checked: _Checked) -> dict[str, str]:
     machine = checked.machine
     folders = (machine.workspace.as_posix(), machine.tmpdir.as_posix())
-    completed = _run(CheckStep.system, checked, ["sh", "-c", _PROBE, "sh", *folders, *TOOLS])
+    tools = _SLURM_TOOLS if isinstance(machine.kind, Slurm) else TOOLS
+    completed = _run(CheckStep.system, checked, ["sh", "-c", _PROBE, "sh", *folders, *tools])
     if completed.returncode != 0:
         raise _Stop(
             CheckFailed(
@@ -544,13 +567,132 @@ def _listed(first: Message, second: Message) -> Message:
     return Message("{first}, {second}", first=first, second=second)
 
 
+# sbatch's words when no node fits: the option asks too much, or the nodes are down for now
+_NO_NODE = "Requested node configuration is not available"
+
+
+def _check_slurm(checked: _Checked, cluster: Slurm) -> Iterator[CheckResult]:
+    """Check that SLURM would take a run, and what its nodes and its accounts give."""
+    machine, step = checked.machine, CheckStep.scheduler
+    command = remote_command("check", cluster.partition or "", *cluster_options(cluster))
+    completed = _run(step, checked, command)
+    if completed.returncode != 0:
+        raise _Stop(
+            CheckFailed(
+                step,
+                Message("SLURM doesn't answer on {machine}.", machine=machine.name),
+                (HelpLine("Try this command on the machine:"), HelpLine("sinfo", is_command=True)),
+                output=_output(completed),
+            )
+        )
+    found = json.loads(decode_output(completed.stdout))
+    if found["missing"]:
+        raise _Stop(
+            CheckFailed(
+                step,
+                Message(
+                    "{machine} lacks these commands of SLURM: {tools}.",
+                    machine=machine.name,
+                    tools=", ".join(found["missing"]),
+                ),
+                (
+                    HelpLine(
+                        "Give the address of the cluster's login node, where sbatch works in a "
+                        "terminal."
+                    ),
+                ),
+            )
+        )
+    if found["too_old"]:
+        raise _Stop(
+            CheckFailed(
+                step,
+                Message(
+                    "SLURM {version} on {machine} is too old: ComposeUI HPC needs {needed} or "
+                    "newer.",
+                    version=found["version"],
+                    machine=machine.name,
+                    needed="{}.{}.{}".format(*OLDEST),
+                ),
+                (
+                    HelpLine(
+                        "An older SLURM can say that a run completed when something killed it. Use "
+                        "another machine, or ask the cluster's administrators for a newer SLURM."
+                    ),
+                ),
+            )
+        )
+    yield _slurm_answer(machine, found)
+    if found["cores"] is not None:
+        yield CheckSucceeded(
+            CheckStep.cores,
+            Message(
+                "The nodes of {machine} have up to {count} cores.",
+                machine=machine.name,
+                count=found["cores"],
+            ),
+        )
+    if found["accounting"] != "ok":
+        yield CheckWarning(
+            step,
+            Message("SLURM shows no accounts of its jobs on {machine}.", machine=machine.name),
+            (
+                HelpLine(
+                    "A run that SLURM ends, such as for its memory, can then show without the "
+                    "reason. The file slurm.log of its run folder can say it."
+                ),
+            ),
+        )
+
+
+def _slurm_answer(machine: Machine, found: dict[str, Any]) -> CheckResult:
+    """Return what ``sbatch --test-only`` says of a run with the machine's options."""
+    refused = found["refused"]
+    if refused is None:
+        return CheckSucceeded(
+            CheckStep.scheduler,
+            Message("SLURM takes runs on {machine}.", machine=machine.name),
+            found=found["version"] or None,
+        )
+    partitions = HelpLine(
+        Message("The cluster's partitions: {names}.", names=", ".join(found["partitions"]))
+    )
+    if _NO_NODE in refused:
+        return CheckWarning(
+            CheckStep.scheduler,
+            Message("No node of {machine} can take a run now.", machine=machine.name),
+            (
+                HelpLine(
+                    "The nodes can be down for now, or the machine's constraint and options ask "
+                    "for what no node has."
+                ),
+                partitions,
+            ),
+            output=refused,
+        )
+    raise _Stop(
+        CheckFailed(
+            CheckStep.scheduler,
+            Message("SLURM refuses the runs of {machine}.", machine=machine.name),
+            (
+                HelpLine(
+                    "Correct the machine's partition, account, QOS, constraint or options, as the "
+                    "output below says."
+                ),
+                partitions,
+            ),
+            output=refused,
+        )
+    )
+
+
 def _cores(machine: Machine, facts: dict[str, str]) -> tuple[int, ...]:
     """Return the cores to check: those allowed to the account without a core list, else online.
 
     A core list is checked against the cores that exist; without one, the runs book among the
     cores that the account's processes may use.
     """
-    key = "allowed" if machine.kind.cores is ALL_CORES else "online"
+    key = "allowed" if machine_cores(machine) is ALL_CORES else "online"
     try:
         return parse_cores(facts.get(key, ""))
     except CoreListError:
@@ -565,7 +707,7 @@ def _cores(machine: Machine, facts: dict[str, str]) -> tuple[int, ...]:
 
 def _check_cores(machine: Machine, read: tuple[int, ...]) -> CheckSucceeded:
     """Check the machine's cores against ``read``: those allowed, or those online."""
-    cores = machine.kind.cores
+    cores = machine_cores(machine)
     if cores is ALL_CORES:
         return CheckSucceeded(
             CheckStep.cores,

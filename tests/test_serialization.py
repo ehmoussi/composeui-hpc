@@ -348,14 +348,8 @@ RUN_FOLDER = PurePosixPath("/scratch/user/my-app/20261128-142501-3f9a2c7e")
             run_id="20261128-142501-3f9a2c7e", number=2, request=FULL_REQUEST, folder=RUN_FOLDER
         ),
         RunRef(machine="local", folder=RUN_FOLDER),
-        RunRef(
-            machine="cluster",
-            folder=RUN_FOLDER,
-            job_id="4242",
-            submitted_at=datetime(2026, 11, 28, 15, 25, 1, tzinfo=PARIS_WINTER),
-        ),
     ],
-    ids=["request-full", "request-minimal", "run", "attempt", "ref-plain", "ref-scheduler"],
+    ids=["request-full", "request-minimal", "run", "attempt", "ref"],
 )
 def test_a_run_object_round_trips_through_a_versioned_file(obj: object) -> None:
     """Runs, their requests, attempts and references come back equal from a stored file."""
@@ -482,7 +476,7 @@ def test_a_value_of_the_wrong_type_is_refused_not_converted(
         ({"address": None}, r"required for a machine of kind ssh @ \$\.address"),
         ({"cores": None}, r"expected a core list such as 0-7,32-39, or all, not None @ \$\.cores"),
         ({"kind": "local"}, r"a local machine has no address @ \$\.address"),
-        ({"kind": "slurm"}, r"expected one of local, ssh, wsl, not 'slurm' @ \$\.kind"),
+        ({"kind": "pbs"}, r"expected one of local, ssh, wsl, slurm, not 'pbs' @ \$\.kind"),
         ({"address": 5}, r"expected text, not 5 @ \$\.address"),
     ],
     ids=[

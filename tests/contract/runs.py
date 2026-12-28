@@ -6,7 +6,7 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 
 from composeui_hpc.runner.model import (
     Attempt,
@@ -53,9 +53,10 @@ def folder_of(ref: RunRef) -> Path:
     return Path(ref.folder.as_posix())  # the fake machine shares this file system
 
 
-def booked(ref: RunRef) -> str:
-    """Return the cores that the run's booking wrote for ``run.sh``."""
-    return (folder_of(ref) / "cores").read_text().strip()
+def booked(ref: RunRef) -> Optional[str]:
+    """Return the cores that the run's booking wrote for ``run.sh``: none on a cluster."""
+    cores = folder_of(ref) / "cores"
+    return cores.read_text().strip() if cores.exists() else None
 
 
 def wait_for_state(provider: Provider, ref: RunRef, *wanted: ExecutionState) -> RunState:

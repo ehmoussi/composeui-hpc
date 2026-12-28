@@ -8,7 +8,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import attrs
 import pytest
@@ -34,7 +34,16 @@ from composeui_hpc.runner.machines import (
     update_machines,
     with_versions,
 )
-from composeui_hpc.runner.model import SSH, WSL, Environment, Local, Machine, MachineKind
+from composeui_hpc.runner.model import (
+    ALL_CORES,
+    SSH,
+    WSL,
+    Environment,
+    Local,
+    Machine,
+    MachineKind,
+    Slurm,
+)
 from composeui_hpc.runner.transport import LocalTransport, SSHTransport
 
 if TYPE_CHECKING:
@@ -260,7 +269,7 @@ def test_a_file_edited_by_hand_that_breaks_a_rule_names_the_file(
 def test_a_file_from_a_newer_version_is_reported_as_such(tmp_path: Path) -> None:
     """A ``machines.json`` written by a newer version raises ``NewerFormatError``."""
     path = tmp_path / "machines.json"
-    path.write_text(json.dumps({"format_version": 5, "machines": []}), encoding="utf-8")
+    path.write_text(json.dumps({"format_version": 6, "machines": []}), encoding="utf-8")
 
     with pytest.raises(serialization.NewerFormatError):
         load_machines(path, LOCAL)
@@ -327,8 +336,9 @@ def test_an_imported_machine_completed_by_the_user_is_the_exported_one(
     """Importing, then filling in the user name, workspace and cores, gives the machine back."""
     shared = import_machine(export_machine(machine))
 
-    cores = machine.kind.cores
-    assert cores is not None
+    kind = machine.kind
+    assert not isinstance(kind, Slurm)
+    cores = kind.cores
     completed = shared.to_machine(workspace=machine.workspace, cores=cores, user=user)
 
     assert completed == machine
@@ -363,7 +373,7 @@ def test_the_user_name_goes_into_an_ssh_address_only(
     shared = import_machine(serialization.to_versioned_json(_shared_with_address(machine)))
 
     kind = machine.kind
-    assert not isinstance(kind, Local)
+    assert not isinstance(kind, (Local, Slurm))
     completed = shared.to_machine(workspace=machine.workspace, cores=kind.cores, user=user)
 
     assert completed.kind == attrs.evolve(kind, address=address)
@@ -373,7 +383,8 @@ def _shared_with_address(machine: Machine) -> SharedMachine:
     """Return the shared settings with the address kept as it is, user name included."""
     kind = machine.kind
     assert not isinstance(kind, Local)
-    names = {field.name for field in attrs.fields(SharedMachine)} - {"kind", "address"}
+    machine_fields = {field.name for field in attrs.fields(Machine)}
+    names = {field.name for field in attrs.fields(SharedMachine)} & machine_fields - {"kind"}
     fields = {name: getattr(machine, name) for name in names}
     if isinstance(kind, SSH):
         return SharedMachine(**fields, kind=MachineKind.ssh, address=kind.address)
@@ -659,7 +670,7 @@ def test_an_update_from_another_process_waits_for_the_lock(tmp_path: Path) -> No
 def test_a_save_leaves_a_file_from_a_newer_version_alone(tmp_path: Path) -> None:
     """An older app doesn't replace a newer version's file and lose what it added."""
     path = tmp_path / "machines.json"
-    newer = json.dumps({"format_version": 5, "machines": [], "added_later": True})
+    newer = json.dumps({"format_version": 6, "machines": [], "added_later": True})
     path.write_text(newer, encoding="utf-8")
 
     with pytest.raises(serialization.NewerFormatError):
@@ -707,16 +718,16 @@ _EXPORTED = export_machine(CALCUL)
         ("{}", serialization.UnreadableError, "format_version"),
         ('{"format_version": 1}', serialization.UnreadableError, r"missing @ \$\.name"),
         (
-            _EXPORTED.replace('"kind": "ssh"', '"kind": "slurm"'),
+            _EXPORTED.replace('"kind": "ssh"', '"kind": "pbs"'),
             serialization.UnreadableError,
-            "expected one of ssh, wsl, not 'slurm'",
+            "expected one of ssh, wsl, slurm, not 'pbs'",
         ),
         (
-            _EXPORTED.replace('"kind": "ssh"', '"kind": "slurm"').replace(
+            _EXPORTED.replace('"kind": "ssh"', '"kind": "pbs"').replace(
                 '"address": "server.example.org"', '"address": null'
             ),
             serialization.UnreadableError,
-            "expected one of ssh, wsl, not 'slurm'",
+            "expected one of ssh, wsl, slurm, not 'pbs'",
         ),
         (
             _EXPORTED.replace('"kind": "ssh"', '"kind": "local"').replace('"/local/tmp"', "3"),
@@ -725,7 +736,7 @@ _EXPORTED = export_machine(CALCUL)
         ),
         (_EXPORTED.replace('"/local/tmp"', "3"), serialization.UnreadableError, "tmpdir"),
         (
-            _EXPORTED.replace('"format_version": 1', '"format_version": 3'),
+            _EXPORTED.replace('"format_version": 1', '"format_version": 4'),
             serialization.NewerFormatError,
             "format 3",
         ),
@@ -1146,3 +1157,102 @@ def test_windows_folders_of_the_local_machine_keep_their_drive(tmp_path: Path) -
     if sys.platform == "win32":
         assert Path(str(local.workspace)) == Path("D:\\data\\workspace")
         assert Path(str(local.workspace)).is_absolute()
+
+
+CLUSTER = Machine(
+    name="cluster",
+    kind=Slurm(
+        address="me@login.example.org",
+        partition="long",
+        account="beams",
+        constraint="intel",
+        options=("--gres=gpu:1",),
+    ),
+    workspace=PurePosixPath("/scratch/user/my-app"),
+    tmpdir=PurePosixPath("/tmp"),  # noqa: S108 (a folder on the machine, not here)
+)
+
+
+def test_a_cluster_is_saved_with_its_settings_in_a_format_that_older_versions_leave_alone(
+    tmp_path: Path,
+) -> None:
+    """A setting left to the cluster isn't written; SLURM chooses the cores, so there is none."""
+    path = tmp_path / "machines.json"
+
+    save_machines(path, LOCAL, (LOCAL, CLUSTER))
+
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    (machine,) = stored["machines"]
+    assert stored["format_version"] == 5
+    assert {key: machine.get(key) for key in ("kind", "address", "partition", "account")} == {
+        "kind": "slurm",
+        "address": "me@login.example.org",
+        "partition": "long",
+        "account": "beams",
+    }
+    assert (machine["constraint"], machine["options"]) == ("intel", ["--gres=gpu:1"])
+    assert not {"qos", "cores"} & machine.keys()
+    assert load_machines(path, LOCAL) == (LOCAL, CLUSTER)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"cores": "0-3"}, r"SLURM chooses those of each run @ \$\.machines\[0\]\.cores"),
+        ({"partition": 5}, "expected text, not 5"),
+        ({"options": ["--array=3"]}, "sets this option of sbatch itself"),
+        ({"kind": "ssh", "cores": "0-3"}, "partition"),
+    ],
+    ids=["cores", "number-for-partition", "option-not-to-set", "partition-of-an-ssh-machine"],
+)
+def test_a_cluster_with_a_setting_that_isn_t_its_own_is_refused(
+    tmp_path: Path, change: dict[str, object], message: str
+) -> None:
+    """The message names the field to correct in ``machines.json``."""
+    path = tmp_path / "machines.json"
+    save_machines(path, LOCAL, (LOCAL, CLUSTER))
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stored["machines"][0].update(change)
+    path.write_text(json.dumps(stored), encoding="utf-8")
+
+    with pytest.raises(serialization.UnreadableError, match=message):
+        load_machines(path, LOCAL)
+
+
+def test_an_exported_cluster_keeps_what_colleagues_share() -> None:
+    """The partition and the options are the cluster's; the account and the user name aren't."""
+    text = export_machine(CLUSTER)
+
+    shared = import_machine(text)
+    back = shared.to_machine(
+        workspace=CLUSTER.workspace, cores=ALL_CORES, user="me", account="beams"
+    )
+
+    assert "beams" not in text
+    assert "me@" not in text
+    assert json.loads(text)["format_version"] == 3
+    assert back == CLUSTER
+
+
+@pytest.mark.parametrize(
+    ("kind", "field"),
+    [(MachineKind.ssh, {"partition": "long"}), (MachineKind.slurm, {"partition": "a b"})],
+    ids=["ssh-with-a-partition", "partition-with-a-space"],
+)
+def test_an_import_with_settings_that_its_kind_can_t_have_is_refused(
+    kind: Literal[MachineKind.ssh, MachineKind.slurm], field: dict[str, str]
+) -> None:
+    """A file edited by hand."""
+    good = json.loads(export_machine(attrs.evolve(CLUSTER, kind=SERVER)))
+    text = json.dumps({**good, "kind": kind.value, "format_version": 3, **field})
+
+    with pytest.raises(serialization.UnreadableError, match="partition"):
+        import_machine(text)
+
+
+def test_a_cluster_is_reached_on_its_login_node() -> None:
+    """With the machine's address and compression, as an ``ssh`` machine."""
+    transport = transport_for(attrs.evolve(CLUSTER, compress=False))
+
+    assert isinstance(transport, SSHTransport)
+    assert (transport.target, transport.compress) == ("me@login.example.org", False)

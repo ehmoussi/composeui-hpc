@@ -383,7 +383,7 @@ def _samples() -> Iterator[Sample]:
     )
     for page in ("machines", "runs", "transfers", "how-runs-work"):
         yield Sample(f"docs/user-guide/{page}.md", _every(f"docs/user-guide/{page}.md"))
-    yield Sample("docs/user-guide/providers.md", (0,), SERVER)
+    yield Sample("docs/user-guide/providers.md", (0, 1), SERVER)
     yield Sample("docs/api/index.md", (0,))
     yield Sample(
         "docs/user-guide/stored-runs.md", _every("docs/user-guide/stored-runs.md"), LAPTOPS_RUN

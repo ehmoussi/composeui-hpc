@@ -20,6 +20,12 @@ killed, ``run.sh`` or a cancel then sends no second one during the save. It remo
 command has ended: what the command left got none. It writes ``out_of_memory``, ``canceled`` or
 ``time_limit_reached`` if they apply, then ``command_ended``, and exits with the same code. It
 outlives a ``run.sh`` that was killed: it then ends what the command left too.
+
+On a SLURM cluster, ``slurm`` stands in the place of the pid of ``run.sh``, and this script leads a
+session of its own. A cancel is then ``USR1``. A ``TERM`` is SLURM's, which sent one to the command
+too: this script sends none. Once what the command left has ended, it writes ``exit_code`` itself:
+the code, then ``cancel``, ``limit`` or ``slurm`` for what ended the command, or ``-``. It writes
+the same line in ``command_ended`` before, for when the job is killed meanwhile.
 """
 
 # Python 3.6 has no "from __future__ import annotations": the annotations come from typing.
@@ -40,6 +46,9 @@ MARK_S = 5.0
 TERM_SENDING = "term_sending"  # made just before a TERM: alone, it may have been sent
 TERM_SENT = "term_sent"  # the file that says that what goes on got its TERM
 LONGEST_WAIT_S = 86400.0  # a wait longer than the system's clock can hold is refused
+SLURM = "slurm"
+# the signals that wait() takes. main() adds those that Windows, where the app imports this, hasn't
+TAKEN = {signal.SIGTERM}
 
 
 def put(folder: Path, name: str, text: object, seconds: float = 0.0) -> None:
@@ -101,7 +110,7 @@ def start(command: List[str], loader: List[str]) -> int:
         # Python ignores these two as it starts: the command would too
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
         signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
-        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM, signal.SIGCHLD})
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, TAKEN)
         # the command of the run, without a shell
         os.execvpe(command[0], command, command_environment(loader))  # noqa: S606
     except OSError as error:
@@ -125,29 +134,33 @@ def note(folder: Path, name: str) -> None:
         (folder / name).touch()
 
 
-def wait(
-    child: int, folder: Path, limit: Optional[float], grace: float
+def wait(  # noqa: C901 (the signals are taken in one loop)
+    child: int, folder: Path, limit: Optional[float], grace: float, *, slurm: bool
 ) -> Tuple[int, Optional[str]]:
     """Wait for the command, and end it if asked: return its code, and what ended it.
 
     The signals are blocked: they wait here to be taken, one at a time, and none is lost.
     """
+    asks = signal.SIGUSR1 if slurm else signal.SIGTERM
     ended_by = None  # type: Optional[str]
     due = None if limit is None else time.monotonic() + limit
     killing = False
     while True:
         left = LONGEST_WAIT_S if due is None else due - time.monotonic()
-        got = signal.sigtimedwait(
-            {signal.SIGTERM, signal.SIGCHLD}, min(max(left, 0.0), LONGEST_WAIT_S)
-        )
+        got = signal.sigtimedwait(TAKEN, min(max(left, 0.0), LONGEST_WAIT_S))
         # first: a command that has ended keeps its own end
         pid, status = os.waitpid(child, os.WNOHANG)
         if pid:
             break
-        if got is not None and got.si_signo == signal.SIGTERM:
+        if got is not None and got.si_signo == asks:
+            if slurm and signal.SIGTERM in signal.sigpending():
+                # SLURM's TERM waits behind this signal: the command got its own already
+                ended_by = ended_by or SLURM
             if ended_by is None:
                 ended_by = "cancel"
                 tell(child, folder)
+        elif got is not None and got.si_signo == signal.SIGTERM:
+            ended_by = ended_by or SLURM
         elif due is not None and time.monotonic() >= due:
             if killing:
                 os.kill(child, signal.SIGKILL)
@@ -158,17 +171,26 @@ def wait(
             if ended_by is None:
                 ended_by = "limit"
                 tell(child, folder)
+    if slurm and status and ended_by is None:
+        # SLURM's TERM ended the command, and came here at the same moment
+        if got is None or got.si_signo != signal.SIGTERM:
+            got = signal.sigtimedwait({signal.SIGTERM}, 0)
+        ended_by = None if got is None else SLURM
     if os.WIFSIGNALED(status):
         return 128 + os.WTERMSIG(status), ended_by
     return os.WEXITSTATUS(status), ended_by
 
 
 def others() -> List[int]:
-    """Return the other processes of the run's session that go on. A zombie has ended."""
+    """Return the other processes of the run's session that go on. A zombie has ended.
+
+    On SLURM, a parent in the session is a python3 that is a script: it waits for this one.
+    """
     found = []
+    parent = os.getppid() if sys.argv[3] == SLURM else None
     session = os.getsid(0)
     for process in Path("/proc").iterdir():
-        if not process.name.isdigit() or int(process.name) == os.getpid():
+        if not process.name.isdigit() or int(process.name) in (os.getpid(), parent):
             continue
         fields = [b"X"]
         with contextlib.suppress(OSError):  # it has just ended
@@ -182,14 +204,15 @@ def others() -> List[int]:
     return found
 
 
-def end_left(folder: Path, grace: float) -> None:
-    """End what the command left, in the place of a ``run.sh`` that was killed.
+def end_left(folder: Path, grace: float, *, told: bool = False) -> None:
+    """End what the command left, in the place of a ``run.sh`` that was killed, and on SLURM.
 
-    As there: 1 s to end alone, ``TERM``, then ``KILL``, ``grace`` seconds after the start.
+    As there: 1 s to end alone, ``TERM``, then ``KILL``, ``grace`` seconds after the start. What
+    SLURM ``told`` to end got its ``TERM`` already.
     """
     wait_for_others(1.0)
     for number in (signal.SIGTERM, signal.SIGKILL):
-        left = others()
+        left = [] if told and number == signal.SIGTERM else others()
         if left:
             note(folder, TERM_SENDING)
         for pid in left:
@@ -211,7 +234,9 @@ def main() -> int:
     """Run the command, write how it ended, and return its code."""
     # taken by wait() only, from here on. A TERM that came before has ended this script: run.sh
     # then finds no command_ended, and the command never started
-    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGCHLD})
+    slurm = sys.argv[3] == SLURM
+    TAKEN.update({signal.SIGCHLD, signal.SIGUSR1} if slurm else {signal.SIGCHLD})
+    signal.pthread_sigmask(signal.SIG_BLOCK, TAKEN)
     # where the parent ignored it, the kernel would reap the command, and its code be lost
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     folder = Path(sys.argv[0]).parent
@@ -225,13 +250,21 @@ def main() -> int:
     if (folder / "cancel_requested").exists():
         code, ended_by = EXIT_CANCELED, "cancel"  # type: int, Optional[str]
     else:
-        code, ended_by = wait(start(sys.argv[6:], sys.argv[4:6]), folder, limit, grace)
+        code, ended_by = wait(start(sys.argv[6:], sys.argv[4:6]), folder, limit, grace, slurm=slurm)
         for name in (TERM_SENT, TERM_SENDING):
             with contextlib.suppress(OSError):  # none was sent
                 (folder / name).unlink()
         # before command_ended: a reader that finds it finds them too
         if killed_for_memory(folder):
             put(folder, "out_of_memory", 1, MARK_S)
+    if slurm:
+        code = EXIT_TIME_LIMIT if ended_by == "limit" else code
+        end = "{} {}".format(code, ended_by or "-")
+        put(folder, "command_ended", end, MARK_S)
+        end_left(folder, LEFT_GRACE_S if ended_by is None else grace, told=ended_by == SLURM)
+        put(folder, "exit_code", end, MARK_S)
+        put(folder, "state", "ended", MARK_S)
+        return code
     if ended_by == "limit":
         code = EXIT_TIME_LIMIT  # whatever the command's: it can end with 0 once it has saved
         # a command can end with 124 by itself

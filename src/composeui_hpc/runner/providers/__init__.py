@@ -22,6 +22,7 @@ from composeui_hpc.runner.providers.base import (
 )
 from composeui_hpc.runner.providers.choose import provider_for
 from composeui_hpc.runner.providers.plain import PlainProvider
+from composeui_hpc.runner.providers.slurm import SlurmProvider
 
 __all__ = [
     "LOG_GONE",
@@ -36,6 +37,7 @@ __all__ = [
     "RunBusyError",
     "RunResults",
     "RunTakenOverError",
+    "SlurmProvider",
     "StoredRun",
     "StoredRuns",
     "StoredSizes",

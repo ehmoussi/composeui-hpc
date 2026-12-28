@@ -41,19 +41,19 @@ if TYPE_CHECKING:
 
 #: the command: it notes each TERM, and ends once the file `end` gives its exit code, or once the
 #: run folder is gone, as when a trace failed. The file `command` holds its pid
-_COMMAND = """trap 'echo TERM >> ../terms' TERM
+COMMAND = """trap 'echo TERM >> ../terms' TERM
 echo $$ > ../command.tmp; mv ../command.tmp ../command
 while [ -e ../request.json ] && [ ! -e ../end ]; do sleep 0.02; done
 exit "$(cat ../end)\""""
 #: the same, which leaves a process that ignores TERM: run.sh waits for it once the command ended
-_LEAVES = f"""(trap '' TERM; while [ -e ../request.json ]; do sleep 0.05; done) &
-{_COMMAND}"""
+LEAVES = f"""(trap '' TERM; while [ -e ../request.json ]; do sleep 0.05; done) &
+{COMMAND}"""
 #: a setup line: run.sh notes each signal that it handles, with its touch of `cancel_requested`
 _NOTES_SIGNALS = 'touch() { echo >> ../handled; command touch "$@"; }'
 
 #: a time limit that the trace reaches itself: with this setup line, watch.py reads the time in the
 #: file `clock`
-_LIMIT_S = 3600
+LIMIT_S = 3600
 _CLOCK = """import signal, time
 def _now():
     try:
@@ -65,7 +65,7 @@ time.monotonic = _now
 _wait = signal.sigtimedwait
 signal.sigtimedwait = lambda signals, left: _wait(signals, min(left, 0.01))
 """
-_HOLDS_CLOCK = (
+HOLDS_CLOCK = (
     f"printf %s {shlex.quote(_CLOCK)} | cat - ../watch.py > ../held.py; mv ../held.py ../watch.py"
 )
 
@@ -93,7 +93,7 @@ class _Trace:
     def __init__(
         self,
         home: Path,
-        command: str = _COMMAND,
+        command: str = COMMAND,
         *,
         limit_s: Optional[int] = None,
         cancel_grace: float = DEADLINE_S,
@@ -105,7 +105,7 @@ class _Trace:
             tmpdir=PurePosixPath(home),
             environments=(
                 Environment(
-                    name="any", path=PurePosixPath("/usr"), setup=(_NOTES_SIGNALS, _HOLDS_CLOCK)
+                    name="any", path=PurePosixPath("/usr"), setup=(_NOTES_SIGNALS, HOLDS_CLOCK)
                 ),
             ),
         )
@@ -173,13 +173,13 @@ class _Trace:
 
     def reach_limit(self) -> None:
         """Reach the time limit: watch.py sends TERM to the command."""
-        self.set_clock(_LIMIT_S)
+        self.set_clock(LIMIT_S)
         wait_until(lambda: self.count("terms") == 1)
         self.log()
 
     def pass_grace(self) -> None:
         """Let the 30 s after the limit pass: watch.py kills the command."""
-        self.set_clock(_LIMIT_S + KILL_AFTER_S)
+        self.set_clock(LIMIT_S + KILL_AFTER_S)
 
     def wait_for_no_process(self) -> None:
         """Wait until nothing of the run goes on."""
@@ -346,7 +346,7 @@ def _killed_by_a_cancel(home: Path) -> _Trace:
 
 def _canceled_after_the_limit(home: Path) -> _Trace:
     """Cancel the run while the command saves at its time limit: the run is `timeout`."""
-    trace = _Trace(home, limit_s=_LIMIT_S)
+    trace = _Trace(home, limit_s=LIMIT_S)
     trace.reach_limit()
     with ThreadPoolExecutor(max_workers=1) as pool:
         cancel = pool.submit(trace.provider.cancel, trace.ref)
@@ -359,7 +359,7 @@ def _canceled_after_the_limit(home: Path) -> _Trace:
 
 def _killed_after_the_limit(home: Path) -> _Trace:
     """Let the command go on after the limit's TERM: KILL ends the run, `timeout`."""
-    trace = _Trace(home, limit_s=_LIMIT_S)
+    trace = _Trace(home, limit_s=LIMIT_S)
     trace.reach_limit()
     trace.pass_grace()
     wait_until((trace.folder / "exit_code").exists)
@@ -369,7 +369,7 @@ def _killed_after_the_limit(home: Path) -> _Trace:
 
 def _limited_without_run_sh(home: Path) -> _Trace:
     """Kill run.sh alone: watch.py ends the command at the limit, and the run is `timeout`."""
-    trace = _Trace(home, limit_s=_LIMIT_S)
+    trace = _Trace(home, limit_s=LIMIT_S)
     trace.kill_run_sh()
     trace.reach_limit()
     trace.pass_grace()
@@ -402,7 +402,7 @@ def _watch_killed(home: Path) -> _Trace:
 
 def _watch_killed_after_the_limit(home: Path) -> _Trace:
     """Kill watch.py alone while the command saves: run.sh sends it no second TERM."""
-    trace = _Trace(home, limit_s=_LIMIT_S)
+    trace = _Trace(home, limit_s=LIMIT_S)
     trace.reach_limit()
     trace.kill_watch()
     wait_until((trace.folder / "command_ended").exists)
@@ -439,7 +439,7 @@ def _gives_the_limits_code(home: Path) -> _Trace:
 
 def _run_sh_killed_at_the_end(home: Path) -> _Trace:
     """Kill the run once its command has succeeded, before `exit_code`: it is `completed`."""
-    trace = _Trace(home, _LEAVES)
+    trace = _Trace(home, LEAVES)
     trace.let_end(0)
     wait_until((trace.folder / "command_ended").exists)
     _kill(trace)

@@ -25,6 +25,7 @@ from composeui_hpc.runner.model import (
     Local,
     Machine,
     MachineKind,
+    Slurm,
 )
 from composeui_hpc.runner.transport import LocalTransport, SSHTransport
 
@@ -82,8 +83,12 @@ _LOCAL_FORMAT = serialization.FORMAT_VERSION + 1
 _VERSIONS_FORMAT = serialization.FORMAT_VERSION + 2
 #: the format with a machine's memory cgroup, for the same reason
 _CGROUP_FORMAT = serialization.FORMAT_VERSION + 3
+#: the format with a SLURM cluster, for the same reason
+_SLURM_FORMAT = serialization.FORMAT_VERSION + 4
 #: the format of an export with a memory cgroup: an older version refuses it as a newer one's
 _SHARED_CGROUP_FORMAT = serialization.FORMAT_VERSION + 1
+#: the format of an export of a SLURM cluster, for the same reason
+_SHARED_SLURM_FORMAT = serialization.FORMAT_VERSION + 2
 
 # A setting left to the app isn't written, and a file without them has no "local" key.
 serialization.CONVERTER.register_unstructure_hook(
@@ -141,8 +146,9 @@ def _locked(path: Path) -> Iterator[None]:
 def transport_for(machine: Machine, *, windows: bool = sys.platform == "win32") -> Transport:
     """Return the transport that reaches ``machine`` from this computer, as its kind says.
 
-    A local machine runs its commands here, and an ``ssh`` one through the system's ``ssh``, with
-    the machine's ``compress``. Raise ``MachinesError`` for a WSL machine: this version can't
+    A local machine runs its commands here. An ``ssh`` machine, and the login node of a SLURM
+    cluster, get them through the system's ``ssh``, with the machine's ``compress``. Raise
+    ``MachinesError`` for a WSL machine: this version can't
     reach it yet. Raise it also for the local machine when ``windows`` says that this computer
     runs Windows: its runs have no transport. ``provider_for`` makes its provider.
     """
@@ -155,7 +161,7 @@ def transport_for(machine: Machine, *, windows: bool = sys.platform == "win32") 
             )
             raise MachinesError(msg)
         return LocalTransport()
-    if isinstance(kind, SSH):
+    if isinstance(kind, (SSH, Slurm)):
         return SSHTransport(kind.address, compress=machine.compress)
     if isinstance(kind, WSL):
         msg = f"The machine {machine.name!r} is a WSL machine, which this version can't reach yet."
@@ -172,26 +178,33 @@ def _built_in(machine: Machine) -> bool:
     kind = machine.kind
     if isinstance(kind, Local):
         return True
-    if isinstance(kind, (SSH, WSL)):
+    if isinstance(kind, (SSH, WSL, Slurm)):
         return False
     assert_never(kind)
 
 
-_SharedKind = Literal[MachineKind.ssh, MachineKind.wsl]
+_SharedKind = Literal[MachineKind.ssh, MachineKind.wsl, MachineKind.slurm]
 """The kinds of the machines that colleagues share: all but the local one."""
 
 
-def _shared_kind(kind: Union[SSH, WSL]) -> _SharedKind:
+def _shared_kind(kind: Union[SSH, WSL, Slurm]) -> _SharedKind:
     """Return the kind that a shared machine stores for ``kind``."""
     if isinstance(kind, SSH):
         return MachineKind.ssh
     if isinstance(kind, WSL):
         return MachineKind.wsl
+    if isinstance(kind, Slurm):
+        return MachineKind.slurm
     assert_never(kind)
 
 
+def _cores(machine: Machine) -> Union[tuple[int, ...], AllCores]:
+    """Return the machine's core list. A SLURM cluster has none."""
+    return ALL_CORES if isinstance(machine.kind, Slurm) else machine.kind.cores
+
+
 def _check_cores(machine: Machine) -> None:
-    cores = machine.kind.cores
+    cores = _cores(machine)
     if cores is ALL_CORES:
         return
     try:
@@ -320,9 +333,7 @@ def _machines(local: Machine, file: _MachinesFile) -> tuple[Machine, ...]:
     )
     merged = attrs.evolve(
         local,
-        kind=local.kind
-        if settings.cores is None
-        else attrs.evolve(local.kind, cores=settings.cores),
+        kind=local.kind if settings.cores is None else Local(cores=settings.cores),
         workspace=local.workspace if settings.workspace is None else settings.workspace,
         environments=environments + tuple(own.values()),
     )
@@ -394,7 +405,7 @@ def _local_settings(local: Machine, edited: Machine, saved: _LocalSettings) -> _
     own = {environment.name for environment in environments}
     return _LocalSettings(
         workspace=None if edited.workspace == local.workspace else edited.workspace,
-        cores=None if edited.kind.cores == local.kind.cores else edited.kind.cores,
+        cores=None if _cores(edited) == _cores(local) else _cores(edited),
         environments=environments,
         # the app's version wins: a version is kept only for an app's environment without one
         versions=tuple(
@@ -415,7 +426,7 @@ def _read(path: Path, local: Machine) -> _MachinesFile:
         msg = f"{path}: {exc}"
         raise serialization.UnreadableError(msg) from exc
     try:
-        file = serialization.from_versioned_json(text, _MachinesFile, _CGROUP_FORMAT)
+        file = serialization.from_versioned_json(text, _MachinesFile, _SLURM_FORMAT)
     except serialization.NewerFormatError:
         raise
     except serialization.UnreadableError as exc:
@@ -438,7 +449,9 @@ def _read(path: Path, local: Machine) -> _MachinesFile:
 
 def _write(path: Path, saved: _MachinesFile) -> None:
     # Written beside the file, then moved over it: a reader or a crash never sees half a file.
-    if any(machine.memory_cgroup is not None for machine in saved.machines):
+    if any(isinstance(machine.kind, Slurm) for machine in saved.machines):
+        version = _SLURM_FORMAT
+    elif any(machine.memory_cgroup is not None for machine in saved.machines):
         version = _CGROUP_FORMAT
     elif saved.local.versions:
         version = _VERSIONS_FORMAT
@@ -458,6 +471,9 @@ def _write(path: Path, saved: _MachinesFile) -> None:
 
 _SSH_URI = "ssh://"
 
+#: the texts of a SLURM cluster that colleagues share: its options are a list
+_SLURM_TEXTS = ("partition", "qos", "constraint")
+
 
 def address_without_user(address: str) -> str:
     """Return an ``ssh`` address without its user name: ``user@server`` gives ``server``.
@@ -473,7 +489,9 @@ class SharedMachine:
     """A machine's settings that colleagues can share: no user name, workspace or cores.
 
     The export copies these fields only, so a field added to ``Machine`` stays out of exports
-    until it is added here. Its kind is never ``local``, and its address is always set.
+    until it is added here. Its kind is never ``local``, and its address is always set. The
+    ``partition``, ``qos``, ``constraint`` and ``options`` are those of a SLURM cluster, whose
+    ``account`` stays out: it is personal.
     """
 
     name: str
@@ -487,6 +505,28 @@ class SharedMachine:
     workspace_warn_gb: int = 100
     environments: tuple[Environment, ...] = ()
     memory_cgroup: Optional[PurePosixPath] = None
+    partition: Optional[str] = None
+    qos: Optional[str] = None
+    constraint: Optional[str] = None
+    options: tuple[str, ...] = ()
+
+    def __attrs_post_init__(self) -> None:
+        """Refuse the settings of a cluster that ``Slurm`` refuses, or on another kind."""
+        if self.kind is MachineKind.slurm:
+            self._slurm()
+        elif self.options or any(getattr(self, name) is not None for name in _SLURM_TEXTS):
+            msg = f"only a SLURM machine has {', '.join(_SLURM_TEXTS)} and options"
+            raise ValueError(msg)
+
+    def _slurm(self, address: Optional[str] = None, account: Optional[str] = None) -> Slurm:
+        return Slurm(
+            address=self.address if address is None else address,
+            partition=self.partition,
+            account=account,
+            qos=self.qos,
+            constraint=self.constraint,
+            options=self.options,
+        )
 
     def to_machine(
         self,
@@ -494,35 +534,51 @@ class SharedMachine:
         workspace: PurePosixPath,
         cores: Union[tuple[int, ...], AllCores],
         user: Optional[str] = None,
+        account: Optional[str] = None,
     ) -> Machine:
         """Return the machine, with the personal settings the user fills in after an import.
 
-        ``user`` goes into an ``ssh`` address only, in place of any user name already there.
+        ``user`` goes into an ``ssh`` address only, in place of any user name already there: a
+        SLURM cluster's too. A cluster takes the ``account``, and leaves the ``cores`` out: SLURM
+        chooses them. Another machine leaves the ``account`` out.
         """
         shared = attrs.asdict(self, recurse=False)
-        del shared["address"]
-        return Machine(**{**shared, "kind": self._kind(cores, user), "workspace": workspace})
+        for name in ("address", *_SLURM_TEXTS, "options"):
+            del shared[name]
+        kind = self._kind(cores, user, account)
+        return Machine(**{**shared, "kind": kind, "workspace": workspace})
 
     def _kind(
-        self, cores: Union[tuple[int, ...], AllCores], user: Optional[str]
-    ) -> Union[SSH, WSL]:
+        self,
+        cores: Union[tuple[int, ...], AllCores],
+        user: Optional[str],
+        account: Optional[str],
+    ) -> Union[SSH, WSL, Slurm]:
+        address = self.address
+        if user and self.kind is not MachineKind.wsl:
+            host = address_without_user(address)
+            prefix = _SSH_URI if host.startswith(_SSH_URI) else ""
+            address = f"{prefix}{user}@{host[len(prefix) :]}"
         if self.kind is MachineKind.ssh:
-            address = self.address
-            if user:
-                host = address_without_user(address)
-                prefix = _SSH_URI if host.startswith(_SSH_URI) else ""
-                address = f"{prefix}{user}@{host[len(prefix) :]}"
             return SSH(address=address, cores=cores)
+        if self.kind is MachineKind.slurm:
+            return self._slurm(address, account)
         if self.kind is MachineKind.wsl:
             return WSL(address=self.address, cores=cores)
         assert_never(self.kind)
 
 
-# an export without a memory cgroup is written as before: an older version imports it
+# an export without a memory cgroup or a cluster is written as before: an older version imports it
 serialization.CONVERTER.register_unstructure_hook(
     SharedMachine,
     make_dict_unstructure_fn(
-        SharedMachine, serialization.CONVERTER, memory_cgroup=override(omit_if_default=True)
+        SharedMachine,
+        serialization.CONVERTER,
+        memory_cgroup=override(omit_if_default=True),
+        partition=override(omit_if_default=True),
+        qos=override(omit_if_default=True),
+        constraint=override(omit_if_default=True),
+        options=override(omit_if_default=True),
     ),
 )
 
@@ -530,16 +586,20 @@ serialization.CONVERTER.register_unstructure_hook(
 def export_machine(machine: Machine) -> str:
     """Write a machine's shared settings as JSON text, for a colleague to import.
 
-    The user name, the workspace and the cores are left out: they are personal. Raise
-    ``MachinesError`` for the local machine, which every app already has.
+    The user name, the workspace, the cores and a SLURM account are left out: they are personal.
+    Raise ``MachinesError`` for the local machine, which every app already has.
     """
     kind = machine.kind
     if isinstance(kind, Local):
         msg = "The local machine can't be exported: every app already has one."
         raise MachinesError(msg)
-    names = {field.name for field in attrs.fields(SharedMachine)} - {"kind", "address"}
+    of_kind = {"kind", "address", *_SLURM_TEXTS, "options"}
+    names = {field.name for field in attrs.fields(SharedMachine)} - of_kind
     shared = {name: getattr(machine, name) for name in names}
     shared.update(kind=_shared_kind(kind), address=address_without_user(kind.address))
+    if isinstance(kind, Slurm):
+        shared.update({name: getattr(kind, name) for name in (*_SLURM_TEXTS, "options")})
+        return serialization.to_versioned_json(SharedMachine(**shared), _SHARED_SLURM_FORMAT)
     if machine.memory_cgroup is None:
         return serialization.to_versioned_json(SharedMachine(**shared))
     return serialization.to_versioned_json(SharedMachine(**shared), _SHARED_CGROUP_FORMAT)
@@ -553,7 +613,7 @@ def import_machine(text: str) -> SharedMachine:
     address.
     """
     try:
-        return serialization.from_versioned_json(text, SharedMachine, _SHARED_CGROUP_FORMAT)
+        return serialization.from_versioned_json(text, SharedMachine, _SHARED_SLURM_FORMAT)
     except serialization.NewerFormatError:
         raise
     except serialization.UnreadableError as exc:
@@ -585,9 +645,7 @@ def _refused_import(text: str) -> Optional[str]:
     else:
         return None
     try:
-        serialization.from_versioned_json(
-            json.dumps(repaired), SharedMachine, _SHARED_CGROUP_FORMAT
-        )
+        serialization.from_versioned_json(json.dumps(repaired), SharedMachine, _SHARED_SLURM_FORMAT)
     except serialization.UnreadableError:
         return None
     return message

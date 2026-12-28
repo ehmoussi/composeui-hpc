@@ -26,7 +26,8 @@ New here? Start with [Getting started](getting-started.md): a first run in one s
   its resources, the preview, the details of a run, the files of a run, the Machines screen.
 - [Several sessions and computers](user-guide/app-sessions.md): a machine that never comes
   back, a study that moved, a run taken over, two sessions on one run.
-- [Test your app over SSH](user-guide/testing.md): a fake `ssh` for your app's own tests.
+- [Test your app over SSH](user-guide/testing.md): a fake `ssh` and a fake SLURM for your
+  app's own tests.
 - [Test connection](user-guide/test-connection.md): when a run can't start, check the machine
   step by step.
 
@@ -36,8 +37,8 @@ New here? Start with [Getting started](getting-started.md): a first run in one s
   states, the app's three hooks.
 - [How runs work](user-guide/how-runs-work.md): the run folder, `run.sh`, the caps, the core
   bookings, the transports.
-- [Providers](user-guide/providers.md): what starts the runs on a machine, today without a
-  scheduler, later with SLURM.
+- [Providers](user-guide/providers.md): what starts the runs on a machine: a server, a SLURM
+  cluster, or your computer under Windows.
 
 The examples use the fake solver of [`examples/solver.py`](../examples/solver.py) as the app's
 solver. A machine named `server` stands for a Linux machine that you reach over SSH.

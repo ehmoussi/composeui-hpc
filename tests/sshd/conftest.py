@@ -15,15 +15,13 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
-import subprocess
-import sys
-import time
 import uuid
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, NoReturn
+from typing import TYPE_CHECKING
 
 import pytest
+
+from tests.images import build, docker, docker_works, login_config, make_key, put_ssh_on_path, skip
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -33,68 +31,15 @@ HOST = "composeui-hpc-sshd"
 
 IMAGE = "composeui-hpc-sshd"
 _BASE = "COMPOSEUI_HPC_SSHD_BASE"
-DEADLINE_S = 60
 _HERE = Path(__file__).resolve().parent
 
 
-def skip(reason: str) -> NoReturn:
-    """Skip the test: ``pytest.skip`` as every type checker of the tests reads it."""
-    raise pytest.skip.Exception(reason)
-
-
-def _docker(*args: str, timeout: float = 600) -> str:
-    completed = subprocess.run(  # noqa: S603 (docker, with the tests' own arguments)
-        ["docker", *args],  # noqa: S607 (docker from PATH, as a tester runs it)
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=True,
-    )
-    return completed.stdout.strip()
-
-
-def _docker_works() -> bool:
-    if shutil.which("docker") is None:
-        return False
-    try:
-        _docker("info", timeout=30)
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-        return False
-    return True
-
-
-def _wait_for_login(config: Path) -> None:
-    """Wait until ``sshd`` takes logins: the container starts it after the host keys."""
-    deadline = time.monotonic() + DEADLINE_S
-    while True:
-        completed = subprocess.run(  # noqa: S603 (the system's ssh, with the tests' config)
-            ["ssh", "-F", str(config), "-o", "BatchMode=yes", HOST, "true"],  # noqa: S607
-            capture_output=True,
-            check=False,
-        )
-        if completed.returncode == 0:
-            return
-        if time.monotonic() > deadline:
-            msg = f"sshd took no login: {completed.stderr.decode(errors='replace')}"
-            raise AssertionError(msg)
-        time.sleep(0.2)
-
-
 def _build(lock: Path) -> str:
-    """Build the image, one worker at a time, and return its tag.
-
-    Two builds of one tag at once fail: the second finds the image "already exists". The
-    workers of ``pytest-xdist`` share the folder of ``lock``.
-    """
-    import fcntl  # noqa: PLC0415 (POSIX only: the tests skip on Windows before)
-
+    """Build the image, and return its tag."""
     base = os.environ.get(_BASE, "")
     # a tag per system: two systems' tests can run at once
     image = f"{IMAGE}:{re.sub(r'[^A-Za-z0-9_.-]', '-', base)}" if base else IMAGE
-    build_arg = ["--build-arg", f"BASE={base}"] if base else []
-    with lock.open("a") as file:
-        fcntl.flock(file, fcntl.LOCK_EX)
-        _docker("build", "--tag", image, *build_arg, str(_HERE))
+    build(_HERE, image, lock, *(["--build-arg", f"BASE={base}"] if base else []))
     return image
 
 
@@ -105,16 +50,12 @@ def sshd_config(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
     if given:
         yield Path(given)
         return
-    if sys.platform == "win32" or not _docker_works():
+    if not docker_works():
         skip("no sshd: Docker isn't running, and COMPOSEUI_HPC_SSHD_CONFIG isn't set")
     folder = tmp_path_factory.mktemp("sshd")
-    key = folder / "key"
-    subprocess.run(  # noqa: S603 (ssh-keygen, with the tests' own arguments)
-        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)],  # noqa: S607
-        check=True,
-    )
+    key, public = make_key(folder)
     image = _build(tmp_path_factory.getbasetemp().parent / "sshd-build.lock")
-    container = _docker(
+    container = docker(
         "run",
         "--detach",
         "--rm",
@@ -127,27 +68,13 @@ def sshd_config(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
         "--publish",
         "127.0.0.1::22",
         "--env",
-        f"AUTHORIZED_KEY={key.with_suffix('.pub').read_text().strip()}",
+        f"AUTHORIZED_KEY={public}",
         image,
     )
     try:
-        port = _docker("port", container, "22/tcp").splitlines()[0].rpartition(":")[2]
-        config = folder / "config"
-        config.write_text(
-            f"Host {HOST}\n"
-            "  HostName 127.0.0.1\n"
-            f"  Port {port}\n"
-            "  User user\n"
-            f"  IdentityFile {key}\n"
-            "  IdentitiesOnly yes\n"
-            "  IdentityAgent none\n"
-            f"  UserKnownHostsFile {folder / 'known_hosts'}\n"
-            "  StrictHostKeyChecking accept-new\n"
-        )
-        _wait_for_login(config)
-        yield config
+        yield login_config(folder, HOST, container, key)
     finally:
-        _docker("rm", "--force", container, timeout=60)
+        docker("rm", "--force", container, timeout=60)
 
 
 @pytest.fixture
@@ -156,13 +83,7 @@ def real_ssh(
 ) -> None:
     """Put first on ``PATH`` an ``ssh`` that reads the tests' config file alone."""
     del control_root  # requested for its environment only: the shared connections' sockets
-    system_ssh = shutil.which("ssh")
-    assert system_ssh is not None
-    tools = tmp_path / "ssh-tools"
-    tools.mkdir()
-    (tools / "ssh").write_text(f'#!/bin/sh\nexec {system_ssh} -F "{sshd_config}" "$@"\n')
-    (tools / "ssh").chmod(0o755)
-    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
+    put_ssh_on_path(sshd_config, tmp_path, monkeypatch)
 
 
 def unique_folder(home: PurePosixPath) -> PurePosixPath:

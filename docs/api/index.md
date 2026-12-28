@@ -25,11 +25,11 @@ provider = hpc.PlainProvider(machine, hpc.LocalTransport())
 
 | Topic | Names | Documented in |
 | --- | --- | --- |
-| Machines | `Machine`, `Local`, `SSH`, `WSL`, `ALL_CORES`, `MachineKind`, `Environment`, `load_machines`, `update_machines`, `save_machines`, `export_machine`, `import_machine`, `SharedMachine`, `diff_machine`, `check_change`, `with_versions`, `transport_for` | [machines](machines.md), [model](model.md) |
+| Machines | `Machine`, `Local`, `SSH`, `Slurm`, `WSL`, `ALL_CORES`, `MachineKind`, `Environment`, `load_machines`, `update_machines`, `save_machines`, `export_machine`, `import_machine`, `SharedMachine`, `diff_machine`, `check_change`, `with_versions`, `transport_for` | [machines](machines.md), [model](model.md) |
 | A study's choice | `choose_machine`, `match_choice`, `MachineChoice`, `EnvironmentChoice`, `ChoiceMatch` | [machines](machines.md) |
 | Core lists | `parse_cores`, `format_cores` | [cores](cores.md) |
 | Core counts | `CoreCount`, `Provider.cores`, `Provider.free_cores` | [bookings](bookings.md), [providers](providers.md) |
-| Runs and states | `RunRequest`, `Command`, `Resources`, `LocalPath`, `Run`, `Attempt`, `RunRef`, `new_run_id`, `RunState`, `ExecutionState`, `TransferState`, `ConnectionState`, `Provider`, `provider_for`, `PlainProvider` | [model](model.md), [providers](providers.md) |
+| Runs and states | `RunRequest`, `Command`, `Resources`, `LocalPath`, `Run`, `Attempt`, `RunRef`, `new_run_id`, `RunState`, `ExecutionState`, `TransferState`, `ConnectionState`, `Provider`, `provider_for`, `PlainProvider`, `SlurmProvider` | [model](model.md), [providers](providers.md) |
 | Transports | `SSHTransport`, `LocalTransport`, `LoggingTransport`, `Transport` | [transport](transport.md) |
 | Transfers | `build_file_list`, `FileList`, `list_results`, `machine_path`, `RemoteFile` | [transfers](transfers.md) |
 | Inputs from an earlier run | `EarlierInput`, `earlier_path`, `Provider.check_earlier` | [model](model.md), [runfolder](runfolder.md), [providers](providers.md) |
@@ -72,7 +72,8 @@ hooks
 
 ## An app's tests: `composeui_hpc.testing`
 
-`fake_ssh` and its `FakeSSH` aren't in `hpc`: import them from `composeui_hpc.testing`.
+`fake_ssh`, `fake_slurm` and their `FakeSSH` and `FakeSlurm` aren't in `hpc`: import them from
+`composeui_hpc.testing`.
 [Test your app over SSH](../user-guide/testing.md) shows their use.
 
 ```{toctree}

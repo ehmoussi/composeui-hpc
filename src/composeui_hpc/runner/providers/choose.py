@@ -6,8 +6,9 @@ import sys
 from typing import TYPE_CHECKING, Callable, Optional
 
 from composeui_hpc.runner.machines import transport_for
-from composeui_hpc.runner.model import Local
+from composeui_hpc.runner.model import Local, Slurm
 from composeui_hpc.runner.providers.plain import CANCEL_GRACE_S, PlainProvider, utc_now
+from composeui_hpc.runner.providers.slurm import SlurmProvider
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -47,7 +48,8 @@ def provider_for(  # noqa: PLR0913 (each setting is a keyword argument with a de
             cancel_grace=cancel_grace,
             clock=clock,
         )
-    return PlainProvider(
+    provider = SlurmProvider if isinstance(machine.kind, Slurm) else PlainProvider
+    return provider(
         machine,
         transport_for(machine),
         computer=computer,

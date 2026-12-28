@@ -30,6 +30,7 @@ from composeui_hpc.runner.model import (
     LocalPath,
     Resources,
     RunRequest,
+    Slurm,
 )
 from composeui_hpc.runner.runfolder import (
     EXIT_NO_RUN_FOLDER,
@@ -41,6 +42,7 @@ from composeui_hpc.runner.runfolder import (
     RunFolderExistsError,
     create_run_folder,
     run_script,
+    slurm_script,
 )
 from composeui_hpc.runner.serialization import NewerFormatError, from_versioned_json
 from composeui_hpc.runner.transport import LocalTransport
@@ -271,6 +273,8 @@ def test_a_relative_run_folder_is_refused() -> None:
     with pytest.raises(ValueError, match="absolute"):
         run_script(request_file, DEV, TMPDIR)
     with pytest.raises(ValueError, match="absolute"):
+        slurm_script(request_file, DEV, TMPDIR, Slurm(address="login"))
+    with pytest.raises(ValueError, match="absolute"):
         create_run_folder(LocalTransport(), request_file, "", timeout=30)
 
 
@@ -371,6 +375,18 @@ def test_request_json_is_written_in_the_oldest_format_that_holds_its_request(
     with pytest.raises(NewerFormatError, match="in format 4"):
         from_versioned_json(texts[5], RequestFile, 3)
     assert all('"allowed_cores"' not in text for text in texts[:5])
+
+
+@posix_only  # the folder is made by sh
+def test_an_older_version_leaves_the_run_of_a_cluster_alone(tmp_path: Path) -> None:
+    """Format 5: a version that only knows plain machines would start it on the login node."""
+    request_file = _request_file(remote_path(tmp_path / "run-1"), SOLVER)
+
+    create_run_folder(LocalTransport(), request_file, "", timeout=30, slurm=True)
+
+    text = (tmp_path / "run-1" / "request.json").read_text()
+    assert text.startswith('{\n  "format_version": 5,\n')
+    assert from_versioned_json(text, RequestFile, REQUEST_FORMAT) == request_file
 
 
 def test_request_json_is_read_from_its_stored_form() -> None:

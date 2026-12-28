@@ -75,6 +75,17 @@ and a newer app can follow an older app's runs.
   format with `NewerFormatError`, and leaves the folder alone. So it still reads a newer
   version's run that uses no new field.
 
+**On a SLURM cluster,** the folder has no `pid`, `boot_id` or `cores`. It also holds:
+
+- `slurm`, the name of the run's SLURM job;
+- `claim`, who decides whether the command starts;
+- `slurm_end`, SLURM's word for the end of the job;
+- `slurm.log`, what SLURM prints about the job.
+
+`exit_code` holds the code, then what ended the command: `cancel`, `limit`, `slurm`, or `-`.
+`command_ended` holds the same line, before `watch.py` ends what the command left. The rest of this
+page describes a plain machine: see [A SLURM cluster](providers.md#a-slurm-cluster).
+
 ## A run's life on the machine
 
 The files of the run folder come in this order, each written by one part of ComposeUI HPC:

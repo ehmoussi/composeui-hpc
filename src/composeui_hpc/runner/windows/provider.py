@@ -57,6 +57,7 @@ from composeui_hpc.runner.providers.shared import (
     folder_state,
     following_attempt,
     held_by_other_app,
+    machine_cores,
     read_cores,
     read_memory_cap,
     read_request,
@@ -189,7 +190,7 @@ class WindowsProvider:
         return len(self._machine_cores())
 
     def _machine_cores(self) -> tuple[int, ...]:
-        cores = self.machine.kind.cores
+        cores = machine_cores(self.machine)
         return self._system.cores() if cores is ALL_CORES else cores
 
     def free_cores(self) -> CoreCount:
@@ -206,7 +207,7 @@ class WindowsProvider:
         The cores are those of Windows: 64 at most. A batch file refuses some arguments.
         """
         check_request(self.machine, request)
-        cores = self.machine.kind.cores
+        cores = machine_cores(self.machine)
         if cores is not ALL_CORES:
             others = sorted(set(cores).difference(self._system.cores()))
             if others:
@@ -387,7 +388,7 @@ class WindowsProvider:
         It raises as ``PlainProvider.launch`` does.
         """
         ref = RunRef(machine=self.machine.name, folder=attempt.folder)
-        cores = self.machine.kind.cores
+        cores = machine_cores(self.machine)
         launch = Launch(
             folder=str(_path(attempt.folder)),
             cores=None if cores is ALL_CORES else format_cores(cores),

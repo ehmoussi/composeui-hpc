@@ -27,6 +27,7 @@ from composeui_hpc.runner.model import (
     MachineKind,
     Resources,
     RunRequest,
+    Slurm,
 )
 
 T = TypeVar("T")
@@ -188,6 +189,8 @@ _structure_machine_fields = make_dict_structure_fn(
     Machine, CONVERTER, _cattrs_forbid_extra_keys=True, kind=override(struct_hook=_identity)
 )
 _KIND_KEYS = ("kind", "address", "cores")
+_SLURM_KEYS = tuple(field.name for field in attrs.fields(Slurm))
+_unstructure_slurm = make_dict_unstructure_fn(Slurm, CONVERTER, _cattrs_omit_if_default=True)
 
 
 def _structure_machine(value: object, cls: type) -> Machine:
@@ -198,7 +201,9 @@ def _structure_machine(value: object, cls: type) -> Machine:
     if not isinstance(value, dict):
         msg = f"expected a JSON object, not {value!r}"
         raise TypeError(msg)
-    fields = {key: item for key, item in value.items() if key not in _KIND_KEYS}
+    # a field of a cluster is unknown to a machine of another kind, and is refused there
+    slurm_keys = _SLURM_KEYS if value.get("kind") == MachineKind.slurm.value else ()
+    fields = {key: item for key, item in value.items() if key not in (*_KIND_KEYS, *slurm_keys)}
     errors: list[Exception] = []
     if "kind" in value:  # else the fields' structure says that it is missing
         fields["kind"] = None  # in place of a kind that can't be read
@@ -227,7 +232,7 @@ def _fail(key: str, exc: Exception) -> NoReturn:
     raise ClassValidationError(msg, [exc], Machine)
 
 
-def _structure_kind(value: dict[str, object]) -> Union[Local, SSH, WSL]:
+def _structure_kind(value: dict[str, object]) -> Union[Local, SSH, WSL, Slurm]:
     try:
         kind = MachineKind(value["kind"])
     except (ValueError, TypeError):
@@ -238,11 +243,13 @@ def _structure_kind(value: dict[str, object]) -> Union[Local, SSH, WSL]:
         if address is not None:
             _fail("address", ValueError("a local machine has no address"))
         return Local(cores=_kind_cores(value)) if "cores" in value else Local()
-    if kind is MachineKind.ssh or kind is MachineKind.wsl:
+    if kind is MachineKind.ssh or kind is MachineKind.wsl or kind is MachineKind.slurm:
         if address is None:
             _fail("address", ValueError(f"required for a machine of kind {kind.value}"))
         if not isinstance(address, str):
             _fail("address", TypeError(f"expected text, not {address!r}"))
+        if kind is MachineKind.slurm:
+            return _structure_slurm(value)
         if "cores" not in value:
             msg = (
                 f"required for a machine of kind {kind.value}: a core list such as 0-15, "
@@ -263,7 +270,16 @@ def _kind_cores(value: dict[str, object]) -> Union[tuple[int, ...], AllCores]:
         _fail("cores", exc)
 
 
-def _unstructure_kind(kind: Union[Local, SSH, WSL]) -> dict[str, object]:
+def _structure_slurm(value: dict[str, object]) -> Slurm:
+    """Return the cluster of a machine's fields: SLURM books the cores, so it has none."""
+    if "cores" in value:
+        _fail("cores", ValueError("a SLURM machine has no cores: SLURM chooses those of each run"))
+    return CONVERTER.structure({key: value[key] for key in _SLURM_KEYS if key in value}, Slurm)
+
+
+def _unstructure_kind(kind: Union[Local, SSH, WSL, Slurm]) -> dict[str, object]:
+    if isinstance(kind, Slurm):
+        return {"kind": MachineKind.slurm.value, **_unstructure_slurm(kind)}
     cores = _unstructure_cores(kind.cores)
     if isinstance(kind, Local):
         return {"kind": MachineKind.local.value, "cores": cores}

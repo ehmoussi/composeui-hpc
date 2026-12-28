@@ -22,7 +22,7 @@ reach. To give a transport of your own, such as a `LoggingTransport`, make the p
 | --- | --- | --- |
 | `PlainProvider` | A Linux machine without a scheduler: `local`, `ssh`, and later `wsl` | Built |
 | [The one of your computer under Windows](#your-computer-under-windows) | `local`, on Windows | Built |
-| A SLURM provider | A cluster whose jobs SLURM schedules | Planned, not built |
+| [`SlurmProvider`](#a-slurm-cluster) | `slurm`: a cluster whose jobs SLURM schedules | Built |
 
 ## The methods of a provider
 
@@ -34,14 +34,14 @@ Each method blocks until the machine has answered, and each command it runs has 
 | `check(request)` | Refuses a request that the machine can't run. Runs nothing on the machine |
 | `new_attempt(request)` | Gives the first attempt of a new run: a run ID and a folder |
 | `next_attempt(previous, resources)` | Gives the attempt after `previous`, with other resources, in a folder of its own. Runs nothing on the machine |
-| `script(attempt)` | Gives the script that `send` writes to start the attempt: `run.sh` on a plain machine, `start.json` on Windows. Runs nothing on the machine |
+| `script(attempt)` | Gives the script that `send` writes to start the attempt: `run.sh` on a Linux machine or a cluster, `start.json` on Windows. Runs nothing on the machine |
 | `reach(timeout)` | Raises a transport error if the machine doesn't answer |
-| `cores()` | Gives the number of the machine's cores that runs may use. A core list is counted without a command |
-| `free_cores()` | Gives a `CoreCount`: the cores that runs may use (`total`), and those that none of your runs holds now (`free`). It books nothing |
+| `cores()` | Gives the number of the machine's cores that runs may use. A core list is counted without a command. On a cluster, the most cores that a node has |
+| `free_cores()` | Gives a `CoreCount`: the cores that runs may use (`total`), and those that none of your runs holds now (`free`). It books nothing. On a cluster, it gives `None` |
 | `check_earlier(request)` | Checks that the machine can copy the inputs that the request takes from earlier runs, and gives their size in bytes |
 | `start(attempt, inputs, progress)` | Calls `send`, then `launch` |
 | `send(attempt, inputs, progress)` | Makes the run folder and sends the inputs, without starting the run. A failure removes the run folder, if the machine still answers and nobody took the run over |
-| `launch(attempt)` | Starts a run whose inputs are sent. On a plain machine, it books the run's cores first: call it again for a run that waits for them |
+| `launch(attempt)` | Starts a run whose inputs are sent. On a plain machine, it books the run's cores first: call it again for a run that waits for them. On a cluster, it submits the run |
 | `states(refs)` | Reads the states of many runs in one command |
 | `observe(refs)` | Reads the same states, each with the computer that holds the run, and whether another app of yours on it took the run over |
 | `wait(ref, poll, timeout)` | Reads the state until the run has ended, and returns it |
@@ -190,19 +190,102 @@ This second start runs the watcher in place of your app's code, so that no secon
 - **A run holds the `.exe`.** Windows doesn't replace a file in use: an update of your app waits for
   the end of the runs on your computer.
 
-## SLURM, later
+## A SLURM cluster
 
-A provider for SLURM is planned for a later stage, after the first version. It is not built,
-and its design can still change ([ROADMAP §9](../../ROADMAP.md#9-providers)). The plan:
+On a cluster, you log in to a *login node*, and SLURM starts the jobs on the *compute nodes*. Give
+the machine the kind `hpc.Slurm`, with the address of the login node:
 
-- **The scheduler starts and stops the runs.** `sbatch` submits a job, `squeue` and `sacct`
-  follow it, and `scancel` cancels it, in place of `run.sh`'s start, its `pid` and `kill`.
-- **SLURM's queue replaces the core bookings.** A run waits in the state `pending`, which
-  SLURM decides, rather than `waiting_for_cores`.
-- **The same transports.** The commands run on the cluster's login node through `SSHTransport`.
-- **The same methods.** It is planned as another implementation of the `Provider` protocol, so
-  that code written for `PlainProvider` keeps working with it.
-- **SLURM's options go in the machine's settings:** the partition, the account, the QoS, the
-  constraint.
+```python
+from pathlib import PurePosixPath
+
+cluster = hpc.Machine(
+    name="cluster",
+    kind=hpc.Slurm(
+        address="user@login.example.org",
+        partition="long",
+        account="beams",
+        options=("--gres=gpu:1",),
+    ),
+    workspace=PurePosixPath("/scratch/user/my-app"),
+    tmpdir=PurePosixPath("/tmp"),
+    environments=(hpc.Environment(name="stable", path=PurePosixPath("/opt/solver/1.0")),),
+)
+slurm = hpc.provider_for(cluster)
+```
+
+`slurm` is an `hpc.SlurmProvider`. It has the methods above, so the code that starts, follows,
+cancels and retrieves a run stays the same.
+
+**The fields of `hpc.Slurm`:**
+
+- **`address`** is the login node's: anything that `ssh` accepts.
+- **`partition`, `account`, `qos` and `constraint`** go to `sbatch`. `None` leaves the cluster's
+  default.
+- **`options`** are other long options of `sbatch`, such as `--gres=gpu:1` or `--exclusive`, for
+  each run of the machine. A run is on one node unless you give `--nodes`. The class refuses the
+  options that would hide the run's job or make several, such as `--job-name` or `--array`.
+
+**What the cluster needs.**
+
+- **The workspace is on a file system that the login node and the compute nodes share,** such as
+  `/scratch`.
+- **The login node has `sbatch`, `squeue`, `scancel`, `sinfo` and `sacct`,** also when only a login
+  shell finds them, and `tar`, `setsid`, `flock`, `tail`, `pkill`, `timeout` and `python3` (3.6 or
+  newer).
+- **The compute nodes have `python3`** (3.6 or newer), `setsid` and `pkill`.
+- **`tmpdir` is a folder of the compute nodes.** The run makes it when it is missing.
+
+[Test connection](test-connection.md) tries the machine's options with `sbatch --test-only`, which
+submits nothing.
+
+**How it runs a command.** `launch` submits the run's `run.sh` with `sbatch`. The run's resources
+become options of the job:
+
+| `Resources` | Option of `sbatch` |
+| --- | --- |
+| `ranks` | `--ntasks`, 1 without ranks |
+| `threads` | `--cpus-per-task` |
+| `memory_mb` | `--mem`, for each node |
+| `time_limit_s` | `--time`, with 5 min more: ComposeUI HPC ends the command at your limit, before SLURM does |
+| `allowed_cores` | Refused by `check`: SLURM chooses the cores |
+
+- **Without `memory_mb` or `time_limit_s`, the cluster's own defaults apply:** SLURM can end the run
+  at the partition's default time limit.
+- **The run waits in SLURM's queue** in the state `pending`. The state's `reason` says why, such as
+  "Other runs of the cluster come first. (SLURM: Priority)".
+- **SLURM must be 17.11.1 or newer.** An older one can say that a run completed when something
+  killed it. There, Test connection fails, and `launch` raises `ProviderError`. The version is that
+  of the cluster's controller, else that of `sbatch`. When neither can be read, the run is
+  submitted.
+- **When SLURM refuses the run,** such as past a quota, `launch` raises `ProviderError` with SLURM's
+  words. The run waits, and you can launch it again. In a ComposeUI app, the checks do it.
+- **The command starts once at most,** also when an answer of `sbatch` is lost, or when SLURM starts
+  a job again after a node failed.
+- **A cancel** takes a waiting run out of the queue: its command never starts. A command that runs
+  gets one `TERM`, and has `cancel_grace` to save its results. SLURM then kills the job.
+- **When SLURM ends the run,** its state says it: `timeout` at SLURM's own limit, `out_of_memory`,
+  `machine_stopped` for a node that failed, `canceled` for a `scancel` that you typed, and `failed`
+  for a preemption. `reason` gives the cause.
+- **The file `slurm.log` of the run folder** holds what SLURM itself prints about the job.
+- **When a run ends without its exit code,** such as with its node, it still shows `running` for
+  about 90 s: the file can come late from the compute node.
+- **`unknown` means that nothing says how the run stands,** as on a cluster without accounting, or
+  when `sbatch` gave no answer and SLURM doesn't show the run. `reason` says which. Cancel the run
+  to end it.
+
+**What it doesn't do.**
+
+- **It doesn't cap the resources itself.** SLURM holds a run to its cores and its memory, where the
+  cluster is set up to do so.
+- **It needs SLURM to end all the processes of a job.** A cluster with
+  `ProctrackType=proctrack/pgid` doesn't: a command that ignores `TERM` can go on there after a
+  cancel.
+- **It can't stop a command on a node cut from the cluster.** The command goes on in its own run
+  folder until it ends.
+- **It doesn't submit an `sbatch` script of yours.** Give the command, and the options of the
+  machine.
+
+It was tested on SLURM 17.11, 19.05, 21.08, 22.05 and 25.11, in containers. Your cluster can have
+other rules: run Test connection, then a short run, first.
 
 Other schedulers may come later through optional providers, such as PSI/J.

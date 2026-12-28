@@ -37,6 +37,8 @@ RECORDERS = {
     "Retries": "retries_traces",
     "RunEnd": "run_end_traces",
     "RunFolder": "run_folder_traces",
+    "SlurmEnd": "slurm_end_traces",
+    "SlurmStart": "slurm_start_traces",
     "TwoApps": "two_apps_traces",
     "WindowsEnd": "windows_end_traces",
     "WindowsStart": "windows_start_traces",
@@ -48,8 +50,18 @@ RECORDERS = {
 HIDDEN_STEPS = 4
 
 #: the end of a run takes more: run.sh starts watch.py, which starts the command, before a recorder
-#: can read anything
-MORE_HIDDEN_STEPS = {"RunEnd": 6, "WindowsEnd": 9, "WindowsStart": 6}
+#: can read anything. So does a SLURM job, from its submission to its command
+MORE_HIDDEN_STEPS = {
+    "RunEnd": 6,
+    "SlurmEnd": 8,
+    "SlurmStart": 8,
+    "WindowsEnd": 9,
+    "WindowsStart": 6,
+}
+
+#: the spec's states that can match one line of a trace, before the check gives up. Two cancels that
+#: cross the end of a SLURM job pass everystate's own limit of 100000
+MOST_MATCHES = 1_000_000
 
 #: the specs whose traces name each step: none is hidden
 NAMES_STEPS = {"Queue"}
@@ -107,7 +119,7 @@ def _conform(everystate: str, name: str, recorder: str) -> bool:
         traces: list[Path] = record(Path(folder))
         for trace in traces:
             hidden = 0 if name in NAMES_STEPS else MORE_HIDDEN_STEPS.get(name, HIDDEN_STEPS)
-            options = ["-hidden", str(hidden), "-trace", str(trace)]
+            options = ["-hidden", str(hidden), "-limit", str(MOST_MATCHES), "-trace", str(trace)]
             done = subprocess.run(  # noqa: S603 (everystate, given to the command)
                 [everystate, "conform", *options, str(SPECS / f"{name}.tla")],
                 capture_output=True,

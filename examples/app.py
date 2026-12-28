@@ -140,7 +140,7 @@ def install_help(machine: hpc.Machine, environment: hpc.Environment) -> tuple[hp
     if isinstance(machine.kind, hpc.WSL):
         text = "Copy {source} to {path}, then make it executable."
         return (hpc.HelpLine(hpc.Message(text, source=SOLVER, path=solver)),)
-    address = machine.kind.address
+    address = machine.kind.address  # an SSH machine, or the login node of a SLURM cluster
 
     def on_machine(*argv: str) -> str:
         # the machine's shell parses the command again: each value is quoted twice

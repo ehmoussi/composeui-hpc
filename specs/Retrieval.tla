@@ -31,6 +31,13 @@
 (* if the files are here, as when the machine can't note them. Else it gets*)
 (* its choice of before back, also after a `Stop`.                         *)
 (*                                                                         *)
+(* On a cluster, the run's files are on a file system that nodes share.    *)
+(* The login node can list a folder as it was some seconds ago, such as    *)
+(* before the run ended when the user copied files then: files miss. So    *)
+(* the login node asks the file server for each folder before it lists it  *)
+(* (`ListsAll`). A size can still be old there: the removal then finds that *)
+(* a file here differs, and keeps the folder.                              *)
+(*                                                                         *)
 (* Two runs in the folder that the user chose don't mix: each has its own  *)
 (* folder there, as in a study. So one run is enough.                      *)
 (*                                                                         *)
@@ -52,6 +59,7 @@ CONSTANTS
     LooksAtDisk,    \* the retrieval and the removal look for the files in place
     ClaimsTakeover, \* a takeover and a new input folder wait for the other sessions
     KeepsChoice,    \* the record notes what the user chose to retrieve
+    ListsAll,       \* a listing has every file of the run, also on a cluster
     NamesApp        \* a takeover writes its app in `taken_over`, not its computer alone
 
 Computer(a) == IF OneComputer THEN "laptop" ELSE a
@@ -191,10 +199,13 @@ FailsToNote(a) ==
     /\ EndJob(a)
     /\ UNCHANGED <<there, holder, retrieved, here, copying, taking, bad>>
 
+\* what the machine can list of the run's files
+Listings == IF ListsAll THEN {Files} ELSE SUBSET Files
+
 \* big results wait for the user's choice, but for those that they chose already
-List(a, big) ==
+List(a, big, listed) ==
     LET chosen == KeepsChoice /\ record[a].choice # {}
-        missing == IF chosen THEN Choice(a).files ELSE Files \ InPlace(a, job[a].into)
+        missing == IF chosen THEN Choice(a).files ELSE listed \ InPlace(a, job[a].into)
     IN  /\ job[a].step = "listing" /\ there /\ Holds(a)
         /\ IF missing = {} THEN Step(a, "ending") /\ UNCHANGED record
            ELSE IF big /\ ~chosen THEN EndJob(a) /\ Write(a, "waiting_for_choice")
@@ -228,12 +239,12 @@ End(a) ==
     /\ Goes(Folder(a) # job[a].folder, "elsewhere")
     /\ UNCHANGED <<there, holder, retrieved, here, copying, taking>>
 
-\* the run's folder on the machine, then the record
-Remove(a) ==
+\* the run's folder on the machine, then the record. It is listed again before
+Remove(a, listed) ==
     LET mine == here[Computer(a)]
         kept == InPlace(a, job[a].folder) \cup InPlace(a, job[a].into)
     IN  /\ job[a].step = "removing"
-        /\ IF there /\ Holds(a) /\ Files \subseteq kept
+        /\ IF there /\ Holds(a) /\ listed \subseteq kept
            THEN /\ there' = FALSE /\ Step(a, "clearing")
                 /\ bad' = bad
                     \cup (IF Files \subseteq UNION {mine[d] : d \in Folders} THEN {} ELSE {"lost"})
@@ -299,12 +310,13 @@ Delete(c, d) ==
 -----------------------------------------------------------------------------
 NextWithoutCopies ==
     \/ \E a \in Apps :
-        \/ Start(a) \/ FailsToNote(a) \/ Note(a) \/ End(a) \/ Remove(a) \/ RecordRemoved(a)
+        \/ Start(a) \/ FailsToNote(a) \/ Note(a) \/ End(a) \/ RecordRemoved(a)
+        \/ \E listed \in Listings : Remove(a, listed)
         \/ Stop(a)
         \/ \E files \in (SUBSET Files) \ {{}}, into \in {{}} \cup {{d} : d \in Folders} :
             Choose(a, files, into)
         \/ \E some \in SUBSET Files : Fails(a, some)
-        \/ \E big \in BOOLEAN : List(a, big)
+        \/ \E big \in BOOLEAN, listed \in Listings : List(a, big, listed)
         \/ \E files \in (SUBSET Files) \ {{}} : Receive(a, files)
         \/ RecordTaken(a) \/ StopTaking(a)
         \/ \E d \in Folders : TakeOver(a, d) \/ Relocate(a, d)

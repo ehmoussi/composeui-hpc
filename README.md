@@ -122,9 +122,9 @@ To send the same run to a server, only the machine and its transport change:
   needs no prompt. Test connection checks the rest, and says what to do when something is
   missing.
 
-> **Status:** pre-alpha. Runs on a Linux server over SSH and on your computer work,
-> with or without ComposeUI.
-> WSL, SLURM and the `composeui-hpc` command are planned. The API can
+> **Status:** pre-alpha. Runs on a Linux server over SSH, on a SLURM cluster and on your computer
+> work, with or without ComposeUI.
+> WSL and the `composeui-hpc` command are planned. The API can
 > change in any release: see [the changelog][changelog].
 
 ## Documentation

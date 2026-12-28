@@ -1,8 +1,8 @@
 # AGENTS.md
 
 ComposeUI HPC is a companion library of ComposeUI. It runs an app's computations on another
-machine, detached: on a Linux machine over SSH, in WSL, on this computer, and later on a
-cluster's scheduler. The app follows the run, closes, and finds the run again when the study
+machine, detached: on a Linux machine over SSH, on a SLURM cluster, on this computer, and later in
+WSL. The app follows the run, closes, and finds the run again when the study
 opens. See `ROADMAP.md` for the plan and the design of each part, and
 `docs/implementation-guide.md` for the build order and what each step writes and tests.
 
@@ -17,9 +17,8 @@ selector, the resources and the preview of a request, the details of a run and R
 the reference app `examples/app.py` (step 14), the app's files in the run folder and the
 inputs' paths (step 15), the local machine's settings (step 16), the local machine on
 Windows (step 17), the runs of this computer under Windows (step 18), Test connection, the app and
-the packaged apps there (step 19), and their tests.
-Some of the layout below is planned, not built: the worker module, the command line, WSL and
-SLURM.
+the packaged apps there (step 19), the runs on a SLURM cluster (step 20), and their tests.
+Some of the layout below is planned, not built: the worker module, the command line and WSL.
 
 ## Setup
 
@@ -77,8 +76,10 @@ src/composeui_hpc/
     cores.py       # core lists in taskset syntax: pure functions (built)
     machines.py    # machines.json, export and import, a study's choice (built)
     transport/     # ssh, local, error kinds, remote.log (built); later wsl
-    providers/     # the protocol, plain machine (built); slurm, later psij and submitit
+    providers/     # the protocol, plain machine, slurm (built); later psij and submitit
                    # (shared.py: what the providers share)
+    slurm.py       # the options of sbatch, and the command of slurm_remote.py (built)
+    slurm_remote.py  # the script that drives SLURM, run by the login node's python3 (built)
     windows/       # the provider of this computer under Windows, and its watcher (built)
     runfolder.py   # run.sh, request.json, the folder's creation (built)
     watch_remote.py  # watch.py of the run folder, run by the machine's python3 (built)
@@ -89,8 +90,8 @@ src/composeui_hpc/
     check.py       # Test connection and its help (built)
     hooks.py       # the app's version probe and checks (built)
     worker.py      # report_progress, report_metrics: standard library only
-  testing/         # the fake ssh, for these tests and the apps' (built: __init__.py, _ssh.py,
-                   # and ssh_errors/, what OpenSSH prints)
+  testing/         # the fake ssh and the fake SLURM, for these tests and the apps' (built:
+                   # __init__.py, _ssh.py, _slurm.py, and ssh_errors/, what OpenSSH prints)
   app/             # the app layer on ComposeUI, `ui` extra (built: __init__.py)
     records.py     # RunRecords (built)
     checks.py      # RunChecks: the machines, and the service that checks their runs (built)
@@ -100,8 +101,9 @@ src/composeui_hpc/
   cli.py           # the `composeui-hpc` command
 examples/          # the reference app (built: app.py) and its fake solver (built: solver.py)
 tests/             # unit, transport, provider contract (built: contract/), records and jobs
-                   # (built: app/), composeui, end to end (built: sshd/), the runs of this computer
-                   # under Windows (built: windows/, with a fake Windows for Linux)
+                   # (built: app/), composeui, end to end (built: sshd/, and slurm/ on a real
+                   # SLURM), the runs of this computer under Windows (built: windows/, with a
+                   # fake Windows for Linux)
   fake/            # later wsl.exe
 specs/             # TLA+ specs, checked by everystate (`make specs`; it lands in specs/vendor/)
 docs/              # the guides, the API reference and the screenshots (built)
@@ -382,8 +384,8 @@ cases already known to matter are in `ROADMAP.md` §16.
   `# pragma: no branch` that says why no test reaches it.
 - **No network in the ordinary tests.** The fake `ssh` of `composeui_hpc.testing`, and later the
   fake `wsl.exe` of `tests/fake/` (§16), play the machine in a temporary folder, and a test makes
-  them fail in a given way. Tests that need the `sshd` image or ComposeUI are marked, and skip
-  without it.
+  them fail in a given way. Tests that need the `sshd` image, the SLURM image
+  or ComposeUI are marked, and skip without it.
 - **TLA+ specs:** when you change code that a spec of `specs/` models, change the spec in the same
   commit and run `make specs`. `Bookings.tla` models the core bookings and the start of a run:
   `runner/bookings.py`, `runner/bookings_remote.py`, and `launch` in `runner/providers/plain.py`.
@@ -400,7 +402,7 @@ cases already known to matter are in `ROADMAP.md` §16.
   `Retrieval.tla` models the files of an ended run, from its machine to the studies: the retrieval,
   the takeover, `relocate`, the copies and their claims in `app/jobs.py`, `note_before` in
   `app/records.py`, and `retrieve`, `take_over` and `remove` in `runner/providers/plain.py` and in
-  `runner/windows/provider.py`.
+  `runner/windows/provider.py`, and `refresh_results` in `runner/slurm_remote.py`.
   `TwoApps.tla` takes the same steps with a second app on the computer. The recorders of these two
   run on both providers.
   `Queue.tla` models the line of the runs that wait for their cores: `read_states` and
@@ -413,6 +415,13 @@ cases already known to matter are in `ROADMAP.md` §16.
   `RunEnd.tla` models the end of a run and the state that shows it: `run.sh` in
   `runner/runfolder.py`, `runner/watch_remote.py`, `cancel` and `_STATES` in
   `runner/providers/plain.py`, and `folder_state` in `runner/providers/shared.py`.
+  `SlurmStart.tla` models the submission of a run to a SLURM cluster, its cancel and its removal:
+  `launch`, `cancel`, `settle` and `over` in `runner/slurm_remote.py`, and `_CLAIM` in
+  `runner/runfolder.py`.
+  `SlurmEnd.tla` models the end of such a run and the state that shows it: `slurm_script` in
+  `runner/runfolder.py`, `runner/watch_remote.py`, `states`, `note_end`, `use_noted_end`,
+  `end_doubt` and `end_jobs` in `runner/slurm_remote.py`, and `_state` in
+  `runner/providers/slurm.py`. Their recorders run on the fake SLURM of `composeui_hpc.testing`.
   `WindowsStart.tla` models the start of the runs of this computer under Windows, their bookings and
   their removal: `_begin` in `runner/windows/watcher.py`, `runner/windows/bookings.py`, and `cancel`
   and `_remove` in `runner/windows/provider.py`.

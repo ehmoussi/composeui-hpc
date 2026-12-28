@@ -1,14 +1,14 @@
 # ComposeUI HPC
 
-**Status:** the runner layer and the app layer are built (steps 1 to 19 of
-`docs/implementation-guide.md`). The worker module, the command line, WSL and SLURM are planned.
+**Status:** the runner layer and the app layer are built (steps 1 to 20 of
+`docs/implementation-guide.md`). The worker module, the command line and WSL are planned.
 **Date:** 2026-11-28 (fourth version).
 **Package:** `composeui-hpc`, import `composeui_hpc`. The name and the "companion" status are
 the ComposeUI maintainer's decision.
 
 > Run a computation on another machine from a ComposeUI app, follow it, close the app, and find
-> it again when the study opens: on a Linux machine over SSH, in WSL, on this computer, and later
-> on a cluster's scheduler.
+> it again when the study opens: on a Linux machine over SSH, on a SLURM cluster, on this computer,
+> and later in WSL.
 
 **History of this plan:**
 
@@ -61,7 +61,7 @@ it again.
 | Sending its inputs, following it, cancelling it, retrieving its outputs | A scheduler or a workflow engine of our own |
 | Caps on time, memory and cores, and core bookings between one user's apps | Booking cores between people (a booking site does it) |
 | Finding the runs again after a restart, and from another computer | Replacing MPI or a scientific library |
-| SLURM and other schedulers, behind the same interface (second stage) | Multi-user web deployment with per-person accounts (needs a login) |
+| SLURM, and later other schedulers, behind the same interface | Multi-user web deployment with per-person accounts (needs a login) |
 | Views: machines, test connection, run table, transfers, stored runs | Widgets that ComposeUI should own (see section 2) |
 
 The first target is one user, on Qt first, then the web with one service account.
@@ -191,9 +191,9 @@ Frozen `attrs` classes in the runner layer, serialized with `cattrs`, with no Co
 
 | Class | Holds |
 | --- | --- |
-| `Machine` | Name, kind, workspace, settings (section 7). The kind is a class per kind (`Local`, `SSH`, `WSL`, later `Slurm`) with only its own fields, such as the address |
+| `Machine` | Name, kind, workspace, settings (section 7). The kind is a class per kind (`Local`, `SSH`, `WSL`, `Slurm`) with only its own fields, such as the address |
 | `Environment` | Name, path, setup lines, the version read by the app's probe |
-| `Resources` | Cores (threads × ranks) and the machine's cores that the run may use, memory, time; nodes, tasks and GPUs for schedulers |
+| `Resources` | Cores (threads × ranks) and the machine's cores that the run may use, memory, time. On a cluster, nodes and GPUs are options of the machine |
 | `Command` | The program and its arguments as a list, never one shell string |
 | `RunRequest` | Machine, environment, command, resources, inputs, exclusions, parameters, a label for the run's ID: frozen at Run |
 | `Run` | A stable ID, its request, the computer that started it |
@@ -224,7 +224,7 @@ without, in format 1, which an older version reads.
 | --- | --- | --- |
 | `Command` | A program and its arguments | First version |
 | `Script` | An existing Python or shell script | Early |
-| `BatchScript` | An existing, trusted `sbatch` script, sent as it is | With SLURM |
+| `BatchScript` | An existing, trusted `sbatch` script, sent as it is | Later |
 | `PythonCall` | An importable Python function, run through Submitit, not a protocol of our own | Later |
 | `MPICommand` | A program started by `mpiexec`, `srun` or `mpirun`, with the ranks of the resources | Later |
 | `Container` | A program in an Apptainer image, with its bind mounts | Later |
@@ -265,8 +265,8 @@ machine. `RunRecords` doesn't record it yet.
   Nothing is done on the machine, where its folder stays. The run no longer holds its machine,
   which the user can then remove or change. "Follow again" reads the folder once the machine
   answers: the run is followed to its end, or `taken_over` if another computer or app holds it now.
-- Schedulers also requeue, suspend and preempt jobs: the provider maps these to `pending` or
-  `running`, and keeps the native state.
+- Schedulers also suspend and preempt jobs: a suspended run stays `running`, and a preempted one is
+  `failed`. The native state is kept.
 - Each transfer shows its bytes: "Sending: 120 / 450 MB".
 
 ### Provenance
@@ -307,7 +307,7 @@ A machine, in JSON:
 }
 ```
 
-- `kind` is `local`, `ssh` or `wsl`. `local` is always there: the app gives it, with the
+- `kind` is `local`, `ssh`, `slurm` or `wsl`. `local` is always there: the app gives it, with the
   environments that it finds. The file keeps only what the user changed of it, under a key of
   its own (see "The local machine's settings" below). In Python, each kind is a class
   that holds the fields of that kind (`hpc.SSH(address, cores)`), so a machine without the
@@ -325,6 +325,8 @@ A machine, in JSON:
   A file with one is in format 4, and an export with one in format 2: an older version leaves
   them alone, as a newer version's. Without one, the file and the export keep their format. An
   export keeps it: it is the administrator's, the same for each account.
+- A cluster has the options of its runs in place of `cores`: `partition`, `account`, `qos`,
+  `constraint` and `options`. A file with one is in format 5, and its export in format 3.
 - An environment's `setup` lines run before anything else in it: `module load …`, `source …`.
 - The app's version probe reads each environment's version when the machine is tested. Versions
   are saved with the machine; a change at the next test is shown. The cores that the account may
@@ -384,7 +386,8 @@ user may change three settings of it, and `machines.json` keeps them under `"loc
   again", and a check that reads that this computer holds a run again (section 13).
 - Everything else can change at any time, and applies to runs that haven't started yet.
 - **Export** writes a machine's shared settings: the address without the user name, environments
-  with their setup, tmpdir, compression, limits. It leaves out the user name, workspace and cores.
+  with their setup, tmpdir, compression, limits. It leaves out the user name, workspace and cores,
+  and the account of a cluster.
 - **Import** reads such a file. The user fills in the personal settings, then Test connection
   runs.
 
@@ -505,6 +508,10 @@ Checks in order, stopping at the first failure:
    --user` caps the runs instead. An app whose runs never ask for a memory cap skips this step: the
    warning would only ask an administrator to change the machine for nothing.
 
+On a SLURM cluster, a step comes after step 3: SLURM's commands answer, its version is 17.11.1 or
+newer, `sbatch --test-only` takes the machine's options, and `sinfo` gives the most cores of a node.
+Step 4, the check of `tmpdir` and step 8 are left out.
+
 This computer under Windows skips steps 1 and 2, and needs none of the tools of step 3: Test
 connection runs its commands there as a run's are, without a transport.
 
@@ -536,7 +543,7 @@ class Provider(Protocol):
 
     def reach(self, *, timeout: Optional[float] = None) -> None: ...  # raises without an answer
     def cores(self) -> int: ...
-    def free_cores(self) -> CoreCount: ...  # books nothing
+    def free_cores(self) -> Optional[CoreCount]: ...  # books nothing; None on SLURM
     def check(self, request: RunRequest) -> None: ...
     def new_attempt(self, request: RunRequest) -> Attempt: ...  # its run ID and its folder
     def next_attempt(self, previous: Attempt, resources: Resources) -> Attempt: ...  # a retry
@@ -846,19 +853,20 @@ overlapping, across all their apps and computers:
 - On `local`, the runs are booked as on a remote machine, among all the cores of the computer
   by default (`all`). Two apps of one user never run on the same cores there either.
 
-### SLURM (second stage)
+### SLURM
 
 The scheduler replaces the wrapper's start, `pid` and `kill`, and its queue replaces the core
 bookings. The commands run on the cluster's login node, through the SSH transport. The workspace is
 on a file system that the compute nodes share. The command-line tools are used, not PSI/J:
 
 - `sbatch` submits `run.sh`. `squeue` follows the jobs. `sacct` says how a job ended when the run
-  folder can't. `scancel` cancels.
+  folder can't. `scancel` cancels. `scontrol` gives the version of the controller.
 - The tools are small to wrap, and run through the same transports. Accounting delays and jobs
   started twice need code of our own in either case.
 - PSI/J comes back as an optional provider (`psij` extra) for other schedulers.
 
-**What SLURM does,** as seen on SLURM 22.05 in a container, and what follows from it:
+**What SLURM does,** as seen in containers, on SLURM 22.05 unless the row says otherwise, and
+what follows from it:
 
 | What SLURM does | What the provider does |
 | --- | --- |
@@ -867,7 +875,8 @@ on a file system that the compute nodes share. The command-line tools are used, 
 | `scancel` sends `TERM` to every process of the job at once, the solver included | A cancel sends `USR1` to `run.sh` alone, so that the solver gets one `TERM` |
 | `scancel` succeeds for a job that doesn't exist, and `squeue` leaves an unknown job out without a word | Neither answer proves anything alone |
 | `sacct` says `CANCELLED` while the command still saves its results | A run goes on for as long as `squeue` shows it |
-| The user's `SBATCH_*` variables win over the script's `#SBATCH` lines | The launch removes those that the script sets |
+| Before 17.11.1, SLURM says `COMPLETED` of a job whose script a signal killed | Test connection and the launch refuse such a version. One that can't be read is taken |
+| The user's `SBATCH_*` variables win over the script's `#SBATCH` lines | The launch keeps only those that say where the run goes, such as `SBATCH_PARTITION`, and that the script doesn't set |
 
 **Rules of the provider:**
 
@@ -877,26 +886,45 @@ on a file system that the compute nodes share. The command-line tools are used, 
   then start the command, also one that SLURM shows later.
 - **Jobs are found by their name,** `chpc-<run folder's name>`, not by their ID: SLURM gives an ID
   again to a later job, and never this name. So a `RunRef` needs no job ID, and another computer
-  that takes the run over finds its job.
-- **A cancel** makes the claim, then ends the jobs with `scancel`. When a job has the claim, it
-  writes `cancel_requested`, and sends `USR1` to `run.sh` alone (`scancel --batch`), which passes it
-  on to `watch.py`: the command gets its one `TERM`. A grace later, `KILL` to the whole job.
+  that takes the run over finds its job. What looked like a refusal can have left a job, which shows
+  later: a cancel and a removal look for it all the same.
+- **A cancel** writes `cancel_requested`, makes the claim if nobody has it, then ends the jobs with
+  `scancel`. When a job has the claim, it sends `USR1` to `run.sh` alone (`scancel --batch`), which
+  passes it on to `watch.py`: the command gets its one `TERM`. A grace later, `KILL` to the whole
+  job. SLURM refuses such a signal to a job that it suspended or queued again: a plain `scancel`
+  ends that one.
 - **A `TERM` that `run.sh` or `watch.py` gets is SLURM's:** its time limit, a preemption, or a
   `scancel` typed by hand. The command got its own already, so none is sent.
 - **The exit code decides the end,** with what ended the command beside it in the same file. SLURM's
-  own word decides in two cases only: SLURM ended the run, which the file says; or the file is
-  missing, as after a `KILL`. A run that ended by itself with `0` as a cancel came is `completed`,
-  though `sacct` says `CANCELLED`.
+  own word decides in three cases only: SLURM ended the run, which the file says; the code is `137`
+  or `143` and nothing says what ended the command; or neither `exit_code` nor `command_ended` is
+  there, as when the node failed. A run that ended by itself with `0` as a cancel came is
+  `completed`, though `sacct` says `CANCELLED`. Without accounts, a run that SLURM ended after a
+  cancel was asked is `canceled`: a plain `scancel` ends a suspended job.
+- **A cancel ends each doubt.** When SLURM ended the run and its accounts no longer show why, the
+  run is `unknown`. A cancel then writes `CANCELLED` as SLURM's word, in `slurm_end`. When the
+  accounts give no answer, it fails instead: they can still know.
+- **`watch.py` notes the end before it ends what the command left.** This can outlast the grace of a
+  cancel, whose `KILL` then comes after the command saved its results. The cancel writes the noted
+  end in `exit_code`, not `137`. So does `run.sh` when `watch.py` was killed. When the node failed,
+  the check takes the noted end.
 - **The time limit is `watch.py`'s,** as on a plain machine. `--time` asks SLURM for a little more,
   so that the command saves its results after one `TERM`.
-- **`squeue` first, then the files, then `sacct`.** A file that a compute node wrote can take a while
-  to show on the login node: a run whose job has left `squeue` without an `exit_code` shows
-  `running` for 90 s more, then `sacct` decides.
-- **Neither `sacct` nor the folder knows how it ended:** the state is `unknown`, never `completed` or
-  `failed`.
+- **`squeue` first, then the files, then `sacct`.** A run whose job has left `squeue` without an
+  `exit_code` shows `running` for 90 s more, then `sacct` decides.
+- **The login node asks the file server, not its own memory.** With NFS, it can miss a file that a
+  compute node wrote for 30 s, and sometimes for more than a minute. `statx` with
+  `AT_STATX_FORCE_SYNC` refuses that memory: for the run folder at each check, and for each folder
+  of the results before they are listed. A listing without its last files would let the app remove
+  them from the machine.
+- **The end that SLURM gives is kept** in the run folder by the first check that finds it: SLURM
+  forgets a job. A cancel that comes later doesn't change it.
+- **Neither `sacct` nor the folder knows how it ended:** the state is `unknown`, never `completed`
+  or `failed`.
 - **A timeout on every command.** An error of the check is a connection state. It never changes an
   execution state.
-- **A bad line is skipped, not fatal.** It leaves its job's state as it was, and is logged.
+- **A line of `squeue` that can't be read is no answer:** the states of the runs asked for stay as
+  they were. Read without it, a run that computes would seem to have left the queue.
 - **Timeout, out of memory and a lost node keep their states:** `timeout`, `out_of_memory` and
   `machine_stopped`. A preemption is `failed`. The native state stays beside.
 - **Values go into the script's `#SBATCH` lines only once checked:** SLURM's options hold no space,
@@ -983,18 +1011,22 @@ On a SLURM cluster, `launched` says that `sbatch` was called, and there is no `p
   claim           who decides whether the command starts: a job of SLURM, a cancel, or a check that
                   found every job ended before the command. Made once, never changed
   exit_code       the code, and what ended the command: cancel, limit or slurm, if anything did
+  command_ended   the same line, written before watch.py ends what the command left
   left_queue      made by a check that finds the job gone from squeue without an exit_code. Its age
                   says when a file that a compute node wrote can no longer be late
+  slurm_end       SLURM's word for the end of the job, such as TIMEOUT. Kept by the check that
+                  finds it
   slurm.log       what SLURM itself prints about the job
 ```
 
 - **One folder per attempt.** A retry runs in `<workspace>/<run-id>.2/`, then `.3`: the first
   attempt keeps its folder, its holder and its results. Each folder is taken over, retrieved and
   removed apart.
-- **Format versions.** `request.json`, `retrieved` and the bookings carry a format version.
-  `state` and `holder` hold one word: their format is the format of the folder's
-  `request.json`. A newer app follows and retrieves runs started by an older one. An older app
-  shows a run from a newer one as "started by a newer version" and leaves it alone.
+- **Format versions.** `request.json`, `retrieved` and the bookings carry a format version. `state`
+  and `holder` hold one word: their format is the format of the folder's `request.json`. A newer app
+  follows and retrieves runs started by an older one. An older app shows a run from a newer one as
+  "started by a newer version" and leaves it alone. The `request.json` of a run on a SLURM cluster
+  is in format 5: an older version, which would start it on the login node, leaves it alone.
 - **The app names the folders' contents**: Code_Aster Studio's `run/` holds `study.export`,
   `console.log` and `results/`.
 - **Files of a running run.** `RemoteFiles` lists what the run has written so far. "Fetch a copy"
@@ -1390,8 +1422,11 @@ command that started in another folder than on a server.
 | The process is gone without `exit_code` or `command_ended` | `machine_stopped`: "the machine stopped during the run" |
 | `sbatch` gave no answer | The check looks for the job by its name. Found: the run is followed. Not found: `unknown`, and the user decides. A cancel ends the doubt: the run is `canceled`, also if a job shows up later, and Retry makes a new attempt |
 | `sbatch` refuses the run, such as past a quota or for an unknown partition | The run stays `sent`, and is submitted again at each check. The run's reason has SLURM's words. A cancel ends it |
+| The run folder of a cluster takes no new file, such as past a quota | A job that can't make its claim ends without the command: `unknown`, with the reason, until the check can make the claim. A cancel still empties the queue, and fails: the user cancels again |
+| A cancel is cut after its claim | `canceled`. The job that waits in the queue ends as it starts, or leaves with the run folder at its removal |
+| A machine changes kind, and its runs stay | `unknown`, with the reason. Neither provider starts, cancels or removes a run of the other that goes on |
 | A job ID used again by the cluster | No effect: jobs are found by their name |
-| SLURM starts a run's job again, such as after a node that stopped | The second start finds the claim, and ends without the command: `machine_stopped`. Retry makes a new attempt |
+| SLURM starts a run's job again, such as after a node that stopped | The second start finds the claim, and ends without the command: `machine_stopped` when a check read that the node failed, else `failed`. Retry makes a new attempt |
 | A job of the run ends before the command, such as by a `scancel` typed by hand while it waits | `canceled`, or `failed` with SLURM's reason. The check makes the claim: the command never starts after it |
 | SLURM kills a run, and the cluster has no accounting | `unknown`, with the reason: nobody knows how it ended. A cancel makes it `canceled` |
 | The controller of SLURM doesn't answer | Connection `lost`: the execution state stays |
@@ -1540,7 +1575,7 @@ from the first version:
 | Provider contract | Start, states, cancel, take over: the same tests on each provider |
 | Records | Migrations, recovery after a restart, writes from two threads, uncertain submissions |
 | ComposeUI | Updates on the main thread, New and Open, closing the app, the UI staying responsive, without a backend: ComposeUI tests its backends |
-| End to end | A real `sshd`, a real run, its caps; later a real SLURM |
+| End to end | A real `sshd`, a real run, its caps; a real SLURM in a container |
 
 - **The fake `ssh`:** a script put first on `PATH`. It ignores the target and the options, and
   runs the command with `sh -c` in a temporary folder that plays the machine. A test makes it
@@ -1580,12 +1615,16 @@ from the first version:
   (section 13). `WindowsStart.tla` and `WindowsEnd.tla` hold the start and the end of the runs of
   this computer under Windows (section 9). `SlurmStart.tla` holds the submission of a run to SLURM,
   its cancel and its removal (section 9): its command starts once at most, also when SLURM makes two
-  jobs or starts one again, and never after a cancel. `SlurmEnd.tla` holds the end of such a run: the
-  command gets one `TERM` from ComposeUI HPC, and the state shown is the true one, though `squeue`,
-  `sacct` and the files are late, each in its own way. Runs of the real code are checked against each
-  spec.
-- **A SLURM in a container** runs the SLURM provider's contract tests. It doesn't replace a test
-  on a real cluster: accounting, file systems and policies differ between sites.
+  jobs or starts one again, and never after a cancel. `SlurmEnd.tla` holds the end of such a run:
+  the command gets one `TERM` from ComposeUI HPC, and the state shown is the true one, though
+  `squeue`, `sacct` and the files are late, each in its own way. Runs of the real code are checked
+  against each spec.
+- **The fake SLURM** plays `sbatch`, `squeue`, `sacct`, `scancel`, `sinfo` and `scontrol`. A job
+  really runs, and a test holds the queue, loses an answer or ends a job. The provider's contract
+  tests run on it, and it ships in `composeui_hpc.testing`, as the fake `ssh` does.
+- **A SLURM in a container** runs the main cases on the real commands: the options, the queue, the
+  signals of a cancel, the limits and the accounts. It doesn't replace a test on a real cluster:
+  accounting, file systems and policies differ between sites.
 - **The cases found so far**, each a test:
   - two apps booking at once never get the same cores; a stale booking is freed; a small run
     passes a big one; "Start next";
@@ -1596,7 +1635,7 @@ from the first version:
     exit-code file: `sacct` gives `timeout`; without `sacct`, `unknown`;
   - a `squeue` that fails once, or hangs past its timeout: the connection changes, the jobs keep
     their states;
-  - a line of `squeue` that doesn't parse: its job keeps its state, the others are updated;
+  - a line of `squeue` that doesn't parse: the jobs keep their states;
   - two readers of the same exit-code file: both get the exit code.
 - **Windows and macOS:** the client-side tests (paths, names, tar, help texts) run on Windows in
   CI, and so do the runs of this computer there, its Test connection, the reference app, and an app
@@ -1640,7 +1679,7 @@ checked before it comes in: its last release, its upper bounds on other librarie
 
 | Extra | Contents |
 | --- | --- |
-| (base) | The runner layer: machines, transports, the plain-machine provider, transfers, bookings |
+| (base) | The runner layer: machines, transports, the providers for a plain machine and for SLURM, transfers, bookings |
 | `ui` | The app layer: records, jobs and views on ComposeUI, without a renderer |
 | `web`, `pyside6`, `tui` | The app layer with one renderer of ComposeUI, under the name of ComposeUI's own extra |
 | `submitit` | Python functions as workloads |
@@ -1670,6 +1709,8 @@ composeui-hpc/
 │   │   ├── providers/   # plain machine, slurm, later psij and submitit
 │   │   ├── windows/     # the provider of this computer under Windows, and its watcher
 │   │   ├── runfolder.py # run.sh, request.json, state, format versions
+│   │   ├── slurm.py     # the options of sbatch, and the command of slurm_remote.py
+│   │   ├── slurm_remote.py  # the script that drives SLURM, run by the login node's python3
 │   │   ├── watch_remote.py  # watch.py of the run folder, run by the machine's python3
 │   │   ├── transfers.py # file lists, tar streams and their checks, the queue
 │   │   ├── bookings.py  # cores under flock, the queue of waiting runs
@@ -1678,7 +1719,7 @@ composeui-hpc/
 │   │   ├── check.py     # Test connection and its help
 │   │   ├── hooks.py     # the app's version probe and checks
 │   │   └── worker.py    # report_progress, report_metrics
-│   ├── testing/         # the fake ssh, for the apps' tests too
+│   ├── testing/         # the fake ssh and the fake SLURM, for the apps' tests too
 │   ├── app/             # ComposeUI (`ui` extra)
 │   │   ├── records.py   # RunRecords
 │   │   ├── jobs.py      # the jobs that drive the runner
@@ -1744,10 +1785,10 @@ size limit per machine.
 
 ### SLURM
 
-The provider of section 9, through the same transports, with a `BatchScript` workload and
-SLURM's options (partition, account, QoS, constraint) in the machine's settings. Later fields of
-`Resources`: a GPU type, an exclusive allocation, temporary storage and CPU affinity. A plain
-machine already has its own: `allowed_cores` (section 9).
+The provider of section 9 is built, through the same transports, with SLURM's options (partition,
+account, QoS, constraint, and others as they are) in the machine's settings. Later: a `BatchScript`
+workload, and fields of `Resources`: a GPU type, an exclusive allocation, temporary storage and CPU
+affinity. A plain machine already has its own: `allowed_cores` (section 9).
 
 ### Environments
 
@@ -1875,8 +1916,8 @@ first. The use cases (section 3) check each step's API; they don't decide it alo
 4. The app layer: `RunRecords`, the jobs and the views, in the example app.
 5. Move the checking loops to ComposeUI's "Repeating jobs" and "Services of the app" when they
    land.
-6. The stages of section 19, one at a time: WSL and the cache, then SLURM. Each one starts when a
-   use case needs it.
+6. The stages of section 19, one at a time: WSL and the cache. Each one starts when a use case
+   needs it. SLURM came first.
 
 ## 21. Open questions
 

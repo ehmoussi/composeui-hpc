@@ -5,6 +5,28 @@ release until version 1.0.
 
 ## [Unreleased]
 
+### Added
+
+- **Runs on a SLURM cluster.** Give a machine the kind `hpc.Slurm`, with the address of its login
+  node and, if the cluster needs them, a partition, an account, a QOS, a constraint or other options
+  of `sbatch`. `provider_for` gives it the new `SlurmProvider`: a run waits in SLURM's queue as
+  `pending`, with SLURM's reason, and has the same states, log, cancel and results as elsewhere.
+  Test connection tries the machine's options in the new step `CheckStep.scheduler`, and the
+  Machines screen adds and edits clusters. The cluster needs SLURM 17.11.1 or newer. Give
+  `SharedMachine.to_machine` the new argument `account` when you import a cluster: an export leaves
+  it out. An older version leaves alone a `machines.json` that has a cluster, and the runs of a
+  cluster.
+- **`composeui_hpc.testing.fake_slurm` plays a SLURM cluster in your app's tests,** beside
+  `fake_ssh`.
+
+### Changed
+
+- **`Provider.free_cores` can return `None`,** on a cluster, where SLURM books the cores. Check for
+  it before you read `free` or `total`, or a type checker refuses it.
+- **A machine's `kind` can be `hpc.Slurm`, which has no `cores`.** Check the kind before you read
+  them.
+- **`RunRef` no longer has `job_id` and `submitted_at`,** which nothing set.
+
 ## [0.2.0] - 2026-12-28
 
 ### Added

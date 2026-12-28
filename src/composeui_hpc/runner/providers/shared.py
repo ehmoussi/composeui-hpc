@@ -15,15 +15,17 @@ from composeui_hpc.runner.bookings import cores_wanted
 from composeui_hpc.runner.cores import CoreListError, format_cores, parse_cores
 from composeui_hpc.runner.model import (
     ALL_CORES,
+    AllCores,
     Attempt,
     ExecutionState,
     MemoryCap,
     Resources,
     RunState,
+    Slurm,
     attempt_name,
     new_run_id,
 )
-from composeui_hpc.runner.providers.base import RequestRefusedError
+from composeui_hpc.runner.providers.base import ProviderError, RequestRefusedError
 from composeui_hpc.runner.runfolder import (
     EXIT_EARLIER_INPUT,
     EXIT_NO_RUN_FOLDER,
@@ -71,10 +73,30 @@ def check_request(machine: Machine, request: RunRequest) -> None:
         msg = f"The request is for the machine {request.machine}, not for {machine.name}."
         raise RequestRefusedError(msg)
     environment_of(machine, request.environment)
+    if isinstance(machine.kind, Slurm):
+        # SLURM chooses the cores, and only the nodes know which there are
+        request.resources.check(_SUPPORTED - {"allowed_cores"})
+        return
     request.resources.check(_SUPPORTED)
-    cores = machine.kind.cores
+    cores = machine_cores(machine)
     if cores is not ALL_CORES:
         check_cores(machine, request, cores)
+
+
+def machine_cores(machine: Machine) -> Union[tuple[int, ...], AllCores]:
+    """Return the cores that ``machine``'s runs may use, booked between the user's apps.
+
+    A SLURM cluster has none to book: raise ``ProviderError``. ``provider_for`` makes the provider
+    of its runs.
+    """
+    kind = machine.kind
+    if isinstance(kind, Slurm):
+        msg = (
+            f"{machine.name} is a SLURM cluster, which books the cores itself. Make its provider "
+            "with provider_for."
+        )
+        raise ProviderError(msg)
+    return kind.cores
 
 
 def check_cores(machine: Machine, request: RunRequest, cores: Sequence[int]) -> None:
@@ -309,5 +331,9 @@ def _ended(folder: FolderFiles, code: int) -> tuple[ExecutionState, Optional[str
         return ExecutionState.canceled, None
     if code == EXIT_TIME_LIMIT and folder.time_limit_reached:
         return ExecutionState.timeout, "The run reached its time limit."
-    reason = _FAILURES.get(code, f"The command ended with exit code {code}.")
-    return ExecutionState.failed, reason
+    return ExecutionState.failed, failure_reason(code)
+
+
+def failure_reason(code: int) -> str:
+    """Return why a run that ended with ``code`` failed, for a code that nothing else explains."""
+    return _FAILURES.get(code, f"The command ended with exit code {code}.")

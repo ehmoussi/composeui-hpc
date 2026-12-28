@@ -22,6 +22,7 @@ class MachineKind(enum.Enum):
     local = "local"
     ssh = "ssh"
     wsl = "wsl"
+    slurm = "slurm"
 
 
 class AllCores(enum.Enum):
@@ -92,6 +93,81 @@ class WSL:
     cores: Union[tuple[int, ...], AllCores] = attrs.field(validator=_check_cores)
 
 
+# what a SLURM option can hold: sbatch cuts a line of the script at a space or a #, and reads quotes
+# and backslashes
+_SLURM_VALUE = re.compile(r"[^\s\"'\\#\x00-\x1f]+")
+_SLURM_OPTION = re.compile(r"--([a-z][a-z-]*)(=[^\s\"'\\#\x00-\x1f]+)?")
+# what ComposeUI HPC sets itself, what would make several jobs of a run or another command than the
+# run's, and what would keep the job from being found
+_SLURM_KEPT = (
+    "array",
+    "chdir",
+    "clusters",
+    "error",
+    "help",
+    "input",
+    "job-name",
+    "no-requeue",
+    "open-mode",
+    "output",
+    "parsable",
+    "quiet",
+    "requeue",
+    "signal",
+    "test-only",
+    "usage",
+    "version",
+    "wait",
+    "wrap",
+)
+
+
+def _check_slurm_value(
+    _instance: object, attribute: attrs.Attribute[Optional[str]], value: Optional[str]
+) -> None:
+    """Refuse a value that would cut or change the ``#SBATCH`` line that holds it."""
+    if value is not None and _SLURM_VALUE.fullmatch(value) is None:
+        msg = (
+            f"The {attribute.name} of a SLURM machine holds no space, quote, backslash or #, and "
+            f"isn't empty: {value!r}"
+        )
+        raise ValueError(msg)
+
+
+def _check_slurm_options(_instance: object, _attribute: object, options: tuple[str, ...]) -> None:
+    for option in options:
+        match = _SLURM_OPTION.fullmatch(option)
+        if match is None:
+            msg = (
+                "An option of a SLURM machine is one long option of sbatch, with its value after "
+                f"=, such as --gres=gpu:1, without a space or a quote: {option!r}"
+            )
+            raise ValueError(msg)
+        # sbatch takes the start of a name for the whole name
+        if any(kept.startswith(match[1]) for kept in _SLURM_KEPT):
+            msg = f"ComposeUI HPC sets this option of sbatch itself, or needs it unset: {option}"
+            raise ValueError(msg)
+
+
+@attrs.frozen
+class Slurm:
+    """A SLURM cluster, reached with the system's ``ssh`` on its login node.
+
+    ``address`` is the login node's, as for an ``SSH`` machine. SLURM chooses when and where each
+    run goes, in the ``partition`` and with the ``account``, ``qos`` and ``constraint`` given:
+    ``None`` leaves the cluster's default. ``options`` are other long options of ``sbatch``, such
+    as ``--gres=gpu:1`` or ``--nodes=2``, for each run of the machine: a resource that the run
+    asks for wins over them.
+    """
+
+    address: str
+    partition: Optional[str] = attrs.field(default=None, validator=_check_slurm_value)
+    account: Optional[str] = attrs.field(default=None, validator=_check_slurm_value)
+    qos: Optional[str] = attrs.field(default=None, validator=_check_slurm_value)
+    constraint: Optional[str] = attrs.field(default=None, validator=_check_slurm_value)
+    options: tuple[str, ...] = attrs.field(default=(), validator=_check_slurm_options)
+
+
 @attrs.frozen
 class Environment:
     """A solver installation on a machine: its folder and the setup lines run before it."""
@@ -114,7 +190,7 @@ class Machine:
     """
 
     name: str
-    kind: Union[Local, SSH, WSL]
+    kind: Union[Local, SSH, WSL, Slurm]
     workspace: PurePosixPath
     tmpdir: PurePosixPath
     compress: bool = True
@@ -431,16 +507,13 @@ def attempt_name(run_id: str, number: int) -> str:
 
 @attrs.frozen
 class RunRef:
-    """Where to find a started run: its machine and folder, and on a scheduler its job.
+    """Where to find a started run: its machine and its folder there.
 
-    A scheduler can give a job ID again to a later job, so a reference with a job ID also
-    holds the time of the submission.
+    On a SLURM cluster too: the run's SLURM job is found by its name, which holds the folder's.
     """
 
     machine: str
     folder: PurePosixPath
-    job_id: Optional[str] = None
-    submitted_at: Optional[datetime] = None
 
 
 class ExecutionState(enum.Enum):
@@ -539,7 +612,8 @@ class RunState:
     """One observation of a run's execution: the normalized state and what the provider read.
 
     ``reason`` says more of the state, such as why a run failed. For a run that waits for its
-    cores, it says why its last launch failed, and is ``None`` when only its cores are missing.
+    cores, it says why its last launch failed, and is ``None`` when only its cores are missing. For
+    a ``pending`` one, it says why SLURM keeps it in its queue.
     ``cores`` are those that the run got, in ``taskset`` syntax, such as ``8-15``: ``None`` until
     its launch, or when the provider couldn't read them. ``memory_cap`` says how the run's memory
     was capped: ``None`` for a run that asked for no cap, before its start, or when the provider
