@@ -159,10 +159,14 @@ def _log(provider: PlainProvider, ref: RunRef) -> str:
 
 
 def _wait_for_log(provider: PlainProvider, ref: RunRef, text: str) -> None:
+    """Wait for ``text``, and first for the log: ``run.sh`` can make it after ``start`` returns."""
+    assert isinstance(provider.transport, SSHTransport)
     deadline = time.monotonic() + DEADLINE_S
-    while text not in _log(provider, ref):
+    read = '[ ! -e "$1/run/log" ] || cat -- "$1/run/log"'
+    while text not in (log := _sh(provider.transport, read, str(ref.folder))):
         if time.monotonic() > deadline:
-            msg = f"{text!r} never reached the log of {ref.folder}"
+            state = provider.states([ref]).get(ref)
+            msg = f"{text!r} never reached the log of {ref.folder}: {log!r}; last seen: {state}"
             raise AssertionError(msg)
         time.sleep(0.2)
 
