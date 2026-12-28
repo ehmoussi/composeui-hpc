@@ -18,7 +18,7 @@ classifiers = [
     "Development Status :: 2 - Pre-Alpha",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
-    # the runs need Linux; on Windows, the app reaches a Linux machine over SSH
+    # the runs go to a Linux machine over SSH, or stay on this computer, under Linux or Windows
     "Operating System :: POSIX :: Linux",
     "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3",

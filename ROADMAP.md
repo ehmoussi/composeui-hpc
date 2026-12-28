@@ -1,6 +1,6 @@
 # ComposeUI HPC
 
-**Status:** the runner layer and the app layer are built (steps 1 to 17 of
+**Status:** the runner layer and the app layer are built (steps 1 to 19 of
 `docs/implementation-guide.md`). The worker module, the command line, WSL and SLURM are planned.
 **Date:** 2026-11-28 (fourth version).
 **Package:** `composeui-hpc`, import `composeui_hpc`. The name and the "companion" status are

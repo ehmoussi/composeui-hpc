@@ -20,7 +20,7 @@ pip install composeui-hpc  # the runner layer: attrs, cattrs and typing-extensio
 
 In a new terminal, activate the environment again with `. .venv/bin/activate`. In your own app,
 depend on `composeui-hpc`. The API can change in any release: give the versions that you tested,
-such as `composeui-hpc>=0.1.0,<0.2`.
+such as `composeui-hpc>=0.2.0,<0.3`.
 
 You don't need [ComposeUI](https://github.com/ehmoussi/composeui): this page, like the whole
 runner layer, works in any Python program. `pip install "composeui-hpc[web]"` adds ComposeUI, for

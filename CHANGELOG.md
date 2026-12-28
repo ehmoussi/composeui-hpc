@@ -5,11 +5,13 @@ release until version 1.0.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-28
+
 ### Added
 
-- **`MachinesScreen.show` takes the reasons of your computer's records.** Give it the new argument
-  `cannot_start_yet`, from the new `RunRecordTable.cannot_start_yet`: they know first when a reason
-  is over, and have it when the run folder couldn't keep it.
+- **`MachinesScreen.show` takes from your computer's records why a run can't start yet.** Give it
+  the new argument `cannot_start_yet`, from the new `RunRecordTable.cannot_start_yet`: the records
+  know first when a reason is over, and have it when the run folder couldn't keep it.
 - **`RemoteFiles.read` takes the run's results folder.** Give it the new argument `folder`, from
   `RunJobs.results_folder`: a file deleted from your computer, or cut there, no longer shows as
   retrieved, and "Remove from the machine…" counts it among the files that would be lost.
@@ -47,12 +49,13 @@ release until version 1.0.
   them. `MachinesScreen` now emits the new `remove_retrieved_clicked` for it, no longer
   `remove_runs_clicked`: connect it to the new `RunJobs.remove_retrieved`, or the button does
   nothing.
-- **At its time limit, only the first process of a run's command gets `TERM`.** The processes that
-  it started got it too. They now get theirs once the first one has ended. A shell script that traps
-  `TERM` must pass it on to its solver, or the solver can be killed before it saves its results.
-- **`RunJobs.provider` and `RunChecks.provider` give a `Provider`,** no longer typed
-  `PlainProvider`. The object is the same. To read its `transport` or its `app`, check first that it
-  is a `PlainProvider`, or a type checker refuses it.
+- **At its time limit, only the first process of a run's command gets `TERM`.** The same is true
+  when you cancel a run that has a time limit. The processes that the first one started got it too.
+  They now get theirs once the first one has ended. A shell script that traps `TERM` must pass it on
+  to its solver, or the solver can be killed before it saves its results.
+- **`RunJobs.provider`, `RunChecks.provider` and `LogStream.provider` give a `Provider`,** no
+  longer typed `PlainProvider`. The object is the same. To read its `transport` or its `app`, check
+  first that it is a `PlainProvider`, or a type checker refuses it.
 - The records move to version 10 as they open. An app with an older ComposeUI HPC then no longer
   starts on them.
 - **ComposeUI 0.7 is now needed.** Its breaking changes can reach your app's code, such as
@@ -421,5 +424,6 @@ Runs on a Linux server over SSH and on your computer, detached, found again afte
   (`memory_cgroup`), or `systemd-run --user`.
 - WSL, SLURM and the `composeui-hpc` command are planned, not built.
 
-[Unreleased]: https://github.com/ehmoussi/composeui-hpc/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/ehmoussi/composeui-hpc/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/ehmoussi/composeui-hpc/releases/tag/v0.2.0
 [0.1.0]: https://github.com/ehmoussi/composeui-hpc/releases/tag/v0.1.0
