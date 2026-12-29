@@ -23,6 +23,7 @@ These pages describe the `main` branch, which can have changes that no release h
 - [Several sessions and computers](https://ehmoussi.github.io/composeui-hpc/user-guide/app-sessions.html): a machine that never comes back, a study that moved, a run taken over, two sessions on one run, and the calls of `transfer_ended`
 - [Test your app over SSH](https://ehmoussi.github.io/composeui-hpc/user-guide/testing.html): `fake_ssh` and `fake_slurm`, which play a server and a SLURM cluster in an app's own tests
 - [Test connection](https://ehmoussi.github.io/composeui-hpc/user-guide/test-connection.html): check a machine step by step when a run can't start, the app's hooks, and the SSH failures with their help
+- [Using a coding agent](https://ehmoussi.github.io/composeui-hpc/user-guide/coding-agents.html): install the skill for coding agents
 - [Core concepts](https://ehmoussi.github.io/composeui-hpc/user-guide/core-concepts.html): the two layers, machines, providers and transports, requests, runs and attempts, the four states, and the three hooks of an app
 - [How runs work](https://ehmoussi.github.io/composeui-hpc/user-guide/how-runs-work.html): the run folder, `run.sh`, the caps, the core bookings, how the state is read, and the transports
 - [Providers](https://ehmoussi.github.io/composeui-hpc/user-guide/providers.html): the methods of a provider, a Linux machine, your computer under Windows, an app packaged with PyInstaller or Nuitka, and a SLURM cluster
@@ -44,5 +45,6 @@ These pages describe the `main` branch, which can have changes that no release h
 
 ## Optional
 
+- [Skill for coding agents](https://ehmoussi.github.io/composeui-hpc/skills/composeui-hpc/SKILL.md): a whole script, and the rules for an agent that writes code with ComposeUI HPC (a `SKILL.md` file)
 - [Changelog](https://github.com/ehmoussi/composeui-hpc/blob/main/CHANGELOG.md): the changes of each version that its users see
 - [Source repository](https://github.com/ehmoussi/composeui-hpc): code, issues, and the design and the plan (`ROADMAP.md`)

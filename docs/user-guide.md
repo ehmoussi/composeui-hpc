@@ -32,6 +32,8 @@ New here? Start with [Getting started](getting-started.md): a first run in one s
   app's own tests.
 - [Test connection](user-guide/test-connection.md): when a run can't start, check the machine
   step by step.
+- [Using a coding agent](user-guide/coding-agents.md): install the skill that gives your agent the
+  rules of the library.
 
 ## Understand
 
@@ -57,6 +59,7 @@ user-guide/app-views
 user-guide/app-sessions
 user-guide/testing
 user-guide/test-connection
+user-guide/coding-agents
 user-guide/core-concepts
 user-guide/how-runs-work
 user-guide/providers

@@ -141,6 +141,7 @@ branch. The pages of the latest release are under
 - [Getting started][start]: install, and a first run.
 - [The user guide][guide]: machines, runs, transfers, the app layer, Test
   connection.
+- [Using a coding agent][agent]: a skill that gives your agent the rules of the library.
 - [The examples guide][examples]: the reference app, the fake solver, and how to
   make it fail.
 - [The API reference][api]: each public class and function.
@@ -160,6 +161,7 @@ ComposeUI HPC is under the MIT license, as ComposeUI is. See [LICENSE][license].
 [start]: https://ehmoussi.github.io/composeui-hpc/getting-started.html
 [guide]: https://ehmoussi.github.io/composeui-hpc/user-guide.html
 [app]: https://ehmoussi.github.io/composeui-hpc/user-guide/app.html
+[agent]: https://ehmoussi.github.io/composeui-hpc/user-guide/coding-agents.html
 [api]: https://ehmoussi.github.io/composeui-hpc/api/index.html
 [technical]: https://ehmoussi.github.io/composeui-hpc/technical-guide.html
 [roadmap]: https://github.com/ehmoussi/composeui-hpc/blob/main/ROADMAP.md

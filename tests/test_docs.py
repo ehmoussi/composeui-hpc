@@ -385,6 +385,7 @@ def _samples() -> Iterator[Sample]:
         yield Sample(f"docs/user-guide/{page}.md", _every(f"docs/user-guide/{page}.md"))
     yield Sample("docs/user-guide/providers.md", (0, 1), SERVER)
     yield Sample("docs/api/index.md", (0,))
+    yield Sample("docs/_site/skills/composeui-hpc/SKILL.md", (0,))
     yield Sample(
         "docs/user-guide/stored-runs.md", _every("docs/user-guide/stored-runs.md"), LAPTOPS_RUN
     )
@@ -559,6 +560,8 @@ _RUN_APART = {
     "docs/getting-started.md": (0, 1, 2, 3, 4, 5),
     "docs/user-guide/testing.md": _every("docs/user-guide/testing.md"),
     "docs/user-guide/app.md": (0,),
+    # the names of the app layer: tests/test_agent_skill.py
+    "docs/_site/skills/composeui-hpc/SKILL.md": (1,),
 }
 
 
