@@ -186,9 +186,12 @@ make docs_release  # then the pages of the latest release, in docs/_build/html/s
   release's tag. For the tag, the environment `github-pages`, in the repository's settings, must
   allow the tags `v*`.
 - **The links to the site by its address** are checked at the end of `make docs`, in the README, the
-  changelog and the guides (`docs/_ext/sitelinks.py`). A page or an anchor that doesn't
+  changelog, `llms.txt` and the guides (`docs/_ext/sitelinks.py`). A page or an anchor that doesn't
   exist fails the build. A link under `stable/` is checked against the pages of `main`: check
   yourself that the release has the page.
+- **`docs/_site/llms.txt` is an index of the site for language models:** a coding agent reads it to
+  find the right page. Give each new page an entry there, and each new page of the API reference its
+  name in the entry "API reference": `tests/test_llms_txt.py` fails without them.
 - **Google** reads `sitemap.xml`, which lists the pages of both versions, and the tag of
   `docs/conf.py` that proves who owns the site.
 - **The guides are Markdown** in `docs/`, and read the same on GitHub and on the site. A link to
