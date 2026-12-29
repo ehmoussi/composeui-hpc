@@ -315,8 +315,8 @@ server step by step, and says what to do at each failure.
 ## Try the reference app
 
 The reference app, [`examples/app.py`](../examples/app.py), runs the same fake solver from a
-ComposeUI app. It shows every view of the app layer: the run table, the log, the details of a
-run, its files, and the Machines page. Its code is the wiring that
+ComposeUI app. It shows every view of the app layer: the run table, the log, the progress and
+the details of a run, its files, and the Machines page. Its code is the wiring that
 [In a ComposeUI app](user-guide/app.md) describes, in one file: start from it for your own app.
 
 The images below show the app on the web. Qt and Textual show the same views.
@@ -377,6 +377,11 @@ table shows the run's states apart: its **Execution**, the **Transfer** of its f
 **Connection** to its machine. The app reads the states of a machine's runs every 5 s.
 
 ![The run table, and the log of the run selected](images/runs-web.png)
+
+The **Progress** tab shows how far the solver is, and its residual at each step, as the solver
+[reports them](user-guide/runs.md#report-the-progress-of-a-solver):
+
+![The progress of the run selected, and the curve of its residual](images/progress-web.png)
 
 While the run goes on, the **Files** tab lists its files on the machine. Tick the files to
 copy, then click **Fetch a copy**. The app copies them into `results/<run ID>/copies/`, in a
@@ -463,6 +468,7 @@ computer, such as:
 ```bash
 ssh user@server.example.org 'mkdir -p /home/user/fake/bin'
 scp examples/solver.py user@server.example.org:/home/user/fake/bin/fake-solver
+scp src/composeui_hpc/runner/worker.py user@server.example.org:/home/user/fake/bin/composeui_hpc_worker.py
 ssh user@server.example.org 'chmod +x /home/user/fake/bin/fake-solver'
 ```
 

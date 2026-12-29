@@ -16,6 +16,12 @@ release until version 1.0.
   `SharedMachine.to_machine` the new argument `account` when you import a cluster: an export leaves
   it out. An older version leaves alone a `machines.json` that has a cluster, and the runs of a
   cluster.
+- **A solver reports its progress and its metrics,** which the new view `RunProgress` shows live: a
+  bar, and a curve per metric. The solver calls `report_progress` and `report_metrics` of
+  `composeui_hpc.runner.worker`, a file to copy beside it, which uses the standard library only,
+  or prints the same lines in any language. They go through the run's log, on every kind of
+  machine. Connect the new signal `RunLog.reported` to `RunProgress.show`: the log shown leaves
+  these lines out.
 - **`composeui_hpc.testing.fake_slurm` plays a SLURM cluster in your app's tests,** beside
   `fake_ssh`.
 
@@ -25,6 +31,8 @@ release until version 1.0.
   it before you read `free` or `total`, or a type checker refuses it.
 - **A machine's `kind` can be `hpc.Slurm`, which has no `cores`.** Check the kind before you read
   them.
+- **A log stream can report a `LogReports`,** the new kind of `LogEvent`: add it where your app
+  handles each kind.
 - **`RunRef` no longer has `job_id` and `submitted_at`,** which nothing set.
 
 ## [0.2.0] - 2026-12-28

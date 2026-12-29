@@ -16,14 +16,16 @@ New here? Start with [Getting started](getting-started.md): a first run in one s
 
 - [Machines and environments](user-guide/machines.md): describe a machine, save it, share it
   with colleagues.
-- [Run and follow](user-guide/runs.md): start a run, read its state, follow its log, cancel it.
+- [Run and follow](user-guide/runs.md): start a run, read its state, follow its log, report the
+  progress of a solver, cancel it.
 - [Send and retrieve](user-guide/transfers.md): choose the inputs, get the results back safely.
 - [Stored runs](user-guide/stored-runs.md): list the runs kept on a machine and their sizes,
   take one over from another computer, remove one.
 - [In a ComposeUI app](user-guide/app.md): a minimal app, then record the runs, start them,
   retry, cancel and retrieve them with ComposeUI jobs, and find them again after Open.
-- [The views](user-guide/app-views.md): the run table and the log, the choice of a machine and
-  its resources, the preview, the details of a run, the files of a run, the Machines screen.
+- [The views](user-guide/app-views.md): the run table and the log, the progress of a solver, the
+  choice of a machine and its resources, the preview, the details of a run, the
+  files of a run, the Machines screen.
 - [Several sessions and computers](user-guide/app-sessions.md): a machine that never comes
   back, a study that moved, a run taken over, two sessions on one run.
 - [Test your app over SSH](user-guide/testing.md): a fake `ssh` and a fake SLURM for your

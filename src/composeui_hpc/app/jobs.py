@@ -72,6 +72,7 @@ from composeui_hpc.runner.providers.base import (
     WaitingForCoresError,
 )
 from composeui_hpc.runner.providers.choose import provider_for
+from composeui_hpc.runner.reports import Report, ReportReader
 from composeui_hpc.runner.runfolder import LOG, SEND_LIMIT, RunFolderExistsError
 from composeui_hpc.runner.serialization import UnreadableError
 from composeui_hpc.runner.transfers import (
@@ -111,6 +112,7 @@ if TYPE_CHECKING:
 __all__ = [
     "LogConnection",
     "LogEvent",
+    "LogReports",
     "LogStream",
     "LogText",
     "NotReachable",
@@ -280,9 +282,21 @@ class LogGone:
     ref: RunRef
 
 
-#: what a log stream reports, in order: its text, the changes of its connection, and the end
-#: of a log that is nowhere
-LogEvent = Union[LogText, LogConnection, LogGone]
+@attrs.frozen
+class LogReports:
+    """What the solver reported in a piece of its log, in order: its progress and its metrics.
+
+    ``restarts`` says that a view follows another run from now on: the reports before were those
+    of the run shown until then. A log stream never sets it.
+    """
+
+    reports: tuple[Report, ...]
+    restarts: bool = False
+
+
+#: what a log stream reports, in order: its text, what the solver reports in it, the changes of its
+#: connection, and the end of a log that is nowhere
+LogEvent = Union[LogText, LogReports, LogConnection, LogGone]
 
 
 @attrs.frozen
@@ -302,6 +316,9 @@ class LogStream:
 
 def stream_log(job: Job[None, LogEvent], stream: LogStream) -> None:
     """Report the run's log as it comes, until the run ends: the function of a job.
+
+    The lines in which the solver reports its progress and its metrics come as ``LogReports``, and
+    are left out of the text.
 
     Once the run folder is gone, such as removed after its retrieval, the rest of the log
     comes from the stream's ``retrieved`` copy, and the stream ends. Without that copy, it
@@ -324,6 +341,8 @@ class _LogFollower:
         # the stream's bytes come as Latin-1, a character per byte, so that the offset counts
         # bytes; this decoder keeps a character whose bytes come in two pieces, across tries
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        # as the decoder, across tries: it keeps the line that has not ended
+        self._reader = ReportReader()
         self._offset = 0
         self._errors: list[str] = []
         self._delay = stream.retry_delay
@@ -422,6 +441,7 @@ class _LogFollower:
         with path.open("rb") as file:
             file.seek(self._offset)
             for data in iter(lambda: file.read(_LOG_CHUNK), b""):
+                self._job.raise_if_canceled()
                 self._offset += len(data)
                 self._report(data)
 
@@ -438,9 +458,11 @@ class _LogFollower:
             self._report(data)
 
     def _report(self, data: bytes, *, final: bool = False) -> None:
-        text = self._decoder.decode(data, final=final)
+        text, reports = self._reader.feed(self._decoder.decode(data, final=final), final=final)
         if text:
             self._job.report_progress(LogText(text))
+        if reports:
+            self._job.report_progress(LogReports(reports))
 
 
 @attrs.frozen

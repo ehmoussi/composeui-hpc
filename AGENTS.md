@@ -17,8 +17,9 @@ selector, the resources and the preview of a request, the details of a run and R
 the reference app `examples/app.py` (step 14), the app's files in the run folder and the
 inputs' paths (step 15), the local machine's settings (step 16), the local machine on
 Windows (step 17), the runs of this computer under Windows (step 18), Test connection, the app and
-the packaged apps there (step 19), the runs on a SLURM cluster (step 20), and their tests.
-Some of the layout below is planned, not built: the worker module, the command line and WSL.
+the packaged apps there (step 19), the runs on a SLURM cluster (step 20), the progress and
+the metrics that a solver reports (step 21), and their tests.
+Some of the layout below is planned, not built: the command line and WSL.
 
 ## Setup
 
@@ -89,7 +90,8 @@ src/composeui_hpc/
     locks.py       # file locks of this computer, which a crash releases (built)
     check.py       # Test connection and its help (built)
     hooks.py       # the app's version probe and checks (built)
-    worker.py      # report_progress, report_metrics: standard library only
+    worker.py      # report_progress, report_metrics: standard library only (built)
+    reports.py     # reads what a solver reports in its log (built)
   testing/         # the fake ssh and the fake SLURM, for these tests and the apps' (built:
                    # __init__.py, _ssh.py, _slurm.py, and ssh_errors/, what OpenSSH prints)
   app/             # the app layer on ComposeUI, `ui` extra (built: __init__.py)
@@ -97,7 +99,7 @@ src/composeui_hpc/
     checks.py      # RunChecks: the machines, and the service that checks their runs (built)
     jobs.py        # the ComposeUI jobs that drive the runner (built)
     views/         # the views (built: runs.py, machines.py, connection.py, transfers.py,
-                   # selector.py, resources.py, preview.py, details.py, texts.py)
+                   # selector.py, resources.py, preview.py, details.py, progress.py, texts.py)
   cli.py           # the `composeui-hpc` command
 examples/          # the reference app (built: app.py) and its fake solver (built: solver.py)
 tests/             # unit, transport, provider contract (built: contract/), records and jobs
@@ -115,8 +117,8 @@ docs/              # the guides, the API reference and the screenshots (built)
   `composeui_hpc.app`. `tests/test_boundaries.py` checks it. An app's runner, a script or a
   command line uses the runner layer alone, without a UI.
 - **The worker module is the exception:** `runner/worker.py` imports only the standard
-  library, because it runs on compute nodes, inside the solver's own Python. A test checks it
-  when the module lands.
+  library, because it runs on compute nodes, inside the solver's own Python.
+  `tests/test_boundaries.py` checks it.
 - **Nothing solver-specific in the library** (implementation guide §0). A solver enters only
   through the three hooks: the command, the version probe, the extra checks. A word such as
   `export`, `.comm` or `run_aster` belongs to the app, behind a hook.

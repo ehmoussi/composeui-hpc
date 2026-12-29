@@ -388,6 +388,50 @@ with subprocess.Popen(provider.follow_log(ref, offset=received), stdout=subproce
 - **In a ComposeUI app**, give the argv to `Job.run_program`, which streams, cancels and times
   out.
 
+## Report the progress of a solver
+
+A solver can say how far it is, and give the values that it follows, such as a residual. In a
+solver in Python:
+
+<!-- not run -->
+```python
+from composeui_hpc.runner.worker import report_metrics, report_progress
+
+for step in range(1, steps + 1):
+    residual = solve_one_step()
+    report_progress(step, steps, "Solving")
+    report_metrics(step, residual=residual)
+```
+
+- **Each report is a line of the run's log,** which starts with `::chpc::`. In an app, the view
+  `RunProgress` shows the reports live: see
+  [Show the progress of a solver](app-views.md#show-the-progress-of-a-solver).
+- **The solver's Python doesn't need ComposeUI HPC.** Copy the file `runner/worker.py` of the
+  package beside your solver, such as under the name `composeui_hpc_worker.py`, and import it from
+  there. It uses the standard library only, and runs on Python 3.6 or newer.
+- **Your app finds this file** with
+  `importlib.resources.files("composeui_hpc.runner") / "worker.py"`, also once it is packaged with
+  PyInstaller. With Nuitka, add the option
+  `--include-package-data=composeui_hpc.runner:worker.py`.
+- **A solver in another language prints the line itself,** on its standard output, in one write and
+  with its line end:
+
+  ```text
+  ::chpc:: {"current": 120, "total": 500, "message": "Solving"}
+  ::chpc:: {"step": 120, "residual": 0.00031}
+  ```
+
+  `total` and `message` can be left out. A line with a `step` holds metrics, a number each.
+- **A report can come after text without a line end,** such as a progress bar: the text goes on
+  after it.
+- **Without a total,** `report_progress(step)` gives the step reached, and no percentage.
+- **With MPI, report from rank 0 only:** `mpiexec` can mix the lines of the ranks.
+- **`follow_log` gives these lines as they are.** In a script, `ReportReader` of
+  `composeui_hpc.runner.reports` takes them out of the text, and returns the reports.
+- **The log keeps these lines.** A solver that reports a million times adds a million lines: report
+  each hundredth step instead.
+- **In a terminal, nothing is written:** a solver that you start by hand shows its own text only.
+
 ## When a run fails
 
 A run that ends `failed`, `timeout`, `out_of_memory` or `machine_stopped` keeps its run folder

@@ -26,6 +26,7 @@ such as an empty one to start again. The folder holds:
 
 - `machines.json`, the machines that you added;
 - `runs.sqlite`, the run records of your computer, shared by every study;
+- `solver/bin/composeui_hpc_worker.py`, the module that the fake solver reports its progress with;
 - `solver/bin/fake-solver`, the fake solver, installed as the app starts: the environment `dev`
   of the local machine. On Windows, it is `fake-solver.py`, and `fake-solver.bat` starts it;
 - `workspace/`, the run folders of the local machine.
@@ -40,18 +41,21 @@ only, as a solver on a machine has nothing else. It:
 - writes a first log line with its threads (`OMP_NUM_THREADS`) and the cores it may run on;
 - holds the memory that it is given, filled;
 - writes a log line per step, with a residual;
+- with `--report`, reports its progress and its residual, which the app shows in the **Progress**
+  tab;
 - writes `result.json` in its working folder;
 - exits with the code that it is given.
 
 | Option | Effect | Default |
 | --- | --- | --- |
-| `case` | A JSON file of settings, in place of the options: `steps`, `step_time`, `exit_code`, `memory_mb` | none |
+| `case` | A JSON file of settings, in place of the options: `steps`, `step_time`, `exit_code`, `memory_mb`, `report` | none |
 | `--steps N` | The number of steps | `3` |
 | `--step-time S` | The seconds per step | `0` |
 | `--exit-code N` | The code to exit with | `0` |
 | `--memory MB` | The memory to hold until the end, in MB | `0` |
 | `--wait-for FILE` | Wait until this file exists, then end: a run held running | none |
 | `--ignore-term` | Ignore `TERM`, as a hung run does | off |
+| `--report` | Report the progress and the residual, with `composeui_hpc_worker.py` beside the solver | off |
 | `--version` | Print `fake solver 1.0`, for a version probe | |
 
 Its log, for `--steps 3` and two threads:

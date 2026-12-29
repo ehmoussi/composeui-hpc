@@ -18,6 +18,7 @@ the workspace of the local machine, and the fake solver, installed when the app 
 from __future__ import annotations
 
 import contextlib
+import importlib.resources
 import json
 import os
 import shlex
@@ -32,7 +33,7 @@ from attrs import Factory
 from typing_extensions import override
 
 import composeui_hpc as hpc
-from composeui_hpc.app import RunChecks, RunJobs, RunRecords
+from composeui_hpc.app import LogReports, RunChecks, RunJobs, RunRecords
 from composeui_hpc.app.views import (
     MachineSelector,
     MachinesScreen,
@@ -41,6 +42,7 @@ from composeui_hpc.app.views import (
     RetrieveDialog,
     RunDetails,
     RunLog,
+    RunProgress,
     RunTable,
     SendDialog,
     SubmissionPreview,
@@ -59,6 +61,8 @@ HOME_VARIABLE = "COMPOSEUI_HPC_EXAMPLE_HOME"
 SOLVER = Path(__file__).resolve().with_name("solver.py")
 #: the solver's name in an environment's ``bin`` folder
 SOLVER_NAME = "fake-solver"
+#: the module that the fake solver reports with, beside it in the ``bin`` folder
+WORKER_NAME = "composeui_hpc_worker.py"
 #: the case's file, written into the case's folder before each run
 CASE_FILE = "case.json"
 #: the versions of the fake solver that the app was tested with
@@ -90,8 +94,13 @@ def records_file() -> Path:
     return folder / "runs.sqlite"
 
 
+def worker_file() -> Path:
+    """Return the module of ComposeUI HPC that reports a solver's progress: one file, to copy."""
+    return Path(str(importlib.resources.files("composeui_hpc.runner") / "worker.py"))
+
+
 def install_solver(folder: Path) -> Path:
-    """Install the fake solver in ``<folder>/bin``, unless it is there already.
+    """Install the fake solver in ``<folder>/bin``, unless it is there already, and its worker.
 
     Windows runs no script by its first line: a batch file, ``fake-solver.bat``, starts it there.
     Return the environment's folder, ``folder``.
@@ -102,6 +111,10 @@ def install_solver(folder: Path) -> Path:
         installed.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(SOLVER, installed)
     installed.chmod(0o755)
+    worker, copy = worker_file(), installed.with_name(WORKER_NAME)
+    # not at each start: a run that starts meanwhile imports it
+    if not copy.exists() or copy.read_bytes() != worker.read_bytes():
+        shutil.copyfile(worker, copy)
     if on_windows:
         lines = ("@echo off", "chcp 65001 >nul", f'"{sys.executable}" "%~dp0{installed.name}" %*')
         installed.with_suffix(".bat").write_bytes("\r\n".join((*lines, "")).encode())
@@ -153,6 +166,11 @@ def install_help(machine: hpc.Machine, environment: hpc.Environment) -> tuple[hp
         hpc.HelpLine(on_machine("mkdir", "-p", str(bin_folder)), is_command=True),
         hpc.HelpLine(
             f"scp {shlex.quote(str(SOLVER))} {shlex.quote(f'{address}:{solver}')}", is_command=True
+        ),
+        hpc.HelpLine(
+            f"scp {shlex.quote(str(worker_file()))} "
+            f"{shlex.quote(f'{address}:{bin_folder / WORKER_NAME}')}",
+            is_command=True,
         ),
         hpc.HelpLine(on_machine("chmod", "+x", str(solver)), is_command=True),
     )
@@ -296,6 +314,7 @@ class CaseForm(cui.FormView):
             "step_time": self.step_time.value or 0.0,
             "exit_code": self.exit_code.value or 0,
             "memory_mb": self.memory.value or 0,
+            "report": True,
         }
 
 
@@ -327,6 +346,19 @@ class LogTab(cui.TabPage):
 
 
 @cui.define_view
+class ProgressTab(cui.TabPage):
+    """How far the solver of the run selected is."""
+
+    progress: RunProgress = Factory(RunProgress)
+
+    @override
+    def __attrs_post_init__(self) -> None:
+        super().__attrs_post_init__()
+        # the fake solver's residual, divided by 10 at each step
+        self.progress.chart.y = cui.Axis(cui.T("Residual"), scale=cui.Scale.LOG)
+
+
+@cui.define_view
 class FilesTab(cui.TabPage):
     """The files of the run selected, on its machine."""
 
@@ -335,9 +367,10 @@ class FilesTab(cui.TabPage):
 
 @cui.define_view
 class RunTabs(cui.TabView):
-    """The run selected: its details, its log and its files."""
+    """The run selected: its details, its progress, its log and its files."""
 
     details: DetailsTab = cui.child(DetailsTab, title=cui.T("Details"))
+    progress: ProgressTab = cui.child(ProgressTab, title=cui.T("Progress"))
     log: LogTab = cui.child(LogTab, title=cui.T("Log"))
     files: FilesTab = cui.child(FilesTab, title=cui.T("Files"))
 
@@ -478,6 +511,7 @@ class ExampleApp:
         model.runs.records.changed.connect(self.show_runs)
         model.study.runs.changed.connect(self.show_runs)
         page.runs.table.selection_changed.connect(self.show_selected)
+        page.tabs.log.log.reported.connect(page.tabs.progress.progress.show)
         page.runs.cancel_clicked.connect(self.cancel)
         page.runs.retrieve_clicked.connect(lambda run_id: self.choose(self.record(run_id)))
         jobs.transfer_progress.connect(page.runs.show_progress)
@@ -519,12 +553,12 @@ class ExampleApp:
         self._show_details()
 
     def show_selected(self) -> None:
-        """Show the details, the log and the files of the run selected."""
+        """Show the details, the progress, the log and the files of the run selected."""
         self._show_details()
         run_id = self.runs_page.runs.selected_run
         tabs = self.runs_page.tabs
+        self._leave_log()
         if run_id is None:
-            tabs.log.log.stop()
             tabs.files.files.clear()
             return
         with self.refusals_shown():
@@ -536,8 +570,14 @@ class ExampleApp:
         records = () if run_id is None else self.model.runs.records.attempts(run_id)
         self.runs_page.tabs.details.details.show(records)
 
+    def _leave_log(self) -> None:
+        """Forget the run shown before, also when the log of the next one is refused."""
+        self.runs_page.tabs.log.log.stop()
+        self.runs_page.tabs.progress.progress.show(LogReports((), restarts=True))
+
     def show_log(self, record: RunRecord) -> None:
         """Show the log of an attempt that the user selected in the details."""
+        self._leave_log()
         with self.refusals_shown():
             self.runs_page.tabs.log.log.follow(self.jobs.log(record.run.id, record.attempt.number))
 

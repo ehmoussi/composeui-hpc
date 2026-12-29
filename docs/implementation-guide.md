@@ -98,6 +98,7 @@ over the fake `ssh`.
 | 18 | `runner/windows/` | Runs on this computer under Windows, from a script (done) |
 | 19 | `runner/windows/`, `app/`, `_pyinstaller/` | Test connection, the app and the packaged apps on this computer under Windows (done) |
 | 20 | `runner/providers/slurm.py`, `runner/slurm_remote.py` | Runs on a SLURM cluster: a command starts once at most, and its end is the true one (done) |
+| 21 | `runner/worker.py`, `runner/reports.py`, `app/views/progress.py` | A solver's progress and metrics show live, from its log (done) |
 
 Steps 1 to 11 need no ComposeUI. After step 8 the runner is usable from a script, by any app.
 
@@ -1733,7 +1734,7 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   without a log: the views and the reads of the states use it. Tests: `tests/app/test_run_logs.py`.
 - `RunJobs.log(run_id)` and `stream_log` (done): the run's `LogStream`, and the function of the
   job that streams it with `Job.run_program`. It reports `LogText`, `LogConnection` and
-  `LogGone` values.
+  `LogGone` values, and `LogReports` since step 21.
   After each stop, it reads the run's state: the stream of an ended run ends once its log is
   whole; a state read that fails reports `reconnecting`, and the stream tries again from its
   byte, every 30 s at most.
@@ -2019,10 +2020,10 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   showing a blank cell.
 - The reference app (done, in `examples/app.py`): the views of §14 in one ComposeUI app, as
   `docs/user-guide/app.md` and `app-views.md` wire them. A `SidebarView` holds the case and Run…; a
-  `Router` has a Runs page (`RunTable`, then `RunDetails`, `RunLog` and `RemoteFiles` in tabs) and a
-  Machines page. The model has `RunRecords` as a `shared` database, and the study's run IDs as a
-  `per_session` one: the study file holds them. `connect` is `run`'s `setup_model`: it builds
-  `ExampleApp`, which holds `RunJobs` and the views' signals.
+  `Router` has a Runs page (`RunTable`, then `RunDetails`, `RunProgress`, `RunLog` and
+  `RemoteFiles` in tabs) and a Machines page. The model has `RunRecords` as a `shared` database,
+  and the study's run IDs as a `per_session` one: the study file holds them. `connect`
+  is `run`'s `setup_model`: it builds `ExampleApp`, which holds `RunJobs` and the views' signals.
 - The three hooks: the command is `fake-solver ../inputs/case.json`. The version probe is
   `fake-solver --version`, and the app's check is `command -v fake-solver`, a check per
   environment, whose help gives the `ssh` and `scp` commands that install it. The app installs
@@ -2266,8 +2267,8 @@ Windows.
 - `runner/windows/packaged.py` starts the `.exe` again with `ROLE` as its first argument, in place
   of `python.exe main.py`. `play_role`, called at the import of `composeui_hpc`, then runs `main`
   and ends the process. The entry point `pyinstaller40` gives PyInstaller the hooks of
-  `composeui_hpc/_pyinstaller/`: one adds the modules imported by their name and the scripts of a
-  server, the other imports `composeui_hpc` before the app's code.
+  `composeui_hpc/_pyinstaller/`: one adds the modules imported by their name, the scripts of a
+  server and the worker module, the other imports `composeui_hpc` before the app's code.
 
 Pitfalls:
 
@@ -2367,6 +2368,38 @@ Tests: `tests/contract/` runs the shared tests on a cluster of the fake SLURM, a
 SLURM, in a container: `COMPOSEUI_HPC_SLURM=1 uv run pytest tests/slurm`. No test has an NFS: they
 check that the file server is asked. `specs/SlurmStart.tla` and
 `specs/SlurmEnd.tla` hold the order of the events, and their recorders run the real provider.
+
+### Step 21: the progress and the metrics of a solver (§14, §19)
+
+Done: the worker module, the reader of the reports, and the view `RunProgress`.
+
+- `runner/worker.py` writes a report as one marked line of the standard output. In a terminal, it
+  writes nothing.
+- `ReportReader` (`runner/reports.py`) takes the reports out of the log's pieces, and returns the
+  text to show. `stream_log` feeds it, and reports `LogReports`.
+- `RunLog.reported` gives the reports to `RunProgress`. `RunLog.follow` first gives a `LogReports`
+  that `restarts`: the view then forgets the run before.
+
+Pitfalls:
+
+- **A drop cuts a line anywhere.** The reader lives as long as the stream, over its tries, as the
+  decoder does. A reader per try would lose the cut report, and show its two halves as text.
+- **A report can start in the middle of a line.** A progress bar leaves its line without an end,
+  and a C library writes its buffer cut anywhere. The reader looks for the mark in the whole
+  line, and the text before it goes on after the report.
+- **Only what can still be a report is held.** Text shows before its line ends, such as a row
+  of dots.
+- **A line can have no end.** Past 64 K characters it is text, or the reader would keep it all.
+- **A solver can report a thousand times a second.** The view draws the first report at once, rests
+  for a second, then draws what came meanwhile. The first reports of another run don't wait for the
+  end of this rest. The last report must show without another one after.
+- **Ruff adds `from __future__ import annotations`,** which Python 3.6 refuses: `pyproject.toml`
+  exempts the worker module, as it does the other scripts that run on a machine.
+- **A toolkit's bar counts up to 2³¹.** The bar gets a percentage, and the label the steps.
+
+Tests: `tests/test_reports.py` runs a copy of the worker module alone, and cuts a log anywhere.
+`tests/app/test_progress.py` shows real runs live, after drops and from the retrieved log.
+`tests/app/test_slurm.py` and `tests/app/test_windows.py` do it on their machines.
 
 ## 4. Working rhythm
 

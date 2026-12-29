@@ -22,8 +22,8 @@ Give several in one command, such as `composeui-hpc[web,pyside6]`.
 
 This page starts with a minimal app, then gives the tasks one by one. Two more pages complete it:
 
-- [The views](app-views.md): the run table, the dialogs before a run, the files of a run, the
-  Machines screen and Test connection.
+- [The views](app-views.md): the run table, the progress of a solver, the dialogs before a run,
+  the files of a run, the Machines screen and Test connection.
 - [Several sessions and computers](app-sessions.md): a machine that never comes back, a study
   that moved, a run taken over by another computer, two sessions on one run.
 
@@ -791,10 +791,12 @@ from composeui_hpc.app import stream_log
 
 with refusals_shown():
     job = main_view.jobs.start(stream_log, jobs.log(run_id))
-    job.progress.connect(show)  # a LogText, a LogConnection, or a LogGone
+    job.progress.connect(show)  # a LogText, a LogReports, a LogConnection, or a LogGone
 ```
 
 - **The text comes as it is written,** decoded from UTF-8, in `LogText` values.
+- **What the solver reports comes apart,** in `LogReports` values: its `hpc.Progress` and its
+  `hpc.Metrics`. See [Report the progress of a solver](runs.md#report-the-progress-of-a-solver).
 - **A stream that stops goes on from the byte it reached.** While the machine doesn't answer,
   the job reports `LogConnection(ConnectionState.reconnecting)` and tries again, every 30 s at
   most. It reports `connected` once the machine answers again.
@@ -811,8 +813,8 @@ with refusals_shown():
 
 ## Next
 
-- [The views](app-views.md): the details of a run with Retry, the choice of a machine and its
-  resources, the preview, the confirmations of the transfers, the files of a run, and the
-  Machines screen.
+- [The views](app-views.md): the progress of a solver, the details of a run with Retry, the
+  choice of a machine and its resources, the preview, the confirmations of the transfers, the
+  files of a run, and the Machines screen.
 - [Several sessions and computers](app-sessions.md): what changes when the app runs in several
   sessions, or the study on several computers.

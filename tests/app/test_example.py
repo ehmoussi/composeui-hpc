@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Callable
 
 import attrs
 import pytest
-from composeui.core.study import open_study, save_study
+from composeui.core.study import new_study, open_study, save_study
 
 from composeui_hpc.runner.check import CheckFailed, CheckStep, CheckSucceeded
 from composeui_hpc.runner.machines import load_machines, save_machines
@@ -154,12 +154,49 @@ def test_a_case_runs_on_the_machine_chosen_and_its_results_come_back(
         "step_time": 0.1,
         "exit_code": 0,
         "memory_mb": 0,
+        "report": True,
     }
     assert record.execution is not None
     assert record.execution.execution is ExecutionState.completed
     results = app.app.jobs.results_folder(record)
     assert json.loads((results / "result.json").read_text())["steps"] == 2
     assert app.model.study.runs.ids() == [run_id]
+
+
+def test_the_run_selected_shows_its_progress_and_its_residual(
+    open_app: Callable[[], Example], machine: str
+) -> None:
+    """The solver reports with the module copied beside it. New shows no run's progress."""
+    app = open_app()
+    run_id = app.run(machine, steps=3, step_time=0.0, exit_code=0)
+    progress = app.main_view.pages.runs.tabs.progress.progress
+
+    app.select(run_id)
+
+    app.wait(lambda: str(progress.label.text) == "3 / 3 · Solving")
+    app.wait(lambda: any(series.x == [1, 2, 3] for series in progress.chart.series))
+
+    new_study(app.main_view, app.model)
+
+    assert str(progress.label.text) == "The solver has reported no progress."
+    assert (progress.bar.is_visible, progress.chart.is_visible) == (False, False)
+
+
+@pytest.mark.parametrize("machine", ["server"], indirect=True)
+def test_a_solver_installed_without_its_worker_still_runs(
+    open_app: Callable[[], Example], machine: str, fake_ssh: Path
+) -> None:
+    """A server that an older version of the app installed has the solver's file only."""
+    (fake_ssh / "opt" / "solver" / "bin" / example.WORKER_NAME).unlink()
+    app = open_app()
+
+    run_id = app.run(machine, steps=1, step_time=0.0, exit_code=0)
+    record = app.wait_for_transfer(run_id, TransferState.retrieved)
+
+    assert record.execution is not None
+    assert record.execution.execution is ExecutionState.completed
+    log = app.app.jobs.results_folder(record) / "log"
+    assert "no reports: composeui_hpc_worker.py" in log.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("machine", ["server"], indirect=True)  # local is the first machine
@@ -382,9 +419,13 @@ def test_a_retry_refused_is_shown_and_forgotten(
     app = open_app()
     run_id = app.run("server", steps=1, exit_code=3)
     app.wait_for_transfer(run_id, TransferState.retrieved)
+    app.select(run_id)
+    progress = app.main_view.pages.runs.tabs.progress.progress
+    app.wait(lambda: str(progress.label.text) == "1 / 1 · Solving")
     app.app.remove_machine("server")  # no run holds it: its results are retrieved
 
     app.select(run_id)
+    assert str(progress.label.text) == "The solver has reported no progress."
     app.main_view.pages.runs.tabs.details.details.buttons.retry.clicked.emit()
 
     message = app.main_view.notification.message
@@ -421,6 +462,7 @@ def test_test_connection_tells_how_to_install_the_solver_on_a_server(
     assert commands == [
         f"ssh server 'mkdir -p {solver.parent}'",
         f"scp {example.SOLVER} server:{solver}",
+        f"scp {example.worker_file()} server:{solver.with_name(example.WORKER_NAME)}",
         f"ssh server 'chmod +x {solver}'",
     ]
 
@@ -464,10 +506,14 @@ def test_the_install_commands_reach_the_machine_s_shell_quoted() -> None:
     solver = "/opt/fake solver's/bin/fake-solver"
 
     help_lines = example.install_help(machine, environment)
-    mkdir, scp, chmod = (shlex.split(line.text) for line in help_lines if line.is_command)
+    mkdir, scp, scp_worker, chmod = (
+        shlex.split(line.text) for line in help_lines if line.is_command
+    )
 
     # ssh joins its arguments, and the machine's shell splits them again
     assert mkdir[:2] == ["ssh", "alice@server"]
     assert shlex.split(" ".join(mkdir[2:])) == ["mkdir", "-p", "/opt/fake solver's/bin"]
     assert shlex.split(" ".join(chmod[2:])) == ["chmod", "+x", solver]
     assert scp == ["scp", str(example.SOLVER), f"alice@server:{solver}"]
+    worker = "/opt/fake solver's/bin/composeui_hpc_worker.py"
+    assert scp_worker == ["scp", str(example.worker_file()), f"alice@server:{worker}"]

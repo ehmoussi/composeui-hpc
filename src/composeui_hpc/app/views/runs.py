@@ -34,6 +34,7 @@ from composeui_hpc.app.jobs import (
     LogConnection,
     LogEvent,
     LogGone,
+    LogReports,
     LogStream,
     LogText,
     can_cancel,
@@ -289,10 +290,14 @@ class RunLog(VerticalView):
     "Connection lost, reconnecting…" above the log, and the log goes on where it stopped. Once
     the run folder is gone from the machine, the log comes from its copy on this computer, or
     the view says that there is none.
+
+    ``reported`` gives what the solver reports in its log, whose lines the console leaves out:
+    connect it to ``RunProgress.show``.
     """
 
     notice: LabelView = child(LabelView, is_visible=False)
     console: ConsoleView = child(ConsoleView, max_lines=10_000)
+    reported: Signal[LogReports] = Factory(Signal[LogReports])
 
     @override
     def __attrs_post_init__(self) -> None:
@@ -309,6 +314,7 @@ class RunLog(VerticalView):
         """Show the log of ``stream``'s run from its start, in place of the log shown."""
         self.console.clear()
         self.notice.is_visible = False
+        self.reported.emit(LogReports((), restarts=True))
         self.task.start_latest(stream)
 
     def stop(self) -> None:
@@ -316,8 +322,12 @@ class RunLog(VerticalView):
         self.task.cancel()
 
     def _show(self, event: LogEvent) -> None:
+        if self.task.is_canceled:
+            return  # it came before the stream saw the stop: the run is no longer followed
         if isinstance(event, LogText):
             self.console.append(event.text)
+        elif isinstance(event, LogReports):
+            self.reported.emit(event)
         elif isinstance(event, LogConnection):
             self._show_connection(event)
         elif isinstance(event, LogGone):

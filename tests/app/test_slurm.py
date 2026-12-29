@@ -11,16 +11,18 @@ from typing import TYPE_CHECKING
 import attrs
 import pytest
 
+from composeui_hpc.app import LogReports, LogText, stream_log
 from composeui_hpc.app.views.details import detail_rows
-from composeui_hpc.runner.model import ExecutionState, Slurm, TransferState
+from composeui_hpc.runner.model import Command, ExecutionState, Slurm, TransferState
+from composeui_hpc.runner.reports import Progress
 from composeui_hpc.testing import fake_slurm
-from tests.app.runs import GATE, App, stop_apps
+from tests.app.runs import GATE, App, request, stop_apps
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
 
-    from composeui_hpc.app import RunRecordTable
+    from composeui_hpc.app import LogEvent, RunRecordTable
     from composeui_hpc.runner.model import Machine
     from composeui_hpc.testing import FakeSlurm
 
@@ -70,6 +72,24 @@ def test_a_run_waits_in_slurm_s_queue_then_its_results_come_back(
     cluster.wait_for_transfer(run_id, TransferState.retrieved)
     assert cluster.case is not None
     assert (cluster.case / "results" / run_id / "result.json").exists()
+
+
+@pytest.mark.parametrize("machine", ["ssh"], indirect=True)
+def test_the_reports_of_a_run_of_a_cluster_come_with_its_log(cluster: App) -> None:
+    """The job's output is the run's log, as on a plain machine."""
+    code = "from composeui_hpc.runner.worker import *; report_progress(1, 2); print('text')"
+    started = attrs.evolve(request(), command=Command(sys.executable, ("-c", code)))
+    run_id = cluster.outcome(cluster.jobs.run(started))
+    assert isinstance(run_id, str)
+    events: list[LogEvent] = []
+
+    job = cluster.main_view.jobs.start(stream_log, cluster.jobs.log(run_id))
+    job.progress.connect(events.append)
+
+    assert cluster.outcome(job) is None
+    # the text and the report can come in one piece of the log, or in two: in either order
+    assert LogReports((Progress(1, 2),)) in events
+    assert "".join(event.text for event in events if isinstance(event, LogText)) == "text\n"
 
 
 @pytest.mark.parametrize("machine", ["ssh"], indirect=True)
