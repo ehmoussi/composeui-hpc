@@ -42,10 +42,33 @@ autodoc_class_signature = "separated"
 intersphinx_mapping = {"python": ("https://docs.python.org/3", None)}
 
 html_theme = "furo"
-# each image opens at its own size in a popup, on a click
 html_static_path = ["_static"]
+templates_path = ["_templates"]
+# each image opens at its own size in a popup, on a click
 html_js_files = ["images.js"]
-html_css_files = ["images.css"]
+html_css_files = ["images.css", "github.css"]
+html_favicon = "_static/composeui-icon.svg"
+html_sidebars = {
+    "**": [
+        "sidebar/brand.html",
+        "sidebar/github.html",
+        "sidebar/search.html",
+        "sidebar/scroll-start.html",
+        "sidebar/navigation.html",
+        "sidebar/ethical-ads.html",
+        "sidebar/scroll-end.html",
+        "sidebar/variant-selector.html",
+    ],
+}
+# the logos already hold the name, so the sidebar doesn't repeat it under them; the colors are
+# those of ComposeUI's site
+html_theme_options = {
+    "light_logo": "composeui-hpc-logo-light.svg",
+    "dark_logo": "composeui-hpc-logo-dark.svg",
+    "sidebar_hide_name": True,
+    "light_css_variables": {"color-brand-primary": "#141615", "color-brand-content": "#2f5f8a"},
+    "dark_css_variables": {"color-brand-primary": "#f1f3f0", "color-brand-content": "#86aad6"},
+}
 html_title = "ComposeUI HPC: send long computations to a server, and get the results back later"
 
 # The guides link to the repository's files (`../ROADMAP.md`, `../examples/solver.py`), which
@@ -54,6 +77,7 @@ _DOCS_REF = environ.get("COMPOSEUI_HPC_DOCS_REF", "main")
 REPOSITORY_URL = environ.get(
     "COMPOSEUI_HPC_REPOSITORY_URL", "https://github.com/ehmoussi/composeui-hpc"
 )
+html_context = {"repository_url": REPOSITORY_URL}
 _RELATIVE_LINK = re.compile(r"\]\((\.\./[^)\s]*)\)")
 
 
