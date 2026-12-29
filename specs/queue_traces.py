@@ -16,7 +16,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Optional
 from unittest import mock
 
-from bookings_traces import DEADLINE_S, UNTIL_END, own_home
+from bookings_traces import DEADLINE_S, UNTIL_END, own_home, wait_for_run_sh
 from records_traces import Computer
 
 from composeui_hpc.app import checks as checks_module
@@ -54,7 +54,8 @@ class _Trace:
             tmpdir=PurePosixPath(home),
             environments=(Environment(name="any", path=PurePosixPath("/usr")),),
         )
-        Path(machine.workspace).mkdir()
+        self.workspace = Path(machine.workspace)
+        self.workspace.mkdir()
         self.app = Computer("laptop", home, lambda: machine)
         #: the ID of each run of the spec: a small run that starts again is another run
         self.runs: dict[str, str] = {}
@@ -163,10 +164,11 @@ class _Trace:
         self.log("End", name)
 
     def stop(self) -> None:
-        """Close the app, and end what a failed trace left: its commands watch their folders."""
+        """End the runs that go on, close the app, then wait for the end of each `run.sh`."""
         for name in self.runs:
             (self._folder(name) / "end").touch()
         self.app.close()
+        wait_for_run_sh(self.workspace)
 
 
 def _two_run_and_big_waits(trace: _Trace) -> None:
