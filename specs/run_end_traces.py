@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, ClassVar, Optional
 
-from bookings_traces import DEADLINE_S, goes_on, own_home, wait_until
+from bookings_traces import DEADLINE_S, goes_on, own_home, wait_for_run_sh, wait_until
 
 from composeui_hpc.runner.model import (
     Command,
@@ -200,9 +200,10 @@ class _Trace:
         self.log()
 
     def stop(self) -> None:
-        """End what a failed trace left."""
+        """End what a failed trace left, and wait for the last write of `run.sh`."""
         self.let_end(0)
         self.provider.cancel(self.ref)
+        wait_for_run_sh(self.folder.parent)
 
     def let_end(self, code: int) -> None:
         """Let the command end with `code`."""

@@ -426,6 +426,15 @@ def goes_on(file: Path) -> bool:
     return stat.rpartition(")")[2].split()[0] not in {"Z", "X"}
 
 
+def wait_for_run_sh(workspace: Path) -> None:
+    """Wait until the `run.sh` of each run of `workspace` has ended.
+
+    Until then, it writes in its run folder, which can't be removed. A run that never started has
+    no `pid`, and nothing to wait for.
+    """
+    wait_until(lambda: not any(goes_on(pid) for pid in workspace.glob("*/pid")))
+
+
 def _waits_for(lock: Path) -> bool:
     """Return whether a `flock` command waits for `lock`, which is held, as descriptor 9."""
     for process in Path("/proc").glob("[0-9]*"):

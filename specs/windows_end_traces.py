@@ -310,6 +310,8 @@ def record(folder: Path) -> list[Path]:
                 for watcher in system.watchers.values():
                     watcher.killed.set()
                 system.jobs_end.set()
+                for watcher in system.watchers.values():
+                    wait_until(watcher.ended)  # it can still write in the folder, and end its job
         file = folder / f"{name}.jsonl"
         file.write_text("".join(json.dumps(line) + "\n" for line in trace.lines), "utf-8")
         files.append(file)

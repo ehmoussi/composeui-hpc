@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 from unittest import mock
 
 import attrs
-from bookings_traces import UNTIL_END, own_home
+from bookings_traces import UNTIL_END, own_home, wait_for_run_sh
 from records_traces import Computer
 
 from composeui_hpc.app.records import RunRecordTable
@@ -158,12 +158,14 @@ class _Trace:
         return self.app.jobs.provider("machine").stored_runs().runs[0]
 
     def stop(self) -> None:
-        """End the run, then close the apps."""
+        """End the run, close the apps, then wait for the end of its `run.sh`."""
         for workspace in self.workspaces.values():
             for folder in workspace.glob("*/request.json"):
                 (folder.parent / "end").touch()
         self.app.close()
         self.desk.close()
+        for workspace in self.workspaces.values():
+            wait_for_run_sh(workspace)
 
 
 def _start(trace: _Trace) -> None:
