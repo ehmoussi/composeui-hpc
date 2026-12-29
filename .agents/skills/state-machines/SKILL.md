@@ -66,6 +66,8 @@ Do these steps before you write the code, and keep the table in your notes or in
 4. **List what must never be true together:** two runs on the same cores, a remote copy removed
    while a file is not retrieved, a run started twice after a crash, a dropped connection shown as
    a failed run.
+5. **Decide whether the change needs a TLA+ spec:** `AGENTS.md`, "Start with the TLA+ spec", says
+   when. If it does, write the spec from this table now, before the plan and the code.
 
 For example, a run on a plain machine, in part (ROADMAP §9, §11, §13):
 
@@ -174,10 +176,10 @@ skill: each test must fail without the fix, for the intended reason.
 - **Close and reopen the app in each phase:** sending, waiting, running, ended and not retrieved,
   retrieving. Kill the process without `exit_code`. These are the cases of ROADMAP §16.
 - **Test an event against each state that it can reach,** not only the normal order.
-- **Check a protocol between machines with a TLA+ spec,** when several processes share files and
-  a wrong order is rare or silent, such as `specs/Bookings.tla`. The checker tries every order,
-  also those that no table names. Say in the spec what it leaves out and what it assumes.
-  `AGENTS.md`, "Testing", says how the specs are kept true to the code.
+- **Check the order between several actors with a TLA+ spec** (step 5 of "Write the table"), such as
+  `specs/Bookings.tla`. The checker tries every order, also those that no table names. Say in
+  the spec what it leaves out and what it assumes. `AGENTS.md`, "Testing", says how the specs are
+  kept true to the code.
 - **Use a `RuleBasedStateMachine` when states combine,** such as bookings on a fake clock, or a
   run's execution and transfer states. See "Property-based tests (Hypothesis)" in the
   `test-audit` skill.

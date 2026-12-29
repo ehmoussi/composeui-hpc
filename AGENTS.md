@@ -193,10 +193,45 @@ docs/              # the guides, the API reference and the screenshots (built)
 - Put imports only needed for typing under `if TYPE_CHECKING:`.
 - Match the existing comment density: brief docstrings, comments explain *why*.
 
+## Start with the TLA+ spec
+
+When a change needs a TLA+ spec, start with the spec, without being asked: before the plan, the code
+and the tests. The model checker then finds a wrong order of events while the design is still easy
+to change.
+
+- **A change needs a spec** when several actors read or change the same state, and a wrong order of
+  their steps can lose results, start a run twice, show a wrong state, or leave a file, a process or
+  a booking behind. The actors can be two apps, two computers, two jobs of an app, or a run and its
+  cancel. They can also be one process that a crash or a dropped connection interrupts, and the
+  cleanup or the retry that comes after it. For example, a cleanup removes a file that a run is
+  about to read.
+- **It needs none** for a pure function, a view, a text, or a state that a single thread reads and
+  changes and that no interruption leaves half done. Nor does a change to code that a spec models,
+  when the steps and their order stay the same. When you hesitate, write the table of the
+  `state-machines` skill: the change needs a spec when a "cannot happen" or an "ignore" of the table
+  relies on an order between actors, and a wrong answer there has one of the effects above.
+- **Extend the spec that models this state,** if there is one ("Testing" lists them). Else write a
+  new one, with its `.cfg`. For a bug, first make the checker find it in the spec.
+- **Turn off each rule that the design relies on,** with a constant such as `OneCommand` of
+  `specs/Bookings.cfg`: the check must then fail. Else the rule isn't needed, or the spec doesn't
+  check it.
+- **Check a draft alone,** with `specs/vendor/everystate-*/everystate -config specs/Name.cfg
+  specs/Name.tla`. `make specs` downloads everystate. It also compares the specs with the code, so
+  it can fail until the code follows the new design.
+- **A draft needs no permission.** Commit it with the code, once the plan is approved. The plan says
+  in plain words what the spec checks, which wrong orders the checker found, how the design avoids
+  them, and what the spec leaves out. For a new spec, it also names the recorder to add to
+  `RECORDERS` of `specs/check_specs.py`, and the documents that describe the specs. When the change
+  touches code that holds state over time and needs no spec, the plan says why in one line.
+- **Refine the spec while you write the code.** When the code needs a step, a state or a failure
+  that the spec doesn't have, change the spec and check it again, then write the code. "Testing"
+  says how to keep the spec true to the code.
+
 ## Plan before you change the code
 
 Before you change code, tests or documentation, give the user a plan and wait for their
-approval. For a bug fix, the plan is the cause that you found, the fix, and its test.
+approval. For a bug fix, the plan is the cause that you found, the fix, and its test. Only the draft
+of a TLA+ spec comes before the plan (see "Start with the TLA+ spec").
 
 The user does not have the code or the documents in mind. Write the plan so that they can judge
 it without them:
@@ -344,7 +379,7 @@ this order, in the same message as the question:
 ## Permission for documentation and tests
 
 - Ask the user for explicit permission before creating, editing, moving, or deleting
-  documentation or tests.
+  documentation or tests. The draft of a TLA+ spec needs none (see "Start with the TLA+ spec").
 - Permission to implement a feature or fix a bug does not authorize documentation or test
   changes. Ask first when those changes are needed by the rules below.
 - A plan or a fix that the user approves covers its tests and documentation, when the proposal
