@@ -1590,8 +1590,9 @@ from the first version:
   process's cores checked; a run ended by its time limit; one killed by the memory cap, or
   `uncapped` in cgroup v1; `TMPDIR` honored; a run followed by a second app instance. Marked, so
   that they're skipped without it.
-- **The TLA+ specs** of `specs/` model a protocol that several machines, apps or sessions share,
-  where a wrong order of events is rare and silent. A model checker tries every order. The first
+- **The TLA+ specs** of `specs/` model a state that several actors read or change, such as machines,
+  apps, sessions, or a run and its cancel, or that a crash can leave half done. A wrong order of
+  events there is rare and silent. A model checker tries every order. The first
   one, `Bookings.tla`, holds the core bookings and the start of a run (section 9): two runs never
   share a core, and a command never starts twice. A run whose processes have all ended frees its
   core, and one that computes keeps it, also killed or canceled. The spec leaves out a process with
