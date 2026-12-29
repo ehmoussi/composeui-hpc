@@ -29,7 +29,8 @@ release until version 1.0.
   `fake_ssh`.
 - **The documentation site has the pages of the latest release** beside those of `main`: choose the
   version in the menu "Documentation version". The pages of `main` describe changes that no release
-  has yet.
+  has yet. A coding agent finds the right page with the site's index,
+  <https://ehmoussi.github.io/composeui-hpc/llms.txt>.
 
 ### Changed
 

@@ -118,7 +118,8 @@ def test_a_link_to_the_site_without_a_target_is_reported(
     site.mkdir()
     (site / "index.html").write_text("<h1>Home</h1>", encoding="utf-8")
     (site / "runs.html").write_text('<h2 id="start">Start</h2>', encoding="utf-8")
-    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "_site").mkdir(parents=True)
+    (tmp_path / "docs" / "_site" / "llms.txt").write_text("", encoding="utf-8")
     (tmp_path / "CHANGELOG.md").write_text("", encoding="utf-8")
     (tmp_path / "README.md").write_text(
         f"See <{SITE_URL}>, or {SITE_URL}runs.html.\n[a]({SITE_URL}stable/runs.html#start)\n"

@@ -1,9 +1,9 @@
 """Check the links to the site by its full address, which Sphinx doesn't check.
 
-The README, which PyPI shows too, the changelog and the guides can link to the site's pages by
-their address. Each link must reach a page of the built site, and its anchor. A broken link is a
-warning, which `make docs` makes an error. The built pages' anchors count, not GitHub's: a heading
-with an apostrophe, such as "row's", gives `row-s`.
+The README, which PyPI shows too, the changelog, `llms.txt` and the guides can link to the site's
+pages by their address. Each link must reach a page of the built site, and its anchor. A broken
+link is a warning, which `make docs` makes an error. The built pages' anchors count, not GitHub's:
+a heading with an apostrophe, such as "row's", gives `row-s`.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 LOGGER = logging.getLogger(__name__)
 
 #: the files outside the guides that link to the site, from the repository's root
-OUTSIDE_FILES = ("README.md", "CHANGELOG.md")
+OUTSIDE_FILES = ("README.md", "CHANGELOG.md", "docs/_site/llms.txt")
 #: a link to the site, to the pages of main or to the stable ones: both are checked in main's
 SITE_LINK = re.compile(r"https://ehmoussi\.github\.io/composeui-hpc/(?:stable/)?([^\s)`\"'<>]*)")
 

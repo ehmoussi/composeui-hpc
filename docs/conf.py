@@ -58,6 +58,9 @@ intersphinx_mapping = {"python": ("https://docs.python.org/3", None)}
 html_theme = "furo"
 html_static_path = ["_static"]
 templates_path = ["_templates"]
+# copied as it is to the site's root: llms.txt, for language models (https://llmstxt.org).
+# It describes `main`, so stable/ has none
+html_extra_path = ["_site"] if _DOCS_REF == "main" else []
 # each image opens at its own size in a popup, on a click
 html_js_files = ["images.js", "versions.js"]
 html_css_files = ["images.css", "github.css", "versions.css"]
