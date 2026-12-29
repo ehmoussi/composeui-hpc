@@ -128,20 +128,21 @@ coverage of lines and branches.
 
 A model checker finds an order of events that no test tries. `specs/` holds TLA+ specs: models of a
 state that several actors read or change, such as machines, apps, sessions, or a run and its cancel,
-or that a crash can leave half done. `specs/Bookings.tla` models the core bookings, the start
-of a run and how its end frees its cores. `specs/RunFolder.tla` models a run
-folder from its send to its removal, with the takeovers and the cancels. `specs/Records.tla` models
-what the apps of two computers record of a run, and what they decide from it. `specs/Retries.tla`
-takes the same steps with a second attempt. `specs/Retrieval.tla` models the files of an ended run,
-from its machine to the studies, and `specs/TwoApps.tla` takes the same steps with a second app on
-the computer. `specs/Queue.tla` models the line of the runs that wait for their cores, and "Start
-next". It also checks that the run started next starts in the end, not only that nothing wrong
-happens. `specs/MachineEdit.tla` models the edit of a machine while a run starts on it, is taken
-over or is followed again. `specs/RunEnd.tla` models the end of a run, by itself, at its time limit
-or by cancels, and the state that shows it. `specs/SlurmStart.tla` and `specs/SlurmEnd.tla` model
-the start and the end of a run on a SLURM cluster. `specs/WindowsStart.tla` and
-`specs/WindowsEnd.tla` model the start and the end of a run of this computer under Windows. The
-first comment of each spec says what it leaves out and what it assumes.
+or that a crash can leave half done. `specs/Bookings.tla` models the core bookings, the start of a
+run and how its end frees its cores. `specs/RunFolder.tla` models a run folder from its send to its
+removal, with the takeovers and the cancels. `specs/Inputs.tla` models the inputs that a machine
+keeps for the next runs. `specs/Records.tla` models what the apps of two computers record of a run,
+and what they decide from it. `specs/Retries.tla` takes the same steps with a second attempt.
+`specs/Retrieval.tla` models the files of an ended run, from its machine to the studies, and
+`specs/TwoApps.tla` takes the same steps with a second app on the computer. `specs/Queue.tla` models
+the line of the runs that wait for their cores, and "Start next". It also checks that the run
+started next starts in the end, not only that nothing wrong happens. `specs/MachineEdit.tla` models
+the edit of a machine while a run starts on it, is taken over or is followed again.
+`specs/RunEnd.tla` models the end of a run, by itself, at its time limit or by cancels, and the
+state that shows it. `specs/SlurmStart.tla` and `specs/SlurmEnd.tla` model the start and the end of
+a run on a SLURM cluster. `specs/WindowsStart.tla` and `specs/WindowsEnd.tla` model the start and
+the end of a run of this computer under Windows. The first comment of each spec says what it leaves
+out and what it assumes.
 
 - **`make specs` checks each spec in every state that it can reach,** with everystate, a TLA+ model
   checker without Java. The spec's `.cfg` file names the properties to check.
@@ -149,16 +150,17 @@ first comment of each spec says what it leaves out and what it assumes.
   `\* checked: N distinct states, depth D`. `make specs` fails on other numbers. Change the line
   with the spec: a checker that misses states would pass a broken spec.
 - **Then `make specs` compares the code with the spec.** `specs/bookings_traces.py`,
-  `specs/run_folder_traces.py` and `specs/run_end_traces.py` record runs of the real
-  `PlainProvider`, in a `HOME` of their own. `specs/records_traces.py` and `specs/retries_traces.py`
-  do so for the `RunJobs` of two computers, `specs/retrieval_traces.py` for the sessions of an app,
-  `specs/two_apps_traces.py` for two apps, `specs/queue_traces.py` for the line of an app, and
-  `specs/machine_edit_traces.py` for an app whose machine is edited. `specs/windows_start_traces.py`
-  and `specs/windows_end_traces.py` record the real `WindowsProvider` and its watcher, on the fake
-  Windows of `tests/windows/fake.py`. `specs/slurm_start_traces.py` and `specs/slurm_end_traces.py`
-  record the real `SlurmProvider`, on the fake SLURM. `specs/retrieval_traces.py` and
-  `specs/two_apps_traces.py` run on both providers. Then everystate checks that the spec allows
-  each. A run that it refuses means that the spec no longer describes the code.
+  `specs/run_folder_traces.py`, `specs/inputs_traces.py` and `specs/run_end_traces.py` record runs
+  of the real `PlainProvider`, in a `HOME` of their own. `specs/records_traces.py` and
+  `specs/retries_traces.py` do so for the `RunJobs` of two computers, `specs/retrieval_traces.py`
+  for the sessions of an app, `specs/two_apps_traces.py` for two apps, `specs/queue_traces.py` for
+  the line of an app, and `specs/machine_edit_traces.py` for an app whose machine is edited.
+  `specs/windows_start_traces.py` and `specs/windows_end_traces.py` record the real
+  `WindowsProvider` and its watcher, on the fake Windows of `tests/windows/fake.py`.
+  `specs/slurm_start_traces.py` and `specs/slurm_end_traces.py` record the real `SlurmProvider`, on
+  the fake SLURM. `specs/retrieval_traces.py` and `specs/two_apps_traces.py` run on both providers.
+  Then everystate checks that the spec allows each. A run that it refuses means that the spec no
+  longer describes the code.
 - **everystate is downloaded once** into `specs/vendor/`, which is not committed. Its version and
   the SHA-256 of its archives are in the `Makefile`: change them together.
 - **CI also checks the specs with TLC,** TLA+'s first model checker. It must find the same numbers.

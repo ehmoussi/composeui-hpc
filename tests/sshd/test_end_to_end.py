@@ -7,6 +7,7 @@ fake ``ssh``.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
@@ -468,9 +469,39 @@ def test_a_run_continues_an_earlier_one_from_a_copy_of_its_files(provider: Plain
     )
 
 
+def test_an_input_that_the_machine_kept_reaches_the_next_run_without_a_send(
+    provider: PlainProvider, tmp_path: Path
+) -> None:
+    """The server's own ``python3`` keeps it and copies it, and the next command reads it."""
+    case = tmp_path / "study"
+    case.mkdir()
+    (case / "mesh.med").write_bytes(b"\x01" * (2 * 1024**2))
+    inputs = build_file_list(case)
+    command = Command("sha256sum", ("../inputs/mesh.med",))
+    provider.send(_attempt(provider, command, Resources()), inputs)
+    sent: list[int] = []
+    second = _attempt(provider, command, Resources(), run_id="run-2")
+
+    provider.send(second, inputs, sent.append)
+    ref = _on_its_cores(provider, second)
+
+    _wait_for_state(provider, ref, ExecutionState.completed)
+    assert _log(provider, ref).startswith(
+        hashlib.sha256((case / "mesh.med").read_bytes()).hexdigest()
+    )
+    # the tar stream that follows holds no file: its end alone, a few kB
+    assert 2 * 1024**2 in sent
+    assert max(sent) < 2 * 1024**2 + 100_000
+
+
 def _launched(provider: PlainProvider, attempt: Attempt) -> RunRef:
     """Send and start a run without inputs; wait for the cores another test holds, if any."""
     provider.send(attempt)
+    return _on_its_cores(provider, attempt)
+
+
+def _on_its_cores(provider: PlainProvider, attempt: Attempt) -> RunRef:
+    """Start a run already sent; wait for the cores another test holds, if any."""
     deadline = time.monotonic() + DEADLINE_S
     while True:
         ref = _started(lambda: provider.launch(attempt))

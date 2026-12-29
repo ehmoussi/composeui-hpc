@@ -48,6 +48,7 @@ The fields of a machine:
 | `retrieve_choose_mb` | Above this size, the user chooses the results to retrieve | `2048` |
 | `remove_after_retrieval` | The app layer removes the run folder once everything is retrieved and is still on your computer, unless the request has `keep_on_machine` | `True` |
 | `workspace_warn_gb` | Above this size, the Machines screen warns that the workspace is large | `100` |
+| `keep_inputs_gb` | An SSH machine or a cluster keeps the big inputs of your runs up to this size, so that the next runs don't send them again. `0` keeps none. See [Send a big input once](transfers.md#send-a-big-input-once) | `10` |
 | `environments` | The solver installations of the machine | `()` |
 | `memory_cgroup` | A cgroup v2 folder that the machine's administrator gave the account, such as `/sys/fs/cgroup/runs`. Each run with a memory limit is capped in a cgroup of its own there. Without it, `systemd-run --user` caps the memory, where it works: it needs cgroup v2. See [Caps](how-runs-work.md#caps) | `None` |
 
@@ -55,8 +56,8 @@ The fields of a machine:
 machine's folders start with a drive instead. A machine with a relative one raises
 `MachinesError` when it is saved or loaded.
 
-The size settings are for the app's dialogs: the runner layer stores them, and the app applies
-them.
+The other size settings are for the app's dialogs: the runner layer stores them, and the app applies
+them. The runner layer applies `keep_inputs_gb` itself.
 
 Each kind has only its own fields, so a remote machine without an address can't be written:
 
@@ -246,7 +247,8 @@ of ComposeUI HPC wrote the file: the file is left alone, and the app asks the us
 - **Format 2:** with settings of the local machine.
 - **Format 3:** with versions read of the app's local environments.
 - **Format 4:** with a machine's `memory_cgroup`, whatever the local settings.
-- **Format 5:** with a SLURM cluster, whatever the rest.
+- **Format 5:** with a SLURM cluster, whatever the rest but the next line.
+- **Format 6:** with a machine whose `keep_inputs_gb` isn't the default.
 
 An older version of ComposeUI HPC leaves a file in a format newer than its own alone.
 
@@ -371,8 +373,9 @@ mine = shared.to_machine(
   any user name there.
 - **For a cluster, give `to_machine` the `account` too, if it needs one.** `cores` is still
   required, and is left out of the machine: give `hpc.ALL_CORES`.
-- **An export is in format 1,** in format 2 with a `memory_cgroup`, or in format 3 for a SLURM
-  cluster. An older version refuses a format newer than its own.
+- **An export is in format 1,** in format 2 with a `memory_cgroup`, in format 3 for a SLURM
+  cluster, or in format 4 with a `keep_inputs_gb` that isn't the default. An older version
+  refuses a format newer than its own.
 
 After an import, the user fills in the personal settings, then runs
 [Test connection](test-connection.md).

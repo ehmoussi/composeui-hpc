@@ -99,6 +99,7 @@ over the fake `ssh`.
 | 19 | `runner/windows/`, `app/`, `_pyinstaller/` | Test connection, the app and the packaged apps on this computer under Windows (done) |
 | 20 | `runner/providers/slurm.py`, `runner/slurm_remote.py` | Runs on a SLURM cluster: a command starts once at most, and its end is the true one (done) |
 | 21 | `runner/worker.py`, `runner/reports.py`, `app/views/progress.py` | A solver's progress and metrics show live, from its log (done) |
+| 22 | `runner/inputs.py`, `runner/inputs_remote.py` | A big input that the machine already has isn't sent again (done) |
 
 Steps 1 to 11 need no ComposeUI. After step 8 the runner is usable from a script, by any app.
 
@@ -312,11 +313,11 @@ Done: `runner/runfolder.py`.
 - `runner/watch_remote.py` is the script `watch.py` of the folder: it runs the command, ends it at
   its time limit or by a cancel, and writes how it ended. It is like the booking script of step 9:
   Python 3.6 or newer, the standard library, ASCII.
-- `create_run_folder(transport, request_file, script, *, timeout)`: one command makes the folder,
-  its `run/`, an empty `lock`, `holder`, `cannot_start`, `request.json`, `run.sh` and `watch.py`,
-  readable by the account only. The files come as a tar stream on standard input. It raises
-  `RunFolderExistsError` when the folder exists, and `RunFolderError` when it can't be made, such as
-  without a workspace.
+- `create_run_folder(transport, request_file, script, *, timeout, ...)`: one command makes the
+  folder, its `run/`, an empty `lock`, `holder`, `cannot_start`, `request.json`, `run.sh` and
+  `watch.py`, readable by the account only. The files come as a tar stream on standard input. It
+  raises `RunFolderExistsError` when the folder exists, and `RunFolderError` when it can't be made,
+  such as without a workspace.
 - The same command refuses an attempt that must not start (§10), with `RunFolderError`: the file
   `.never-sent-<name>` is there, an earlier attempt goes on, or a later one is on the machine.
   - Pitfall: two computers can make two attempts at once. Each makes its own folder first, with its
@@ -1022,9 +1023,9 @@ Done: `runner/transfers.py`, and the inputs in `PlainProvider.start`.
   `NotEnoughSpaceError` with both sizes.
 - `PlainProvider.start(attempt, inputs=None, progress=None)` makes the workspace if it is missing
   (`umask 077; mkdir -p`), checks its free space, makes the run folder, sends the inputs in one tar
-  stream, then starts `run.sh`. A send that fails removes the folder, so that a retry starts again
-  from the start (§11). The removal (`remove_failed_send`, step 11) keeps a run that a
-  computer took over meanwhile, also this one.
+  stream (step 22 leaves out those that the machine has), then starts `run.sh`. A send that fails
+  removes the folder, so that a retry starts again from the start (§11). The removal
+  (`remove_failed_send`, step 11) keeps a run that a computer took over meanwhile, also this one.
 - `list_results(transport, folder, *, timeout)` lists the files under the run folder's `run/`,
   with their sizes, as `RemoteFile`s. `find -printf '%s %P\0'` separates them with NUL, the only
   byte a name can't hold.
@@ -1372,6 +1373,7 @@ Done: `PlainProvider.stored_runs`, `stored_sizes`, `take_over`, `retrieve` and `
   kinds in one order; a view that shows them in one table sorts them again by `ref.folder`.
 - `PlainProvider.stored_sizes() -> StoredSizes` reads the disk space of each folder with `du`,
   in a command apart from the list: the `total`, the `folders` and their `size`, and `complete`.
+  `kept_inputs` is the part of the inputs of step 22.
 - Pitfall: `du` prints a size and exits with 1 when it can't read a part of a folder. So `du`
   runs once per folder: its exit code says which one wasn't read whole. `folders` leaves that
   one out, and `total` is then a minimum.
@@ -2403,6 +2405,60 @@ Pitfalls:
 Tests: `tests/test_reports.py` runs a copy of the worker module alone, and cuts a log anywhere.
 `tests/app/test_progress.py` shows real runs live, after drops and from the retrieved log.
 `tests/app/test_slurm.py` and `tests/app/test_windows.py` do it on their machines.
+
+### Step 22: the inputs that a machine keeps (§11)
+
+Done: `runner/inputs.py`, `runner/inputs_remote.py`, and the machine's `keep_inputs_gb`.
+
+- `KeptInputs(transport, workspace, study, most, timeout)` is what `send` uses:
+  `sizes(inputs)` before the run folder is made, `take(folder, inputs, sizes, progress)`, which
+  returns the files left to send, then `keep(folder, inputs, sent, check)`. `empty()` makes room
+  when the send lacks the space.
+- `inputs_remote.py` runs with `python3 -c`. Its modes are `sizes`, `take`, `keep`, `list` and
+  `empty`. The names go on its standard input, in JSON: a command line can't hold thousands of them.
+- `study_text(input_folder, computer)` names a study. Its SHA-256 names the study's folder in
+  `.inputs/`, and `study.json` there holds it.
+- `Provider.kept_inputs()` returns a `KeptStudy` for each study, and
+  `Provider.remove_kept_inputs(studies)` removes some, or all. `KeptInputsDialog` of
+  `app/views/kept.py` shows them, for the button "Remove kept inputs…" of the Machines screen.
+  `Remove` of the spec has this removal: it can come at any step.
+- `machines.json` with a `keep_inputs_gb` other than the default is in format 6, and an export in
+  format 4.
+- `specs/Inputs.tla` came first. Its constants are the rules of the code: turn one off, and the
+  check fails.
+
+Pitfalls:
+
+- **A `take` can outlive its send.** The script works in the run folder that it entered, and looks
+  before each block whether the folder of that path is still the same (`st_dev`, `st_ino`). By path,
+  it would write into the next try's folder. Without the look, it would keep the removal from
+  ending.
+- **A `take` can also start late,** once the next try has its folder: the look then finds nothing
+  wrong. The folder's file `send_id` tells the tries apart. An inode number can't: the next folder
+  can get the same one.
+- **`df` doesn't tell a quota.** A stream that fails, or a run folder that can't be made, removes
+  the inputs kept: without this, each try would fail as the first.
+- **The script stops before this computer gives up.** Once `take` has answered, only the tar stream
+  writes in the run folder. A `take` without an answer fails the try, which starts again in a new
+  folder. A `keep` without an answer fails nothing: it only reads there.
+- **A file can change while it is kept,** once the send stopped waiting and the command runs. The
+  copy gets its name from what was written, never from what this computer hashed.
+- **A `continue` in the script's loop skips the mark of a file taken.** A damaged copy that falls
+  through would be removed, then reported as taken: the run would lack its input.
+- **The folder of a study is made before a copy, never after.** Else a copy that goes on would bring
+  back a study that the user removed. It gets its name with `study.json` in it, so that the list can
+  name each folder.
+- **A study without inputs isn't always unused.** A copy can be going on for its first run: only a
+  study unused for a day goes when it is empty. A script makes the folder once it has an input to
+  copy, so that a full disk leaves no empty study.
+- **The last use of a study isn't that of its inputs.** Two studies share the date of an input that
+  is one file: the date of `study.json` is the study's own.
+- **A name can hold any byte.** The script encodes the names itself: Python 3.6 in the `C` locale
+  can't.
+
+Tests: `tests/test_inputs.py`, through the fake `ssh`, and `tests/sshd/` on a real one. A FIFO in
+the store holds a `take` while the test moves its run folder, or the study's.
+`tests/app/test_machine_views.py` has the dialog.
 
 ## 4. Working rhythm
 

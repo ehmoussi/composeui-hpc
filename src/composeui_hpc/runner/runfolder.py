@@ -405,6 +405,10 @@ class RunFolderExistsError(RunFolderError):
     """A run folder with this name exists already: draw a new run ID and try again."""
 
 
+class AttemptRefusedError(RunFolderError):
+    """The machine has space for the run folder, but the attempt must not start there."""
+
+
 def run_script(
     request_file: RequestFile,
     environment: Environment,
@@ -1008,6 +1012,7 @@ def create_run_folder(  # noqa: PLR0913 (each setting is a keyword argument)
     timeout: float,
     files: Optional[Mapping[PurePosixPath, bytes]] = None,
     slurm: bool = False,
+    send_id: Optional[str] = None,
 ) -> None:
     """Make the attempt's run folder, with ``request.json``, ``run.sh`` and ``watch.py``.
 
@@ -1018,7 +1023,8 @@ def create_run_folder(  # noqa: PLR0913 (each setting is a keyword argument)
     when the folder exists, and ``RunFolderError`` when it can't be made; a folder half made is
     removed. ``RunFolderError`` too for an attempt that a removal left never to send, while an
     earlier attempt of the run goes on, and when a later one is on the machine. ``slurm`` writes
-    the name of the run's SLURM job too, by which it is found.
+    the name of the run's SLURM job too, by which it is found. ``send_id`` tells this folder from
+    the one that another try of the send made under the same name: a file of this name holds it.
     """
     attempt = request_file.attempt
     folder = attempt.folder
@@ -1043,6 +1049,8 @@ def create_run_folder(  # noqa: PLR0913 (each setting is a keyword argument)
     )
     if slurm:
         members["slurm"] = f"{slurm_job_name(folder)}\n".encode()
+    if send_id is not None:
+        members["send_id"] = send_id.encode()
     completed = transport.run(
         [
             *("sh", "-c", _CREATE, "sh", str(folder)),
@@ -1056,7 +1064,7 @@ def create_run_folder(  # noqa: PLR0913 (each setting is a keyword argument)
         raise RunFolderExistsError(msg)
     error = completed.stderr.decode(errors="replace").strip()
     if completed.returncode == _EXIT_REFUSED:
-        raise RunFolderError(error)
+        raise AttemptRefusedError(error)
     if completed.returncode != 0:
         msg = f"The run folder {folder} couldn't be made: {error}"
         raise RunFolderError(msg)

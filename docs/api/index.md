@@ -60,6 +60,7 @@ transport
 providers
 runfolder
 transfers
+inputs
 bookings
 locks
 reports

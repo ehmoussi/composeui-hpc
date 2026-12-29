@@ -2973,6 +2973,87 @@ def test_the_sizes_may_take_longer_than_the_other_commands(
     assert _other(provider, "laptop", timeout=1).stored_sizes().total == 5 * _KB
 
 
+def test_the_inputs_kept_have_a_size_of_their_own_and_go_alone(provider: PlainProvider) -> None:
+    """The total counts them; the runs and their inputs stay."""
+    workspace = Path(provider.machine.workspace.as_posix())
+    run = _make_folder(provider)
+    _fill(_folder(run) / "inputs", 1000)
+    _fill(workspace / ".inputs", 3000)
+
+    before = provider.stored_sizes()
+    provider.remove_kept_inputs()
+    after = provider.stored_sizes()
+
+    assert 0 <= before.kept_inputs - 3000 * _KB < 100 * _KB
+    assert after.kept_inputs == 0
+    assert before.total - after.total == before.kept_inputs
+    assert before.folders == after.folders
+    assert [folder.ref for folder in after.folders] == [run]
+    assert not (workspace / ".inputs").exists()
+
+
+def test_an_input_kept_during_the_removal_doesn_t_stop_it(
+    provider: PlainProvider, on_path: Callable[[str, str], None]
+) -> None:
+    """A send adds one to the folder as ``rm`` empties it: none of the old ones stays."""
+    workspace = Path(provider.machine.workspace.as_posix())
+    store = workspace / ".inputs"
+    _fill(store, 10)
+    rm = shutil.which("rm")
+    # a send that still finds the folder adds an input each time that rm has emptied it
+    refuses = "{ echo Directory not empty >&2; exit 1; }"
+    on_path("rm", f'! touch {store}/new 2>/dev/null || {refuses}\nexec {rm} "$@"\n')
+
+    provider.remove_kept_inputs()
+
+    assert [path.name for path in workspace.iterdir()] == []
+
+
+def test_a_removal_of_the_inputs_kept_that_was_cut_is_finished_by_the_next(
+    provider: PlainProvider,
+) -> None:
+    """Their size still shows, so that the user can remove them."""
+    workspace = Path(provider.machine.workspace.as_posix())
+    _fill(workspace / ".inputs.removed.123", 1000)
+    _fill(workspace / ".inputs", 1000)
+
+    assert 0 <= provider.stored_sizes().kept_inputs - 2000 * _KB < 100 * _KB
+    provider.remove_kept_inputs()
+
+    assert provider.stored_sizes().total == 0
+
+
+def test_two_removals_of_the_inputs_kept_at_once_both_succeed(
+    provider: PlainProvider, on_path: Callable[[str, str], None]
+) -> None:
+    """The other one renames the folder just before this one does."""
+    workspace = Path(provider.machine.workspace.as_posix())
+    _fill(workspace / ".inputs", 10)
+    mv = shutil.which("mv")
+    on_path("mv", f'{mv} "$2" "$2.removed.other"\nexec {mv} "$@"\n')
+
+    provider.remove_kept_inputs()
+
+    assert list(workspace.iterdir()) == []
+
+
+def test_a_machine_that_keeps_no_inputs_lists_none(provider: PlainProvider) -> None:
+    """Such as this computer, or a server before its first big input."""
+    assert provider.kept_inputs() == ()
+
+
+@pytest.mark.parametrize("command", ["mv", "rm"])
+def test_inputs_kept_that_can_t_be_removed_say_why(
+    provider: PlainProvider, on_path: Callable[[str, str], None], command: str
+) -> None:
+    """Such as a disk that became read-only."""
+    _fill(Path(provider.machine.workspace.as_posix()) / ".inputs", 10)
+    on_path(command, "echo Read-only file system >&2; exit 1\n")
+
+    with pytest.raises(ProviderError, match="Read-only file system"):
+        provider.remove_kept_inputs()
+
+
 def test_an_empty_workspace_or_none_uses_no_space(provider: PlainProvider) -> None:
     """A new machine, before its first run: no sizes, and no error."""
     assert provider.stored_sizes() == StoredSizes()

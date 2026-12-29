@@ -134,10 +134,11 @@ from composeui_hpc.runner.windows.watcher import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping, Sequence
+    from collections.abc import Iterable, Iterator, Mapping, Sequence
     from datetime import datetime
 
     from composeui_hpc.runner.bookings import CoreCount
+    from composeui_hpc.runner.inputs import KeptStudy
     from composeui_hpc.runner.model import Attempt, EarlierInput, Machine, Resources, RunRequest
     from composeui_hpc.runner.transfers import ListedFile
 
@@ -846,6 +847,13 @@ class WindowsProvider:
                 ref = RunRef(machine=self.machine.name, folder=self.machine.workspace / entry.name)
                 folders.append(FolderSize(ref, size))
         return StoredSizes(total=total, folders=tuple(folders), complete=complete)
+
+    def kept_inputs(self) -> tuple[KeptStudy, ...]:
+        """Return none: this computer keeps no inputs, as a send to it is a copy already."""
+        return ()
+
+    def remove_kept_inputs(self, studies: Optional[Iterable[KeptStudy]] = None) -> None:
+        """Do nothing: this computer keeps no inputs."""
 
 
 def _path(path: PurePosixPath) -> Path:

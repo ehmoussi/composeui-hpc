@@ -30,6 +30,7 @@ SPECS = Path(__file__).resolve().parent
 #: `record(folder)` writes each run as a trace that `everystate conform` reads
 RECORDERS = {
     "Bookings": "bookings_traces",
+    "Inputs": "inputs_traces",
     "MachineEdit": "machine_edit_traces",
     "Queue": "queue_traces",
     "Records": "records_traces",
@@ -50,8 +51,10 @@ RECORDERS = {
 HIDDEN_STEPS = 4
 
 #: the end of a run takes more: run.sh starts watch.py, which starts the command, before a recorder
-#: can read anything. So does a SLURM job, from its submission to its command
+#: can read anything. So does a SLURM job, from its submission to its command. So does a send whose
+#: input the machine looks for, copies, or gets and keeps
 MORE_HIDDEN_STEPS = {
+    "Inputs": 7,
     "RunEnd": 6,
     "SlurmEnd": 8,
     "SlurmStart": 8,

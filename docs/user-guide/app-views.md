@@ -809,7 +809,8 @@ class App:
   - **Environments** holds a table, a row per environment, whose name and folder the user edits
     in place. The setup lines of the row selected are under it.
   - **Transfers** holds the compression, the sizes above which a send or a retrieval asks first,
-    the removal after retrieval, and "Warn when the workspace passes", in GB.
+    the removal after retrieval, "Warn when the workspace passes", in GB, and "Keep big inputs for
+    the next runs, up to", in GB.
 - **The dialog of a machine with runs locks its name, kind, address and workspace,** and names the
   runs. Remove is disabled.
 - **A run can start while the dialog is open:** check again with `check_change` in
@@ -879,8 +880,22 @@ cancels the read.
   reason, so a run launched from another computer shows it too.
 - **The screen reads the sizes of the folders too,** and shows the workspace's total under the
   table, such as "Your workspace on server holds 12.0 GB." Above the machine's "Warn when the
-  workspace passes", it says so as a warning, and asks the user to remove the runs that they no
-  longer need.
+  workspace passes", it says so as a warning, and asks the user to remove what they no longer
+  need. The text also gives the part of the inputs that the machine keeps, if any.
+- **"Remove kept inputs…" lists the studies whose inputs the machine keeps,** the last used first:
+  the input folder of their runs, their size, their last use, and the computer of the folder. The
+  user ticks those to remove, and sees the space that this frees. An input that a study not ticked
+  shares stays, so it frees nothing. See
+  [Remove the inputs of a study](transfers.md#remove-the-inputs-of-a-study).
+- **The user finds a study among many** with a search, by its folder or its computer, or with a
+  click on the header of a column, which sorts them. A study stays ticked while the search hides it,
+  and the removal takes it too: the text above the list says how many are hidden, such as "Studies
+  ticked: 2, 1 hidden by the search". The box of the header ticks only the studies shown. "Enlarge"
+  shows the list in the whole window. In a terminal, ComposeUI 0.7.0 updates this text at the next
+  tick, not during the search.
+- **The screen removes these inputs itself** in a job, and reads the sizes again: your app has
+  nothing to connect. The button is disabled when the machine keeps none, while the sizes are first
+  read, during a removal, and always for your computer. When the sizes can't be read, it is enabled.
 - **"Remove runs" acts on runs that your computer holds and that have ended,** and that no other app
   on your computer took over. It asks first,
   then emits `remove_runs_clicked`. `jobs.remove(runs)` removes them in a job.

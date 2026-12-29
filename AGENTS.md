@@ -18,7 +18,8 @@ the reference app `examples/app.py` (step 14), the app's files in the run folder
 inputs' paths (step 15), the local machine's settings (step 16), the local machine on
 Windows (step 17), the runs of this computer under Windows (step 18), Test connection, the app and
 the packaged apps there (step 19), the runs on a SLURM cluster (step 20), the progress and
-the metrics that a solver reports (step 21), and their tests.
+the metrics that a solver reports (step 21), the inputs that a machine keeps (step 22), and their
+tests.
 Some of the layout below is planned, not built: the command line and WSL.
 
 ## Setup
@@ -85,6 +86,8 @@ src/composeui_hpc/
     runfolder.py   # run.sh, request.json, the folder's creation (built)
     watch_remote.py  # watch.py of the run folder, run by the machine's python3 (built)
     transfers.py   # file lists, tar streams and their checks, the queue (built)
+    inputs.py      # the big inputs that a machine keeps for the next runs (built)
+    inputs_remote.py  # the script that keeps and gives them, run by the machine's python3 (built)
     bookings.py    # cores under flock, the queue of waiting runs (built)
     bookings_remote.py  # the booking script, run by the machine's python3 (built)
     locks.py       # file locks of this computer, which a crash releases (built)
@@ -99,7 +102,8 @@ src/composeui_hpc/
     checks.py      # RunChecks: the machines, and the service that checks their runs (built)
     jobs.py        # the ComposeUI jobs that drive the runner (built)
     views/         # the views (built: runs.py, machines.py, connection.py, transfers.py,
-                   # selector.py, resources.py, preview.py, details.py, progress.py, texts.py)
+                   # selector.py, resources.py, preview.py, details.py, progress.py, kept.py,
+                   # texts.py)
   cli.py           # the `composeui-hpc` command
 examples/          # the reference app (built: app.py) and its fake solver (built: solver.py)
 tests/             # unit, transport, provider contract (built: contract/), records and jobs
@@ -411,6 +415,9 @@ cases already known to matter are in `ROADMAP.md` §16.
   `RunFolder.tla` models a run folder from its send to its removal: `run.sh` in
   `runner/runfolder.py`, and `send`, `launch`, `cancel`, `take_over` and `remove` in
   `runner/providers/plain.py`.
+  `Inputs.tla` models the inputs that a machine keeps: `runner/inputs.py`,
+  `runner/inputs_remote.py`, `send` and `remove_kept_inputs` in `runner/providers/plain.py`, and
+  the `send_id` of `create_run_folder` in `runner/runfolder.py`.
   `Records.tla` models what the apps of two computers record of a run: the send, Open, the check,
   the takeover and the clicks of `app/jobs.py`, `app/checks.py`, and the rules of `app/records.py`.
   It models the attempts that the machine refuses too: `_CREATE` in `runner/runfolder.py`, and the

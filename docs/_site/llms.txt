@@ -16,7 +16,7 @@ These pages describe the `main` branch, which can have changes that no release h
 - [User guide](https://ehmoussi.github.io/composeui-hpc/user-guide.html): index of the pages below
 - [Machines and environments](https://ehmoussi.github.io/composeui-hpc/user-guide/machines.html): describe a machine, its environments and its cores, load and save `machines.json`, edit a machine while runs go on, share a machine with colleagues, and find a study's machine again
 - [Run and follow](https://ehmoussi.github.io/composeui-hpc/user-guide/runs.html): make a request, start a run, try it again, wait for cores, read its state, follow its log, report the progress of a solver, cancel it, cap its time, memory and cores, and handle the errors
-- [Send and retrieve](https://ehmoussi.github.io/composeui-hpc/user-guide/transfers.html): list and send the inputs, write the app's files, find an input on the machine, list and retrieve the results, take a file from an earlier run, and order the transfers
+- [Send and retrieve](https://ehmoussi.github.io/composeui-hpc/user-guide/transfers.html): list and send the inputs, send a big input once and remove those of a finished study, write the app's files, find an input on the machine, list and retrieve the results, take a file from an earlier run, and order the transfers
 - [Stored runs](https://ehmoussi.github.io/composeui-hpc/user-guide/stored-runs.html): list the runs kept on a machine and their sizes, take a run over from another computer, and remove a run
 - [In a ComposeUI app](https://ehmoussi.github.io/composeui-hpc/user-guide/app.html): a minimal app, then record, start, follow, retry, cancel and retrieve the runs with ComposeUI jobs, and find them again after Open
 - [The views](https://ehmoussi.github.io/composeui-hpc/user-guide/app-views.html): the run table and the log, the progress of a solver, the choice of a machine and its resources, the preview, the details and the files of a run, and the Machines screen
@@ -34,7 +34,7 @@ These pages describe the `main` branch, which can have changes that no release h
 
 ## Reference
 
-- [API reference](https://ehmoussi.github.io/composeui-hpc/api/index.html): the names of `hpc` by topic, and a page for each module, built from the docstrings (bookings, check, checks, cores, hooks, jobs, locks, machines, model, providers, records, reports, runfolder, serialization, testing, transfers, transport, views)
+- [API reference](https://ehmoussi.github.io/composeui-hpc/api/index.html): the names of `hpc` by topic, and a page for each module, built from the docstrings (bookings, check, checks, cores, hooks, inputs, jobs, locks, machines, model, providers, records, reports, runfolder, serialization, testing, transfers, transport, views)
 
 ## Contributing
 

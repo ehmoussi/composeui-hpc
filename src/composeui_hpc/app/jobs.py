@@ -100,6 +100,7 @@ if TYPE_CHECKING:
     from composeui_hpc.app.records import RunRecordTable
     from composeui_hpc.runner.check import CheckResult
     from composeui_hpc.runner.hooks import CheckHooks
+    from composeui_hpc.runner.inputs import KeptStudy
     from composeui_hpc.runner.locks import FileClaim
     from composeui_hpc.runner.model import Attempt, Machine, Resources, RunRequest
     from composeui_hpc.runner.providers.base import (
@@ -128,9 +129,11 @@ __all__ = [
     "can_retrieve",
     "check_connection",
     "check_reachable",
+    "read_kept_inputs",
     "read_results",
     "read_stored_runs",
     "read_stored_sizes",
+    "remove_kept_inputs",
     "stream_log",
 ]
 
@@ -580,6 +583,22 @@ def read_stored_sizes(job: Job[StoredSizes, None], provider: Provider) -> Stored
         return provider.stored_sizes()
     finally:
         job.raise_if_canceled()
+
+
+def read_kept_inputs(
+    job: Job[tuple[KeptStudy, ...], None], provider: Provider
+) -> tuple[KeptStudy, ...]:
+    """Return the studies whose inputs the provider's machine keeps: the function of a job."""
+    studies = provider.kept_inputs()
+    job.raise_if_canceled()
+    return studies
+
+
+def remove_kept_inputs(
+    _job: Job[None, None], provider: Provider, studies: tuple[KeptStudy, ...]
+) -> None:
+    """Remove the inputs that the machine keeps for ``studies``: the function of a job."""
+    provider.remove_kept_inputs(studies)
 
 
 def _interrupted(transfer: TransferState) -> bool:
@@ -1290,15 +1309,15 @@ class RunJobs:
         of the run by its ID, before ``run_files`` needs them.
 
         Return the job. Its result is the run's ID, also for a run that the user canceled: the
-        record says how the run stands. Its progress is the bytes of the inputs sent so far. It
-        fails with the reason when the run is refused or its send fails, and with
-        ``RunTakenOverError`` when another computer or app took the run over during its send, also
-        after a cancel: the run is then ``taken_over`` here. It fails with
+        record says how the run stands. Its progress is the bytes of the inputs sent so far, with
+        those that the machine had. It fails with the reason when the run is refused or its send
+        fails, and with ``RunTakenOverError`` when another computer or app took the run over during
+        its send, also after a cancel: the run is then ``taken_over`` here. It fails with
         ``RequestRefusedError`` after a cancel when another session took the run back during its
         send: the run goes on. It fails with ``RequestRefusedError`` too, and no run is made, when
-        the machine's name, address, workspace or kind changes during the checks, or the machine
-        is removed. Each call starts a run: two clicks start two. To cancel the run, call
-        ``cancel``, not the job's ``cancel``.
+        the machine's name, address, workspace or kind changes during the checks, or the machine is
+        removed. Each call starts a run: two clicks start two. To cancel the run, call ``cancel``,
+        not the job's ``cancel``.
         """
         return self._start_job(
             self._start,

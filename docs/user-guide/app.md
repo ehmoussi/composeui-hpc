@@ -346,9 +346,10 @@ it. In its thread, the job does these steps:
    follow](#start-and-follow). A launch that fails leaves the run sent, not failed. Once a check has
    read the launched run, `record.cores` gives the cores that it got, such as `8-15`.
 
-`job.finished` gives the run's ID, and `job.progress` the bytes sent so far. A run that the user
-canceled during its send finishes too, unless another computer or app, or another session of your
-app, took the run over: its record says how it stands. `jobs.transfer_progress` gives the bytes of
+`job.finished` gives the run's ID, and `job.progress` the bytes sent so far, with those
+that the machine already had. A run that the user canceled during its send finishes too, unless
+another computer or app, or another session of your app, took the run over: its record says how it
+stands. `jobs.transfer_progress` gives the bytes of
 each send with its run's ID and the total, for the run table.
 
 **The run gets the inputs of the click on Run.** A send can wait, and the user can change the case

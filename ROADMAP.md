@@ -1,6 +1,6 @@
 # ComposeUI HPC
 
-**Status:** the runner layer and the app layer are built (steps 1 to 21 of
+**Status:** the runner layer and the app layer are built (steps 1 to 22 of
 `docs/implementation-guide.md`). The command line and WSL are planned.
 **Date:** 2026-11-28 (fourth version).
 **Package:** `composeui-hpc`, import `composeui_hpc`. The name and the "companion" status are
@@ -120,7 +120,7 @@ app's folder layout.
 | Caps: the time limit, `systemd-run`, `taskset`, the MPI binding variables | The solver versions the app was tested with, and how to read one | `TESTED_VERSIONS` |
 | Core bookings under `flock` on the machine | Installing the solver | `install-solvers.sh` |
 | Sending and retrieving: exclusions, sizes, space, queue per machine, checks, `.partial` | Where results go, and what is done with them | `aster_runs/<run-id>/`, rewriting `result.json` |
-| The content-hash cache | The app's exclusion patterns | The study's profile |
+| The big inputs that a machine keeps, by their content | The app's exclusion patterns | The study's profile |
 | Machines and environments, export and import, Test connection's generic checks | The solver's checks (a hook of Test connection) | `run_aster` and `mpiexec` |
 | The remote run's files with a format version, stored runs, takeover | The app's history and results views | The history, the results view |
 | `remote.log` | What a diagnostic adds about the app | The request and the app's version |
@@ -299,6 +299,7 @@ A machine, in JSON:
   "retrieve_choose_mb": 2048,
   "remove_after_retrieval": true,
   "workspace_warn_gb": 100,
+  "keep_inputs_gb": 20,
   "memory_cgroup": "/sys/fs/cgroup/runs",
   "environments": [
     {"name": "stable", "path": "/opt/solver/18.1.0", "setup": []},
@@ -327,6 +328,9 @@ A machine, in JSON:
   export keeps it: it is the administrator's, the same for each account.
 - A cluster has the options of its runs in place of `cores`: `partition`, `account`, `qos`,
   `constraint` and `options`. A file with one is in format 5, and its export in format 3.
+- `keep_inputs_gb`, 10 by default, limits the inputs that an SSH machine or a cluster keeps for the
+  next runs (section 11). 0 keeps none. A file with another limit than the default is in format 6,
+  and its export in format 4.
 - An environment's `setup` lines run before anything else in it: `module load …`, `source …`.
 - The app's version probe reads each environment's version when the machine is tested. Versions
   are saved with the machine; a change at the next test is shown. The cores that the account may
@@ -564,6 +568,8 @@ class Provider(Protocol):
     def follow_log(self, ref: RunRef, offset: int = 0) -> tuple[str, ...]: ...  # an argv
     def stored_runs(self) -> StoredRuns: ...  # the workspace's run folders, read or not
     def stored_sizes(self, *, timeout=300) -> StoredSizes: ...  # each folder's disk space
+    def kept_inputs(self) -> tuple[KeptStudy, ...]: ...  # those of section 11, by study
+    def remove_kept_inputs(self, studies=None) -> None: ...  # or all, at any moment
     def take_over(self, ref: RunRef) -> Attempt: ...  # this computer holds the run now
     def results(self, ref: RunRef) -> RunResults: ...  # its files, and who retrieved them
     def retrieve(
@@ -1019,6 +1025,13 @@ On a SLURM cluster, `launched` says that `sbatch` was called, and there is no `p
   slurm.log       what SLURM itself prints about the job
 ```
 
+When the machine may have kept an input of the run, the folder also has `send_id`, which tells the
+tries of a send apart (section 11).
+
+Beside the run folders, the workspace holds `.inputs/`, the inputs kept for the next runs (section
+11). It is hidden, as the `.never-sent-` files are: the list of the stored runs leaves it out, and
+the workspace's total counts it.
+
 - **One folder per attempt.** A retry runs in `<workspace>/<run-id>.2/`, then `.3`: the first
   attempt keeps its folder, its holder and its results. Each folder is taken over, retrieved and
   removed apart.
@@ -1087,7 +1100,8 @@ it.
 - **Sizes.** The size of each folder, also one that can't be read, and the workspace's total,
   with a warning past the machine's `workspace_warn_gb`. They are read in a command of their
   own, after the list: on a large workspace it can be slow or pass its timeout, 5 minutes,
-  and the list must stay usable without them. Nothing is deleted without a click.
+  and the list must stay usable without them. No run is deleted without a click. The inputs that
+  the machine keeps go by themselves, or with "Remove kept inputs…" (section 11).
 - **The remote copy** is removed once everything is retrieved, if the machine says so. Otherwise
   "Remove remote copy". It is always kept while something isn't retrieved, or is no longer on this
   computer.
@@ -1115,9 +1129,11 @@ it.
      with their name;
    - above the machine's `send_confirm_mb`, a dialog shows the total and the biggest files, and
      asks to confirm; exclusions can be added from it;
-   - less free space in the workspace than the files refuses the run, with both sizes;
+   - less free space in the workspace than the files refuses the run, with both sizes, once the
+     inputs kept there are removed;
    - the app's own checks (Code_Aster Studio: absolute paths in `.comm` files).
-3. One tar stream through the transport, with a byte counter.
+3. The machine copies the big inputs that it kept from earlier sends (below). The others go in one
+   tar stream through the transport, with a byte counter.
 4. The app's files (Code_Aster Studio: the export with the inputs' paths on the machine), into
    `run/`, then `run.sh` and `request.json`.
 5. `state` becomes `sent`. The run then waits for its cores.
@@ -1134,6 +1150,64 @@ it.
   `failed`. The local `ssh` ends the stream and waits a few seconds for the remote `tar` before
   the removal, or `tar` would still write into the folder. A run canceled while it waits
   for its cores is `canceled`, and its folder goes as an ended run's does.
+
+### The inputs that a machine keeps
+
+A study often sends the same big file again, such as a mesh of 4 GB beside a case of a few kB. An
+SSH machine and a SLURM cluster keep the inputs of 1 MB or more in `<workspace>/.inputs/`. Each
+study has a folder there, and each input is under the SHA-256 of its content. So a file is known
+under another name, and in another study. On this computer, a send is a copy already: nothing is
+kept.
+
+1. Before the run folder is made, the machine says the sizes of what it keeps. The app hashes only
+   its files of these sizes. Without a big input, nothing is asked.
+2. The machine copies the inputs that it has into the run folder, and hashes what it writes. The app
+   sends the others.
+3. The machine copies the new big inputs into `.inputs/`, before `state` is `sent`.
+
+- **Copies, never hard links.** A command that writes in its input would change what the next runs
+  get, and the input of a run that goes on. The copy shares its blocks on XFS or btrfs.
+- **Each copy is checked as it is written.** One that the disk damaged is removed, and the file is
+  sent: a run never starts with another input than the one that its user sent.
+- **No lock.** A copy gets its name once it is whole, by a rename, and never changes. It can go at
+  any moment: a send that no longer finds it sends the file.
+- **A copy goes into the run folder of its own try.** After a dropped connection, the script can go
+  on while the next try makes a folder of the same name: it stops as soon as its folder is gone. On
+  a slow machine, it can also start once the next try has its folder. It then finds another
+  `send_id` there than its own, and does nothing.
+- **The limits.** An input that no run used for 30 days goes, then the oldest ones above the
+  machine's `keep_inputs_gb`. The inputs kept never take more space than they leave free, beyond
+  what the run still copies at its start from earlier runs. All this happens during a send with a
+  big input only. A limit of 0 removes them all at any send of files.
+- **A run comes first.** The inputs kept all go when a send lacks the space: too little free space,
+  a run folder that can't be made, or a stream that fails. They go too when the disk or the
+  account's quota is full as an input is kept. The free space of a disk doesn't tell the quota. So
+  the inputs kept can still take the space that a run's results need, or its copies from earlier
+  runs. Under a small quota, the user lowers `keep_inputs_gb`.
+- **The user removes the inputs of the studies that are finished,** with "Remove kept inputs…" on
+  the Machines screen, which shows the space that they take. Without it, those of a machine that
+  gets no more sends would stay. A choice by run would serve rarely: the run's folder is often gone,
+  and the runs of a study share their inputs.
+- **A study is the input folder of its runs,** on their computer: each run has one, and the app has
+  nothing to give. `study.json` holds both, in the study's folder. A study that moved is another
+  one. An app that makes a new folder for each run gets a line for each: a name that the app gives
+  could take the place of the folder later, without a change of the store.
+- **An input of two studies is one file,** with a hard link in both folders. The removal of one
+  study leaves it to the other. On a file system without hard links, it stays with the first study
+  only, and is sent again once that one goes.
+- **A study removed stays removed.** Its folder first gets another name, so that a copy that goes on
+  leaves nothing. A script makes the folder once, before its first copy, never after. But a send of
+  the study that is under way can still keep the files that it has yet to copy. The next send that
+  looks for its inputs, the next list or the next removal finishes a removal that was cut.
+- **Never needed.** A machine that can't keep an input, or give it, gets it as before. Two things
+  fail the try, which is then sent again: a connection that drops, and a copy into the run folder
+  without an answer in time.
+- **A cancel waits for the machine's copy at most for 1 GB,** or for one file when it is bigger: the
+  machine copies in batches.
+- **A send that is cut keeps nothing:** the next try sends everything that the machine didn't have.
+- **The size dialog shows the size of all the inputs:** it opens before the machine is asked.
+
+`Inputs.tla` checks these rules.
 
 ### The app's files and the inputs' paths
 
@@ -1404,6 +1478,8 @@ command that started in another folder than on a server.
 | The app stopped while sending | On Open, `failed` ("the app stopped while it sent the run"), and the remote folder removed. A machine that doesn't answer, or a run folder that another app locks: tried again at the next Open. A send that this app still runs is left alone, and its machine is checked. A run of a study never saved has no Open: "Take over" is enabled for it on the Machines screen. Take it over, cancel it, then remove it |
 | Another session or window of the app on this computer sends, launches or retrieves the run | Each transfer holds its attempt's claim, a file lock in the folder `<records' file>-transfers` beside the records' file, until its last state is written, and a retrieval until the folder that it removes is gone. Open and a check don't end, mark or retrieve a claimed attempt, and read the record again once they claim it. Open doesn't follow a run that another session sends: the session that sends it does, and this one at its next Open. The system releases the claim of an app that crashed, on Windows maybe a little later: its transfer is then a cut one. A cut send ends at the next Open; a cut retrieval goes on in an open session, about 2 s later, or at the next Open |
 | Two sessions or windows of the app on this computer try one run again at once | The first claims the new attempt and sends it. The other's retry is refused, and nothing of it is recorded |
+| A send is cut while the machine copies an input that it kept | The copy stops once the run folder is gone. One that starts later still does nothing. The next try makes its own copy |
+| An input that the machine kept is damaged, or goes during a send | The file is sent. The damaged one is removed |
 | An input changes before its send | `failed`, with the file's name, and the remote folder removed: never sent in silence. Not tried again. The small files that the app holds (`FileList.holding`) are sent as they were at Run |
 | The machine's name, address, workspace or kind changes, or the machine is removed, while a job starts a run on it, tries one again, takes one over or follows an abandoned one again | Once the run is recorded, the job reads the machine again, and fails. The record of a new run or attempt is removed, and nothing is sent. A run taken over gets back the record that it had here, or has none. This computer holds it: once the machine has its old settings back, take it over again. The attempts that would be followed again stay `abandoned` |
 | Another study is opened while a run is started | A send that goes on isn't stopped, but a dropped connection then fails it without another try, or makes it `taken_over` when another computer holds the run. A run that waits for its turn is `failed`, with the reason, and Retry sends it. A run whose checks go on isn't recorded |
@@ -1548,10 +1624,16 @@ from the first version:
 - **Host keys are never accepted by the companion.** `BatchMode=yes` never prompts.
 - **Private run folders.** Run folders on the machine are made readable by the account only
   (`umask 077`, mode 700), since inputs may hold clients' data. The workspace is checked for it.
+- **Inputs stay after their run.** A machine keeps the big ones, readable by the account only
+  (section 11), up to `keep_inputs_gb`. For clients' data that must go with the run, the user sets
+  it to 0: the next send removes those already there. "Remove kept inputs…" removes them at any
+  moment.
 - **Names coming back are checked** before anything is written locally (section 11).
 - **No pickle.** Results are never read with `pickle` or another format that runs code.
 - **Folders of their own.** The companion never deletes a folder it didn't make, and deletes
-  nothing without a cleanup rule that the user set or a click.
+  nothing without a cleanup rule that the user set or a click. The inputs that a machine keeps are
+  copies: they go by themselves, by age, above `keep_inputs_gb` or when a send lacks the space, or
+  with "Remove kept inputs…" (section 11).
 - **Bounds everywhere.** Polling, command timeouts, retries and log buffers have limits.
 - **No surprise run.** A change of a parameter never starts a run. Only an action of the user
   does.
@@ -1600,6 +1682,9 @@ from the first version:
   the booking can't see (section 9). `RunFolder.tla` holds the run folder, from its send to its
   removal (sections 10 and 11): only the computer that holds a run removes it, a run that goes on
   keeps its folder, a send that fails removes no results, and a canceled run never computes.
+  `Inputs.tla` holds the inputs that a machine keeps (section 11): a run never computes with another
+  input than the one that its user sent, also when sends, removals, a damaged disk and copies of a
+  cut send cross.
   `Records.tla` holds what the apps of two computers record of a run, and what they decide from it
   (sections 6 and 13): a send that fails removes no results, and the user can always act on a run
   that their computer holds. `Retries.tla` adds the next attempt: two attempts of a run never
@@ -1717,6 +1802,8 @@ composeui-hpc/
 │   │   ├── slurm_remote.py  # the script that drives SLURM, run by the login node's python3
 │   │   ├── watch_remote.py  # watch.py of the run folder, run by the machine's python3
 │   │   ├── transfers.py # file lists, tar streams and their checks, the queue
+│   │   ├── inputs.py    # the big inputs that a machine keeps for the next runs
+│   │   ├── inputs_remote.py  # the script that keeps and gives them, run by the machine's python3
 │   │   ├── bookings.py  # cores under flock, the queue of waiting runs
 │   │   ├── bookings_remote.py  # the booking script, run by the machine's python3
 │   │   ├── locks.py     # file locks of this computer, which a crash releases
@@ -1767,7 +1854,8 @@ machine over SSH and on this computer:
 6. A second app instance takes a run over and retrieves it.
 7. Two apps never book the same cores.
 
-Not in the first version: WSL, the content-hash cache, SLURM, and the stages of section 19.
+Not in the first version: WSL, the inputs that a machine keeps, SLURM, and the stages of section
+19.
 
 ## 19. Later stages
 
@@ -1783,10 +1871,8 @@ and the distribution, then steps 3, 5, 6, 7 and 8.
 
 ### Reusing unchanged files
 
-A cache per input folder on the machine, files stored by content hash. Before sending, the app
-lists sizes and hashes; the machine says which it already has; only the others are sent. The
-run's input folder is made of hard links into the cache. The cache is trimmed by age and by a
-size limit per machine.
+Built: see "The inputs that a machine keeps" in section 11. Later: a send that is cut could keep the
+files that arrived whole.
 
 ### SLURM
 
@@ -1922,8 +2008,8 @@ first. The use cases (section 3) check each step's API; they don't decide it alo
 4. The app layer: `RunRecords`, the jobs and the views, in the example app.
 5. Move the checking loops to ComposeUI's "Repeating jobs" and "Services of the app" when they
    land.
-6. The stages of section 19, one at a time: WSL and the cache. Each one starts when a use case
-   needs it. SLURM came first.
+6. The stages of section 19, one at a time. Each one starts when a use case needs it. SLURM came
+   first, then the inputs that a machine keeps. WSL is next.
 
 ## 21. Open questions
 

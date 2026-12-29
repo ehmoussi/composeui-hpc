@@ -29,6 +29,7 @@ _EXPORTS = {
     ),
     "composeui_hpc.runner.cores": ("CoreListError", "format_cores", "parse_cores"),
     "composeui_hpc.runner.hooks": ("CheckHooks", "ExtraCheck", "HelpLine", "Message"),
+    "composeui_hpc.runner.inputs": ("KeptStudy",),
     "composeui_hpc.runner.machines": (
         "ChoiceMatch",
         "EnvironmentChoice",
@@ -155,6 +156,7 @@ if TYPE_CHECKING:
     )
     from composeui_hpc.runner.cores import CoreListError, format_cores, parse_cores
     from composeui_hpc.runner.hooks import CheckHooks, ExtraCheck, HelpLine, Message
+    from composeui_hpc.runner.inputs import KeptStudy
     from composeui_hpc.runner.machines import (
         ChoiceMatch,
         EnvironmentChoice,
@@ -294,6 +296,7 @@ __all__ = [
     "InputChangedError",
     "InputPaths",
     "InputsError",
+    "KeptStudy",
     "Local",
     "LocalPath",
     "LocalTransport",

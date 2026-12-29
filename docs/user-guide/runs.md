@@ -171,7 +171,7 @@ request, as above, so that its exclusions, external inputs and `input_paths` app
 2. It makes the workspace if it is missing, and checks that the machine can copy the inputs from
    earlier runs.
 3. It checks the free space, makes the run folder, and sends the inputs. `progress` gets the
-   bytes sent so far.
+   bytes sent so far, with those that the machine already had.
 4. It books the run's cores, and starts the run detached.
 
 `start` returns once `run.sh` has written its `pid`: from then on, a cancel reaches the run.
@@ -534,7 +534,7 @@ execution state:
 | `RequestRefusedError` | `check`, `start` | The machine can't run the request as it is |
 | `UnsupportedResourcesError` | `check`, `start` | The request sets a resource that the provider can't apply |
 | `ValueError` | `start` | An app's file in `files` would leave `run/` or overwrite the log, before anything runs on the machine |
-| `NotEnoughSpaceError` | `start` | The workspace has less free space than the inputs need, before the run folder is made |
+| `NotEnoughSpaceError` | `start` | The workspace has less free space than the inputs need, also without the inputs that the machine keeps, before the run folder is made |
 | `EarlierRunGoneError` | `start` | A run that `earlier_inputs` names is gone from the machine. It is a `RemoteCopyGoneError` |
 | `RunFolderExistsError` | `start` | A folder with this run ID exists: draw a new run ID and try again |
 | `RunFolderError` | `start` | The run folder couldn't be made, or the machine refuses the attempt: it was canceled or removed, an earlier one goes on, or a later one is there. Or your computer slept for more than a day before the folder was made |
