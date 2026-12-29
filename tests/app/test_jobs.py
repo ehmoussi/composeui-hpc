@@ -55,6 +55,7 @@ from composeui_hpc.app.jobs import (
 )
 from composeui_hpc.app.records import ended_in, note_launch, started_next
 from composeui_hpc.runner.bookings import BOOKINGS_FOLDER, BookingError
+from composeui_hpc.runner.inputs import KEPT_INPUTS
 from composeui_hpc.runner.machines import check_change
 from composeui_hpc.runner.model import (
     SSH,
@@ -147,7 +148,9 @@ def _provider(machine: Machine) -> PlainProvider:
 
 
 def _workspace(app: App) -> list[Path]:
-    return list(Path(app.machine.workspace.as_posix()).iterdir())
+    """Return the run folders of the workspace: a big input sent stays there for the next runs."""
+    workspace = Path(app.machine.workspace.as_posix())
+    return [path for path in workspace.iterdir() if path.name != KEPT_INPUTS]
 
 
 def test_an_app_that_runs_no_service_of_its_checks_logs_why(

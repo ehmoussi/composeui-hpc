@@ -16,6 +16,15 @@ release until version 1.0.
   `SharedMachine.to_machine` the new argument `account` when you import a cluster: an export leaves
   it out. An older version leaves alone a `machines.json` that has a cluster, and the runs of a
   cluster.
+- **An input file that the machine already has isn't sent again.** An SSH machine or a SLURM cluster
+  keeps the inputs of 1 MB or more in the hidden folder `.inputs` of its workspace, and gives each
+  run a copy of its own. The new setting `keep_inputs_gb` of `Machine`, also in the Machines screen,
+  limits them to 10 GB by default. Set it to 0 to keep none: the next send removes those already
+  there. The Machines screen shows the space that they take. Its new button "Remove kept inputs…"
+  lists the studies, by their input folder, and removes the inputs of those that you tick; a search
+  finds one among many. A script calls the new `Provider.kept_inputs`, which returns a `KeptStudy`
+  for each, and `Provider.remove_kept_inputs`. The new `StoredSizes.kept_inputs` gives the space that
+  they take. An older version leaves alone a `machines.json` with another limit than the default.
 - **A solver reports its progress and its metrics,** which the new view `RunProgress` shows live: a
   bar, and a curve per metric. The solver calls `report_progress` and `report_metrics` of
   `composeui_hpc.runner.worker`, a file to copy beside it, which uses the standard library only,

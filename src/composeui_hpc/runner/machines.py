@@ -18,6 +18,7 @@ from composeui_hpc.runner.cores import CoreListError, format_cores, parse_cores
 from composeui_hpc.runner.locks import lock, unlock
 from composeui_hpc.runner.model import (
     ALL_CORES,
+    KEEP_INPUTS_GB,
     SSH,
     WSL,
     AllCores,
@@ -85,10 +86,15 @@ _VERSIONS_FORMAT = serialization.FORMAT_VERSION + 2
 _CGROUP_FORMAT = serialization.FORMAT_VERSION + 3
 #: the format with a SLURM cluster, for the same reason
 _SLURM_FORMAT = serialization.FORMAT_VERSION + 4
+#: the format with a limit of the inputs kept that isn't the default, for the same reason
+_KEPT_FORMAT = serialization.FORMAT_VERSION + 5
 #: the format of an export with a memory cgroup: an older version refuses it as a newer one's
 _SHARED_CGROUP_FORMAT = serialization.FORMAT_VERSION + 1
 #: the format of an export of a SLURM cluster, for the same reason
 _SHARED_SLURM_FORMAT = serialization.FORMAT_VERSION + 2
+#: the format of an export with a limit of the inputs kept that isn't the default, too
+_SHARED_KEPT_FORMAT = serialization.FORMAT_VERSION + 3
+
 
 # A setting left to the app isn't written, and a file without them has no "local" key.
 serialization.CONVERTER.register_unstructure_hook(
@@ -426,7 +432,7 @@ def _read(path: Path, local: Machine) -> _MachinesFile:
         msg = f"{path}: {exc}"
         raise serialization.UnreadableError(msg) from exc
     try:
-        file = serialization.from_versioned_json(text, _MachinesFile, _SLURM_FORMAT)
+        file = serialization.from_versioned_json(text, _MachinesFile, _KEPT_FORMAT)
     except serialization.NewerFormatError:
         raise
     except serialization.UnreadableError as exc:
@@ -449,7 +455,9 @@ def _read(path: Path, local: Machine) -> _MachinesFile:
 
 def _write(path: Path, saved: _MachinesFile) -> None:
     # Written beside the file, then moved over it: a reader or a crash never sees half a file.
-    if any(isinstance(machine.kind, Slurm) for machine in saved.machines):
+    if any(machine.keep_inputs_gb != KEEP_INPUTS_GB for machine in saved.machines):
+        version = _KEPT_FORMAT
+    elif any(isinstance(machine.kind, Slurm) for machine in saved.machines):
         version = _SLURM_FORMAT
     elif any(machine.memory_cgroup is not None for machine in saved.machines):
         version = _CGROUP_FORMAT
@@ -509,6 +517,7 @@ class SharedMachine:
     qos: Optional[str] = None
     constraint: Optional[str] = None
     options: tuple[str, ...] = ()
+    keep_inputs_gb: int = KEEP_INPUTS_GB
 
     def __attrs_post_init__(self) -> None:
         """Refuse the settings of a cluster that ``Slurm`` refuses, or on another kind."""
@@ -568,7 +577,8 @@ class SharedMachine:
         assert_never(self.kind)
 
 
-# an export without a memory cgroup or a cluster is written as before: an older version imports it
+# an export without a memory cgroup, a cluster or a limit of the inputs kept is written as before:
+# an older version imports it
 serialization.CONVERTER.register_unstructure_hook(
     SharedMachine,
     make_dict_unstructure_fn(
@@ -579,6 +589,7 @@ serialization.CONVERTER.register_unstructure_hook(
         qos=override(omit_if_default=True),
         constraint=override(omit_if_default=True),
         options=override(omit_if_default=True),
+        keep_inputs_gb=override(omit_if_default=True),
     ),
 )
 
@@ -599,10 +610,15 @@ def export_machine(machine: Machine) -> str:
     shared.update(kind=_shared_kind(kind), address=address_without_user(kind.address))
     if isinstance(kind, Slurm):
         shared.update({name: getattr(kind, name) for name in (*_SLURM_TEXTS, "options")})
-        return serialization.to_versioned_json(SharedMachine(**shared), _SHARED_SLURM_FORMAT)
-    if machine.memory_cgroup is None:
-        return serialization.to_versioned_json(SharedMachine(**shared))
-    return serialization.to_versioned_json(SharedMachine(**shared), _SHARED_CGROUP_FORMAT)
+    if machine.keep_inputs_gb != KEEP_INPUTS_GB:
+        version = _SHARED_KEPT_FORMAT
+    elif isinstance(kind, Slurm):
+        version = _SHARED_SLURM_FORMAT
+    elif machine.memory_cgroup is not None:
+        version = _SHARED_CGROUP_FORMAT
+    else:
+        version = serialization.FORMAT_VERSION
+    return serialization.to_versioned_json(SharedMachine(**shared), version)
 
 
 def import_machine(text: str) -> SharedMachine:
@@ -613,7 +629,7 @@ def import_machine(text: str) -> SharedMachine:
     address.
     """
     try:
-        return serialization.from_versioned_json(text, SharedMachine, _SHARED_SLURM_FORMAT)
+        return serialization.from_versioned_json(text, SharedMachine, _SHARED_KEPT_FORMAT)
     except serialization.NewerFormatError:
         raise
     except serialization.UnreadableError as exc:
@@ -645,7 +661,7 @@ def _refused_import(text: str) -> Optional[str]:
     else:
         return None
     try:
-        serialization.from_versioned_json(json.dumps(repaired), SharedMachine, _SHARED_SLURM_FORMAT)
+        serialization.from_versioned_json(json.dumps(repaired), SharedMachine, _SHARED_KEPT_FORMAT)
     except serialization.UnreadableError:
         return None
     return message

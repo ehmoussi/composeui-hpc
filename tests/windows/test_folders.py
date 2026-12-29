@@ -731,6 +731,8 @@ def test_a_workspace_not_made_yet_holds_no_run(provider: WindowsProvider) -> Non
 
     assert provider.stored_runs().runs == ()
     assert provider.stored_sizes().total == 0
+    assert provider.kept_inputs() == ()
+    provider.remove_kept_inputs()  # this computer keeps none
     provider.reach()
 
 

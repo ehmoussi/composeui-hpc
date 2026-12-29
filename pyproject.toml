@@ -128,6 +128,7 @@ required-imports = ["from __future__ import annotations"]
 # runs on the machine's Python, as old as 3.6: no "from __future__ import annotations", no
 # generics of the built-in types, no newer syntax
 "src/composeui_hpc/runner/bookings_remote.py" = ["FA100", "I002", "UP"]
+"src/composeui_hpc/runner/inputs_remote.py" = ["FA100", "I002", "UP"]
 "src/composeui_hpc/runner/slurm_remote.py" = ["FA100", "I002", "UP"]
 "src/composeui_hpc/runner/watch_remote.py" = ["FA100", "I002", "UP"]
 "src/composeui_hpc/runner/worker.py" = ["FA100", "I002", "UP"]
@@ -202,6 +203,7 @@ fail_under = 100
 # programs too: each test over the fake_ssh fixture, or on a cluster, runs them
 omit = [
     "src/composeui_hpc/runner/bookings_remote.py",
+    "src/composeui_hpc/runner/inputs_remote.py",
     "src/composeui_hpc/runner/slurm_remote.py",
     "src/composeui_hpc/runner/watch_remote.py",
     "src/composeui_hpc/testing/_ssh.py",

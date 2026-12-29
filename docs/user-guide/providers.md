@@ -48,6 +48,8 @@ Each method blocks until the machine has answered, and each command it runs has 
 | `follow_log(ref, offset)` | Gives the command that streams the run's log until the run ends. It ends with `LOG_GONE` once the run folder no longer exists |
 | `stored_runs()` | Lists the run folders of the machine's workspace, with their states |
 | `stored_sizes(timeout)` | Reads the disk space that the workspace uses, and that of each of its folders |
+| `kept_inputs()` | Returns the studies whose inputs the machine keeps for the next runs, a `KeptStudy` each |
+| `remove_kept_inputs(studies=None)` | Removes the inputs of these studies, or all of them, at any moment: the next runs send them again |
 | `take_over(ref)` | Makes your computer hold a run that another computer, or another app on yours, started or held |
 | `results(ref)` | Lists the files of the run's working folder, with its holder and the files retrieved by each computer |
 | `retrieve(ref, files, destination, progress)` | Retrieves the results of a run that your computer holds |

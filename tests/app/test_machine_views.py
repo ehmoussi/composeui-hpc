@@ -7,6 +7,7 @@ a temporary folder, the records of the test, and a machine on this computer or o
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import sys
@@ -33,6 +34,7 @@ from composeui_hpc.app.views.machines import MachineRow
 from composeui_hpc.runner.check import CheckStep
 from composeui_hpc.runner.cores import format_cores
 from composeui_hpc.runner.hooks import ExtraCheck, HelpLine, Message
+from composeui_hpc.runner.inputs import study_text
 from composeui_hpc.runner.machines import export_machine, load_machines, save_machines
 from composeui_hpc.runner.model import (
     ALL_CORES,
@@ -43,6 +45,7 @@ from composeui_hpc.runner.model import (
     Environment,
     ExecutionState,
     Local,
+    LocalPath,
     Machine,
     MachineKind,
     Resources,
@@ -65,6 +68,7 @@ if TYPE_CHECKING:
 
     from composeui_hpc.app import RunRecordTable
     from composeui_hpc.app.views import MachinesScreen, TestConnection
+    from composeui_hpc.app.views.kept import KeptInputsDialog
     from composeui_hpc.app.views.machines import EnvironmentsTab
 
 pytestmark = [
@@ -136,6 +140,8 @@ def machines_app(
     yield app
     app.screen.reading.cancel()
     app.screen.sizing.cancel()
+    app.screen.removing.cancel()
+    app.screen.kept_inputs.reading.cancel()
     app.main_view.connection.stop()
     app.main_view.jobs.wait()
 
@@ -752,17 +758,39 @@ def test_the_local_machine_s_workspace_cores_and_environments_are_edited(
     assert screen.editor.text == ""
 
 
+def test_the_dialog_shows_and_saves_the_limit_of_the_inputs_kept(
+    machines_app: MachinesApp,
+) -> None:
+    """The user sets 0 for clients' data, and reads the limit again later."""
+    screen = machines_app.screen
+    size = screen.editor.form.tabs.transfers.form.keep_inputs_gb
+    for before, after in ((10, 0), (0, 3)):
+        _select(screen, "server")
+        screen.machine_buttons.edit.clicked.emit()
+        assert size.value == before
+        size.value = after
+        screen.editor.accept()
+
+    server = next(one for one in machines_app.machines() if one.name == "server")
+    assert server.keep_inputs_gb == 3
+
+
 def test_the_units_of_the_transfer_sizes_follow_the_app_s_language(
     machines_app: MachinesApp, speak_french: Callable[[MainView, Mapping[str, str]], None]
 ) -> None:
     """The app's catalog translates the units of the dialog's size fields."""
     form = machines_app.screen.editor.form.tabs.transfers.form
-    sizes = (form.send_confirm_mb, form.retrieve_choose_mb, form.workspace_warn_gb)
-    assert [size.unit for size in sizes] == ["MB", "MB", "GB"]
+    sizes = (
+        form.send_confirm_mb,
+        form.retrieve_choose_mb,
+        form.workspace_warn_gb,
+        form.keep_inputs_gb,
+    )
+    assert [size.unit for size in sizes] == ["MB", "MB", "GB", "GB"]
 
     speak_french(machines_app.main_view, {"MB": "Mo", "GB": "Go"})
 
-    assert [size.unit for size in sizes] == ["Mo", "Mo", "Go"]
+    assert [size.unit for size in sizes] == ["Mo", "Mo", "Go", "Go"]
 
 
 def test_the_local_machine_s_folders_may_start_with_a_drive(
@@ -1335,6 +1363,412 @@ def test_the_sizes_show_by_folder_with_a_warning_above_the_machine_s_limit(
     assert screen.stored_total.text.startswith(
         "Your workspace on server holds 12.0 MB, more than 0 GB."
     )
+
+
+def _keep_inputs(machine: Machine, study: str, *files: str) -> Path:
+    """Make the machine keep ``files`` for the runs of ``study``: a letter for each megabyte."""
+    text = study_text(LocalPath(study), "laptop")
+    store = Path(machine.workspace.as_posix()) / ".inputs"
+    folder = store / hashlib.sha256(text.encode()).hexdigest()
+    folder.mkdir(parents=True)
+    (folder / "study.json").write_text(text)
+    for file in files:
+        content = file.encode() * _MB
+        name = hashlib.sha256(content).hexdigest()
+        there = next(store.glob(f"*/{name}"), None)
+        if there is None:
+            (folder / name).write_bytes(content)
+        else:
+            os.link(there, folder / name)
+    return folder
+
+
+def _choose_kept(app: MachinesApp, *rows: int) -> KeptInputsDialog:
+    """Click on the button, and tick ``rows`` once the studies show."""
+    dialog = app.screen.kept_inputs
+    app.screen.stored_buttons.remove_kept_inputs.clicked.emit()
+    app.wait(lambda: not dialog.reading.is_running)
+    for row in rows:
+        dialog.content.studies.edit_cell(row, 0, "True")
+    return dialog
+
+
+def test_the_studies_ticked_go_and_the_others_keep_their_inputs(
+    machines_app: MachinesApp, server: Machine
+) -> None:
+    """The user ends a study, and goes on with another that shares a mesh with it."""
+    _keep_inputs(server, "/home/user/beam", "a", "bb")
+    _keep_inputs(server, "/home/user/plate", "a", "ccc")
+    kept = Path(server.workspace.as_posix()) / ".inputs"
+    for named in kept.glob("*/study.json"):
+        os.utime(named, (1_700_000_000, 1_700_000_000))
+    screen = machines_app.screen
+    _stored(machines_app)
+    machines_app.wait(lambda: not screen.sizing.is_running)
+
+    dialog = _choose_kept(machines_app)
+
+    rows = {row.folder: number for number, row in enumerate(dialog.content.studies.records)}
+    assert set(rows) == {"/home/user/beam", "/home/user/plate"}
+    beam = dialog.content.studies.rows[rows["/home/user/beam"]]
+    used = datetime.fromtimestamp(1_700_000_000, timezone.utc).astimezone()
+    assert beam == ["False", "/home/user/beam", "3.0 MB", f"{used:%Y-%m-%d}", "laptop"]
+    assert dialog.content.total.text == "Studies ticked: 0. Frees 0 bytes of 6.0 MB."
+    assert not dialog.is_accept_enabled
+
+    dialog.content.studies.edit_cell(rows["/home/user/beam"], 0, "True")
+    # the mesh shared stays
+    assert dialog.content.total.text == "Studies ticked: 1. Frees 2.0 MB of 6.0 MB."
+    dialog.accept()
+    machines_app.wait(lambda: not screen.removing.is_running)
+    # before the sizes are read again
+    assert screen.sizing.is_running
+    assert screen.stored_total.text == (
+        "Your workspace on server holds 4.0 MB, with 4.0 MB of inputs kept for the next runs."
+    )
+    machines_app.wait(lambda: not screen.sizing.is_running)
+
+    dialog = _choose_kept(machines_app)
+    assert [row.folder for row in dialog.content.studies.records] == ["/home/user/plate"]
+    assert dialog.content.total.text == "Studies ticked: 0. Frees 0 bytes of 4.0 MB."
+
+
+def test_the_inputs_kept_show_their_size_and_all_can_go(
+    machines_app: MachinesApp, server: Machine
+) -> None:
+    """The runs stay. The size is read again, and the button has nothing more to remove."""
+    _fill_folder(server, "run", 2)
+    _keep_inputs(server, "/home/user/beam", "aaa")
+    kept = Path(server.workspace.as_posix()) / ".inputs"
+    screen = machines_app.screen
+    button = screen.stored_buttons.remove_kept_inputs
+    assert not button.is_enabled
+    _stored(machines_app)
+    machines_app.wait(lambda: not screen.sizing.is_running)
+    assert screen.stored_total.text == (
+        "Your workspace on server holds 5.0 MB, with 3.0 MB of inputs kept for the next runs."
+    )
+    assert button.is_enabled
+
+    dialog = _choose_kept(machines_app, 0)
+    assert dialog.title == "Remove the inputs kept on server?"
+    dialog.reject()
+    assert not screen.removing.is_running
+    assert kept.exists()
+
+    _choose_kept(machines_app, 0).accept()
+    assert not button.is_enabled
+    machines_app.wait(lambda: not screen.removing.is_running)
+    assert not button.is_enabled  # before the sizes are read again too, which can be slow
+    assert screen.stored_total.text == "Your workspace on server holds 2.0 MB."
+    assert screen.sizing.is_running
+    machines_app.wait(lambda: not screen.sizing.is_running)
+
+    assert not kept.exists()
+    assert _sizes(screen) == {"run": "2.00"}
+    assert screen.stored_total.text == "Your workspace on server holds 2.0 MB."
+    assert not button.is_enabled
+
+
+def test_the_warning_above_the_limit_names_the_inputs_kept(
+    machines_app: MachinesApp, server: Machine
+) -> None:
+    """The user can remove them, or runs."""
+    _keep_inputs(server, "/home/user/beam", "aaa")
+    save_machines(
+        machines_app.path, machines_app.local, [attrs.evolve(server, workspace_warn_gb=0)]
+    )
+    machines_app.show()
+    screen = machines_app.screen
+
+    _select(screen, "server")
+    machines_app.wait(lambda: not screen.reading.is_running and not screen.sizing.is_running)
+
+    assert screen.stored_total.role is TextRole.WARNING
+    assert screen.stored_total.text == (
+        "Your workspace on server holds 3.0 MB, more than 0 GB, with 3.0 MB of inputs kept for "
+        "the next runs. Remove the runs or the inputs that you no longer need."
+    )
+
+
+def test_inputs_kept_that_can_t_be_removed_show_why(
+    machines_app: MachinesApp, server: Machine, on_path: Callable[[str, str], None]
+) -> None:
+    """They stay, and the user can try again."""
+    beam = _keep_inputs(server, "/home/user/beam", "a")
+    _keep_inputs(server, "/home/user/plate", "b")
+    os.utime(beam / "study.json", (4_000_000_000, 4_000_000_000))  # the first of the list
+    screen = machines_app.screen
+    _select(screen, "server")
+    machines_app.wait(lambda: not screen.reading.is_running and not screen.sizing.is_running)
+    on_path("rm", "echo Read-only file system >&2; exit 1\n")
+
+    _choose_kept(machines_app, 0).accept()
+    machines_app.wait(lambda: not screen.removing.is_running)
+
+    assert screen.notice.is_visible
+    assert screen.notice.text.startswith("The inputs kept on server couldn't be removed: ")
+    assert "Read-only file system" in screen.notice.text
+    assert screen.sizing.is_running  # some can be gone
+    machines_app.wait(lambda: not screen.sizing.is_running)
+    assert screen.stored_buttons.remove_kept_inputs.is_enabled
+
+    # the removal was cut: the list finishes it. The other study can go
+    dialog = _choose_kept(machines_app)
+    assert [row.folder for row in dialog.content.studies.records] == ["/home/user/plate"]
+    on_path("rm", f'exec {shutil.which("rm", path=os.defpath)} "$@"\n')
+    dialog.content.studies.edit_cell(0, 0, "True")
+    dialog.accept()
+    assert not screen.notice.is_visible
+    machines_app.wait(lambda: not screen.removing.is_running)
+    assert list(Path(server.workspace.as_posix()).iterdir()) == []
+
+
+def test_the_inputs_kept_go_from_the_machine_that_the_question_names(
+    machines_app: MachinesApp, server: Machine, tmp_path: Path
+) -> None:
+    """The selection can change before the answer, such as when another tab removes a machine."""
+    other = attrs.evolve(server, name="other", workspace=remote_path(tmp_path / "other"))
+    for machine in (server, other):
+        Path(machine.workspace.as_posix()).mkdir(mode=0o700, exist_ok=True)
+        _keep_inputs(machine, "/home/user/beam", "a")
+    save_machines(machines_app.path, machines_app.local, [server, other])
+    machines_app.show()
+    screen = machines_app.screen
+    _select(screen, "server")
+    machines_app.wait(lambda: not screen.reading.is_running and not screen.sizing.is_running)
+    dialog = _choose_kept(machines_app, 0)
+    assert dialog.title == "Remove the inputs kept on server?"
+
+    _select(screen, "other")
+    dialog.accept()
+    machines_app.wait(lambda: not screen.removing.is_running)
+
+    assert not (Path(server.workspace.as_posix()) / ".inputs").exists()
+    assert (Path(other.workspace.as_posix()) / ".inputs").exists()
+
+
+def test_this_computer_has_no_inputs_kept_to_remove(
+    machines_app: MachinesApp, on_path: Callable[[str, str], None]
+) -> None:
+    """Also when its sizes can't be read."""
+    on_path("timeout", "exit 1\n")
+    screen = machines_app.screen
+
+    _select(screen, "local")
+    machines_app.wait(lambda: not screen.reading.is_running and not screen.sizing.is_running)
+
+    assert screen.stored_total.text.startswith("The sizes couldn't be read: ")
+    assert not screen.stored_buttons.remove_kept_inputs.is_enabled
+
+
+@pytest.mark.parametrize("failing", [False, True])
+def test_another_machine_selected_while_the_inputs_kept_go_keeps_its_own_sizes(
+    machines_app: MachinesApp,
+    server: Machine,
+    tmp_path: Path,
+    on_path: Callable[[str, str], None],
+    *,
+    failing: bool,
+) -> None:
+    """The removal goes on, on the machine that the user confirmed."""
+    gate, reached = tmp_path / "gate", tmp_path / "reached"
+    _keep_inputs(server, "/home/user/beam", "a")
+    screen = machines_app.screen
+    _select(screen, "server")
+    machines_app.wait(lambda: not screen.reading.is_running and not screen.sizing.is_running)
+    fails = "echo Read-only file system >&2; exit 1"
+    rm = fails if failing else f'exec {shutil.which("rm")} "$@"'
+    on_path("rm", f"touch {reached}; while [ ! -e {gate} ]; do sleep 0.02; done; {rm}\n")
+    _choose_kept(machines_app, 0).accept()
+    try:
+        machines_app.wait(reached.exists)
+        screen.stored_buttons.remove_kept_inputs.clicked.emit()  # shown before, as on the web
+        assert not screen.kept_inputs.is_visible
+        _select(screen, "local")
+        machines_app.wait(lambda: not screen.reading.is_running and not screen.sizing.is_running)
+        shown = screen.stored_total.text
+    finally:
+        gate.touch()
+    machines_app.wait(lambda: not screen.removing.is_running)
+
+    assert not screen.sizing.is_running
+    assert screen.stored_total.text == shown
+    assert screen.notice.is_visible is failing
+    assert not failing or "The inputs kept on server" in screen.notice.text
+
+
+def test_the_inputs_kept_can_go_when_the_sizes_can_t_be_read(
+    machines_app: MachinesApp, server: Machine, on_path: Callable[[str, str], None]
+) -> None:
+    """A workspace too large to read in time is where they matter most."""
+    _keep_inputs(server, "/home/user/beam", "a")
+    on_path("timeout", "exit 1\n")
+    screen = machines_app.screen
+    _select(screen, "server")
+    machines_app.wait(lambda: not screen.reading.is_running and not screen.sizing.is_running)
+    assert screen.stored_total.text.startswith("The sizes couldn't be read: ")
+
+    _choose_kept(machines_app, 0).accept()
+    machines_app.wait(lambda: not screen.removing.is_running)
+
+    assert not (Path(server.workspace.as_posix()) / ".inputs").exists()
+
+
+def test_a_search_hides_studies_and_keeps_their_ticks(
+    machines_app: MachinesApp, server: Machine
+) -> None:
+    """The user finds their finished studies one search after the other, among many."""
+    folders = {name: _keep_inputs(server, f"/home/user/{name}", name) for name in "abc"}
+    screen = machines_app.screen
+    _stored(machines_app)
+    machines_app.wait(lambda: not screen.sizing.is_running)
+    dialog = _choose_kept(machines_app)
+    table = dialog.content.studies
+
+    table.search = "user/A"
+    assert [table.records[row].folder for row in table.shown_rows] == ["/home/user/a"]
+    table.check_all(0, is_checked=True)
+    table.search = "user/b"
+    total = dialog.content.total
+    assert total.text == "Studies ticked: 1, 1 hidden by the search. Frees 1.0 MB of 3.0 MB."
+    table.check_all(0, is_checked=True)
+    assert total.text == "Studies ticked: 2, 1 hidden by the search. Frees 2.0 MB of 3.0 MB."
+    table.search = ""
+    assert total.text == "Studies ticked: 2. Frees 2.0 MB of 3.0 MB."
+    table.search = "user/b"
+    dialog.accept()
+    machines_app.wait(lambda: not screen.removing.is_running)
+
+    assert [name for name, folder in folders.items() if folder.exists()] == ["c"]
+    machines_app.wait(lambda: not screen.sizing.is_running)
+    dialog = _choose_kept(machines_app)
+    assert [table.records[row].folder for row in table.shown_rows] == ["/home/user/c"]
+
+
+def test_the_studies_sort_by_their_size_not_by_its_text(
+    machines_app: MachinesApp, server: Machine
+) -> None:
+    """As a text, "10.0 MB" comes before "9.0 MB". The study ticked is the one that goes."""
+    folders = {
+        size: _keep_inputs(server, f"/home/user/{size}", str(size) * (size // len(str(size))))
+        for size in (9, 10, 2)
+    }
+    screen = machines_app.screen
+    _stored(machines_app)
+    machines_app.wait(lambda: not screen.sizing.is_running)
+    dialog = _choose_kept(machines_app)
+    table = dialog.content.studies
+
+    table.sort_by(2)
+
+    shown = [table.rows[row][2] for row in table.shown_rows]
+    assert shown == ["2.0 MB", "9.0 MB", "10.0 MB"]
+    table.edit_cell(table.shown_rows[2], 0, "True")
+    dialog.accept()
+    machines_app.wait(lambda: not screen.removing.is_running)
+    assert [size for size, folder in folders.items() if folder.exists()] == [9, 2]
+
+
+def test_a_study_added_while_the_user_chooses_stays(
+    machines_app: MachinesApp, server: Machine
+) -> None:
+    """They ticked every study that they saw, not this one."""
+    beam = _keep_inputs(server, "/home/user/beam", "a")
+    screen = machines_app.screen
+    _stored(machines_app)
+    machines_app.wait(lambda: not screen.sizing.is_running)
+    dialog = _choose_kept(machines_app, 0)
+
+    plate = _keep_inputs(server, "/home/user/plate", "b")
+    dialog.accept()
+    machines_app.wait(lambda: not screen.removing.is_running)
+
+    assert not beam.exists()
+    assert plate.exists()
+
+
+def test_inputs_kept_since_the_sizes_were_read_never_show_a_negative_size(
+    machines_app: MachinesApp, server: Machine
+) -> None:
+    """The removal frees more than the space that the screen knew."""
+    _keep_inputs(server, "/home/user/beam", "a")
+    screen = machines_app.screen
+    _stored(machines_app)
+    machines_app.wait(lambda: not screen.sizing.is_running)
+    plate = _keep_inputs(server, "/home/user/plate", "bbb")
+    os.utime(plate / "study.json", (4_000_000_000, 4_000_000_000))  # the first of the list
+
+    _choose_kept(machines_app, 0).accept()
+    machines_app.wait(lambda: not screen.removing.is_running)
+
+    assert screen.sizing.is_running  # the sizes aren't read again yet
+    assert screen.stored_total.text == "Your workspace on server holds 0 bytes."
+
+
+def test_studies_that_can_t_be_read_show_why(
+    machines_app: MachinesApp, server: Machine, on_path: Callable[[str, str], None]
+) -> None:
+    """Nothing can be ticked, so nothing goes."""
+    _keep_inputs(server, "/home/user/beam", "a")
+    screen = machines_app.screen
+    _stored(machines_app)
+    machines_app.wait(lambda: not screen.sizing.is_running)
+    on_path("python3", "echo no python >&2; exit 127\n")
+
+    dialog = _choose_kept(machines_app)
+
+    text = "The inputs kept on server couldn't be read: no python"
+    assert dialog.content.total.text.strip() == text
+    assert not dialog.is_accept_enabled
+
+
+def test_the_studies_of_a_dialog_closed_don_t_show(
+    machines_app: MachinesApp, server: Machine, tmp_path: Path, on_path: Callable[[str, str], None]
+) -> None:
+    """The reading stops with it: the user can open it again."""
+    _keep_inputs(server, "/home/user/beam", "a")
+    screen = machines_app.screen
+    _stored(machines_app)
+    machines_app.wait(lambda: not screen.sizing.is_running)
+    gate, reached = tmp_path / "gate", tmp_path / "reached"
+    on_path(
+        "python3",
+        f"touch {reached}; while [ ! -e {gate} ]; do sleep 0.02; done; "
+        f'exec {sys.executable} "$@"\n',
+    )
+    dialog = screen.kept_inputs
+    screen.stored_buttons.remove_kept_inputs.clicked.emit()
+    try:
+        machines_app.wait(reached.exists)
+        assert dialog.content.total.text == "Reading the inputs kept…"
+        dialog.reject()
+    finally:
+        gate.touch()
+    machines_app.wait(lambda: not dialog.reading.is_running)
+    assert dialog.content.studies.records == []
+
+    dialog = _choose_kept(machines_app)
+    assert len(dialog.content.studies.records) == 1
+
+
+def test_a_machine_whose_inputs_went_meanwhile_has_none_to_remove(
+    machines_app: MachinesApp, server: Machine
+) -> None:
+    """Another computer removed them since the sizes were read."""
+    _keep_inputs(server, "/home/user/beam", "a")
+    screen = machines_app.screen
+    _stored(machines_app)
+    machines_app.wait(lambda: not screen.sizing.is_running)
+    assert screen.stored_buttons.remove_kept_inputs.is_enabled
+    shutil.rmtree(Path(server.workspace.as_posix()) / ".inputs")
+
+    dialog = _choose_kept(machines_app)
+
+    assert dialog.content.total.text == "The machine keeps no inputs."
+    assert not dialog.is_accept_enabled
+    machines_app.wait(lambda: not screen.sizing.is_running)
+    assert not screen.stored_buttons.remove_kept_inputs.is_enabled
 
 
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads every folder")

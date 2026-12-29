@@ -290,9 +290,14 @@ def _unstructure_kind(kind: Union[Local, SSH, WSL, Slurm]) -> dict[str, object]:
     assert_never(kind)
 
 
-# a machine without a memory cgroup is written as before: an older version reads it
+# a machine without a memory cgroup, and with the default limit of the inputs kept, is written as
+# before: an older version reads it
 _unstructure_machine_fields = make_dict_unstructure_fn(
-    Machine, CONVERTER, kind=override(omit=True), memory_cgroup=override(omit_if_default=True)
+    Machine,
+    CONVERTER,
+    kind=override(omit=True),
+    memory_cgroup=override(omit_if_default=True),
+    keep_inputs_gb=override(omit_if_default=True),
 )
 
 

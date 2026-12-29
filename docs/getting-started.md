@@ -480,7 +480,7 @@ Windows, the last check warns that the memory isn't capped:
 
 ![Test connection of the machine local, each step passed](images/test-connection-web.png)
 
-The **Transfers** tab of a machine sets when the app asks you:
+The **Transfers** tab of a machine sets, among others, when the app asks you:
 
 - **Confirm a send above:** above this size, in MB, the app asks before it sends the case folder.
 - **Choose the files to retrieve above:** above this size, in MB, the results wait for your

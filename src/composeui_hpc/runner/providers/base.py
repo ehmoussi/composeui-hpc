@@ -12,10 +12,11 @@ from composeui_hpc.runner.serialization import UnreadableError
 from composeui_hpc.runner.transfers import RemoteFile
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
     from pathlib import Path, PurePosixPath
 
     from composeui_hpc.runner.bookings import CoreCount
+    from composeui_hpc.runner.inputs import KeptStudy
     from composeui_hpc.runner.model import Machine, Resources, RunRequest
     from composeui_hpc.runner.transfers import FileList
 
@@ -100,12 +101,14 @@ class StoredSizes:
 
     ``total`` counts all that the workspace holds, also the folders that aren't runs and what
     a removal left. When a part can't be read, ``complete`` is false: ``total`` counts what
-    could be read, and ``folders`` leaves out each folder not read whole.
+    could be read, and ``folders`` leaves out each folder not read whole. ``kept_inputs`` is the
+    part of ``total`` that the inputs kept for the next runs take: ``remove_kept_inputs`` frees it.
     """
 
     total: int = 0
     folders: tuple[FolderSize, ...] = ()
     complete: bool = True
+    kept_inputs: int = 0
 
 
 @attrs.frozen
@@ -299,8 +302,8 @@ class Provider(Protocol):
         """Send ``inputs`` and the app's ``files``, and start ``attempt``, detached.
 
         It calls ``send``, then ``launch``. Return where to find the run. ``progress`` gets the
-        bytes of the inputs sent so far. Raise ``WaitingForCoresError`` when the run is sent and
-        its cores aren't free.
+        bytes of the inputs sent so far, with those that the machine had. Raise
+        ``WaitingForCoresError`` when the run is sent and its cores aren't free.
         """
         ...
 
@@ -452,5 +455,23 @@ class Provider(Protocol):
         It reads every file's size, which can take long on a large workspace: call it apart
         from ``stored_runs``. It waits for ``timeout`` seconds at most. A workspace that doesn't
         exist yet uses none.
+        """
+        ...
+
+    def kept_inputs(self) -> tuple[KeptStudy, ...]:
+        """Return the studies whose inputs the machine keeps, the last used first.
+
+        A study is the input folder of its runs, on their computer. Raise ``ProviderError`` when
+        the machine can't list them. This computer keeps none.
+        """
+        ...
+
+    def remove_kept_inputs(self, studies: Optional[Iterable[KeptStudy]] = None) -> None:
+        """Remove the inputs that the machine keeps for the next runs, which send them again.
+
+        ``studies`` are those of ``kept_inputs`` to remove: an input that another study shares
+        stays for that one. Without ``studies``, all the inputs go. It can be called at any
+        moment: each run has its own copy, and a send that no longer finds an input sends it. Raise
+        ``ProviderError`` when they can't be removed. This computer keeps none.
         """
         ...

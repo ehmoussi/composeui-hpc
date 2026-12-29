@@ -49,8 +49,9 @@ from composeui.core.view import (
 )
 from typing_extensions import assert_never, override
 
-from composeui_hpc.app.jobs import read_stored_runs, read_stored_sizes
+from composeui_hpc.app.jobs import read_stored_runs, read_stored_sizes, remove_kept_inputs
 from composeui_hpc.app.views.connection import translatable
+from composeui_hpc.app.views.kept import KeptInputsDialog
 from composeui_hpc.app.views.runs import execution_label
 from composeui_hpc.app.views.texts import RowSource
 from composeui_hpc.app.views.transfers import size_text
@@ -86,6 +87,8 @@ if TYPE_CHECKING:
 
     from composeui.core.view import UploadedFile
     from typing_extensions import TypeAlias
+
+    from composeui_hpc.runner.inputs import KeptStudy
 
     _Kind: TypeAlias = Union[Local, SSH, WSL, Slurm]
     _Field: TypeAlias = Union[
@@ -514,6 +517,12 @@ class TransfersForm(FormView):
         unit=T("GB"),
         minimum=0,
     )
+    keep_inputs_gb: FormIntInputView = child(
+        FormIntInputView,
+        label=T("Keep big inputs for the next runs, up to"),
+        unit=T("GB"),
+        minimum=0,
+    )
 
 
 @define_view
@@ -561,7 +570,12 @@ class MachineForm(FormView):
         self.memory_cgroup.set_validator(
             self._absolute(self.memory_cgroup), self.memory_cgroup.text_edited
         )
-        for number in (self.send_confirm_mb, self.retrieve_choose_mb, self.workspace_warn_gb):
+        for number in (
+            self.send_confirm_mb,
+            self.retrieve_choose_mb,
+            self.workspace_warn_gb,
+            self.keep_inputs_gb,
+        ):
             number.set_validator(_count(number), number.text_edited)
 
     @property
@@ -654,6 +668,11 @@ class MachineForm(FormView):
         """The workspace's size that warns, on the Transfers tab."""
         return self.tabs.transfers.form.workspace_warn_gb
 
+    @property
+    def keep_inputs_gb(self) -> FormIntInputView:
+        """The size of the inputs that the machine keeps, on the Transfers tab."""
+        return self.tabs.transfers.form.keep_inputs_gb
+
     def fill(self, machine: Union[Machine, SharedMachine]) -> None:
         """Fill the fields with ``machine``; a shared machine leaves the personal ones empty."""
         self.name.text = machine.name
@@ -663,6 +682,7 @@ class MachineForm(FormView):
         self.retrieve_choose_mb.value = machine.retrieve_choose_mb
         self.remove_after_retrieval.is_checked = machine.remove_after_retrieval
         self.workspace_warn_gb.value = machine.workspace_warn_gb
+        self.keep_inputs_gb.value = machine.keep_inputs_gb
         cgroup = machine.memory_cgroup
         self.memory_cgroup.text = "" if cgroup is None else cgroup.as_posix()
         self.environments.fill(machine.environments)
@@ -740,6 +760,7 @@ class MachineForm(FormView):
             retrieve_choose_mb=self.retrieve_choose_mb.value or 0,
             remove_after_retrieval=self.remove_after_retrieval.is_checked,
             workspace_warn_gb=self.workspace_warn_gb.value or 0,
+            keep_inputs_gb=self.keep_inputs_gb.value or 0,
             environments=self.environments.environments(),
             memory_cgroup=PurePosixPath(cgroup) if cgroup else None,
         )
@@ -955,6 +976,7 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
             form.retrieve_choose_mb,
             form.remove_after_retrieval,
             form.workspace_warn_gb,
+            form.keep_inputs_gb,
         )
 
     def _open(
@@ -1043,7 +1065,7 @@ class MachineButtons(HorizontalView):
 
 @define_view
 class StoredButtons(HorizontalView):
-    """The actions on the runs stored on the machine selected."""
+    """The actions on the runs stored on the machine selected, and on the inputs that it keeps."""
 
     align = Align.END
 
@@ -1057,6 +1079,9 @@ class StoredButtons(HorizontalView):
     )
     remove: ButtonView = child(
         ButtonView, text=T("Remove runs"), variant=ButtonVariant.DANGER, is_enabled=False
+    )
+    remove_kept_inputs: ButtonView = child(
+        ButtonView, text=T("Remove kept inputs…"), variant=ButtonVariant.DANGER, is_enabled=False
     )
 
 
@@ -1084,6 +1109,8 @@ class MachinesScreen(VerticalView):
 
     The screen reads the sizes itself, once the runs show. It warns when the workspace holds
     more than the machine's ``workspace_warn_gb``. Without the sizes, the runs stay usable.
+    The screen itself also removes the inputs that the machine keeps, for the studies that the
+    user ticks.
     """
 
     machines: SourceTableView = Factory(SourceTableView)
@@ -1100,6 +1127,7 @@ class MachinesScreen(VerticalView):
     stored_buttons: StoredButtons = Factory(StoredButtons)
     editor: MachineDialog = Factory(MachineDialog)
     confirm: DialogView = child(DialogView, kind=DialogKind.CONFIRM, is_destructive=True)
+    kept_inputs: KeptInputsDialog = Factory(KeptInputsDialog)
     machine_saved: Signal[Optional[str], Machine] = Factory(Signal[Optional[str], Machine])
     machine_removed: Signal[str] = Factory(Signal[str])
     test_clicked: Signal[Machine] = Factory(Signal[Machine])
@@ -1163,6 +1191,14 @@ class MachinesScreen(VerticalView):
     _sizes: Union[StoredSizes, Exception, None] = attrs.field(
         default=None, init=False, repr=False, eq=False, metadata={OMIT: True}
     )
+    #: the machine whose kept inputs were last removed, and the space that they took: ``None`` for
+    #: all of them
+    _removing_from: str = attrs.field(
+        default="", init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
+    _freed: Optional[int] = attrs.field(
+        default=None, init=False, repr=False, eq=False, metadata={OMIT: True}
+    )
     #: whether the runs were read again while the sizes were: the sizes are then read again too
     _sizes_outdated: bool = attrs.field(
         default=False, init=False, repr=False, eq=False, metadata={OMIT: True}
@@ -1188,6 +1224,7 @@ class MachinesScreen(VerticalView):
         self.stored_buttons.take_over.clicked.connect(self._take_over)
         self.stored_buttons.remove.clicked.connect(self._remove_runs)
         self.stored_buttons.remove_retrieved.clicked.connect(self._remove_retrieved)
+        self.stored_buttons.remove_kept_inputs.clicked.connect(self._remove_kept_inputs)
         task: Task[StoredRuns, [Provider], None] = self.build_task(read_stored_runs, debounce=0)
         task.finished.connect(self._show_stored)
         task.failed.connect(self._stored_failed)
@@ -1200,6 +1237,15 @@ class MachinesScreen(VerticalView):
         sizing.failed.connect(self._sizes_failed)
         #: the task that reads the sizes, apart: ``du`` can be slow, and the runs don't wait
         self.sizing = sizing
+        removing: Task[None, [Provider, tuple[KeptStudy, ...]], None] = self.build_task(
+            remove_kept_inputs
+        )
+        removing.changed.connect(self._update_stored_buttons)
+        removing.finished.connect(self._kept_inputs_removed)
+        removing.failed.connect(self._kept_inputs_stay)
+        #: the task that removes the inputs that a machine keeps
+        self.removing = removing
+        self.kept_inputs.reading.finished.connect(self._kept_inputs_read)
 
     @property
     def selected_machine(self) -> Optional[Machine]:
@@ -1436,17 +1482,31 @@ class MachinesScreen(VerticalView):
         size = size_text(sizes.total)
         if not sizes.complete:
             size = T("at least {size}").format(size=size)
-        if sizes.total > machine.workspace_warn_gb * _GB:
-            self.stored_total.role = TextRole.WARNING
+        too_much = sizes.total > machine.workspace_warn_gb * _GB
+        self.stored_total.role = TextRole.WARNING if too_much else TextRole.MUTED
+        if too_much and sizes.kept_inputs:
+            text = T(
+                "Your workspace on {name} holds {size}, more than {limit} GB, with {kept} of "
+                "inputs kept for the next runs. Remove the runs or the inputs that you no longer "
+                "need."
+            )
+        elif too_much:
             text = T(
                 "Your workspace on {name} holds {size}, more than {limit} GB. "
                 "Remove the runs that you no longer need."
             )
+        elif sizes.kept_inputs:
+            text = T(
+                "Your workspace on {name} holds {size}, with {kept} of inputs kept for the next "
+                "runs."
+            )
         else:
-            self.stored_total.role = TextRole.MUTED
             text = T("Your workspace on {name} holds {size}.")
         self.stored_total.text = text.format(
-            name=machine.name, size=size, limit=machine.workspace_warn_gb
+            name=machine.name,
+            size=size,
+            limit=machine.workspace_warn_gb,
+            kept=size_text(sizes.kept_inputs),
         ).translated(self.tr)
 
     def _show_runs(self, stored: StoredRuns) -> None:
@@ -1500,6 +1560,7 @@ class MachinesScreen(VerticalView):
             readable and len(runs) == 1 and self._takeable(runs[0])
         )
         self.stored_buttons.remove_retrieved.is_enabled = bool(self._retrieved_runs())
+        self.stored_buttons.remove_kept_inputs.is_enabled = self._can_remove_kept_inputs()
 
     def _retrieved_runs(self) -> tuple[StoredRun, ...]:
         """Return the runs shown that this computer can remove and whose results it retrieved."""
@@ -1539,6 +1600,53 @@ class MachinesScreen(VerticalView):
         )
         self.confirm.accept_text = self.tr("Remove runs")
         self.confirm.ask(lambda: self.remove_retrieved_clicked.emit(runs))
+
+    def _can_remove_kept_inputs(self) -> bool:
+        """Return whether the machine shown keeps inputs, or may: its sizes can't be read."""
+        if (
+            self._provider is None
+            or isinstance(self._provider.machine.kind, Local)
+            or self.removing.is_running
+        ):
+            return False
+        if isinstance(self._sizes, StoredSizes):
+            return self._sizes.kept_inputs > 0
+        return self._sizes is not None
+
+    def _remove_kept_inputs(self) -> None:
+        provider = self._provider
+        if provider is None or not self._can_remove_kept_inputs():
+            return  # a click from a button shown before the last change, as on the web
+        self.kept_inputs.choose(provider, self._start_removing)
+
+    def _kept_inputs_read(self, studies: tuple[KeptStudy, ...]) -> None:
+        if not studies:  # they went since the sizes were read
+            self._read_sizes()
+
+    def _start_removing(self, provider: Provider, studies: tuple[KeptStudy, ...]) -> None:
+        self.notice.is_visible = False
+        self._freed = None if self.kept_inputs.all_chosen else self.kept_inputs.freed
+        self._removing_from = provider.machine.name
+        self.removing.start(provider, studies)
+
+    def _kept_inputs_removed(self, _result: None) -> None:
+        if self._removing_from != self._stored_machine:
+            return  # another machine was selected meanwhile
+        if isinstance(self._sizes, StoredSizes):  # until they are read again, which can be slow
+            kept = 0 if self._freed is None else max(0, self._sizes.kept_inputs - self._freed)
+            total = self._sizes.total - self._sizes.kept_inputs + kept
+            self._sizes = attrs.evolve(self._sizes, total=total, kept_inputs=kept)
+        self._read_sizes()
+        self._update_stored_buttons()
+
+    def _kept_inputs_stay(self, error: Exception) -> None:
+        self.show_error(
+            self.tr("The inputs kept on {name} couldn't be removed: {error}").format(
+                name=self._removing_from, error=error
+            )
+        )
+        if self._removing_from == self._stored_machine:
+            self._read_sizes()  # some can be gone
 
     def _take_over(self) -> None:
         runs = self.selected_runs

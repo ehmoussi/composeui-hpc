@@ -63,7 +63,9 @@ for folder in sorted(sizes.folders, key=lambda folder: folder.size, reverse=True
 ```
 
 - **`total` counts all that the workspace holds**, also the folders that `stored_runs` can't
-  read.
+  read, and the inputs that the machine keeps.
+- **`kept_inputs` is the part of `total` that these inputs take.** To free it, see
+  [Remove the inputs of a study](transfers.md#remove-the-inputs-of-a-study).
 - **`complete` is `False` when a part can't be read.** `total` is then a minimum, and `folders`
   leaves out each folder that wasn't read whole.
 - **It can be slow.** The machine reads the size of every file. Call it apart from

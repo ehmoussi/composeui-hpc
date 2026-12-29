@@ -134,15 +134,71 @@ ref = provider.start(attempt, inputs=inputs, progress=show_bytes_sent)
 - **The free space is checked before the run folder is made.** `start` makes the workspace
   first, if it is missing. With less free space there than the inputs need, plus the copies
   from earlier runs (see [Take a file from an earlier run](#take-a-file-from-an-earlier-run)),
-  it raises `NotEnoughSpaceError`. The message gives both sizes: "Not enough space in
+  [the inputs that the machine keeps](#send-a-big-input-once) go first. If that isn't enough, it
+  raises `NotEnoughSpaceError`. The message gives both sizes: "Not enough space in
   /scratch/user/my-app: 12.0 GB needed, 3.1 GB free."
-- **One tar stream** goes through the transport. `progress` gets the bytes sent so far.
+- **One tar stream** goes through the transport. `progress` gets the bytes sent so far, with
+  those that [the machine already had](#send-a-big-input-once).
 - **A send that fails removes the run folder**, so that a new try starts again from the start. It
   keeps the folder when a computer [took the run over](stored-runs.md#take-a-run-over) meanwhile.
   This can be your own computer, from another session. With the runner layer alone, call `start`
   again. `RunJobs` of the app layer tries a send that the connection drops again, up to 3 times:
   first after 2 s, then each time twice as long. It doesn't try again a send that began more than a
   day ago.
+
+## Send a big input once
+
+You often run a study again with the same mesh and another case file. An SSH machine or a SLURM
+cluster keeps each input of 1 MB or more that you send. The next run that needs the same content
+gets a copy of it on the machine, and only the other files are sent. You have nothing to do.
+
+- **The content decides,** not the name: a file that you renamed, or that another study uses, isn't
+  sent again. A file that changed is sent.
+- **Each run has its own copy.** A solver can write in its input: the other runs don't see it.
+- **The machine checks each copy.** It never gives a damaged one: the file is sent.
+- **The copies are in the hidden folder `.inputs` of the workspace,** readable by your account only.
+  They stay after you remove a run. `stored_sizes` counts them in `total`.
+- **`keep_inputs_gb` of the machine limits them,** to 10 GB by default. The oldest go first, and an
+  input that no run used for 30 days goes too. An input bigger than the limit is sent each time. The
+  copies never take more space than they leave free, and they go when a send lacks the space. The
+  machine applies these limits during a send with an input of 1 MB or more, and a limit of 0 during
+  any send of files.
+- **With a quota on your account, set a low limit.** A machine shows the free space of its disk, not
+  what is left of your quota. The copies can then take the space that the results of a run need, or
+  its files from earlier runs.
+- **To remove those of a study that you have finished,** click "Remove kept inputs…" in the Machines
+  screen, and tick the study. See [Remove the inputs of a study](#remove-the-inputs-of-a-study).
+- **To keep nothing on the machine,** such as for a client's data, set `keep_inputs_gb` to `0`. The
+  next send removes the copies already there.
+- **A send that is cut keeps nothing.** The next try sends again the files that the machine didn't
+  have before.
+- **The size dialog shows the size of all the inputs,** with those that the machine has: it opens
+  before the machine is asked.
+
+## Remove the inputs of a study
+
+Keep the inputs while you run a study again and again, then remove them when it is finished. The
+other studies keep theirs. In the Machines screen, click "Remove kept inputs…" and tick the study.
+A script does the same:
+
+```python
+finished = Path("/home/user/studies/plate")
+kept = provider.kept_inputs()
+provider.remove_kept_inputs([study for study in kept if Path(study.folder) == finished])
+```
+
+- **A study is the input folder of its runs,** on the computer that sent them. `kept_inputs`
+  returns a `KeptStudy` for each, the last used first, with its `folder`, its `computer`, its `size`
+  and its `last_used`. A study that you moved is another study: the machine keeps its inputs under
+  both folders until you remove the old one.
+- **An input that two studies share is stored once,** and stays while one of them has it. The space
+  that a removal frees can then be less than the size of the study. On a file system without hard
+  links, only the first study has it: remove that study, and the next run of the other one sends it
+  again.
+- **Remove a study at any moment,** also during a run: each run has its own copy. The next run of
+  the study sends its inputs again. During a send of the study, the machine can still keep the files
+  that it receives after the removal.
+- **`provider.remove_kept_inputs()` removes those of all the studies.**
 
 ## Keep the inputs as they are at Run
 

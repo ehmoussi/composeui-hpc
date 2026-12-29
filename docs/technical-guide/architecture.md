@@ -19,6 +19,8 @@ the run records, the jobs and the views. The command line and WSL are planned.
 | `runner.windows` | The provider of this computer under Windows, and the watcher of its runs (§9) |
 | `runner.runfolder` | `run.sh`, `request.json`, the run folder's creation (§10) |
 | `runner.transfers` | File lists, free space, safe unpacking, the transfer queue (§11) |
+| `runner.inputs` | The big inputs that a machine keeps, so that the next runs don't send them again (§11) |
+| `runner.inputs_remote` | The script that keeps them and gives them to a run, run by the machine's `python3` |
 | `runner.bookings` | Core bookings under `flock`, the queue of waiting runs (§9) |
 | `runner.bookings_remote` | The booking script, run by the machine's `python3` |
 | `runner.watch_remote` | `watch.py` of the run folder, run by the machine's `python3`: it runs the command, and ends it at its time limit or by a cancel |
@@ -47,6 +49,7 @@ the run records, the jobs and the views. The command line and WSL are planned.
   its copy, `watch.py`, sent with `run.sh`: a run keeps the version that sent it.
 - **`runner.slurm_remote` runs on the login node of a cluster,** under the same limits, with
   `python3 -c`. One command answers for all the runs, so that a check asks SLURM once.
+- **`runner.inputs_remote` runs on the machine,** under the same limits, with `python3 -c`.
 - **Nothing solver-specific in the library.** A solver enters only through the three hooks: the
   command, the version probe, the extra checks (§3).
 - **`PlainProvider` and the checks use the `Transport` protocol**, never a transport class. So the
@@ -63,7 +66,8 @@ the run records, the jobs and the views. The command line and WSL are planned.
    space**, then makes the run folder with one command: `mkdir`, then a tar of `lock`, `holder`,
    `cannot_start`, `request.json`, `run.sh` and the app's files, if any, on the command's standard
    input. The app's files go to `run/`, where the command starts.
-4. **It sends the inputs** in one tar stream, and writes `sent` to `state`.
+4. **The machine copies the big inputs that it kept** (§11). The provider sends the others in one
+   tar stream, lets the machine keep the new big ones, and writes `sent` to `state`.
 5. **`launch` books the cores** with the booking script, under `flock`. The script writes the
    folder's `cores` file.
 6. **The same command starts `run.sh`,** under the same lock. It creates `launched` if it doesn't

@@ -178,6 +178,10 @@ class Environment:
     version: Optional[str] = None
 
 
+KEEP_INPUTS_GB = 10
+"""The limit of the inputs that a machine keeps, unless the user sets another one."""
+
+
 @attrs.frozen
 class Machine:
     """A machine that runs computations: how to reach it, where its runs go, its limits.
@@ -186,7 +190,9 @@ class Machine:
     ``memory_cgroup`` is a cgroup v2 folder that the machine's administrator gave the account,
     such as ``/sys/fs/cgroup/runs``: each run with a memory limit is capped in a cgroup of its
     own there. Without it, ``systemd-run --user`` caps the memory, where it works: it
-    needs cgroup v2.
+    needs cgroup v2. ``keep_inputs_gb`` limits the copies of big inputs that an SSH machine or a
+    SLURM cluster keeps in the workspace, so that the next runs don't send them again. With 0, it
+    keeps none.
     """
 
     name: str
@@ -200,6 +206,7 @@ class Machine:
     workspace_warn_gb: int = 100
     environments: tuple[Environment, ...] = ()
     memory_cgroup: Optional[PurePosixPath] = None
+    keep_inputs_gb: int = KEEP_INPUTS_GB
 
 
 class UnsupportedResourcesError(ValueError):

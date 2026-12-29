@@ -34,6 +34,14 @@ from composeui_hpc.runner.bookings import (
     count_cores,
 )
 from composeui_hpc.runner.cores import CoreListError, parse_cores
+from composeui_hpc.runner.inputs import (
+    KEPT_INPUTS,
+    KeptInputs,
+    KeptInputsError,
+    KeptStudy,
+    read_studies,
+    study_text,
+)
 from composeui_hpc.runner.model import (
     ALL_CORES,
     Attempt,
@@ -95,10 +103,12 @@ from composeui_hpc.runner.runfolder import (
     SEND_LIMIT,
     START_DIED,
     SYNC,
+    AttemptRefusedError,
     FolderState,
     RequestFile,
     Retrieval,
     RunFolderError,
+    RunFolderExistsError,
     app_files,
     create_run_folder,
     run_script,
@@ -113,6 +123,7 @@ from composeui_hpc.runner.serialization import (
 from composeui_hpc.runner.transfers import (
     RESULTS,
     FileList,
+    NotEnoughSpaceError,
     PartlyRetrievedError,
     check_free_space,
     parse_listing,
@@ -123,7 +134,7 @@ from composeui_hpc.runner.transport.errors import TransferError, TransportError,
 from composeui_hpc.runner.watch_remote import TERM_SENDING, TERM_SENT
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
     from pathlib import Path
 
     from composeui_hpc.runner.model import Machine, RunRequest
@@ -138,6 +149,7 @@ CANCEL_GRACE_S = 30
 """The grace between ``TERM`` to a canceled run and ``KILL`` to what is left of it."""
 
 _BYTES_PER_KB = 1024
+_BYTES_PER_GB = 1024**3
 _TENTHS = 10  # the scripts below wait in steps of 0.1 s
 _AFTER_KILL_S = 10  # how long KILL may take to empty the session
 # how long a run.sh in doubt can wait before its TERM, and a little more
@@ -510,19 +522,35 @@ done
 _STORED_FIELDS = 5  # the name, then request.json, holder, retrieved and taken_over
 
 # The disk space of each entry of the workspace: "+" when du read it whole, else "-", its size in
-# KB, a space, its name when _STORED lists it, and a NUL. An entry that goes meanwhile is left
-# out. $1: the workspace.
-_SIZES = r"""[ -d "$1" ] || exit 0
+# KB, a space, its name when _STORED lists it, .inputs for the inputs kept, and a NUL. An entry
+# that goes meanwhile is left out. $1: the workspace.
+_SIZES = (
+    r"""[ -d "$1" ] || exit 0
 for e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
   [ -e "$e" ] || [ -L "$e" ] || continue
   read=+
   s=$(du -sk -- "$e" 2>/dev/null) || { [ -e "$e" ] || continue; read=-; }
   s=${s%%[!0-9]*}
   n=${e##*/}
-  case $n in .*) n= ;; esac
+  case $n in """
+    f"{KEPT_INPUTS}|{KEPT_INPUTS}.removed.*) n={KEPT_INPUTS}"
+    r""" ;; .*) n= ;; esac
   { [ -d "$e" ] && [ ! -L "$e" ]; } || n=
   printf '%s%s %s\0' "$read" "${s:-0}" "$n"
 done
+"""
+)
+
+# Remove the inputs kept in $1: those of the studies whose keys the standard input has, a line
+# each, or all of them for an empty line. A send can add one meanwhile, and rm would then find a
+# folder that isn't empty: under another name, no send finds it. rm also removes what a removal cut
+# before its end left. Another removal can take the folder just before mv.
+_REMOVE_KEPT = """while IFS= read -r key; do
+  d=$1${key:+/$key}
+  [ ! -e "$d" ] || mv -- "$d" "$1.removed.$$.$key" || [ ! -e "$d" ] || exit 1
+done
+rm -rf -- "$1".removed.* || exit 1
+rmdir -- "$1" 2>/dev/null || :  # once its last study is gone
 """
 
 # Run $2 on the workspace $3 for $1 seconds at most. du writes nothing until it ends, so it
@@ -823,51 +851,128 @@ class RunFolderProvider(abc.ABC):
 
         ``files`` are the app's files, by their path in the run's working folder
         (``attempt.working_folder``), such as a case file that names the inputs with
-        ``machine_path``: they are written there with the folder. The workspace is made if it
-        is missing, for the account only. ``progress`` gets the bytes of the inputs sent so
-        far. Raise ``ValueError`` for an app's file whose path ``app_files`` refuses, before
-        anything runs on the machine. Raise ``NotEnoughSpaceError`` when the workspace lacks
-        the space for the inputs and the copies of the inputs from earlier runs, before the run
-        folder is made, and the errors of ``check_earlier`` for those inputs. Raise
-        ``RunFolderExistsError`` when the folder exists: draw a new run ID and try again. Raise
-        ``RunFolderError`` when it can't be made, for an attempt canceled or removed since a first
-        try, while an earlier attempt goes on, when a later one is on the machine, and when the
-        computer slept more than a day before the folder is made. Raise
-        ``InputChangedError`` for an input that changed since ``FileList.dated``. Raise
-        ``RequestRefusedError`` when the run takes more cores than the machine has, or allows
-        cores that the machine hasn't. A send that fails removes the folder, so that a retry
-        starts again from the start. It keeps the folder when a computer took the run over
-        meanwhile, also this one again. Once it returns, the run is ``sent``, and waits for
-        ``launch``.
+        ``machine_path``: they are written there with the folder. The workspace is made if it is
+        missing, for the account only. ``progress`` gets the bytes of the inputs sent so far, with
+        those that the machine had. A big input that the machine kept from an earlier send isn't
+        sent again: the machine copies it. It keeps them up to its ``keep_inputs_gb``.
+
+        Raise ``ValueError`` for an app's file whose path ``app_files`` refuses, before anything
+        runs on the machine. Raise ``NotEnoughSpaceError`` when the workspace lacks the space for
+        the inputs and the copies of the inputs from earlier runs, before the run folder is made,
+        and the errors of ``check_earlier`` for those inputs. Raise ``RunFolderExistsError`` when
+        the folder exists: draw a new run ID and try again. Raise ``RunFolderError`` when it can't
+        be made, for an attempt canceled or removed since a first try, while an earlier attempt
+        goes on, when a later one is on the machine, and when the computer slept more than a day
+        before the folder is made. Raise ``InputChangedError`` for an input that changed since
+        ``FileList.dated``. Raise ``RequestRefusedError`` when the run takes more cores than the
+        machine has, or allows cores that the machine hasn't. A send that fails removes the folder,
+        so that a retry starts again from the start. It keeps the folder when a computer took the
+        run over meanwhile, also this one again. Once it returns, the run is ``sent``, and waits
+        for ``launch``.
         """
         checked = app_files(files or {})
         script = self.script(attempt)
-        workspace = self.machine.workspace
         began = self._clock()
         self._make_workspace(attempt.request)
-        needed = self.check_earlier(attempt.request) + (0 if inputs is None else inputs.total)
-        if inputs is not None or attempt.request.earlier_inputs:
-            check_free_space(self.transport, workspace, needed, timeout=self.timeout)
+        earlier = self.check_earlier(attempt.request)
+        needed = earlier + (0 if inputs is None else inputs.total)
+        kept = self._kept_inputs(attempt.request, earlier)
+        sizes = frozenset[int]() if kept is None or inputs is None else kept.sizes(inputs)
+        if (inputs is not None or attempt.request.earlier_inputs) and self._make_space(
+            kept, needed
+        ):
+            sizes = frozenset()
         request_file = RequestFile(attempt=attempt, computer=self.computer)
         if self._clock() - began > SEND_LIMIT:
             msg = f"The send of the run {attempt.name} began more than a day ago: send it again."
             raise RunFolderError(msg)
-        create_run_folder(
-            self.transport,
-            request_file,
-            script,
-            timeout=self.timeout,
-            files=checked,
-            slurm=bool(self.over_script),
-        )
+
+        def create() -> None:
+            create_run_folder(
+                self.transport,
+                request_file,
+                script,
+                timeout=self.timeout,
+                files=checked,
+                slurm=bool(self.over_script),
+                send_id=kept.send_id if kept is not None and sizes else None,
+            )
+
+        try:
+            create()
+        except (AttemptRefusedError, RunFolderExistsError):
+            raise
+        except RunFolderError:
+            if kept is None:
+                raise
+            # the account's quota can be full, which the free space of the disk doesn't say
+            kept.empty()
+            sizes = frozenset()
+            create()
         folder = attempt.folder
         try:
             if inputs is not None:
-                self.transport.send_tar(inputs.local_files(), folder, progress)
+                self._send_inputs(folder, inputs, kept, sizes, progress)
             self._run_or_fail(_SENT, folder, "The run folder couldn't be marked sent")
         except BaseException:
             self._remove_quietly(folder)
             raise
+
+    def _kept_inputs(self, request: RunRequest, reserved: int) -> Optional[KeptInputs]:
+        """Return the inputs that the machine keeps; none on this computer, where all is local.
+
+        ``reserved`` are the bytes that the run still copies at its start, from earlier runs.
+        """
+        if isinstance(self.machine.kind, Local):
+            return None
+        most = self.machine.keep_inputs_gb * _BYTES_PER_GB
+        study = study_text(request.input_folder, self.computer)
+        workspace = self.machine.workspace
+        return KeptInputs(self.transport, workspace, study, most, self.timeout, reserved)
+
+    def _make_space(self, kept: Optional[KeptInputs], needed: int) -> bool:
+        """Check the free space of a run; return whether the inputs kept had to go for it."""
+        workspace = self.machine.workspace
+        try:
+            check_free_space(self.transport, workspace, needed, timeout=self.timeout)
+        except NotEnoughSpaceError:
+            if kept is None:
+                raise
+            # a run comes before the inputs kept for the next ones
+            kept.empty()
+            check_free_space(self.transport, workspace, needed, timeout=self.timeout)
+            return True
+        return False
+
+    def _send_inputs(
+        self,
+        folder: PurePosixPath,
+        inputs: FileList,
+        kept: Optional[KeptInputs],
+        sizes: frozenset[int],
+        progress: Optional[Callable[[int], None]],
+    ) -> None:
+        """Send the inputs that the machine doesn't have, then let it keep the big ones."""
+        if kept is None:
+            self.transport.send_tar(inputs.local_files(), folder, progress)
+            return
+        rest = kept.take(folder, inputs, sizes, progress)
+        here = last = inputs.total - rest.total
+
+        def report(done: int) -> None:
+            nonlocal last
+            last = here + done
+            if progress is not None:
+                progress(last)
+
+        try:
+            self.transport.send_tar(rest.local_files(), folder, report)
+        except TransferError:
+            # the disk or the quota can be full: the next try has the space of the inputs kept
+            kept.empty()
+            raise
+        # it can cancel the send, as in the stream
+        kept.keep(folder, inputs, rest, lambda: report(last - here))
 
     def check_earlier(self, request: RunRequest) -> int:
         """Check that the machine can copy the request's inputs from earlier runs; return bytes.
@@ -1174,17 +1279,53 @@ class RunFolderProvider(abc.ABC):
         if completed.returncode != 0:
             msg = f"The sizes in {workspace} couldn't be read: {decode_output(completed.stderr)}"
             raise ProviderError(msg)
-        total, complete, folders = 0, True, list[FolderSize]()
+        total, kept_inputs, complete, folders = 0, 0, True, list[FolderSize]()
         for entry in completed.stdout.split(b"\0")[:-1]:
             amount, _, name = entry.partition(b" ")
             size, whole = int(amount[1:]) * _BYTES_PER_KB, amount.startswith(b"+")
             total += size
             complete = complete and whole
-            if name and whole:
+            if name == KEPT_INPUTS.encode():
+                kept_inputs += size  # with what a removal that was cut left
+            elif name and whole:
                 ref = RunRef(machine=self.machine.name, folder=workspace / os.fsdecode(name))
                 folders.append(FolderSize(ref=ref, size=size))
         folders.sort(key=lambda folder: folder.ref.folder)
-        return StoredSizes(total=total, folders=tuple(folders), complete=complete)
+        return StoredSizes(
+            total=total, folders=tuple(folders), complete=complete, kept_inputs=kept_inputs
+        )
+
+    def kept_inputs(self) -> tuple[KeptStudy, ...]:
+        """Return the studies whose inputs the machine keeps, the last used first.
+
+        Raise ``ProviderError`` when the machine can't list them. This computer keeps none.
+        """
+        if isinstance(self.machine.kind, Local):
+            return ()
+        try:
+            return read_studies(self.transport, self.machine.workspace, self.timeout)
+        except KeptInputsError as error:
+            msg = f"The inputs kept on {self.machine.name} couldn't be read: {error}"
+            raise ProviderError(msg) from error
+
+    def remove_kept_inputs(self, studies: Optional[Iterable[KeptStudy]] = None) -> None:
+        """Remove the inputs that the machine keeps for the next runs, which send them again.
+
+        ``studies`` are those of ``kept_inputs`` to remove: an input that another study shares
+        stays for that one. Without ``studies``, all the inputs go. It can be called at any
+        moment: each run has its own copy, and a send that no longer finds an input sends it. Raise
+        ``ProviderError`` when they can't be removed.
+        """
+        keys = [""] if studies is None else [study.key for study in studies]
+        store = self.machine.workspace / KEPT_INPUTS
+        completed = self.transport.run(
+            ["sh", "-c", _REMOVE_KEPT, "sh", str(store)],
+            timeout=self.timeout,
+            stdin="".join(f"{key}\n" for key in keys).encode(),
+        )
+        if completed.returncode != 0:
+            msg = f"The inputs in {store} couldn't be removed: {decode_output(completed.stderr)}"
+            raise ProviderError(msg)
 
     def _remove_quietly(self, folder: PurePosixPath) -> None:
         """Remove the folder of a send that failed, if the machine answers.

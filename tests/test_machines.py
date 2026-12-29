@@ -269,7 +269,7 @@ def test_a_file_edited_by_hand_that_breaks_a_rule_names_the_file(
 def test_a_file_from_a_newer_version_is_reported_as_such(tmp_path: Path) -> None:
     """A ``machines.json`` written by a newer version raises ``NewerFormatError``."""
     path = tmp_path / "machines.json"
-    path.write_text(json.dumps({"format_version": 6, "machines": []}), encoding="utf-8")
+    path.write_text(json.dumps({"format_version": 7, "machines": []}), encoding="utf-8")
 
     with pytest.raises(serialization.NewerFormatError):
         load_machines(path, LOCAL)
@@ -293,6 +293,25 @@ SHARED = attrs.evolve(
         ),
     ),
 )
+
+
+def test_a_limit_of_the_inputs_kept_has_a_format_that_older_versions_leave_alone(
+    tmp_path: Path,
+) -> None:
+    """It is saved and exported whatever the machine's kind; the default one isn't written."""
+    path = tmp_path / "machines.json"
+    cluster = attrs.evolve(CLUSTER, keep_inputs_gb=0)
+
+    save_machines(path, LOCAL, (LOCAL, cluster, CALCUL))
+
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert stored["format_version"] == 6
+    assert [machine.get("keep_inputs_gb") for machine in stored["machines"]] == [0, None]
+    assert load_machines(path, LOCAL) == (LOCAL, cluster, CALCUL)
+    exported = export_machine(cluster)
+    assert json.loads(exported)["format_version"] == 4
+    assert import_machine(exported).keep_inputs_gb == 0
+    assert "keep_inputs_gb" not in json.loads(export_machine(CALCUL))
 
 
 def test_an_export_leaves_out_the_user_name_workspace_and_cores() -> None:
@@ -670,7 +689,7 @@ def test_an_update_from_another_process_waits_for_the_lock(tmp_path: Path) -> No
 def test_a_save_leaves_a_file_from_a_newer_version_alone(tmp_path: Path) -> None:
     """An older app doesn't replace a newer version's file and lose what it added."""
     path = tmp_path / "machines.json"
-    newer = json.dumps({"format_version": 6, "machines": [], "added_later": True})
+    newer = json.dumps({"format_version": 7, "machines": [], "added_later": True})
     path.write_text(newer, encoding="utf-8")
 
     with pytest.raises(serialization.NewerFormatError):
@@ -736,9 +755,9 @@ _EXPORTED = export_machine(CALCUL)
         ),
         (_EXPORTED.replace('"/local/tmp"', "3"), serialization.UnreadableError, "tmpdir"),
         (
-            _EXPORTED.replace('"format_version": 1', '"format_version": 4'),
+            _EXPORTED.replace('"format_version": 1', '"format_version": 5'),
             serialization.NewerFormatError,
-            "format 3",
+            "format 4",
         ),
     ],
     ids=[

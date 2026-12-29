@@ -60,6 +60,8 @@ and a newer app can follow an older app's runs.
                     a name
   retrieved         each retrieval: the computer, its time, its files; a format version
   lock              the lock of a takeover, a retrieval, a removal or run.sh's pid, with flock
+  send_id           which try of the send made the folder, when the machine may have kept an input
+                    of the run
 ```
 
 - **Each attempt of a run has its folder.** A run tried again runs in `<workspace>/<run-id>.2/`,
@@ -92,8 +94,10 @@ The files of the run folder come in this order, each written by one part of Comp
 
 1. **The send makes the run folder.** The provider makes the workspace if it is missing. Then, in
    one command, it makes the folder with `lock`, `holder`, `cannot_start`, `request.json`, `run.sh`,
-   `watch.py`, and the app's files in `run/`. It sends the inputs into `inputs/` and `external/`,
-   then writes `sent` to `state`.
+   `watch.py`, and the app's files in `run/`. The hidden folder `.inputs`, beside the run folders,
+   holds the big inputs of earlier sends: the machine copies into the run folder those that the run
+   needs. The provider sends the others into `inputs/` and `external/`, lets the machine keep the
+   big ones in `.inputs`, then writes `sent` to `state`.
 2. **The booking chooses the cores.** Under `flock`, the booking script writes the run's
    `cores`. When too few cores are free, the run waits, `sent` without `launched`.
 3. **The launch starts `run.sh`,** in the same command as the booking, under the same lock. It
