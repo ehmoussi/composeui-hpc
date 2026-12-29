@@ -1,7 +1,7 @@
 # ComposeUI HPC
 
-**Status:** the runner layer and the app layer are built (steps 1 to 20 of
-`docs/implementation-guide.md`). The worker module, the command line and WSL are planned.
+**Status:** the runner layer and the app layer are built (steps 1 to 21 of
+`docs/implementation-guide.md`). The command line and WSL are planned.
 **Date:** 2026-11-28 (fourth version).
 **Package:** `composeui-hpc`, import `composeui_hpc`. The name and the "companion" status are
 the ComposeUI maintainer's decision.
@@ -78,7 +78,7 @@ machine, a transport, a scheduler or a run folder belongs in the companion.
 | Repeating jobs | Landed | Checks machines and schedulers every N seconds, with a backoff; the service starts them as the app starts |
 | Services of the app | Landed | One checker per machine for the whole app, shared by its sessions: the service of `RunChecks` |
 | Following a log file | Next | Local logs; remote logs use the transport's stream (section 8) |
-| Points added to a series | Next | Draws a solver's residual live |
+| Points added to a series | Next | Sends only the new points of a solver's curves: until then, each drawing sends the whole chart (section 19) |
 | A folder browser | Next | Shows a run's output folder, with download |
 | Programs that outlive the app | To research | Maybe not needed: the companion's local transport detaches runs (section 9) |
 | Catalogs of a library | Next | Ships the translations of its views' text, which the app's catalogs can override |
@@ -176,7 +176,7 @@ The app layer uses these as they are:
 | Restart after New and Open | `MainView.loaded`, after `Model.loaded` |
 | Stop on study switch and close | `Jobs` cancels running jobs on New, Open and closing the app |
 | No double submission | A `Task` runs once at a time; `start_latest` for refreshes |
-| Logs, state, progress | `ConsoleView` (`max_lines`), `LogView`, `MetricView`, `ProgressBarView` |
+| Logs, state, progress | `ConsoleView` (`max_lines`), `LogView`, `MetricView`, `ProgressBarView`, `ChartView` |
 | Forms and dialogs | Form rows, `FormView`, `FormDialogView`, `ContentDialogView`, `OkCancelDialogView` |
 | Lists to choose files | `CheckListView`, `SourceTableView`, `FolderPathInputView` |
 | Downloads on the web | `DownloadView` |
@@ -1311,8 +1311,8 @@ class Model(DatabaseModel):
 transfer, connection and execution states, kept apart, section 6) and `events` (the state changes
 and the takeovers), and its `migrations`. The request state stays on the machine for now
 (section 6). The transfer views need no `files` table: they read the files of a run from its
-machine, with what each computer retrieved. Later stages add `metrics`, `campaigns` and
-`workflow_runs`. Large files stay in folders: the database holds their paths.
+machine, with what each computer retrieved. Later stages add `campaigns` and
+`workflow_runs`. The metrics stay in the run's log (section 19). Large files stay in folders: the database holds their paths.
 
 - **Before the first observation, a run has no execution state.** Its transfer state says where
   it is: `waiting_to_send`, `sending`. The checking job reads a run once a provider has read it,
@@ -1503,7 +1503,10 @@ renderer's:
   the native state, with "Cancel run", Retry and "Run again on…", and Retrieve for the attempt
   selected.
 - **`RunLog`**: a `ConsoleView` of the run's log, with "Connection lost, reconnecting…", read
-  from its retrieved copy once the run folder is gone.
+  from its retrieved copy once the run folder is gone. It leaves out the lines in which the solver
+  reports its progress and its metrics.
+- **`RunProgress`**: what the solver of the run selected reports in its log: a `ProgressBarView`
+  when it gives its total, and a `ChartView` with a curve per metric (section 19).
 - **`TransferDialogs`**: the size confirmation before sending, and the file choice before
   retrieving.
 - **`RemoteFiles`**: the files left on the machine, each with a box, with "Retrieve", and "Fetch a
@@ -1718,6 +1721,7 @@ composeui-hpc/
 │   │   ├── locks.py     # file locks of this computer, which a crash releases
 │   │   ├── check.py     # Test connection and its help
 │   │   ├── hooks.py     # the app's version probe and checks
+│   │   ├── reports.py   # reads what a solver reports in its log
 │   │   └── worker.py    # report_progress, report_metrics
 │   ├── testing/         # the fake ssh and the fake SLURM, for the apps' tests too
 │   ├── app/             # ComposeUI (`ui` extra)
@@ -1806,7 +1810,7 @@ environment = Environment(
 
 ### Progress and metrics from the solver
 
-A scheduler knows the job's state, not how far the solver is. The worker side reports it:
+Built. A scheduler knows the job's state, not how far the solver is. The solver reports it:
 
 ```python
 from composeui_hpc.runner.worker import report_metrics, report_progress
@@ -1817,21 +1821,19 @@ for i in range(iterations):
     report_metrics(step=i + 1, residual=solver.residual)
 ```
 
-- `composeui_hpc.runner.worker` imports only the standard library: it runs on compute nodes.
-- It appends lines of JSON to a file in the run folder. The app reads it through the transport's
-  stream, and draws the metrics live (ComposeUI's "Points added to a series").
-- Several MPI ranks can write without breaking each other's lines: a file per rank, or rank 0
-  alone.
-- For solvers that only write text, a parser protocol reads progress, warnings and metrics from
-  their logs:
+- **A report is a marked line of the run's log,** such as
+  `::chpc:: {"step": 12, "residual": 0.0003}`, not a file of its own. The log already comes live
+  from each kind of machine, goes on after a drop, and comes back with the results. So the run
+  folder and the providers have nothing more to do, and a solver in any language prints the same
+  line. A solver that sends its standard output elsewhere has no reports.
+- **`composeui_hpc.runner.worker` imports only the standard library:** it runs on compute nodes, on
+  Python 3.6 or newer, also as a file copied beside the solver.
+- **With MPI, rank 0 alone reports:** `mpiexec` can mix the lines of the ranks.
+- **An unknown total is shown as unknown.** A percentage is never guessed from the time spent.
+- **`RunProgress` has limits:** 2000 points per curve, 20 curves, and one drawing per second. On the
+  web, each drawing sends the whole chart until ComposeUI has "Points added to a series".
 
-  ```python
-  class ProgressParser(Protocol):
-      def parse(self, line: str) -> ProgressEvent | None: ...
-  ```
-
-- Unknown progress is shown as unknown. A percentage is never guessed from the time spent.
-- The number of metrics kept and the update rate have limits.
+Later: the progress of each run in `RunTable`, which needs a read of each log at each check.
 
 ### Sweeps and campaigns
 

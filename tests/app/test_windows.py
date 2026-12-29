@@ -10,10 +10,11 @@ import attrs
 import pytest
 
 from composeui_hpc.app import checks as checks_module
-from composeui_hpc.app.jobs import LogEvent, LogGone, LogStream, LogText, stream_log
+from composeui_hpc.app.jobs import LogEvent, LogGone, LogReports, LogStream, LogText, stream_log
 from composeui_hpc.app.views import SubmissionPreview
-from composeui_hpc.runner.model import SSH, ExecutionState, TransferState
+from composeui_hpc.runner.model import SSH, Command, ExecutionState, TransferState
 from composeui_hpc.runner.providers import PlainProvider, ProviderError
+from composeui_hpc.runner.reports import Progress
 from composeui_hpc.runner.transport import LocalTransport
 from composeui_hpc.runner.windows.provider import WindowsProvider
 from tests.app.runs import App, request, stop_apps
@@ -81,6 +82,22 @@ def test_a_run_shows_its_log_as_it_comes_and_brings_its_results_back(app: App) -
     job, events = _follow(app, attrs.evolve(log, retrieved=None))
     app.outcome(job)
     assert events == [LogGone(log.ref)]
+
+
+def test_the_reports_of_a_run_come_apart_from_its_text(app: App) -> None:
+    """The solver's own standard output is the log: its reports are in it, and not shown."""
+    code = "from composeui_hpc.runner.worker import *; report_progress(1, 2); print('text')"
+    started = attrs.evolve(request(), command=Command(sys.executable, ("-c", code)))
+    run_id = app.outcome(app.jobs.run(started))
+    assert isinstance(run_id, str)
+
+    job, events = _follow(app, app.jobs.log(run_id))
+
+    assert app.outcome(job) is None
+    assert [event for event in events if isinstance(event, LogReports)] == [
+        LogReports((Progress(1, 2),))
+    ]
+    assert _text(events).splitlines() == ["text"]
 
 
 def test_a_canceled_stream_stops_and_the_run_goes_on(app: App) -> None:

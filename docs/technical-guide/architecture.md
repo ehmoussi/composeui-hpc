@@ -6,7 +6,7 @@ reasons, is in the [roadmap](../../ROADMAP.md): this page links to its sections 
 ## The modules
 
 The runner layer, `composeui_hpc.runner`, is built. The app layer, `composeui_hpc.app`, holds
-the run records, the jobs and the views. The worker module, the command line and WSL are planned.
+the run records, the jobs and the views. The command line and WSL are planned.
 
 | Module | Holds |
 | --- | --- |
@@ -22,6 +22,8 @@ the run records, the jobs and the views. The worker module, the command line and
 | `runner.bookings` | Core bookings under `flock`, the queue of waiting runs (§9) |
 | `runner.bookings_remote` | The booking script, run by the machine's `python3` |
 | `runner.watch_remote` | `watch.py` of the run folder, run by the machine's `python3`: it runs the command, and ends it at its time limit or by a cancel |
+| `runner.worker` | `report_progress` and `report_metrics`, which a solver calls: they write marked lines in the run's log (§19) |
+| `runner.reports` | `ReportReader`, which takes these lines out of the log as it comes (§19) |
 | `runner.locks` | Locks on files of this computer, which a crash releases: `machines.json`, the claims of the transfers |
 | `runner.check` | Test connection and its help (§8) |
 | `runner.slurm` | What the provider and Test connection share for a SLURM cluster: the options of `sbatch`, and the command of `slurm_remote` |
@@ -31,7 +33,7 @@ the run records, the jobs and the views. The worker module, the command line and
 | `app.records` | `RunRecords`: the local record of each run, in a `shared` ComposeUI database (§12) |
 | `app.checks` | `RunChecks`: how this computer reaches the machines, and the app's service that checks the machines' runs (§13) |
 | `app.jobs` | `RunJobs`: the ComposeUI jobs that start the runs, retrieve them, and find them after Open (§13) |
-| `app.views` | The views: the runs and their log, the details of a run, the machines, Test connection, the choice of a machine and its resources, the transfers (§14) |
+| `app.views` | The views: the runs and their log, the progress of a solver, the details of a run, the machines, Test connection, the choice of a machine and its resources, the transfers (§14) |
 
 ## The rules between the parts
 

@@ -44,6 +44,8 @@ RENDERERS = ("qt", "textual", "web")
 DEADLINE_S = 60.0
 #: the computer that the app runs on, the runs' holder: never this computer's own name
 COMPUTER = "laptop"
+#: the progress of a run that has ended
+PERCENT = 100
 MB = 1024 * 1024
 
 # the app's folder, the machines' bookings and the study live in a folder of their own,
@@ -330,11 +332,16 @@ class Scene:
 
 
 def _runs(driver: Driver, study: Study) -> None:
-    driver.select(study.going_on, 1)
+    driver.select(study.going_on, 2)
+
+
+def _progress(driver: Driver, study: Study) -> None:
+    # not the run that goes on: its residual falls too low for a readable axis
+    driver.select(study.retrieved, 1)
 
 
 def _log_gone(driver: Driver, study: Study) -> None:
-    driver.select(study.gone, 1)
+    driver.select(study.gone, 2)
 
 
 def _details(driver: Driver, study: Study) -> None:
@@ -342,12 +349,12 @@ def _details(driver: Driver, study: Study) -> None:
 
 
 def _files(driver: Driver, study: Study) -> None:
-    driver.select(study.partly, 2)
+    driver.select(study.partly, 3)
     _tick(driver, "fields/displacement.vtu", "fields/stress.vtu")
 
 
 def _copies(driver: Driver, study: Study) -> None:
-    driver.select(study.going_on, 2)
+    driver.select(study.going_on, 3)
     _tick(driver, "log")
 
 
@@ -465,6 +472,11 @@ def scenes() -> list[Scene]:
             "log-gone",
             _log_gone,
             ready=lambda v: v.pages.runs.tabs.log.log.notice.is_visible,
+        ),
+        Scene(
+            "progress",
+            _progress,
+            ready=lambda v: v.pages.runs.tabs.progress.progress.bar.value == PERCENT,
         ),
         Scene("send-dialog", _send, dialog=lambda v: v.send),
         Scene(

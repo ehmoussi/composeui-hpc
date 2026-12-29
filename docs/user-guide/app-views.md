@@ -84,6 +84,49 @@ The run table, with the log of the run selected, which goes on:
 | --- | --- | --- |
 | ![A log gone on the web](../images/log-gone-web.png) | ![A log gone on Qt](../images/log-gone-qt.png) | ![A log gone on Textual](../images/log-gone-textual.png) |
 
+## Show the progress of a solver
+
+`RunProgress` shows what the solver of the run selected reports: its progress, and a curve per
+metric. [Report the progress of a solver](runs.md#report-the-progress-of-a-solver) says how a
+solver does it. Add the view beside the log, and connect the two:
+
+<!-- not run -->
+```python
+from composeui_hpc.app.views import RunProgress
+
+
+@cui.define_view
+class AppView(cui.MainView):
+    ...  # the fields of the minimal app, then:
+    progress: RunProgress = Factory(RunProgress)
+
+
+class App:
+    def __init__(self, main_view: AppView, model: Model) -> None:
+        ...  # as in the minimal app, then:
+        main_view.log.reported.connect(main_view.progress.show)
+        # residuals go down by powers of ten
+        main_view.progress.chart.y = cui.Axis(cui.T("Residual"), scale=cui.Scale.LOG)
+```
+
+To try it with the fake solver, copy `src/composeui_hpc/runner/worker.py` into the case folder as
+`composeui_hpc_worker.py`, and add `"report": true` to `case.json`.
+
+| Web | Qt | Textual |
+| --- | --- | --- |
+| ![The progress of a run on the web](../images/progress-web.png) | ![The progress of a run on Qt](../images/progress-qt.png) | ![The progress of a run on Textual](../images/progress-textual.png) |
+
+- **The reports come with the log that `RunLog` follows,** also from its retrieved copy. Another run
+  selected starts from nothing. The console leaves the reports out, and the log's file keeps them.
+- **New and Open leave the last run shown.** Once no run is selected, call
+  `main_view.progress.show(LogReports((), restarts=True))`, with `LogReports` of
+  `composeui_hpc.app`.
+- **The bar shows only when the solver gives its total.** Without it, the step reached shows alone.
+- **A curve keeps at most 2000 points.** Past that, one point out of two goes, over the whole curve:
+  a short peak can go too. The last point always shows.
+- **The first 20 metrics have a curve.**
+- **The view draws at most once per second.**
+
 ## Choose where to run, and see a run
 
 Four more views come before a run, or show one run:

@@ -22,8 +22,8 @@ and in a terminal (Textual).*
   retrieval leaves no half-written folder. For big results, you choose the files.
 - **Ready-made views, or none at all.** [ComposeUI](https://github.com/ehmoussi/composeui) is a
   Python framework for apps on the web, the desktop and the terminal. In a ComposeUI app, you get
-  the table of the runs, their log, the machines and Test connection. In a script or any other
-  Python app, a few calls are enough.
+  the table of the runs, their log, the progress of the solver, the machines and Test connection.
+  In a script or any other Python app, a few calls are enough.
 
 ## Installation
 
