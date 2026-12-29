@@ -207,11 +207,12 @@ The `reason` of its state says why it didn't start, on every computer that reads
 ## Try a run again
 
 To try a run again, such as with more memory, make the next attempt with `next_attempt`, then
-start it:
+start it. The earlier attempt must have ended:
 
 ```python
 import attrs
 
+provider.wait(ref, timeout=3600)
 more_memory = attrs.evolve(attempt.request.resources, memory_mb=16000)
 again = provider.next_attempt(attempt, more_memory)
 ref = provider.start(again, inputs=inputs)
@@ -222,8 +223,8 @@ ref = provider.start(again, inputs=inputs)
   the environment, the command and the inputs stay those of the run.
 - **The new attempt has a folder of its own,** `<run ID>.2` for the second one. The inputs are
   sent again. The earlier attempts stay as they are.
-- **The earlier attempt must have ended.** While it goes on, or can still start, `start` raises
-  `RunFolderError`: cancel it first.
+- **While the earlier attempt goes on, or can still start,** `start` raises `RunFolderError`. Wait
+  for its end, as above, or cancel it first.
 - **In a ComposeUI app,** Retry and "Run again on…" do this for you. "Run again on…" makes a
   new run from an old run's request, such as on another machine: see
   [Try a run again](app.md#try-a-run-again).
