@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="ComposeUI">
+  <title>ComposeUI</title>
+  <!-- views laid out with room for one more: a tall block, a block, and an empty slot; ink on a light background, light on a dark one -->
+  <style>.ink{fill:#141615;stroke:#141615}@media (prefers-color-scheme:dark){.ink{fill:#f1f3f0;stroke:#f1f3f0}}</style>
+  <rect class="ink" x="4" y="4" width="25" height="56" rx="8" stroke="none"/>
+  <rect class="ink" x="35" y="4" width="25" height="25" rx="8" stroke="none"/>
+  <rect class="ink" x="38" y="38" width="19" height="19" rx="5.5" style="fill:none" stroke-width="6"/>
+</svg>

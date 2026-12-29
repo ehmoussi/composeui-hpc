@@ -177,6 +177,8 @@ make docs      # any warning fails the build
   repository and the branch of those links.
 - **The API reference** is built from the docstrings, with `autodoc`: `docs/api/` holds one page
   per module.
+- **The logos** are `docs/_static/composeui-hpc-logo-light.svg` and `-dark.svg`: ComposeUI's logo,
+  with "HPC" in the same font, Hanken Grotesk SemiBold, as outlines. The README shows them too.
 - **The writing rules** are in the `documentation-style` skill, under `.agents/skills/`.
 
 ### The screenshots

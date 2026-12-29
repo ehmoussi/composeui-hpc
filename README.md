@@ -1,4 +1,9 @@
-# ComposeUI HPC
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ehmoussi/composeui-hpc/main/docs/_static/composeui-hpc-logo-dark.svg">
+    <img alt="ComposeUI HPC" src="https://raw.githubusercontent.com/ehmoussi/composeui-hpc/main/docs/_static/composeui-hpc-logo-light.svg" width="448" height="64">
+  </picture>
+</h1>
 
 **Run your long computations on a server. Close your app. Get the results back later.**
 
