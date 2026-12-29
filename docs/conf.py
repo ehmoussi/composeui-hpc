@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import posixpath
 import re
+import sys
 from importlib.metadata import version as package_version
 from os import environ
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from sphinx.application import Sphinx
+
+# the local extension: the check of the links to the site
+sys.path.insert(0, str(Path(__file__).parent / "_ext"))
 
 project = "ComposeUI HPC"
 author = "El Hadi Moussi"
@@ -17,12 +22,21 @@ project_copyright = f"%Y, {author}"
 release = package_version("composeui-hpc")
 version = release
 
+# The site holds two versions: `main` at its root, and the latest release under `stable/`.
+# `make docs_release` builds the release with this file, not with the release's own.
+_DOCS_REF = environ.get("COMPOSEUI_HPC_DOCS_REF", "main")
+_SITE_ROOT = "https://ehmoussi.github.io/composeui-hpc/"
+
 extensions = [
     "myst_parser",
     "sphinx.ext.autodoc",
     "sphinx.ext.intersphinx",
     "sphinx.ext.viewcode",
+    "sphinx_sitemap",
 ]
+# a release keeps the links of its day
+if _DOCS_REF == "main":
+    extensions.append("sitelinks")
 
 source_suffix = {".md": "markdown"}
 exclude_patterns = ["_build"]
@@ -45,13 +59,14 @@ html_theme = "furo"
 html_static_path = ["_static"]
 templates_path = ["_templates"]
 # each image opens at its own size in a popup, on a click
-html_js_files = ["images.js"]
-html_css_files = ["images.css", "github.css"]
+html_js_files = ["images.js", "versions.js"]
+html_css_files = ["images.css", "github.css", "versions.css"]
 html_favicon = "_static/composeui-icon.svg"
 html_sidebars = {
     "**": [
         "sidebar/brand.html",
         "sidebar/github.html",
+        "sidebar/versions.html",
         "sidebar/search.html",
         "sidebar/scroll-start.html",
         "sidebar/navigation.html",
@@ -69,15 +84,23 @@ html_theme_options = {
     "light_css_variables": {"color-brand-primary": "#141615", "color-brand-content": "#2f5f8a"},
     "dark_css_variables": {"color-brand-primary": "#f1f3f0", "color-brand-content": "#86aad6"},
 }
-html_title = "ComposeUI HPC: send long computations to a server, and get the results back later"
+# short enough for the header of a phone, which shows it on two lines
+html_title = f"ComposeUI HPC: send long computations to a server ({_DOCS_REF})"
+html_baseurl = _SITE_ROOT + ("" if _DOCS_REF == "main" else "stable/")
+sitemap_url_scheme = "{link}"
+# Sphinx asks the search engines to leave out its search page
+sitemap_excludes = ["search.html"]
 
 # The guides link to the repository's files (`../ROADMAP.md`, `../examples/solver.py`), which
 # the site does not hold: those links go to the files in the repository.
-_DOCS_REF = environ.get("COMPOSEUI_HPC_DOCS_REF", "main")
 REPOSITORY_URL = environ.get(
     "COMPOSEUI_HPC_REPOSITORY_URL", "https://github.com/ehmoussi/composeui-hpc"
 )
-html_context = {"repository_url": REPOSITORY_URL}
+html_context = {
+    "repository_url": REPOSITORY_URL,
+    "docs_ref": _DOCS_REF,
+    "docs_latest_tag": environ.get("COMPOSEUI_HPC_DOCS_LATEST_TAG", ""),
+}
 _RELATIVE_LINK = re.compile(r"\]\((\.\./[^)\s]*)\)")
 
 

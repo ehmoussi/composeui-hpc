@@ -79,10 +79,37 @@ hooks:
 PYTEST_WORKERS ?= auto
 
 # the documentation site (Sphinx + MyST): the guides and the API reference, in docs/_build/html;
-# any warning fails it. The app layer's pages need the `ui` extra
+# any warning fails it. The app layer's pages need the `ui` extra. The site is built whole each time:
+# the sitemap lists only the pages of this build, and the page of a deleted file would stay
 .PHONY: docs
 docs:
-	uv run --group docs --extra ui sphinx-build -W --keep-going -b html docs docs/_build/html
+	rm -rf docs/_build/html
+	COMPOSEUI_HPC_DOCS_LATEST_TAG=$(LATEST_TAG) uv run --group docs --extra ui \
+		sphinx-build -W --keep-going -b html docs docs/_build/html
+
+# the latest release, such as v0.2.0: not a pre-release, such as v0.3.0rc1
+LATEST_TAG = $(shell git tag --list 'v*' --sort=-version:refname \
+	| grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)
+RELEASE_DIR := docs/_build/release
+
+# the pages of the latest release, under stable/ of the site that `make docs` built. They are the
+# release's own, with its code, and today's look: conf.py, the templates and the styles of this
+# branch. The release is installed before its files change, so that its version is the tag's.
+# v0.2.0 doesn't have sphinx-sitemap in its docs group: it is added to the release's environment,
+# beside the versions of the release's lock
+.PHONY: docs_release
+docs_release:
+	test -n "$(LATEST_TAG)"
+	rm -rf $(RELEASE_DIR) docs/_build/html/stable
+	git -c advice.detachedHead=false clone --quiet --branch $(LATEST_TAG) . $(RELEASE_DIR)
+	uv sync --project $(RELEASE_DIR) --locked --group docs --extra ui
+	uv pip install --python $(RELEASE_DIR)/.venv 'sphinx-sitemap==2.9.1'
+	cp docs/conf.py $(RELEASE_DIR)/docs/
+	cp -R docs/_static docs/_templates $(RELEASE_DIR)/docs/
+	COMPOSEUI_HPC_DOCS_REF=$(LATEST_TAG) COMPOSEUI_HPC_DOCS_LATEST_TAG=$(LATEST_TAG) \
+		uv run --project $(RELEASE_DIR) --no-sync \
+		sphinx-build -W --keep-going -b html $(RELEASE_DIR)/docs docs/_build/html/stable
+	uv run --no-sync python docs/merge_sitemaps.py docs/_build/html
 
 # the screenshots of the views, on Qt, Textual and the web, into docs/images/; needs the
 # screenshots group's Chromium (`uv run --group screenshots playwright install chromium`).

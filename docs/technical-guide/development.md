@@ -69,6 +69,7 @@ make check     # format + lint_fix + mypy + pyright + pyrefly + ty
 make test      # pytest in parallel (pytest-xdist), with coverage of src/
 make specs     # the TLA+ specs of specs/, and runs of the code against them (Linux, no Java)
 make docs      # the documentation site, in docs/_build/html
+make docs_release  # the pages of the latest release, under stable/ of this site
 make screenshots  # the views' images of the user guide, in docs/images/
 make hooks     # git's hooks of .githooks/ in this clone
 ```
@@ -83,8 +84,10 @@ On a machine short of memory, set fewer test workers: `make test PYTEST_WORKERS=
 
 Before you push, run the tests of the files that you changed and of what depends on them. Run the
 type checks after a change to Python code, `make specs` after a change to `specs/` or to the code
-that a spec models, and `make docs` after a change to the documentation or a docstring. The pull
-request's CI runs the whole suite. `make test` fails below 100% coverage of lines and branches.
+that a spec models, and `make docs` after a change to the documentation, the changelog or a
+docstring. After a change to `docs/conf.py`, the templates or the styles, run
+`make docs docs_release`. The pull request's CI runs the whole suite. `make test` fails below 100%
+coverage of lines and branches.
 
 ## The tests
 
@@ -168,13 +171,31 @@ the `docs` group and the `ui` extra itself. Don't run `uv sync --group docs`: it
 extra, so it removes ComposeUI, and the tests of the app layer then skip.
 
 ```bash
-make docs      # any warning fails the build
+make docs          # any warning fails the build
+make docs_release  # then the pages of the latest release, in docs/_build/html/stable
 ```
 
+- **The site holds two versions:** the pages of `main` at its root, and those of the latest release
+  under `stable/`. The menu "Documentation version" goes from one to the other. `make docs_release`
+  builds the pages of the release's tag with its own code, but with the `docs/conf.py`, the
+  templates and the styles of your branch. So a change to these files must work with the pages of
+  the latest release too.
+- **CI builds both versions** in the job `docs`, and `tests/test_docs_site.py` checks the built
+  site: its menu, its styles and its sitemap. To run this test on your build, set
+  `COMPOSEUI_HPC_DOCS_SITE=docs/_build/html`. A push to `main` publishes the site, and so does a
+  release's tag. For the tag, the environment `github-pages`, in the repository's settings, must
+  allow the tags `v*`.
+- **The links to the site by its address** are checked at the end of `make docs`, in the README, the
+  changelog and the guides (`docs/_ext/sitelinks.py`). A page or an anchor that doesn't
+  exist fails the build. A link under `stable/` is checked against the pages of `main`: check
+  yourself that the release has the page.
+- **Google** reads `sitemap.xml`, which lists the pages of both versions, and the tag of
+  `docs/conf.py` that proves who owns the site.
 - **The guides are Markdown** in `docs/`, and read the same on GitHub and on the site. A link to
   a file outside `docs/`, such as `../ROADMAP.md`, goes to the file in the repository:
-  `docs/conf.py` rewrites it. `COMPOSEUI_HPC_REPOSITORY_URL` and `COMPOSEUI_HPC_DOCS_REF` set the
-  repository and the branch of those links.
+  `docs/conf.py` rewrites it. `COMPOSEUI_HPC_REPOSITORY_URL` sets the repository of those links
+  and of the sidebar's. `COMPOSEUI_HPC_DOCS_REF` is the version of the pages: `main`, or the
+  release's tag, which `make docs_release` sets. Any value but `main` builds pages for `stable/`.
 - **The API reference** is built from the docstrings, with `autodoc`: `docs/api/` holds one page
   per module.
 - **The logos** are `docs/_static/composeui-hpc-logo-light.svg` and `-dark.svg`: ComposeUI's logo,
@@ -221,7 +242,8 @@ Once, on [PyPI](https://pypi.org/manage/account/publishing/) and on
 [TestPyPI](https://test.pypi.org/manage/account/publishing/), add a publisher for the project
 `composeui-hpc`: the owner `ehmoussi`, the repository `composeui-hpc`, the workflow `release.yml`,
 and the environment `pypi` (`testpypi` on TestPyPI). In the repository's settings, add the two
-environments, each with a reviewer.
+environments, each with a reviewer. The environment `github-pages` must also allow the tags `v*`:
+see [The documentation](#the-documentation).
 
 To release a version, for example 0.2.0:
 
@@ -259,3 +281,8 @@ What the workflow does with a tag, in this order:
 - **It publishes to PyPI,** then creates the tag's GitHub release, with the changelog entry as its
   notes and the built files. PyPI never accepts a version's number twice: a mistake in a release
   needs a new version.
+
+The tag also starts `ci.yml`, whose jobs `docs` and `pages` publish the release's pages under
+[`stable/`](https://ehmoussi.github.io/composeui-hpc/stable/) of the documentation site. They don't
+wait for the Release workflow. If the release fails and you delete its tag, run the last `ci.yml`
+of `main` again: the site then shows the release before it.

@@ -544,7 +544,9 @@ push, run here:
 - `make mypy` after a change to Python code, and `make pyright pyrefly ty` after a change to
   `tests/` or to the package's `__init__.py`;
 - `make specs` after a change to `specs/` or to the code that a spec models;
-- `make docs` after a change to `docs/`, the README or a docstring.
+- `make docs` after a change to `docs/`, the README, `CHANGELOG.md` or a docstring, and
+  `make docs docs_release` after a change to `docs/conf.py`, `docs/_static/` or `docs/_templates/`,
+  which the pages of the latest release use too.
 
 Run them again after a rebase, unless its only conflicts were in `CHANGELOG.md` or other Markdown
 files. Then push to the pull request's own branch, also when it is already open: the new run cancels

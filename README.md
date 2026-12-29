@@ -134,8 +134,9 @@ To send the same run to a server, only the machine and its transport change:
 
 ## Documentation
 
-The documentation site is at <https://ehmoussi.github.io/composeui-hpc/>. Its pages are also in
-the repository:
+The documentation site is at <https://ehmoussi.github.io/composeui-hpc/>. It describes the `main`
+branch. The pages of the latest release are under
+<https://ehmoussi.github.io/composeui-hpc/stable/>. The pages are also in the repository:
 
 - [Getting started][start]: install, and a first run.
 - [The user guide][guide]: machines, runs, transfers, the app layer, Test

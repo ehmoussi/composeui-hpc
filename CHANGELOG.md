@@ -27,6 +27,9 @@ release until version 1.0.
   or `None`. Each read of a log makes a new object, which can keep a value between the lines.
 - **`composeui_hpc.testing.fake_slurm` plays a SLURM cluster in your app's tests,** beside
   `fake_ssh`.
+- **The documentation site has the pages of the latest release** beside those of `main`: choose the
+  version in the menu "Documentation version". The pages of `main` describe changes that no release
+  has yet.
 
 ### Changed
 
