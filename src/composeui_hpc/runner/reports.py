@@ -5,14 +5,14 @@ from __future__ import annotations
 import json
 import logging
 import math
-from typing import TYPE_CHECKING, Any, Optional, Union
+from typing import TYPE_CHECKING, Any, Optional, Protocol, Union
 
 import attrs
 
 from composeui_hpc.runner.worker import MARK
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Mapping
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -55,6 +55,13 @@ class Metrics:
 
 #: what a solver reports in one line of its log
 Report = Union[Progress, Metrics]
+
+
+class LineReader(Protocol):
+    """An app's object that reads the lines of one log, for a solver that writes only text."""
+
+    def __call__(self, line: str, /) -> Optional[Report]:
+        """Return what the line reports, or ``None``."""
 
 
 def read_report(line: str) -> Optional[Report]:
@@ -116,7 +123,7 @@ class ReportReader:
     solver that writes only text.
     """
 
-    def __init__(self, read_line: Optional[Callable[[str], Optional[Report]]] = None) -> None:
+    def __init__(self, read_line: Optional[LineReader] = None) -> None:
         """Read the reports, and the other lines with ``read_line``."""
         self._read_line = read_line
         self._text = ""  # what is shown of the line that has not ended yet, up to LINE_LIMIT
@@ -175,8 +182,10 @@ class ReportReader:
             return None
         try:
             return self._read_line(line)
-        except Exception:  # the app's function: the log goes on without it
-            _LOGGER.exception("read_line failed: the log is no longer read for reports.")
+        except Exception:  # the app's object: the log goes on without it
+            _LOGGER.exception(
+                "The app's line_reader failed: this read of the log no longer calls it."
+            )
             self._read_line = None
             return None
 

@@ -1829,6 +1829,9 @@ for i in range(iterations):
 - **`composeui_hpc.runner.worker` imports only the standard library:** it runs on compute nodes, on
   Python 3.6 or newer, also as a file copied beside the solver.
 - **With MPI, rank 0 alone reports:** `mpiexec` can mix the lines of the ranks.
+- **For a solver that writes only text,** the app gives `RunJobs` a `line_reader`, a class whose
+  objects read the progress and the metrics in each line. Each read of a log makes a new object: one
+  that counts the iterations starts from zero again.
 - **An unknown total is shown as unknown.** A percentage is never guessed from the time spent.
 - **`RunProgress` has limits:** 2000 points per curve, 20 curves, and one drawing per second. On the
   web, each drawing sends the whole chart until ComposeUI has "Points added to a series".

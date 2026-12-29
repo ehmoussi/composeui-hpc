@@ -6,10 +6,11 @@ rules are checked on the view alone, in a main view that no toolkit shows.
 
 from __future__ import annotations
 
+import re
 import sys
 import threading
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Optional
 
 import attrs
 import pytest
@@ -17,7 +18,7 @@ from attrs import Factory
 from composeui.core.view import ChartRegion, MainView, define_view
 from typing_extensions import override
 
-from composeui_hpc.app import LogReports, LogStream, LogText
+from composeui_hpc.app import LogReports, LogStream, LogText, RunJobs
 from composeui_hpc.app.views import RunLog, RunProgress
 from composeui_hpc.app.views import progress as progress_module
 from composeui_hpc.app.views import runs as runs_module
@@ -304,3 +305,84 @@ def test_reports_cut_by_dropped_connections_come_once(
 
     assert [step for step, _ in _curves(progress)["residual"]] == [1, 2, 3, 4]
     assert log.console.text == "start\nend\n"
+
+
+class _LineReader:
+    """Reads the fake solver's lines, and counts them."""
+
+    def __init__(self) -> None:
+        self.count = 0
+
+    def __call__(self, line: str) -> Optional[Report]:
+        found = re.match(r"step (\d+)/(\d+)", line)
+        if found is None:
+            return None
+        self.count += 1
+        return Metrics(self.count, {"reached": int(found[1])})
+
+
+@linux_only
+def test_an_app_reads_the_log_of_a_solver_that_writes_only_text(app: App) -> None:
+    """A run selected again counts from zero again. The lines stay in the console."""
+    log, progress = _views(app)
+    app.jobs = RunJobs(
+        app.main_view, app.records, app.checks, app.study.append, line_reader=_LineReader
+    )
+    run_id = app.run("--steps", "3")
+
+    for _ in range(2):
+        log.follow(app.jobs.log(run_id))
+        app.wait(lambda: not log.task.is_running)
+        app.wait(lambda: len(_curves(progress).get("reached", [])) == 3)
+
+        assert _curves(progress)["reached"] == [(1, 1), (2, 2), (3, 3)]
+        assert "step 3/3" in log.console.text
+
+
+@linux_only
+def test_a_line_reader_that_can_t_be_made_leaves_the_log(
+    app: App, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The user still reads the log, with the lines that the solver marked."""
+
+    class Failing(_LineReader):
+        def __init__(self) -> None:
+            msg = "the file of the patterns is gone"
+            raise OSError(msg)
+
+    log, progress = _views(app)
+    app.jobs = RunJobs(
+        app.main_view, app.records, app.checks, app.study.append, line_reader=Failing
+    )
+    run_id = _run(app, """print('start\\n::chpc:: {"current": 1, "total": 2}')""")
+
+    log.follow(app.jobs.log(run_id))
+
+    app.wait(lambda: _shown(progress) == ("1 / 2", True, 50))
+    app.wait(lambda: not log.task.is_running)
+    assert log.console.text == "start\n"
+    assert "the file of the patterns is gone" in caplog.text
+
+
+class _NeedsAnArgument(_LineReader):
+    def __init__(self, pattern: str) -> None:
+        super().__init__()
+        self.pattern = pattern
+
+
+def _new_line_reader() -> _LineReader:
+    return _LineReader()
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [_new_line_reader, object, _NeedsAnArgument],
+    ids=["a function", "not callable", "needs an argument"],
+)
+def test_a_line_reader_that_isn_t_a_class_of_readers_is_refused_at_once(
+    app: App,
+    wrong: Any,  # noqa: ANN401 (the type checkers refuse these)
+) -> None:
+    """The app's developer sees it at the app's start, not at the first log opened."""
+    with pytest.raises(TypeError, match="line_reader must be a class"):
+        RunJobs(app.main_view, app.records, app.checks, app.study.append, line_reader=wrong)

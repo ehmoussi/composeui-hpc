@@ -127,6 +127,66 @@ To try it with the fake solver, copy `src/composeui_hpc/runner/worker.py` into t
 - **The first 20 metrics have a curve.**
 - **The view draws at most once per second.**
 
+### A solver that writes only text
+
+Write a class that reads a line of your solver's log, and give it to `RunJobs` as `line_reader`,
+in `App.__init__`. For the lines of the fake solver, such as `step 3/5 · residual 1.0e-03`:
+
+<!-- not run -->
+```python
+import re
+from typing import Optional
+
+
+class LineReader:
+    """Reads what the lines of one log report."""
+
+    def __call__(self, line: str) -> Optional[hpc.Report]:
+        """Return what a line of the solver's log reports, or None."""
+        found = re.match(r"step (\d+)/(\d+)", line)
+        return hpc.Progress(int(found[1]), int(found[2])) if found else None
+
+
+class App:
+    def __init__(self, main_view: AppView, model: Model) -> None:
+        ...  # as in the minimal app, with line_reader:
+        self.jobs = RunJobs(
+            main_view, model.runs.records, CHECKS, model.study.runs.add, line_reader=LineReader
+        )
+```
+
+- **Give the class itself, without parentheses.** `RunJobs` refuses a function, an object, or a class
+  whose `__init__` needs an argument. The log is read from its start each time that its run is
+  selected, and each read makes a new object.
+- **An object can keep a value from one line to the next.** For example, the iterations of a solver
+  start from 1 again at each time step, and you want one curve over the whole run:
+
+  <!-- not run -->
+  ```python
+  class LineReader:
+      """Reads the residuals of one log, and counts them."""
+
+      def __init__(self) -> None:
+          self.count = 0
+
+      def __call__(self, line: str) -> Optional[hpc.Report]:
+          """Return the residual of a line, or None."""
+          found = re.search(r"residual (\S+)", line)
+          if found is None:
+              return None
+          self.count += 1
+          return hpc.Metrics(self.count, {"residual": float(found[1])})
+  ```
+
+  Keep the value in `self`. A global variable goes on from the last read, and gives wrong steps.
+- **`__call__` returns an `hpc.Progress`, an `hpc.Metrics`** such as
+  `hpc.Metrics(3, {"residual": 1e-3})`, or `None` for any other line. The lines that it reads stay
+  in the log shown.
+- **It is called in a job's thread,** for each line that isn't a report already: never touch a view.
+  A line of more than 64 K characters isn't given.
+- **An exception that it raises is logged,** also in `__init__`, and the log goes on without your
+  object.
+
 ## Choose where to run, and see a run
 
 Four more views come before a run, or show one run:
