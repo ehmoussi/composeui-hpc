@@ -5,6 +5,7 @@ from __future__ import annotations
 import codecs
 import contextlib
 import glob
+import inspect
 import logging
 import math
 import os
@@ -72,7 +73,7 @@ from composeui_hpc.runner.providers.base import (
     WaitingForCoresError,
 )
 from composeui_hpc.runner.providers.choose import provider_for
-from composeui_hpc.runner.reports import Report, ReportReader
+from composeui_hpc.runner.reports import LineReader, Report, ReportReader
 from composeui_hpc.runner.runfolder import LOG, SEND_LIMIT, RunFolderExistsError
 from composeui_hpc.runner.serialization import UnreadableError
 from composeui_hpc.runner.transfers import (
@@ -312,6 +313,9 @@ class LogStream:
     retrieved: Optional[Path] = None
     #: seconds before the first new try of a stream that stopped
     retry_delay: float = LOG_RETRY_DELAY_S
+    #: reads what a line of text reports, for a solver that doesn't mark its reports, in the job's
+    #: thread: each read of the log makes a new object of the class
+    line_reader: Optional[type[LineReader]] = None
 
 
 def stream_log(job: Job[None, LogEvent], stream: LogStream) -> None:
@@ -332,6 +336,36 @@ def stream_log(job: Job[None, LogEvent], stream: LogStream) -> None:
     _LogFollower(job, stream).run()
 
 
+def _check_line_reader(line_reader: object) -> None:
+    """Raise ``TypeError`` for what isn't a class of line readers, such as a function.
+
+    The app then stops as it starts, not at the first log that a user opens. No object is made.
+    """
+    if isinstance(line_reader, type) and any("__call__" in vars(c) for c in line_reader.__mro__):
+        try:
+            inspect.signature(line_reader).bind()
+        except (TypeError, ValueError):  # it needs an argument, or tells nothing of its arguments
+            pass
+        else:
+            return
+    msg = (
+        "line_reader must be a class made without an argument, with a method "
+        f"__call__(self, line), not {line_reader!r}: each read of a log makes a new object of it."
+    )
+    raise TypeError(msg)
+
+
+def _new_line_reader(stream: LogStream) -> Optional[LineReader]:
+    """Return a new object of the app's class; ``None`` without a class, or when it fails."""
+    if stream.line_reader is None:
+        return None
+    try:
+        return stream.line_reader()
+    except Exception:  # the app's class: the log goes on without it
+        _LOGGER.exception("The app's line_reader failed: this read of the log goes on without it.")
+        return None
+
+
 class _LogFollower:
     """The state of one log stream across its tries: the bytes received, the connection."""
 
@@ -342,7 +376,7 @@ class _LogFollower:
         # bytes; this decoder keeps a character whose bytes come in two pieces, across tries
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         # as the decoder, across tries: it keeps the line that has not ended
-        self._reader = ReportReader()
+        self._reader = ReportReader(_new_line_reader(stream))
         self._offset = 0
         self._errors: list[str] = []
         self._delay = stream.retry_delay
@@ -1105,6 +1139,13 @@ class RunJobs:
     A run that ends is retrieved into ``results_folder``, one transfer at a time per machine.
     Above the machine's ``retrieve_choose_mb``, it waits for the user's choice instead
     (``waiting_for_choice``), with a notification.
+
+    ``line_reader`` is for a solver that writes only text: a class whose ``__call__`` takes a
+    line of a run's log, and returns what it reports, or ``None``. The streams of ``log`` then
+    give it as ``LogReports``. Each read of a log, from its start, makes a new object, which can
+    keep a value from one line to the next, such as a count. It is called in a job's thread, for
+    each line that isn't a report already. An exception that it raises, also as it is made, is
+    logged, and that stream no longer calls it.
     """
 
     def __init__(  # noqa: PLR0913 (each setting is a keyword argument with a default)
@@ -1119,11 +1160,16 @@ class RunJobs:
         retry_delay: float = RETRIEVE_RETRY_DELAY_S,
         run_files: Optional[Callable[[Attempt], Mapping[str, bytes]]] = None,
         transfer_ended: Optional[Callable[[RunRecord], None]] = None,
+        line_reader: Optional[type[LineReader]] = None,
     ) -> None:
         """Start and follow runs with the jobs of ``main_view``, recorded in ``records``.
 
-        Raise ``ValueError`` for a ``results`` that isn't the name of one folder.
+        Raise ``ValueError`` for a ``results`` that isn't the name of one folder, and
+        ``TypeError`` for a ``line_reader`` that isn't a class made without an argument, whose
+        objects can be called.
         """
+        if line_reader is not None:
+            _check_line_reader(line_reader)
         if results in ("", ".", "..") or "/" in results or "\\" in results:
             msg = f"The folder of the results must be one folder's name: {results!r}"
             raise ValueError(msg)
@@ -1180,6 +1226,7 @@ class RunJobs:
         self._slots: dict[str, JobSlots] = {}
         self._retry_delay = retry_delay
         self._run_files = run_files
+        self._line_reader = line_reader
         # the runs that ended are retrieved once the records change, such as when the service
         # reads their end, and at each look: one that another session left, as it closed, is
         # retrieved from here. A change is read in a job: it doesn't hold up the main thread
@@ -1680,6 +1727,7 @@ class RunJobs:
             self.provider(record.run.request.machine),
             record.ref,
             retrieved=self._retrieved_log(record),
+            line_reader=self._line_reader,
         )
 
     def start_next(self, run_id: str) -> None:

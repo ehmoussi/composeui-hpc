@@ -2379,6 +2379,9 @@ Done: the worker module, the reader of the reports, and the view `RunProgress`.
   text to show. `stream_log` feeds it, and reports `LogReports`.
 - `RunLog.reported` gives the reports to `RunProgress`. `RunLog.follow` first gives a `LogReports`
   that `restarts`: the view then forgets the run before.
+- `RunJobs` takes `line_reader`, for a solver that writes only text. It is a class whose
+  objects read a line, never a function. Each read of a log makes a new object, because a log is
+  read again from its start at each selection, and by two web sessions at once.
 
 Pitfalls:
 

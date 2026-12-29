@@ -22,6 +22,9 @@ release until version 1.0.
   or prints the same lines in any language. They go through the run's log, on every kind of
   machine. Connect the new signal `RunLog.reported` to `RunProgress.show`: the log shown leaves
   these lines out.
+- **`RunJobs` takes `line_reader`,** for a solver that writes only text: a class whose objects are
+  called with each line that isn't a report already, and return an `hpc.Progress`, an `hpc.Metrics`
+  or `None`. Each read of a log makes a new object, which can keep a value between the lines.
 - **`composeui_hpc.testing.fake_slurm` plays a SLURM cluster in your app's tests,** beside
   `fake_ssh`.
 
