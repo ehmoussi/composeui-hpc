@@ -124,8 +124,9 @@ request's CI runs the whole suite. `make test` fails below 100% coverage of line
 ### The TLA+ specs
 
 A model checker finds an order of events that no test tries. `specs/` holds TLA+ specs: models of a
-protocol that several machines, apps or sessions share. `specs/Bookings.tla` models the core
-bookings, the start of a run and how its end frees its cores. `specs/RunFolder.tla` models a run
+state that several actors read or change, such as machines, apps, sessions, or a run and its cancel,
+or that a crash can leave half done. `specs/Bookings.tla` models the core bookings, the start
+of a run and how its end frees its cores. `specs/RunFolder.tla` models a run
 folder from its send to its removal, with the takeovers and the cancels. `specs/Records.tla` models
 what the apps of two computers record of a run, and what they decide from it. `specs/Retries.tla`
 takes the same steps with a second attempt. `specs/Retrieval.tla` models the files of an ended run,
