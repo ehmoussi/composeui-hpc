@@ -110,3 +110,19 @@ def test_importing_the_package_loads_no_library() -> None:
         [sys.executable, "-c", code], capture_output=True, text=True, check=True
     )
     assert completed.stdout.strip() == ""
+
+
+def test_the_worker_module_imports_only_the_standard_library() -> None:
+    """A solver's Python runs it alone, as a copied file: neither a library nor the package."""
+    path = RUNNER_ROOT / "worker.py"
+    code = f"""
+import runpy, sys
+before = set(sys.modules)
+runpy.run_path({str(path)!r})
+print(" ".join(sorted(name.partition(".")[0] for name in set(sys.modules) - before)))
+"""
+    completed = subprocess.run(  # noqa: S603 (this Python, without site-packages)
+        [sys.executable, "-I", "-S", "-c", code], capture_output=True, text=True, check=True
+    )
+    assert "json" in completed.stdout.split()
+    assert "composeui_hpc" not in completed.stdout
