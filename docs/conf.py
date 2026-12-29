@@ -39,7 +39,7 @@ if _DOCS_REF == "main":
     extensions.append("sitelinks")
 
 source_suffix = {".md": "markdown"}
-exclude_patterns = ["_build"]
+exclude_patterns = ["_build", "_site"]
 
 # the guides link to their sections as `#core-concepts`, as GitHub does
 myst_heading_anchors = 3
@@ -58,8 +58,9 @@ intersphinx_mapping = {"python": ("https://docs.python.org/3", None)}
 html_theme = "furo"
 html_static_path = ["_static"]
 templates_path = ["_templates"]
-# copied as it is to the site's root: llms.txt, for language models (https://llmstxt.org).
-# It describes `main`, so stable/ has none
+# copied as it is to the site's root: llms.txt, for language models (https://llmstxt.org), and the
+# skill that users install for their coding agents (skills/composeui-hpc/SKILL.md). Both describe
+# `main`, so stable/ has neither
 html_extra_path = ["_site"] if _DOCS_REF == "main" else []
 # each image opens at its own size in a popup, on a click
 html_js_files = ["images.js", "versions.js"]

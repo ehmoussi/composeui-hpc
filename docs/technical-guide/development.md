@@ -192,6 +192,9 @@ make docs_release  # then the pages of the latest release, in docs/_build/html/s
 - **`docs/_site/llms.txt` is an index of the site for language models:** a coding agent reads it to
   find the right page. Give each new page an entry there, and each new page of the API reference its
   name in the entry "API reference": `tests/test_llms_txt.py` fails without them.
+- **`docs/_site/skills/composeui-hpc/SKILL.md` is the skill that users install** for their coding
+  agents. Change it with the API that it describes. `tests/test_docs.py` runs its script, and
+  `tests/test_agent_skill.py` checks its names.
 - **Google** reads `sitemap.xml`, which lists the pages of both versions, and the tag of
   `docs/conf.py` that proves who owns the site.
 - **The guides are Markdown** in `docs/`, and read the same on GitHub and on the site. A link to

@@ -18,7 +18,9 @@ def test_each_page_has_an_entry() -> None:
     )
     pages = [path.relative_to(DOCS) for path in DOCS.rglob("*.md")]
     names = [
-        page.with_suffix("").as_posix() for page in pages if page.parts[0] not in {"_build", "api"}
+        page.with_suffix("").as_posix()
+        for page in pages
+        if page.parts[0] not in {"_build", "_site", "api"}
     ]
     assert sorted(linked) == sorted([*names, "api/index"])
 

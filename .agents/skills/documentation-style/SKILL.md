@@ -66,6 +66,7 @@ Each document has one audience:
 | `docs/getting-started.md` | App developers, on their first day | Installation and a first run, block by block, on this computer then over SSH. Its steps run as one script, then again over SSH |
 | `docs/user-guide*.md` | App developers who use the companion | Tasks first (machines, runs, transfers, then Test connection for when a run can't start), then the concepts and how runs work. Later the views |
 | `docs/_site/llms.txt` | Language models that read the site | A link to each page, with one line on what it holds |
+| `docs/_site/skills/composeui-hpc/SKILL.md` | The coding agents of app developers | A script and an app to start from, the rules to keep, and links to the pages. No rule for this repository |
 | `CHANGELOG.md` | Users who upgrade | The changes users see, one section per release, with "Unreleased" at the top |
 | `.agents/skills/*/SKILL.md` | Coding agents | A focused workflow, such as `test-audit` |
 | Docstrings | Users of the API | What each module, class and function is or does |
@@ -245,7 +246,8 @@ can't drift from the code:
 7. When a docstring changes, run `make lint` (the `D` rules). When a `python` block changes,
    run `uv run pytest tests/test_docs.py`. See [Python samples](#python-samples).
 8. When a page is added, renamed or removed, or when its subject changes, update its entry in
-   `docs/_site/llms.txt`.
+   `docs/_site/llms.txt`. When the API or a behavior changes, check
+   `docs/_site/skills/composeui-hpc/SKILL.md` too.
 9. Run `git diff --check`, and check that no prose line passes 100 characters outside
    links, inline code and tables.
 10. Report the changes and checks briefly. Do not claim checks that were not run.
