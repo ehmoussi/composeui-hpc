@@ -444,8 +444,8 @@ cases already known to matter are in `ROADMAP.md` §16.
   `@example(...)`, and break the code to show the property fails.
 - The client-side tests (paths, names, tar, help texts) must also pass on Windows.
 - While you work, run the tests of the files that you change and of what depends on them. Run
-  `make format lint_fix` before a commit. The type checks and the whole suite run on GitHub before
-  the pull request (see "Check the branch on GitHub").
+  `make format lint_fix` before a commit. The whole suite runs once, in the pull request's CI: don't
+  run it before (see "Test before you push").
 
 ## Documentation
 
@@ -496,92 +496,45 @@ pull request; never merge one yourself.
 
 - **First handle each finding, and do each check that you can do,** as "Handle a finding" says.
 - **Ask once, before you open the pull request:** "Open the pull request?", with the commit's
-  subject. A push of a branch without a pull request, to check it on GitHub, needs no question. Nor
-  do the later pushes that fix what the pull request's CI and review find.
+  subject, once the tests of "Test before you push" pass. The later pushes, which fix what its CI
+  and its review find, need no question.
 - A pull request holds closely related changes, a commit each. Put unrelated changes in separate
   pull requests, except the small fix of a finding (see "Handle a finding"). One step of the
   implementation guide is one pull request, with its tests. Don't start step N+1 while step N's
   contract tests fail.
 - Start the branch from an up-to-date `origin/main`.
-- Before you open or update a pull request, check its final commit as "Check the branch on GitHub"
-  says. Check it again after a rebase, unless its only conflicts were in `CHANGELOG.md` or other
-  Markdown files: the pull request's CI is then enough.
+- When pull requests depend on each other, open one at a time. Push the next once the previous one
+  merges, rebased on `origin/main` and tested again.
+- Of two pull requests that conflict, the one with the lower number goes first. Rebase yours on the
+  other's branch at once, and open it as a draft on `main`. Rebase it again when that branch
+  changes. Once the other merges, rebase only your commits on `origin/main`, push, and take yours
+  out of draft. A pull request without a conflict merges as it is, also when `main` has moved.
+- After you push, follow the pull request's CI until it passes, or until each failure left is one
+  that the branch does not cause. Fold each fix into the commit that it belongs to, test it as "Test
+  before you push" says, push with `git push --force-with-lease`, and follow the CI again. Review
+  comments are handled in the same way.
+- When a check fails for an unrelated reason, such as a flaky test, show that `main` fails the same
+  way before you say so.
 
-### Check the branch on GitHub
+### Test before you push
 
-`ci.yml` checks a branch before its pull request, on fewer versions of Python than a pull request
-(see `docs/technical-guide/development.md`). A branch that changes only `.github/` or Markdown files
-doesn't need this run: its pull request's CI is enough. A change to what `ci.yml` does when started
-by hand needs it: no pull request runs that part.
+The pull request's CI is the whole suite: the tests on Linux with each Python from 3.9 to 3.15, a
+part of them on Windows and macOS, the end-to-end tests, a real SLURM, the specs, the type checks
+and the documentation's build. Don't run the whole suite before it, here or on GitHub. Before you
+push, run here:
 
-1. Push the branch. When it has an open pull request, push the commit to another branch instead: a
-   push to the pull request starts its whole CI.
-2. Start the run with `gh workflow run ci.yml --ref <branch>`. Find it with
-   `gh run list --workflow ci.yml --branch <branch> --event workflow_dispatch --json databaseId,headSha,status`,
-   and check that `headSha` is the commit to test.
-3. Wait with a command in the background that ends at the first job that fails, or when the run
-   ends:
-   `until gh run view <run-id> --json status,jobs -q '.status, .jobs[].conclusion' | grep -qxE 'completed|failure'; do sleep 60; done`.
-   Read the failed job's log with `gh run view <run-id> --log-failed`, or with
-   `gh api repos/{owner}/{repo}/actions/jobs/<job-id>/logs` while the run goes on.
-4. Fix the cause in the commit that it belongs to, push, and start the run again. The new run
-   cancels the older one.
+- the tests of the files that you changed and of what depends on them;
+- `make mypy` after a change to Python code, and `make pyright pyrefly ty` after a change to
+  `tests/` or to the package's `__init__.py`;
+- `make specs` after a change to `specs/` or to the code that a spec models;
+- `make docs` after a change to `docs/`, the README or a docstring.
 
-The job `macos` can wait a long time for a Mac, and "Checks started by hand" waits for it. When
-every other job passed, don't wait for these two, unless the change touches how files are put on the
-disk (`runner/transfers.py`). Say so when you ask to open the pull request. When GitHub finds no
-Mac, it cancels `macos` and shows the whole run as failed: read the result of "Checks started by
-hand", which passes in that case.
+Run them again after a rebase, unless its only conflicts were in `CHANGELOG.md` or other Markdown
+files. Then push to the pull request's own branch, also when it is already open: the new run cancels
+the older one.
 
-### Wait for the pull requests that conflict
-
-Each push to a pull request runs the whole CI: the tests on each Python from 3.9 to 3.15, the
-end-to-end tests on the `sshd` image, and the checks of the branch and its commits. `main` does not
-require an up-to-date branch, so a pull request without a conflict merges as it is. A conflict makes
-the pull request that merges second rebase and run the CI again. Before you open or update a pull
-request, find the open pull requests that conflict with your branch, and wait for them:
-
-1. List the pull requests that are not drafts and were updated in the last 7 days:
-   `gh pr list --search "draft:false updated:>=$(date -d '7 days ago' +%F)" --json number,headRefName`.
-   Leave out the one of your branch. The author does not tell them apart: the same GitHub account
-   opens every pull request.
-2. Test each with `git fetch origin pull/N/head`, then
-   `git merge-tree --write-tree --name-only --no-messages FETCH_HEAD HEAD`. This command merges
-   the two branches without changing a file. It exits with 1 on a conflict, and lists the files
-   in conflict after the tree's id. Trust the exit code, not the list: a conflict can list no
-   file.
-3. When only `CHANGELOG.md` conflicts, move your line next to a line on the same topic (see the
-   `documentation-style` skill), and test again.
-4. When another file conflicts, tell the user which pull request you wait for. Wait with a command
-   in the background that ends when the pull request is merged or closed, such as
-   `until gh pr view N --json state -q .state | grep -qxE 'MERGED|CLOSED'; do sleep 120; done`.
-   Then run `git fetch origin` and `git rebase origin/main`, and check the branch on GitHub again.
-   When the pull request is still open after a day, tell the user and stop waiting.
-
-When your pull requests depend on each other, open one at a time in the same way: push the next
-once the previous one merges.
-
-### Follow the CI until it passes
-
-After you push, follow the pull request's CI until it passes, or until each failure left is one
-that the branch does not cause. Keep the session open until then: in WSL, no event from GitHub
-reaches the agent. Only the end of a command in the background does.
-
-- **Wait with a command in the background,** not with a sleep in the foreground:
-  `gh pr checks N --watch --fail-fast`. It ends at the first failure, or when every check passes.
-  Just after a push, it can end at once with "no checks reported": the runs don't exist yet.
-  Then start it again. The checks of a run started by hand on the same commit can show there too:
-  cancel that run if it still goes on, and tell its checks apart with
-  `gh pr checks N --json name,event,bucket,link`.
-- **On a failure,** find the run's id in the link that `gh pr checks N --json name,bucket,link`
-  gives (`.../actions/runs/<run-id>/job/<job-id>`), and read the log with
-  `gh run view <run-id> --log-failed`. Fix the cause in the commit that it
-  belongs to (see "Commits"), check the fix as "Check the branch on GitHub" says, push with
-  `git push --force-with-lease`, and wait again. `--force-with-lease` refuses the push if the
-  branch on GitHub changed since your last fetch.
-- **When a check fails for an unrelated reason,** such as a flaky test, show that `main` fails the
-  same way before you say so.
-- **Review comments** are handled in the same way: a fix in its commit, then a push.
+Start `ci.yml` by hand, with `gh workflow run ci.yml --ref <branch>`, only to test a change to what
+it does when started by hand: no pull request runs that part.
 
 ### Title and body
 
