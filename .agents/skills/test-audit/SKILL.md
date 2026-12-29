@@ -106,8 +106,8 @@ it on each.
   It owns "a sample runs as its page says", not the behavior the sample shows: that stays
   with the owner above.
 - **Architecture**: `tests/test_boundaries.py` owns "the runner imports neither
-  ComposeUI nor `composeui_hpc.app`". Extend it for new rules (the worker module
-  imports only the standard library) rather than writing a second walker.
+  ComposeUI nor `composeui_hpc.app`" and "the worker module imports only the
+  standard library". Extend it for new rules rather than writing a second walker.
 
 When a function accepts values from a dependency, include a representative
 runtime type that dependency produces, not only built-in equivalents, where the

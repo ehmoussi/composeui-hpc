@@ -94,6 +94,7 @@ _EXPORTS = {
         "WaitingForCoresError",
         "provider_for",
     ),
+    "composeui_hpc.runner.reports": ("Metrics", "Progress", "Report"),
     "composeui_hpc.runner.runfolder": (
         "Retrieval",
         "RunFolderError",
@@ -219,6 +220,7 @@ if TYPE_CHECKING:
         WaitingForCoresError,
         provider_for,
     )
+    from composeui_hpc.runner.reports import Metrics, Progress, Report
     from composeui_hpc.runner.runfolder import (
         Retrieval,
         RunFolderError,
@@ -302,16 +304,19 @@ __all__ = [
     "MachinesError",
     "MemoryCap",
     "Message",
+    "Metrics",
     "NewerFormatError",
     "NotEnoughSpaceError",
     "ObservedRun",
     "PartlyRetrievedError",
     "PlainProvider",
+    "Progress",
     "Provider",
     "ProviderError",
     "QueuedTransfer",
     "RemoteCopyGoneError",
     "RemoteFile",
+    "Report",
     "RequestRefusedError",
     "Resources",
     "Retrieval",

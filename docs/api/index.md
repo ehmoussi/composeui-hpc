@@ -35,6 +35,7 @@ provider = hpc.PlainProvider(machine, hpc.LocalTransport())
 | Inputs from an earlier run | `EarlierInput`, `earlier_path`, `Provider.check_earlier` | [model](model.md), [runfolder](runfolder.md), [providers](providers.md) |
 | The app's queues | `next_transfers`, `QueuedTransfer` | [transfers](transfers.md) |
 | Test connection | `check_machine`, `CheckResult`, `CheckSucceeded`, `CheckWarning`, `CheckFailed`, `CheckStep`, `found_versions`, `CheckHooks`, `ExtraCheck`, `HelpLine`, `Message` | [check](check.md), [hooks](hooks.md) |
+| What a solver reports | `Progress`, `Metrics`, `Report`; `report_progress` and `report_metrics`, of `composeui_hpc.runner.worker` | [reports](reports.md) |
 | Saving | `to_json`, `from_json` | [serialization](serialization.md) |
 
 Every error is in `hpc` too, and all of them together in `hpc.errors`, such as
@@ -61,6 +62,7 @@ runfolder
 transfers
 bookings
 locks
+reports
 ```
 
 ```{toctree}
