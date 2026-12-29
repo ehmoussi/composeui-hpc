@@ -18,8 +18,8 @@ jobs:
   # lint, mypy and the tests with their 100% coverage, on each Python from 3.9 to 3.15. The
   # runner has Docker: the tests of tests/sshd/ run on the sshd image, Debian's, with GNU's
   # coreutils. The runner's own Ubuntu has uutils' (from 25.10): run.sh runs on both.
-  # A run started by hand, which checks a branch before its pull request, takes only the oldest
-  # and the newest Python, to leave machines to the other runs: the pull request runs them all
+  # A run started by hand, which tests what this workflow does in that case, takes only the oldest
+  # and the newest Python, to leave machines to the other runs: a pull request runs them all
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 30

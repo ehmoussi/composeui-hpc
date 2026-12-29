@@ -357,11 +357,11 @@ focused commits, each passing validation on its own.
    tests and test support.
 9. After final audit edits, have the diff reviewed by subagents, as AGENTS.md says in "Have the
    diff reviewed by subagents".
-10. Then run the whole suite as AGENTS.md says in "Check the branch on GitHub". It
-    includes the `sshd` tests, Windows, and Python 3.9.16 for the tar refusal.
-    Compare the coverage in the log of the job `check (3.9)` with that of the last
-    run on `main`, and explain any drop. Report each job that did not run, such as
-    `macos` without a Mac.
+10. The whole suite runs in the pull request's CI, as AGENTS.md says in "Pull
+    requests". It includes the `sshd` tests, Windows, and Python 3.9.16 for the
+    tar refusal. Once it passes, compare the coverage in the log of the job
+    `check (3.9)` with that of the last run on `main`, and explain any drop.
+    Report each job that did not run, such as `macos` without a Mac.
 
 ## Landing and continuation
 

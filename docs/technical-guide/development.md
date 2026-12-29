@@ -43,7 +43,8 @@ merge commit. It allows only "Rebase and merge": each commit of the pull request
 as it is, its message the subject alone. It does not require an up-to-date branch: a pull request
 without a conflict merges as it is.
 
-To check a pushed branch before its pull request, start `ci.yml` by hand:
+The pull request's run is the whole suite, so a branch needs no run before it. To test a change to
+what `ci.yml` does when started by hand, start it on the pushed branch:
 
 ```bash
 gh workflow run ci.yml --ref <branch>
@@ -80,8 +81,10 @@ uv run pytest tests/test_transfers.py -k partial
 
 On a machine short of memory, set fewer test workers: `make test PYTEST_WORKERS=8`.
 
-`make check test` must be clean before a pull request, here or in a run of `ci.yml` started by hand.
-`make test` fails below 100% coverage of lines and branches.
+Before you push, run the tests of the files that you changed and of what depends on them. Run the
+type checks after a change to Python code, `make specs` after a change to `specs/` or to the code
+that a spec models, and `make docs` after a change to the documentation or a docstring. The pull
+request's CI runs the whole suite. `make test` fails below 100% coverage of lines and branches.
 
 ## The tests
 
