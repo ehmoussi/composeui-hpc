@@ -270,7 +270,7 @@ def _study(tmp: Path, machine: Path) -> None:
     study = tmp / "studies" / "plate"
     (study / "meshes").mkdir(parents=True)
     shutil.copy(SOLVER, study)
-    (study / "case.json").write_text('{"steps": 3, "step_s": 0.1}\n', encoding="utf-8")
+    (study / "case.json").write_text('{"steps": 3, "step_time": 0.1}\n', encoding="utf-8")
     (study / "meshes" / "plate.mesh").write_text("mesh\n", encoding="utf-8")
     (tmp / "data" / "meshes").mkdir(parents=True)
     (tmp / "data" / "meshes" / "plate.mesh").write_text("mesh\n", encoding="utf-8")
@@ -529,7 +529,7 @@ def test_the_minimal_app_starts_a_run_and_gets_its_results(
     case = tmp_path / "studies" / "plate"  # the app's CASE_FOLDER
     case.mkdir(parents=True)
     shutil.copy(SOLVER, case)
-    (case / "case.json").write_text('{"steps": 2, "step_s": 0.1}\n', encoding="utf-8")
+    (case / "case.json").write_text('{"steps": 2, "step_time": 0.1}\n', encoding="utf-8")
     (tmp_path / "minimal_app.py").write_text(
         blocks("docs/user-guide/app.md")[0][1], encoding="utf-8"
     )
