@@ -2,8 +2,11 @@ name: CI
 
 on:
   # pull requests cover every other branch; this avoids running twice per PR push
+  # a release's tag runs only the jobs docs and pages, which publish its pages: release.yml
+  # tests its commit
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -21,6 +24,7 @@ jobs:
   # A run started by hand, which tests what this workflow does in that case, takes only the oldest
   # and the newest Python, to leave machines to the other runs: a pull request runs them all
   check:
+    if: github.ref_type != 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -46,6 +50,7 @@ jobs:
 
   # the end-to-end tests on Ubuntu 26.04: uutils' coreutils and Open MPI 5 on the machine
   sshd-ubuntu:
+    if: github.ref_type != 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -64,6 +69,7 @@ jobs:
 
   # the provider of a SLURM cluster on a real SLURM: the image of tests/slurm/, with its accounting
   slurm:
+    if: github.ref_type != 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -84,6 +90,7 @@ jobs:
   # pyright, pyrefly and ty check the tests, and pyright also the package's __init__.py, against
   # Python 3.9 (`[tool.pyright]`)
   typecheck:
+    if: github.ref_type != 'tag'
     name: typecheck (${{ matrix.target }})
     runs-on: ubuntu-latest
     strategy:
@@ -107,6 +114,7 @@ jobs:
   # `make specs` checks its SHA-256 all the same. Then TLC, TLA+'s first model checker, on the
   # runner's Java, must find the same states: a checker that misses some passes a broken spec
   specs:
+    if: github.ref_type != 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -139,6 +147,7 @@ jobs:
   # a Python without tarfile.data_filter (before 3.9.17): the retrieval must refuse to unpack
   # (implementation guide, §0). Its test alone: every other retrieval is refused here too
   old-tarfile:
+    if: github.ref_type != 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -160,6 +169,7 @@ jobs:
   # tests of the app layer need Linux, and a second run takes the others. No coverage: the
   # skipped tests leave lines out. A run started by hand takes Python 3.9 only
   windows:
+    if: github.ref_type != 'tag'
     runs-on: windows-latest
     timeout-minutes: 30
     strategy:
@@ -187,6 +197,7 @@ jobs:
   # macOS keeps what fsync writes in the disk's own cache: only a run there tests the request
   # that empties this cache, before the last other copy of the results goes
   macos:
+    if: github.ref_type != 'tag'
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
@@ -206,20 +217,26 @@ jobs:
           tests/test_transfers.py::test_a_file_system_without_a_sync_of_folders_isn_t_a_disk_that_refuses
           tests/test_transfers.py::test_on_macos_a_file_leaves_the_disk_s_own_cache
 
-  # the documentation site: any warning fails it
+  # the documentation site: the pages of main, and those of the latest release under stable/. Any
+  # warning fails it
   docs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0  # setuptools-scm makes the version from the history
+          # a tag publishes both versions, as a push to main does
+          ref: ${{ github.ref_type == 'tag' && 'main' || github.sha }}
+          fetch-depth: 0  # setuptools-scm makes the version from the history; and the tags
       - uses: astral-sh/setup-uv@v10.2.0
         with:
           python-version: "3.13"
           enable-cache: true
           cache-dependency-glob: uv.lock
       - run: uv sync --locked --group docs --extra ui
-      - run: make docs
+      - run: make docs docs_release
+      - run: uv run --locked --group docs --extra ui pytest tests/test_docs_site.py
+        env:
+          COMPOSEUI_HPC_DOCS_SITE: docs/_build/html
       # a pull request builds the site but does not publish it
       - if: github.event_name == 'push'
         uses: actions/upload-pages-artifact@v5
@@ -234,7 +251,7 @@ jobs:
     # a run started by hand has another name: on a pull request's commit, its result would stand
     # for that of the pull request's own run, which tests more versions of Python
     name: ${{ github.event_name == 'workflow_dispatch' && 'Checks started by hand' || 'Required checks' }}
-    if: always()
+    if: always() && github.ref_type != 'tag'
     needs: [check, sshd-ubuntu, slurm, typecheck, specs, old-tarfile, windows, macos, docs]
     runs-on: ubuntu-latest
     permissions:

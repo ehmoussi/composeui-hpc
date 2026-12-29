@@ -70,11 +70,12 @@ dev = [
 # for Textual's SVG (`uv run --group screenshots playwright install chromium` once). ComposeUI's
 # three renderers come from the extras
 screenshots = ["playwright>=1.60.0"]
-# the documentation site (`make docs`): Sphinx, MyST and the Furo theme
+# the documentation site (`make docs`): Sphinx, MyST, the Furo theme and the sitemap
 docs = [
     "furo>=2024.8.6",
     "myst-parser>=3.0.1",
     "sphinx>=7.4.7",
+    "sphinx-sitemap>=2.9.0",
 ]
 
 [project.entry-points.pyinstaller40]
