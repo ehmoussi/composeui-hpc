@@ -158,7 +158,9 @@ For another place, the calls stay the same. Change the machine: its `kind`, and 
   `for result in hpc.check_machine(machine): print(result)`. Each step runs as its result is read,
   and a failure says what to do.
 - **Don't put a password in the code or in `machines.json`.** The library uses the user's own `ssh`,
-  their `~/.ssh/config` and their keys.
+  their `~/.ssh/config` and their keys. For a machine that asks for a password or a code,
+  `hpc.open_connection` asks the user, keeps the connection open for the next commands, and stores
+  no answer.
 - **Ask the user before you start, cancel or remove a run on a real machine.** It can use their
   hours on a cluster, or delete results.
 

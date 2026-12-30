@@ -284,14 +284,17 @@ Four words of SSH come back in this section:
 - **The host key** proves the machine's identity. `ssh` keeps the keys of the machines you
   accepted in `~/.ssh/known_hosts`.
 
-ComposeUI HPC runs `ssh` with `BatchMode=yes`: it never asks for a password or a passphrase. It
-never accepts an unknown host key either, unless your `~/.ssh/config` says so, such as with
-`StrictHostKeyChecking accept-new`. When the login fails, ComposeUI HPC reads `ssh`'s error
-output and gives an `hpc.SSHErrorKind`. Test connection shows the message and the help of each kind:
+ComposeUI HPC runs `ssh` with `BatchMode=yes`: it never asks for a password or a passphrase, except
+when your app calls `open_connection` (see [Log in with a password or a
+code](#log-in-with-a-password-or-a-code)). It never accepts an unknown host key either, unless your
+`~/.ssh/config` says so, such as with `StrictHostKeyChecking accept-new`. When the login fails,
+ComposeUI HPC reads `ssh`'s error output and gives an `hpc.SSHErrorKind`. Test connection shows the
+message and the help of each kind:
 
 | Kind | Message | Help shown |
 | --- | --- | --- |
 | `login_refused` | "{machine} refused the login: it accepts none of your keys." | `ssh-keygen -t ed25519` if you have no key, then `ssh-copy-id <target>` (on Windows, the command that appends the key to `authorized_keys`), then test again |
+| `login_needed` | "{machine} needs you to log in: no connection to it is open." | Log in again from the app: see [Log in with a password or a code](#log-in-with-a-password-or-a-code) |
 | `key_locked` | "The key is locked by a passphrase, and no agent holds it unlocked." | `ssh-add`. On Windows, first start the "OpenSSH Authentication Agent" service |
 | `key_permissions` | "ssh ignores the key: other users can read its file." | `chmod 600 <key>`. On Windows, the `icacls` command that removes the other users |
 | `host_unknown` | "The host key of {machine} is unknown: ssh never accepts one alone." | `ssh <target>` in a terminal: check the key with the administrator, and accept it |
@@ -324,3 +327,67 @@ Three more points:
   the same help.
 - **Windows' OpenSSH** writes its lines with CRLF, and translates the system's reasons into
   the console's language. The kinds are read from OpenSSH's own words, which stay in English.
+
+## Log in with a password or a code
+
+Some servers and clusters take no key alone: they ask for a password, a one-time code, or both. Call
+`open_connection` when the user asks to log in, such as with a button. It gives your function each
+question of `ssh`, and keeps the connection open for the commands that follow:
+
+<!-- not run -->
+```python
+import getpass
+
+import composeui_hpc as hpc
+
+
+def ask(question: hpc.LoginQuestion) -> str:
+    if question.is_host_key:
+        print(question.text)  # with the fingerprint of a machine never seen before
+        return input("yes or no: ")
+    return getpass.getpass(question.text + " ")
+
+
+hpc.open_connection(server, ask)
+```
+
+- **Before the first login, such a machine shows as `login_refused`:** `ssh` can't tell it from a
+  machine that lacks your key. Offer the login for this kind too, and for `login_needed`. Behind a
+  gateway that asks, the kind is `unknown`: `ssh` hides the gateway's answer.
+- **The function returns the answer, or `None` to give up:** `open_connection` then returns `False`.
+  It returns `True` once the connection is open. After a wrong answer, `ssh` asks again, three times
+  by default for each way to log in. The machine can stop it sooner. `open_connection` then raises
+  `ConnectionFailedError`.
+- **Hide every answer but the one about the host key.** ComposeUI HPC keeps no answer: it gives it
+  to `ssh`, and writes it in no file and no log.
+- **It blocks while the user types.** In a ComposeUI app, call it in a job. The user has all their
+  time. `ssh` stops waiting for a machine that doesn't answer, such as after 15 s for the
+  connection: this raises `ConnectionFailedError`. After `timeout`, 120 s by default without a
+  question, `CommandTimeoutError` ends the login in every case.
+- **The connection stays open when the app closes,** and ends after 8 hours without use. Each
+  command counts as a use, such as the checks of the runs. A restart of your computer ends it too. A
+  sleep or a lost network can end it.
+- **Once you had to type a password or a code, a command without the connection fails with
+  `login_needed`.** It never tries to log in by itself: many refused logins can make a machine block
+  your address. The runs on the machine go on. Log in again to follow them.
+- **Once a key is enough,** such as after `ssh-copy-id` or `ssh-add`, run Test connection: it tries
+  the key alone, and the commands log in by themselves again. So does an `open_connection` that asks
+  nothing.
+- **A gateway can ask too.** With a `ProxyJump` in your `~/.ssh/config`, the questions of the
+  gateway come first, then those of the machine.
+- **`hpc.close_connection(server)` closes it.** A command or a transfer that uses it fails.
+
+Know these limits before you offer it:
+
+- **On Windows, `open_connection` raises `MachinesError`:** its `ssh` can't keep a connection open.
+  Install a key instead.
+- **While the connection is open, any program of your account can use it** without a password.
+- **In a web app, the connection is the server's:** every user of the app would use it. Offer it in
+  an app that runs on its user's computer.
+- **Use the same address for a machine in all your apps.** Each address, such as an alias of
+  `~/.ssh/config`, is noted apart: with another one, the commands still try to log in by themselves.
+- **A security key that waits for a touch** only blinks: `open_connection` doesn't tell the app.
+  Real security keys are not tested.
+- **Some clusters forbid shared or long connections.** Ask the cluster's administrator. A machine
+  also limits the commands at once on a connection, often to 10, such as followed logs: one more
+  fails, with "Session open refused by peer".

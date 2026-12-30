@@ -118,8 +118,33 @@ def test_a_locked_key_tells_what_to_do(ssh: FakeSSH, server: hpc.Machine) -> Non
 - **`key_locked` reads as `login_refused`** outside Test connection, as with OpenSSH: only
   `ssh -v` tells them apart (see
   [SSH failures and their help](test-connection.md#ssh-failures-and-their-help)).
+- **A connection that `open_connection` opened goes on.** Once it had to ask, a command without the
+  connection fails with `login_needed` instead: the failure then shows in `open_connection`.
 - **`timeout` fails at once,** with the message of a machine that didn't answer.
 - **`fail` can't make a connection drop during a command.** Test that case on a real machine.
+
+## A machine that asks for a password
+
+`require_login` makes the machine ask for answers at each new login, in their order, until `work`:
+
+```python
+def test_the_user_logs_in(ssh: FakeSSH, server: hpc.Machine) -> None:
+    ssh.require_login(password="secret", code="123456")
+    answers = iter(["secret", "123456"])
+
+    assert hpc.open_connection(server, lambda question: next(answers))
+    assert hpc.transport_for(server).run(["true"], timeout=30).returncode == 0
+
+    hpc.close_connection(server)  # as a connection that drops
+    with pytest.raises(hpc.ConnectionFailedError) as raised:
+        hpc.transport_for(server).run(["true"], timeout=30)
+    assert raised.value.kind is hpc.SSHErrorKind.login_needed
+```
+
+- **The questions are the names of the answers,** such as "Password:". The fake asks nothing about
+  the host key.
+- **`fake_ssh` changes `XDG_STATE_HOME`** for the whole process: the machines that need a person are
+  noted there, away from your own.
 
 ## A SLURM cluster
 

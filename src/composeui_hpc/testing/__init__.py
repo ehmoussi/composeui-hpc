@@ -9,6 +9,7 @@ ComposeUI nor a test framework.
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import shlex
 import sys
@@ -38,6 +39,7 @@ SSHFailure = Literal[
 """A failure of ``ssh`` before the command runs, named as its ``SSHErrorKind``."""
 
 _FAILURE = "FAKE_SSH_FAIL"
+_LOGIN = "FAKE_SSH_LOGIN"
 
 
 @attrs.frozen
@@ -50,13 +52,31 @@ class FakeSSH:
         """Make each later ``ssh`` fail with ``failure``, until ``work``; no command runs.
 
         ``ssh`` prints what OpenSSH prints, and exits with 255. ``timeout`` fails at once, with
-        the message of a machine that didn't answer.
+        the message of a machine that didn't answer. A connection that ``hpc.open_connection``
+        opened goes on. Once it had to ask, a command without the connection fails with
+        ``login_needed`` instead: the failure then shows in ``hpc.open_connection``.
         """
         os.environ[_FAILURE] = failure
 
+    def require_login(self, **answers: str) -> None:
+        """Make the machine ask for these answers at each new login, in their order.
+
+        ``require_login(password="secret", code="123456")`` asks for a password, then a code: use
+        ``hpc.open_connection``. The machine takes no key alone: a command before the first
+        login fails with ``login_refused``. After it, a command without the connection fails with
+        ``login_needed``: ``hpc.close_connection`` plays a connection that drops.
+        ``work`` makes the machine take the key again.
+        """
+        os.environ[_LOGIN] = json.dumps(answers)
+
     def work(self) -> None:
-        """Make each later ``ssh`` reach the machine again."""
+        """Make each later ``ssh`` reach the machine again, with no question.
+
+        A machine that had to ask stays noted as needing a person, until Test connection or
+        ``hpc.open_connection`` logs in with nothing to ask.
+        """
         os.environ.pop(_FAILURE, None)
+        os.environ.pop(_LOGIN, None)
 
 
 @contextlib.contextmanager
@@ -68,7 +88,8 @@ def fake_ssh(folder: Path) -> Iterator[FakeSSH]:
     and cores: give the machine a workspace inside ``folder``. A run still going at the end goes
     on: cancel it or wait for it first.
 
-    It changes ``PATH`` for the whole process, and puts it back. Raise
+    It changes ``PATH`` for the whole process, and ``XDG_STATE_HOME``, where ComposeUI HPC notes
+    the machines that need a person to log in. It puts both back. Raise
     ``RuntimeError`` on Windows, which has no ``sh``.
     """
     if sys.platform == "win32":  # pragma: no cover (the Windows run of the tests covers it)
@@ -87,7 +108,11 @@ def fake_ssh(folder: Path) -> Iterator[FakeSSH]:
             "PATH": os.pathsep.join([tools, os.environ.get("PATH", os.defpath)]),
             "FAKE_SSH_ROOT": str(folder),
             _FAILURE: None,
+            _LOGIN: None,
+            "FAKE_SSH_CONNECTIONS": str(Path(tools, "connections")),
+            "XDG_STATE_HOME": str(Path(tools, "state")),
         }
+        Path(tools, "connections").mkdir()
         with _environment(variables):
             yield FakeSSH(folder)
 

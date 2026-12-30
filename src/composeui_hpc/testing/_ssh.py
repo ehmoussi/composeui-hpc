@@ -17,11 +17,20 @@ prints the samples of Windows' OpenSSH instead.
 - ``drop_after=<bytes>``: the command runs, and the connection drops once that many bytes have
   passed, standard input and output together. The command's process group gets ``HUP``, as
   ``sshd`` sends it; a process that left the group, such as a detached run, goes on.
+
+``$FAKE_SSH_LOGIN`` holds the answers that the machine wants at each new login, as JSON: the name
+and the value of each. The fake asks for them through ``$SSH_ASKPASS``, three times at most, as
+OpenSSH does. A login that passes leaves the connection open: a file of
+``$FAKE_SSH_CONNECTIONS``, named after the ``ControlPath``. The next commands with this path use
+it, and ``-O exit`` closes it. ``open_connection`` leaves it open with a key alone too. Without an
+open connection, a ``ProxyCommand`` runs in its place.
 """
 
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import json
 import os
 import signal
 import subprocess
@@ -113,22 +122,89 @@ class DroppedSession:
         os._exit(255)
 
 
+def _option(options: list[str], name: str) -> str:
+    """Return the first value of the ``-o`` option ``name``, the one that OpenSSH keeps."""
+    values = (word.partition("=")[2] for word in options if word.startswith(f"{name}="))
+    return next(values, "")
+
+
+def _log_in(answers: dict[str, str]) -> None:
+    """Ask for each answer through ``$SSH_ASKPASS``, and fail as a refused login if one is wrong."""
+    for _ in range(3):
+        given = {}
+        for name in answers:
+            asked = subprocess.run(  # noqa: S603 (the program that the transport gives)
+                [os.environ["SSH_ASKPASS"], f"{name.capitalize()}: "],
+                stdout=subprocess.PIPE,
+                text=True,
+                check=False,
+            )
+            if asked.returncode != 0:
+                fail("login_refused")
+            given[name] = asked.stdout.rstrip("\n")
+        if given == answers:
+            return
+    fail("login_refused")
+
+
+def _connect_anew(options: list[str], *, verbose: bool) -> None:
+    """Reach the machine: fail as the environment says, or log in."""
+    failure = os.environ.get("FAKE_SSH_FAIL", "")
+    if failure == "hang":
+        time.sleep(3600)
+    if failure and not failure.startswith("drop_after="):
+        fail(failure, verbose=verbose)
+    answers = json.loads(os.environ.get("FAKE_SSH_LOGIN", "{}"))
+    if answers:
+        if _option(options, "BatchMode") == "yes":
+            fail("login_refused", verbose=verbose)
+        _log_in(answers)
+
+
+def _connect(options: list[str], target: str, *, verbose: bool) -> None:
+    """Use the connection that is open, or log in, as the options say; do what ``-O`` asks."""
+    path = _option(options, "ControlPath").replace("%C", hashlib.sha1(target.encode()).hexdigest())  # noqa: S324 (ssh's own hash)
+    if "-G" in options:  # no connection: ssh only works out its options
+        sys.stdout.write(f"host {target}\ncontrolpath {path}\n")
+        sys.exit(0)
+    connection = Path(os.environ["FAKE_SSH_CONNECTIONS"], Path(path).name)
+    shared = path not in {"", "none"} and connection.exists()
+    if "-O" in options:
+        if not shared:
+            sys.stderr.write(f"Control socket connect({path}): No such file or directory\n")
+            sys.exit(255)
+        if "exit" in options:
+            connection.unlink()
+        sys.exit(0)
+    if shared:
+        return
+    instead = _option(options, "ProxyCommand")
+    if instead:
+        # as OpenSSH, which hides its error output with ControlPersist
+        hidden = _option(options, "ControlPersist") not in {"", "no"}
+        stderr = subprocess.DEVNULL if hidden else None
+        subprocess.run(["sh", "-c", f"exec {instead}"], stderr=stderr, check=False)  # noqa: S603, S607 (as ssh)
+        sys.stderr.write("Connection closed by UNKNOWN port 65535\n")
+        sys.exit(255)
+    _connect_anew(options, verbose=verbose)
+    if _option(options, "BatchMode") != "yes":
+        connection.touch()
+
+
 def main(args: list[str]) -> None:
     """Run the command of ``ssh``'s arguments, or fail as the environment says."""
     if "--" not in args:
         sys.exit("fake ssh: ComposeUI HPC always ends its options with --")
     end = args.index("--")
     command = " ".join(args[end + 2 :])
+    verbose = "-v" in args[:end]
     root = os.environ["FAKE_SSH_ROOT"]
     os.chdir(root)
     os.environ["HOME"] = root
+    _connect(args[:end], args[end + 1], verbose=verbose)
     failure = os.environ.get("FAKE_SSH_FAIL", "")
-    if failure == "hang":
-        time.sleep(3600)
     if failure.startswith("drop_after="):
         sys.exit(DroppedSession(command, int(failure.split("=", 1)[1])).run())
-    if failure:
-        fail(failure, verbose="-v" in args[:end])
     os.execvp("sh", ["sh", "-c", command])  # noqa: S606, S607 (the command and PATH of the test)
 
 

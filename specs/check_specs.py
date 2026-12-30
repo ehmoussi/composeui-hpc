@@ -31,6 +31,7 @@ SPECS = Path(__file__).resolve().parent
 RECORDERS = {
     "Bookings": "bookings_traces",
     "Inputs": "inputs_traces",
+    "Login": "login_traces",
     "MachineEdit": "machine_edit_traces",
     "Queue": "queue_traces",
     "Records": "records_traces",

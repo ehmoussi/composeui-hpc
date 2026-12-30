@@ -4,7 +4,8 @@
 reaches a Linux machine: the tests then run there. Otherwise they start the image of this
 folder with Docker, and log in with a key they generate. Without either, they are skipped.
 The image runs systemd, so its container is privileged: it listens on ``127.0.0.1`` only, and
-takes only the key's login, as an unprivileged user.
+takes only the logins of unprivileged users: ``user`` with the key, ``typed`` with a password that
+the tests generate, and ``coded`` with this password and a code.
 ``COMPOSEUI_HPC_SSHD_BASE`` names the image's system, such as ``ubuntu:26.04``: Debian by default.
 
 The tests' ``ssh`` reads only that config file: never the tester's ``~/.ssh/config``, keys or
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import os
 import re
+import secrets
 import uuid
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
@@ -28,6 +30,12 @@ if TYPE_CHECKING:
 
 HOST = "composeui-hpc-sshd"
 """The ``Host`` of the config file that reaches the machine."""
+
+PASSWORD = secrets.token_hex(12)
+"""The password of the accounts ``typed`` and ``coded`` of the image."""
+
+CODE = f"{10**7 + secrets.randbelow(9 * 10**7)}"
+"""The code that ``coded`` asks for after its password. It works once."""
 
 IMAGE = "composeui-hpc-sshd"
 _BASE = "COMPOSEUI_HPC_SSHD_BASE"
@@ -69,10 +77,39 @@ def sshd_config(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
         "127.0.0.1::22",
         "--env",
         f"AUTHORIZED_KEY={public}",
+        "--env",
+        f"LOGIN_PASSWORD={PASSWORD}",
+        "--env",
+        f"LOGIN_CODE={CODE}",
         image,
     )
     try:
-        yield login_config(folder, HOST, container, key)
+        config = login_config(folder, HOST, container, key)
+        port = docker("port", container, "22/tcp").splitlines()[0].rpartition(":")[2]
+        with config.open("a") as hosts:
+            for account in ("typed", "coded"):
+                # no key, and an ssh that asks whether to trust the machine
+                hosts.write(
+                    f"Host {account}\n"
+                    "  HostName 127.0.0.1\n"
+                    f"  Port {port}\n"
+                    f"  User {account}\n"
+                    "  IdentityFile none\n"
+                    "  IdentityAgent none\n"
+                    f"  UserKnownHostsFile {folder / f'known_hosts-{account}'}\n"
+                )
+            # the same machine through itself, as a cluster behind a gateway
+            hosts.write(
+                "Host inside\n"
+                "  HostName 127.0.0.1\n"
+                "  Port 22\n"
+                "  User typed\n"
+                "  ProxyJump typed\n"
+                "  IdentityFile none\n"
+                "  IdentityAgent none\n"
+                f"  UserKnownHostsFile {folder / 'known_hosts-inside'}\n"
+            )
+        yield config
     finally:
         docker("rm", "--force", container, timeout=60)
 

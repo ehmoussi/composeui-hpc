@@ -16,6 +16,14 @@ release until version 1.0.
   `SharedMachine.to_machine` the new argument `account` when you import a cluster: an export leaves
   it out. An older version leaves alone a `machines.json` that has a cluster, and the runs of a
   cluster.
+- **Log in to a server or a cluster that asks for a password or a code.** The new
+  `hpc.open_connection` gives your app each question of `ssh`, an `hpc.LoginQuestion`, and keeps the
+  connection open for the commands that follow, also when the app closes, until 8 hours pass without
+  use. No answer is kept. Once a person had to answer, no command of a run tries to log in by
+  itself: without the connection, it fails with the new `SSHErrorKind.login_needed`, which Test
+  connection and the machine selector explain. `hpc.close_connection` closes it. In your app's
+  tests, `FakeSSH.require_login` makes the fake `ssh` ask. On Windows, whose `ssh` can't keep a
+  connection open, a key is still needed.
 - **An input file that the machine already has isn't sent again.** An SSH machine or a SLURM cluster
   keeps the inputs of 1 MB or more in the hidden folder `.inputs` of its workspace, and gives each
   run a copy of its own. The new setting `keep_inputs_gb` of `Machine`, also in the Machines screen,
@@ -48,6 +56,7 @@ release until version 1.0.
 
 - **`Provider.free_cores` can return `None`,** on a cluster, where SLURM books the cores. Check for
   it before you read `free` or `total`, or a type checker refuses it.
+- **`SSHErrorKind` has a new value, `login_needed`:** add it where your app handles each kind.
 - **A machine's `kind` can be `hpc.Slurm`, which has no `cores`.** Check the kind before you read
   them.
 - **A log stream can report a `LogReports`,** the new kind of `LogEvent`: add it where your app

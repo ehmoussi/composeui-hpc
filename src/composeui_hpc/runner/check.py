@@ -20,6 +20,7 @@ from typing_extensions import assert_never
 
 from composeui_hpc.runner.cores import CoreListError, format_cores, parse_cores
 from composeui_hpc.runner.hooks import HelpLine, Message
+from composeui_hpc.runner.login import forget_login
 from composeui_hpc.runner.machines import MachinesError, transport_for
 from composeui_hpc.runner.model import ALL_CORES, SSH, WSL, Local, Machine, Slurm
 from composeui_hpc.runner.providers.shared import machine_cores
@@ -422,14 +423,14 @@ def _print(text: str, stream: TextIO) -> None:
     stream.flush()
 
 
-def _uses_ssh(machine: Machine) -> bool:
-    """Return whether the app reaches ``machine`` with ``ssh``, which it checks first."""
+def _ssh_address(machine: Machine) -> Optional[str]:
+    """Return the address that ``ssh`` reaches ``machine`` at, or ``None`` without ``ssh``."""
     kind = machine.kind
     if isinstance(kind, (SSH, Slurm)):
-        return True
+        return kind.address
     # WSL's own check, that WSL and the distribution start, comes with its transport (ROADMAP §8)
     if isinstance(kind, (Local, WSL)):
-        return False
+        return None
     assert_never(kind)
 
 
@@ -494,8 +495,10 @@ def _linux_facts(
 ) -> Generator[CheckResult, None, dict[str, str]]:
     """Log in to a Linux machine, then read its facts and check its tools."""
     machine = checked.machine
-    if _uses_ssh(machine):
+    address = _ssh_address(machine)
+    if address is not None:
         yield _check_ssh_client(checked.windows)
+        forget_login(address, timeout=timeout)
         yield _check_login(machine, transport, timeout=timeout, windows=checked.windows)
     facts = _probe(checked)
     yield _check_system(machine, facts)
@@ -1113,6 +1116,21 @@ def _login_refused(failure: _Failure) -> tuple[Message, tuple[HelpLine, ...]]:
     )
 
 
+def _login_needed(failure: _Failure) -> tuple[Message, tuple[HelpLine, ...]]:
+    return (
+        Message(
+            "{machine} needs you to log in: no connection to it is open.",
+            machine=failure.machine.name,
+        ),
+        (
+            HelpLine(
+                "Log in to it again from the app, with your password or code. Its runs go on "
+                "meanwhile."
+            ),
+        ),
+    )
+
+
 def _key_locked(failure: _Failure) -> tuple[Message, tuple[HelpLine, ...]]:
     agent: tuple[HelpLine, ...] = ()
     if failure.windows:
@@ -1205,6 +1223,8 @@ def _answer(kind: SSHErrorKind) -> _Answer:  # noqa: C901, PLR0911
     """Return the answer to a failure of ``kind``."""
     if kind is SSHErrorKind.login_refused:
         return _login_refused
+    if kind is SSHErrorKind.login_needed:
+        return _login_needed
     if kind is SSHErrorKind.key_locked:
         return _key_locked
     if kind is SSHErrorKind.key_permissions:

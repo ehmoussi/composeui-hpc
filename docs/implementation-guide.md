@@ -272,6 +272,19 @@ Pitfalls:
   the background, and a master that kept the error output open would make the caller wait
   60 s. Checked against a real `sshd` with OpenSSH 8.9: the first call took 0.13 s, the next
   ones 7 ms.
+- **A person logs in through `runner/login.py`** (§8). Its rules are those of `specs/Login.tla`.
+  `ssh` runs `true`, not `-N`: a second login would otherwise stay open without the socket, and
+  nothing could close it. The question and the answer go through two named pipes, in a private
+  folder beside `SSH_ASKPASS`'s program: `ssh` closes the descriptors that it inherits, and the
+  `ssh` of a `ProxyJump` shares neither the input nor the error output of the first one. The program
+  opens each pipe without a wait, then keeps one end only: an app that crashes ends it.
+- **`ConnectTimeout` also counts the login on a gateway:** the machine behind it answers only after.
+  `open_connection` makes it longer when `ssh -G` shows a `ProxyJump` or a `ProxyCommand`. A first
+  value of `none` changes nothing: `ssh` then keeps the next one.
+- **`ControlPersist` hides the error output of a `ProxyCommand`.** So a command that must not
+  connect by itself sets it to `no`: its `ProxyCommand` writes the line that gives `login_needed`.
+  The path of the socket comes from `ssh -G`, without the `ProxyCommand`: a newer OpenSSH also
+  hashes the `ProxyJump` into `%C`, and a `ProxyCommand` removes it.
 - **A command without `stdin` gets an empty one**, never the app's: in a terminal app, `ssh`
   would read its keys.
 - **Error kinds** come from `ssh`'s exit code 255 plus its stderr. `classify_ssh_error(stderr)`
@@ -293,7 +306,8 @@ Tests: `tests/test_transport.py` runs the same tests on `LocalTransport` and on 
 over a minimal fake `ssh` (`testing/_ssh.py`, which runs the command with `sh -c`): arguments
 through the remote shell (a Hypothesis property), standard input, timeouts, tar both ways and
 their failures. `tests/test_ssh_transport.py` checks the exact `ssh` command line and the
-sockets' folder; `tests/test_ssh_errors.py` the samples; `tests/test_remote_log.py` the log.
+sockets' folder; `tests/test_ssh_errors.py` the samples; `tests/test_remote_log.py` the log;
+`tests/test_login.py` and `tests/sshd/test_login.py` the logins of a person.
 The fake `ssh`'s failure modes came with step 6.
 
 ### Step 4: the run folder and `run.sh` (§9, §10)
@@ -850,11 +864,11 @@ when the order is swapped. A Hypothesis property writes any text into a run's `e
 Done for `ssh`: `composeui_hpc/testing/`. The fake `wsl.exe` comes with the WSL transport, which it
 tests.
 
-- `testing/_ssh.py` is a Python script. It ships in the package, so that an app tests what it
-  does over SSH with the same fake. `composeui_hpc.testing.fake_ssh(folder)`, a context manager,
-  writes a launcher named `ssh` in a private folder and puts it first on `PATH`. The `fake_ssh`
-  fixture of the tests calls it. The script skips the options up to `--` and the target, `cd`s into
-  `$FAKE_SSH_ROOT`, makes it the command's `HOME`, and runs `sh -c "$cmd"`.
+- `testing/_ssh.py` is a Python script. It ships in the package, so that an app tests what it does
+  over SSH with the same fake. `composeui_hpc.testing.fake_ssh(folder)`, a context manager, writes a
+  launcher named `ssh` in a private folder and puts it first on `PATH`. The `fake_ssh` fixture of
+  the tests calls it. The script reads only the options of the shared connection and of the login,
+  `cd`s into `$FAKE_SSH_ROOT`, makes it the command's `HOME`, and runs `sh -c "$cmd"`.
 - The fixture uses the real path of a temporary folder as the machine's folder. Remote absolute
   paths then work without a mapping.
 - `FAKE_SSH_FAIL` chooses a failure, named by its `SSHErrorKind`: `login_refused`,
@@ -864,6 +878,8 @@ tests.
 - `FAKE_SSH_FAIL=drop_after=<bytes>` runs the command. The connection drops once that many
   bytes have passed, standard input and output together. The fake sends `HUP` to the command's
   process group, as `sshd` does, prints the `connection_lost` sample, and exits with 255.
+- `FAKE_SSH_LOGIN` holds the answers that the machine asks for, set with `FakeSSH.require_login`. A
+  file plays the open connection.
 - An app chooses a failure with `FakeSSH.fail`, typed by the `SSHFailure` literal. `hang` and
   `drop_after` stay internal, until an app needs them.
 

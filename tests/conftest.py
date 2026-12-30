@@ -43,12 +43,15 @@ posix_only = pytest.mark.skipif(sys.platform == "win32", reason="runs sh, tar an
 def control_root(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     """Point ``XDG_RUNTIME_DIR`` at a short private folder of the test, removed after it.
 
+    ``XDG_STATE_HOME`` too: the notes of the machines that need a person are the test's own.
+
     The sockets' folder must stay short (``control_folder``): a test's ``tmp_path`` is too long.
     """
     # Windows has no such socket
     short = None if sys.platform == "win32" else "/tmp"  # noqa: S108 (private: mkdtemp makes it)
     root = Path(tempfile.mkdtemp(prefix="chpc-test-", dir=short))
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(root))
+    monkeypatch.setenv("XDG_STATE_HOME", str(root / "state"))
     try:
         yield root
     finally:
