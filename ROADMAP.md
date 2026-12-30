@@ -446,8 +446,9 @@ ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAli
 
 - **Why OpenSSH:** the user's `~/.ssh/config` exactly, with its aliases and `ProxyJump`; the
   user's agent; `ControlMaster` for the many short commands of a run; no dependency.
-- **`BatchMode=yes`:** never a prompt. A key with a passphrase works through an agent; the app
-  never asks for it, except in `open_connection` (below). Host keys are never accepted for the user.
+- **`BatchMode=yes`:** never a prompt. A key with a passphrase works through an agent; the app never
+  asks for it, except in `open_connection` and `install_key` (below). Host keys are never accepted
+  for the user.
 - **`ControlMaster`** isn't available on Windows' OpenSSH: there each command opens its own
   connection, slower but working.
 - **A machine that asks for a password or a code** needs a person. `open_connection` lets `ssh` ask,
@@ -455,7 +456,14 @@ ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAli
   Four rules, checked by `specs/Login.tla`: the `ssh` that logs in ends when another connection has
   the socket; the machine is noted as needing a person before the first secret answer goes; a
   command to such a machine never connects by itself; and the note goes only when a new connection
-  works with the key alone: Test connection tries it, and so does a login that asked nothing.
+  works with the key alone: Test connection tries it, and so do `install_key` and a login that asked
+  nothing.
+- **`install_key` ends the need of a password.** It logs in as above, adds the public half of the
+  user's key to the account, then tries the key alone. It takes a key that `ssh` offers and that
+  logs in without a person. Without any key, it makes one without a passphrase, after the login. A
+  key that exists is never changed: a new one is made beside, then linked to its name, which fails
+  when the name is taken. Not on Windows: its `ssh` asks through a program only, and a batch file
+  would pass the text of the server to `cmd`, which can run it.
 - **The sockets' folder** is `$XDG_RUNTIME_DIR/chpc`, or `/tmp/chpc-<uid>` when that path is
   too long: a socket's path is limited to 104 bytes on macOS and 108 on Linux. The folder must
   belong to the account and have mode 700, or `ssh` isn't run: another account could use the
@@ -1625,11 +1633,13 @@ from the first version:
   options are checked before they reach a command.
 - **Trusted inputs said so.** Setup lines and a batch script run as given: the API names them as
   trusted, and the preview shows them.
-- **No stored secrets.** Keys stay in the user's `~/.ssh`. The companion never reads, copies or
-  stores them. Passwords, keys and tokens never go in a machine file, a study, a log or the
-  database.
+- **No stored secrets.** Private keys stay on the user's computer, and the companion never copies or
+  prints them. Only `install_key` touches them (section 8): `ssh-keygen` reads their public half,
+  which goes to the machine, and makes a key without a passphrase when the user has none. Passwords,
+  keys and tokens never go in a machine file, a study, a log or the database.
 - **Host keys are never accepted by the companion.** `BatchMode=yes` never prompts. When the user
-  logs in with `open_connection`, the app shows them the fingerprint, and they accept it or not.
+  logs in with `open_connection` or `install_key`, the app shows them the fingerprint, and they
+  accept it or not.
 - **An answer is never kept.** The password or the code goes from the app's memory to `ssh`, through
   a named pipe: never in a file, an argument, the environment or a log.
 - **Private run folders.** Run folders on the machine are made readable by the account only
@@ -1738,11 +1748,11 @@ from the first version:
     their states;
   - a line of `squeue` that doesn't parse: the jobs keep their states;
   - two readers of the same exit-code file: both get the exit code.
-- **Windows and macOS:** the client-side tests (paths, names, tar, help texts) run on Windows in
-  CI, and so do the runs of this computer there, its Test connection, the reference app, and an app
+- **Windows and macOS:** the client-side tests (paths, names, tar, help texts) run on Windows in CI,
+  and so do the runs of this computer there, its Test connection, the reference app, and an app
   packaged with PyInstaller. On Linux, the runs of this computer run on a fake of the calls of
   Windows, `tests/windows/fake.py`. On macOS, only the tests of the write to the disk
-  (`F_FULLFSYNC`) and of the login with a password run.
+  (`F_FULLFSYNC`), of the login with a password and of the installation of a key run.
 - **The runner layer imports nothing from ComposeUI:** a test checks it. The worker module
   imports only the standard library: a test checks it too.
 
@@ -1808,6 +1818,7 @@ composeui-hpc/
 │   │   ├── machines.py  # the JSON files, export and import
 │   │   ├── transport/   # ssh, wsl, local, error kinds
 │   │   ├── login.py     # the login of a person, and the connection it keeps
+│   │   ├── keys.py      # the installation of the user's key
 │   │   ├── providers/   # plain machine, slurm, later psij and submitit
 │   │   ├── windows/     # the provider of this computer under Windows, and its watcher
 │   │   ├── runfolder.py # run.sh, request.json, state, format versions

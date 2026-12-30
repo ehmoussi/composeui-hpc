@@ -98,6 +98,17 @@ def sshd_config(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
                     "  IdentityAgent none\n"
                     f"  UserKnownHostsFile {folder / f'known_hosts-{account}'}\n"
                 )
+            # an account that asks for a password until the tests install a key of their own
+            hosts.write(
+                "Host keyed\n"
+                "  HostName 127.0.0.1\n"
+                f"  Port {port}\n"
+                "  User typed\n"
+                f"  IdentityFile {folder / 'keyed' / 'id_ed25519'}\n"
+                "  IdentitiesOnly yes\n"
+                "  IdentityAgent none\n"
+                f"  UserKnownHostsFile {folder / 'known_hosts-keyed'}\n"
+            )
             # the same machine through itself, as a cluster behind a gateway
             hosts.write(
                 "Host inside\n"

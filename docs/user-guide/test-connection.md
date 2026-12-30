@@ -285,7 +285,7 @@ Four words of SSH come back in this section:
   accepted in `~/.ssh/known_hosts`.
 
 ComposeUI HPC runs `ssh` with `BatchMode=yes`: it never asks for a password or a passphrase, except
-when your app calls `open_connection` (see [Log in with a password or a
+when your app calls `open_connection` or `install_key` (see [Log in with a password or a
 code](#log-in-with-a-password-or-a-code)). It never accepts an unknown host key either, unless your
 `~/.ssh/config` says so, such as with `StrictHostKeyChecking accept-new`. When the login fails,
 ComposeUI HPC reads `ssh`'s error output and gives an `hpc.SSHErrorKind`. Test connection shows the
@@ -370,17 +370,57 @@ hpc.open_connection(server, ask)
 - **Once you had to type a password or a code, a command without the connection fails with
   `login_needed`.** It never tries to log in by itself: many refused logins can make a machine block
   your address. The runs on the machine go on. Log in again to follow them.
-- **Once a key is enough,** such as after `ssh-copy-id` or `ssh-add`, run Test connection: it tries
-  the key alone, and the commands log in by themselves again. So does an `open_connection` that asks
-  nothing.
+- **Once a key is enough,** such as after `ssh-add`, run Test connection: it tries the key alone,
+  and the commands log in by themselves again. So does an `open_connection` that asks nothing.
 - **A gateway can ask too.** With a `ProxyJump` in your `~/.ssh/config`, the questions of the
   gateway come first, then those of the machine.
 - **`hpc.close_connection(server)` closes it.** A command or a transfer that uses it fails.
 
+### Install your key, and type the password once
+
+A machine that takes a key needs the password only once. Call `install_key` with the same function:
+
+<!-- not run -->
+```python
+hpc.install_key(server, ask)
+```
+
+- **It returns `True` once the key alone logs in:** the commands then need no person, also after a
+  restart. When the key does already, nothing is asked or changed. It returns `False` when your
+  function gives up.
+- **It installs the key that your `ssh` uses:** the first one without a passphrase, or a key of your
+  agent. It follows your `~/.ssh/config`, such as `IdentityAgent` and `IdentitiesOnly`. It adds the
+  public half to `~/.ssh/authorized_keys` on the machine, as `ssh-copy-id` does.
+- **Without a key, it makes one, after the login:** `~/.ssh/id_ed25519`, or the file that your
+  `IdentityFile` names. It never changes a key that exists. The new key has no passphrase: whoever
+  can read this file can log in to the machine. To choose a passphrase, make the key yourself with
+  `ssh-keygen`, and unlock it with `ssh-add`.
+- **A key with a passphrase, that no agent holds, raises `ConnectionFailedError`** with the kind
+  `key_locked`, before the user types a password. Unlock it with `ssh-add`, then call `install_key`
+  again.
+- **A key that other users can read raises it** with the kind `key_permissions`. Close the file with
+  `chmod 600 <key>`.
+- **When it can't make or install the key, it raises `MachinesError`** with the reason, such as a
+  full disk on the machine. When no key can be made where `ssh` looks for one, such as beside a
+  `.pub` file without its private half, it raises before the user types a password.
+- **When your `~/.ssh/config` turns keys off for the machine, it raises `MachinesError`** before the
+  user types a password. `PubkeyAuthentication no` does so, and a `PreferredAuthentications` without
+  `publickey`.
+- **A machine that also wants a code raises `ConnectionFailedError`** with the kind `login_needed`:
+  the key is installed, but doesn't replace the person. The connection stays open. A gateway that
+  asks gives the same error: install the key on the gateway too, as a machine of its own.
+- **A machine that takes your Kerberos ticket, but no key, raises `MachinesError`:** the commands go
+  on with the ticket.
+- **A machine can refuse a key that is installed,** with the same error: on the machine, only the
+  account must be able to write in its home and in `~/.ssh`.
+- **On Windows, it raises `MachinesError`.** Use the command that Test connection shows.
+
+### Limits of the login
+
 Know these limits before you offer it:
 
 - **On Windows, `open_connection` raises `MachinesError`:** its `ssh` can't keep a connection open.
-  Install a key instead.
+  Install a key instead, with the command that Test connection shows.
 - **While the connection is open, any program of your account can use it** without a password.
 - **In a web app, the connection is the server's:** every user of the app would use it. Offer it in
   an app that runs on its user's computer.

@@ -79,6 +79,7 @@ src/composeui_hpc/
     machines.py    # machines.json, export and import, a study's choice (built)
     transport/     # ssh, local, error kinds, remote.log (built); later wsl
     login.py       # the login of a person: a password, a code, the connection kept (built)
+    keys.py        # the installation of the user's key (built)
     providers/     # the protocol, plain machine, slurm (built); later psij and submitit
                    # (shared.py: what the providers share)
     slurm.py       # the options of sbatch, and the command of slurm_remote.py (built)
@@ -438,8 +439,8 @@ cases already known to matter are in `ROADMAP.md` §16.
   `put_back` in `app/records.py`, and `check_change`, `load_machines` and `update_machines` in
   `runner/machines.py`.
   `Login.tla` models the connection that a person opens to a machine that asks for a password, and
-  that every app of the computer uses: `runner/login.py`, and `login_mark`, `SSHTransport.options`
-  and `key_is_enough` in `runner/transport/ssh.py`.
+  that every app of the computer uses: `runner/login.py`, `runner/keys.py`, and `login_mark`,
+  `SSHTransport.options` and `key_is_enough` in `runner/transport/ssh.py`.
   `RunEnd.tla` models the end of a run and the state that shows it: `run.sh` in
   `runner/runfolder.py`, `runner/watch_remote.py`, `cancel` and `_STATES` in
   `runner/providers/plain.py`, and `folder_state` in `runner/providers/shared.py`.

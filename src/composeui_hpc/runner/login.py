@@ -104,7 +104,7 @@ def open_connection(
     The connection stays open when the app closes, and ends after 8 hours without use. Once the
     user had to answer, the commands of ``machine`` never try to log in by themselves: without the
     connection, they raise ``ConnectionFailedError`` with the kind ``login_needed``. Test
-    connection, or a login without a question, ends this when the key is enough.
+    connection, ``install_key``, or a login without a question, ends this when the key is enough.
 
     Raise ``ConnectionFailedError`` when the login fails, or when ``ssh`` stops waiting for the
     machine. Raise ``CommandTimeoutError`` when nothing happens for ``timeout`` seconds, the user's
@@ -113,7 +113,7 @@ def open_connection(
     Raise ``ValueError`` for an answer of several lines, and ``OSError`` when the user's state
     folder, ``~/.local/state``, can't be written.
     """
-    transport = _transport(machine)
+    transport = login_transport(machine)
     options = connection_options(transport, persist=_PERSIST_S)
     hint = ""
     if {"proxyjump", "proxycommand"} & ssh_config(transport, options).keys():
@@ -156,7 +156,7 @@ def close_connection(machine: Machine) -> None:
     A command or a transfer that uses it fails with it. The runs on the machine go on. Raise
     ``MachinesError`` as ``open_connection`` does, and ``CommandTimeoutError`` when ``ssh`` hangs.
     """
-    transport = _transport(machine)
+    transport = login_transport(machine)
     options = connection_options(transport)
     # ssh fails when no connection is open, which is what the caller wants
     _ask_connection(transport, options, "exit")
@@ -177,7 +177,7 @@ def forget_login(target: str, *, timeout: float) -> None:
             mark.unlink()
 
 
-def _transport(machine: Machine) -> SSHTransport:
+def login_transport(machine: Machine) -> SSHTransport:
     """Return the transport of a machine whose connection can stay open."""
     kind = machine.kind
     if isinstance(kind, (Local, WSL)):

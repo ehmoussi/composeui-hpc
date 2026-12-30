@@ -347,5 +347,5 @@ OpenSSH has no `ControlMaster`: there each command opens its own connection, slo
 empty file notes the machine, in `~/.local/state/composeui-hpc/logins`, or under `$XDG_STATE_HOME`.
 While this file exists, each command uses the open connection or fails: a `ProxyCommand` that only
 fails takes the place of a new connection. Test connection removes the file when the key alone logs
-in, and so does a login that asks nothing. See [Log in with a password or a
+in, and so do `install_key` and a login that asks nothing. See [Log in with a password or a
 code](test-connection.md#log-in-with-a-password-or-a-code).

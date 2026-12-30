@@ -16,6 +16,7 @@ the run records, the jobs and the views. The command line and WSL are planned.
 | `runner.machines` | `machines.json`, export and import, a study's choice (§7) |
 | `runner.transport` | The `Transport` protocol, `SSHTransport`, `LocalTransport`, the error kinds, `LoggingTransport` (§8) |
 | `runner.login` | `open_connection` and `close_connection`: the login of a person who types a password or a code, and the connection that it keeps (§8) |
+| `runner.keys` | `install_key`: the user's key, made if there is none, and added to the account of a machine (§8) |
 | `runner.providers` | The `Provider` protocol, `provider_for`, which chooses one, `PlainProvider` for plain machines, and `SlurmProvider` for a SLURM cluster (§9) |
 | `runner.windows` | The provider of this computer under Windows, and the watcher of its runs (§9) |
 | `runner.runfolder` | `run.sh`, `request.json`, the run folder's creation (§10) |

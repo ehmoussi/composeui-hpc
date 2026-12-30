@@ -19,6 +19,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Optional
 
 from composeui_hpc.runner.check import check_machine
+from composeui_hpc.runner.keys import install_key
 from composeui_hpc.runner.login import close_connection, open_connection
 from composeui_hpc.runner.model import ALL_CORES, SSH, Machine
 from composeui_hpc.runner.transport import ConnectionFailedError, SSHErrorKind, SSHTransport
@@ -84,6 +85,13 @@ class _Trace:
         """Log in."""
         open_connection(_MACHINE, self.answer)
         self.answered = self.answered and not self.key
+        self.log()
+
+    def install(self) -> None:
+        """Install the user's key, with the password."""
+        install_key(_MACHINE, self.answer)
+        self.key = True
+        self.answered = False
         self.log()
 
     def close(self) -> None:
@@ -169,6 +177,12 @@ def _key_installed(trace: _Trace) -> None:
     trace.command()
     trace.takes_key(key=True)
     trace.open()  # with no question: the machine no longer needs a person
+    trace.close()
+    trace.command()
+    trace.takes_key(key=False)
+    trace.open()
+    trace.close()
+    trace.install()  # makes the key of the user, who types the password again
     trace.close()
     trace.command()
 

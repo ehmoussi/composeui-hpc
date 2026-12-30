@@ -30,6 +30,7 @@ _EXPORTS = {
     "composeui_hpc.runner.cores": ("CoreListError", "format_cores", "parse_cores"),
     "composeui_hpc.runner.hooks": ("CheckHooks", "ExtraCheck", "HelpLine", "Message"),
     "composeui_hpc.runner.inputs": ("KeptStudy",),
+    "composeui_hpc.runner.keys": ("install_key",),
     "composeui_hpc.runner.login": ("LoginQuestion", "close_connection", "open_connection"),
     "composeui_hpc.runner.machines": (
         "ChoiceMatch",
@@ -158,6 +159,7 @@ if TYPE_CHECKING:
     from composeui_hpc.runner.cores import CoreListError, format_cores, parse_cores
     from composeui_hpc.runner.hooks import CheckHooks, ExtraCheck, HelpLine, Message
     from composeui_hpc.runner.inputs import KeptStudy
+    from composeui_hpc.runner.keys import install_key
     from composeui_hpc.runner.login import LoginQuestion, close_connection, open_connection
     from composeui_hpc.runner.machines import (
         ChoiceMatch,
@@ -366,6 +368,7 @@ __all__ = [
     "found_versions",
     "from_json",
     "import_machine",
+    "install_key",
     "list_results",
     "load_machines",
     "machine_path",
