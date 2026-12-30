@@ -447,9 +447,15 @@ ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAli
 - **Why OpenSSH:** the user's `~/.ssh/config` exactly, with its aliases and `ProxyJump`; the
   user's agent; `ControlMaster` for the many short commands of a run; no dependency.
 - **`BatchMode=yes`:** never a prompt. A key with a passphrase works through an agent; the app
-  never asks for it. Host keys are never accepted for the user.
+  never asks for it, except in `open_connection` (below). Host keys are never accepted for the user.
 - **`ControlMaster`** isn't available on Windows' OpenSSH: there each command opens its own
   connection, slower but working.
+- **A machine that asks for a password or a code** needs a person. `open_connection` lets `ssh` ask,
+  only when the user clicks, and keeps the connection open: 8 hours without use. No answer is kept.
+  Four rules, checked by `specs/Login.tla`: the `ssh` that logs in ends when another connection has
+  the socket; the machine is noted as needing a person before the first secret answer goes; a
+  command to such a machine never connects by itself; and the note goes only when a new connection
+  works with the key alone: Test connection tries it, and so does a login that asked nothing.
 - **The sockets' folder** is `$XDG_RUNTIME_DIR/chpc`, or `/tmp/chpc-<uid>` when that path is
   too long: a socket's path is limited to 104 bytes on macOS and 108 on Linux. The folder must
   belong to the account and have mode 700, or `ssh` isn't run: another account could use the
@@ -460,9 +466,9 @@ ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAli
 - **`-C`** when the machine's `compress` is on.
 - **Commands** are built with `shlex.quote`. Remote paths are `PurePosixPath`, whatever the
   client's OS.
-- **Errors are sorted into kinds**, each with its help: login refused, key locked (no agent),
-  key file open to others, unknown host key, changed host key, name not found, timeout,
-  connection refused, connection lost.
+- **Errors are sorted into kinds**, each with its help: login refused, login needed (a person must
+  log in), key locked (no agent), key file open to others, unknown host key, changed host key, name
+  not found, timeout, connection refused, connection lost.
 - **A locked key looks like a refused login.** With `BatchMode=yes`, `ssh` prints
   "Permission denied (publickey)" for both. Only `ssh -v` tells them apart: the server
   accepts the key, then the login fails. Test connection runs `ssh -v` again after a refused
@@ -525,6 +531,7 @@ to do:
 | Failure | Help shown |
 | --- | --- |
 | Login refused | Make a key (`ssh-keygen -t ed25519`), install it (`ssh-copy-id <target>`, or the Windows command), test again |
+| Login needed | Log in again from the app, with the password or the code. The runs go on meanwhile |
 | Key locked by a passphrase | Linux: `ssh-add` once per session. Windows: start the "OpenSSH Authentication Agent" service, then `ssh-add` |
 | Key file open to others | `ssh` ignores the key. Linux: `chmod 600 <key>`. Windows: remove the other users from the key file's permissions |
 | Unknown host key | Connect once in a terminal, `ssh <target>`, check and accept the key |
@@ -1621,7 +1628,10 @@ from the first version:
 - **No stored secrets.** Keys stay in the user's `~/.ssh`. The companion never reads, copies or
   stores them. Passwords, keys and tokens never go in a machine file, a study, a log or the
   database.
-- **Host keys are never accepted by the companion.** `BatchMode=yes` never prompts.
+- **Host keys are never accepted by the companion.** `BatchMode=yes` never prompts. When the user
+  logs in with `open_connection`, the app shows them the fingerprint, and they accept it or not.
+- **An answer is never kept.** The password or the code goes from the app's memory to `ssh`, through
+  a named pipe: never in a file, an argument, the environment or a log.
 - **Private run folders.** Run folders on the machine are made readable by the account only
   (`umask 077`, mode 700), since inputs may hold clients' data. The workspace is checked for it.
 - **Inputs stay after their run.** A machine keeps the big ones, readable by the account only
@@ -1662,11 +1672,12 @@ from the first version:
 | ComposeUI | Updates on the main thread, New and Open, closing the app, the UI staying responsive, without a backend: ComposeUI tests its backends |
 | End to end | A real `sshd`, a real run, its caps; a real SLURM in a container |
 
-- **The fake `ssh`:** a script put first on `PATH`. It ignores the target and the options, and
-  runs the command with `sh -c` in a temporary folder that plays the machine. A test makes it
-  fail in a given way. It ships in `composeui_hpc.testing`, so that an app tests what it does
-  over SSH without a copy that drifts. A fake `wsl.exe` works the same way. With a fake solver, they
-  cover everything but the caps, without a network.
+- **The fake `ssh`:** a script put first on `PATH`. It reaches no machine: of the options, it reads
+  only those of the shared connection and of the login. It runs the command with `sh -c` in a
+  temporary folder that plays the machine. A test makes it fail in a given way. It ships in
+  `composeui_hpc.testing`, so that an app tests what it does over SSH without a copy that drifts. A
+  fake `wsl.exe` works the same way. With a fake solver, they cover everything but the caps, without
+  a network.
 - **The `sshd` image:** Debian, OpenSSH server, the tools, `systemd` for `--user` scopes or not,
   and a test key. It runs the end-to-end tests: a real run, sequential, OpenMP and MPI, each
   process's cores checked; a run ended by its time limit; one killed by the memory cap, or
@@ -1674,20 +1685,19 @@ from the first version:
   that they're skipped without it.
 - **The TLA+ specs** of `specs/` model a state that several actors read or change, such as machines,
   apps, sessions, or a run and its cancel, or that a crash can leave half done. A wrong order of
-  events there is rare and silent. A model checker tries every order. The first
-  one, `Bookings.tla`, holds the core bookings and the start of a run (section 9): two runs never
-  share a core, and a command never starts twice. A run whose processes have all ended frees its
-  core, and one that computes keeps it, also killed or canceled. The spec leaves out a process with
-  a session of its own, one that `KILL` doesn't end, and a `run.sh` slower than 5 minutes whose lock
-  the booking can't see (section 9). `RunFolder.tla` holds the run folder, from its send to its
-  removal (sections 10 and 11): only the computer that holds a run removes it, a run that goes on
-  keeps its folder, a send that fails removes no results, and a canceled run never computes.
-  `Inputs.tla` holds the inputs that a machine keeps (section 11): a run never computes with another
-  input than the one that its user sent, also when sends, removals, a damaged disk and copies of a
-  cut send cross.
-  `Records.tla` holds what the apps of two computers record of a run, and what they decide from it
-  (sections 6 and 13): a send that fails removes no results, and the user can always act on a run
-  that their computer holds. `Retries.tla` adds the next attempt: two attempts of a run never
+  events there is rare and silent. A model checker tries every order. The first one, `Bookings.tla`,
+  holds the core bookings and the start of a run (section 9): two runs never share a core, and a
+  command never starts twice. A run whose processes have all ended frees its core, and one that
+  computes keeps it, also killed or canceled. The spec leaves out a process with a session of its
+  own, one that `KILL` doesn't end, and a `run.sh` slower than 5 minutes whose lock the booking
+  can't see (section 9). `RunFolder.tla` holds the run folder, from its send to its removal
+  (sections 10 and 11): only the computer that holds a run removes it, a run that goes on keeps its
+  folder, a send that fails removes no results, and a canceled run never computes. `Inputs.tla`
+  holds the inputs that a machine keeps (section 11): a run never computes with another input than
+  the one that its user sent, also when sends, removals, a damaged disk and copies of a cut send
+  cross. `Records.tla` holds what the apps of two computers record of a run, and what they decide
+  from it (sections 6 and 13): a send that fails removes no results, and the user can always act on
+  a run that their computer holds. `Retries.tla` adds the next attempt: two attempts of a run never
   compute at once. `Retrieval.tla` holds the retrieval of an ended run by the sessions of an app,
   and `TwoApps.tla` by two apps of one computer (sections 10 and 11): the last copy of a file never
   goes, the files of a run come into the folder of its study or where the user chose, also after a
@@ -1695,19 +1705,21 @@ from the first version:
   holds the line of the runs that wait for their cores (section 9): the run started next starts in
   the end, whatever the small runs that come, and none behind it passes it. `MachineEdit.tla` holds
   the edit of a machine while a run starts on it, is taken over or is followed again (section 7): a
-  run that this computer follows is where its machine is. `RunEnd.tla` holds the end of a run, by
-  itself, at its time limit or by cancels, and the state that shows it (sections 9 and 13): a run
-  that succeeded never shows `canceled`, and one that its time limit ended shows `timeout`, also
-  when `run.sh` is killed. In both cases, the command gets one `TERM`, and a cancel's `KILL` comes
-  only a grace after it, also when `run.sh`, `watch.py` or an earlier cancel was killed on the way.
-  A second `TERM` never comes in the grace of an earlier one, except from an older app's cancel
-  (section 13). `WindowsStart.tla` and `WindowsEnd.tla` hold the start and the end of the runs of
-  this computer under Windows (section 9). `SlurmStart.tla` holds the submission of a run to SLURM,
-  its cancel and its removal (section 9): its command starts once at most, also when SLURM makes two
-  jobs or starts one again, and never after a cancel. `SlurmEnd.tla` holds the end of such a run:
-  the command gets one `TERM` from ComposeUI HPC, and the state shown is the true one, though
-  `squeue`, `sacct` and the files are late, each in its own way. Runs of the real code are checked
-  against each spec.
+  run that this computer follows is where its machine is. `Login.tla` holds the connection that a
+  person opens with a password or a code (section 8): the user can close each one that stays open,
+  and once a person had to answer, no command tries to log in by itself. `RunEnd.tla` holds the end
+  of a run, by itself, at its time limit or by cancels, and the state that shows it (sections 9 and
+  13): a run that succeeded never shows `canceled`, and one that its time limit ended shows
+  `timeout`, also when `run.sh` is killed. In both cases, the command gets one `TERM`, and a
+  cancel's `KILL` comes only a grace after it, also when `run.sh`, `watch.py` or an earlier cancel
+  was killed on the way. A second `TERM` never comes in the grace of an earlier one, except from an
+  older app's cancel (section 13). `WindowsStart.tla` and `WindowsEnd.tla` hold the start and the
+  end of the runs of this computer under Windows (section 9). `SlurmStart.tla` holds the submission
+  of a run to SLURM, its cancel and its removal (section 9): its command starts once at most, also
+  when SLURM makes two jobs or starts one again, and never after a cancel. `SlurmEnd.tla` holds the
+  end of such a run: the command gets one `TERM` from ComposeUI HPC, and the state shown is the true
+  one, though `squeue`, `sacct` and the files are late, each in its own way. Runs of the real code
+  are checked against each spec.
 - **The fake SLURM** plays `sbatch`, `squeue`, `sacct`, `scancel`, `sinfo` and `scontrol`. A job
   really runs, and a test holds the queue, loses an answer or ends a job. The provider's contract
   tests run on it, and it ships in `composeui_hpc.testing`, as the fake `ssh` does.
@@ -1730,7 +1742,7 @@ from the first version:
   CI, and so do the runs of this computer there, its Test connection, the reference app, and an app
   packaged with PyInstaller. On Linux, the runs of this computer run on a fake of the calls of
   Windows, `tests/windows/fake.py`. On macOS, only the tests of the write to the disk
-  (`F_FULLFSYNC`) run.
+  (`F_FULLFSYNC`) and of the login with a password run.
 - **The runner layer imports nothing from ComposeUI:** a test checks it. The worker module
   imports only the standard library: a test checks it too.
 
@@ -1795,6 +1807,7 @@ composeui-hpc/
 │   │   ├── cores.py     # core lists in taskset syntax
 │   │   ├── machines.py  # the JSON files, export and import
 │   │   ├── transport/   # ssh, wsl, local, error kinds
+│   │   ├── login.py     # the login of a person, and the connection it keeps
 │   │   ├── providers/   # plain machine, slurm, later psij and submitit
 │   │   ├── windows/     # the provider of this computer under Windows, and its watcher
 │   │   ├── runfolder.py # run.sh, request.json, state, format versions

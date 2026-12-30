@@ -270,8 +270,11 @@ ssh-copy-id user@server.example.org       # asks for your password on the server
 ssh user@server.example.org true          # must print nothing and ask nothing
 ```
 
-If you gave the key a passphrase, unlock it once per session with `ssh-add`: ComposeUI HPC
-can't type it for you.
+If you gave the key a passphrase, unlock it once per session with `ssh-add`: the commands of
+ComposeUI HPC never ask for it.
+
+A server that takes no key alone, but asks for a password or a code, needs
+[a login from the app](user-guide/test-connection.md#log-in-with-a-password-or-a-code).
 
 Then change only the machine and the provider. The rest of the script stays the same, with
 `machine="server"` in the request.
@@ -296,7 +299,8 @@ provider = hpc.provider_for(machine)
   kind has: the address and the cores.
 - **`address`** is anything that `ssh` accepts: `user@host`, or a `Host` alias of your
   `~/.ssh/config`, with its port, key and `ProxyJump`. ComposeUI HPC uses your system's `ssh`.
-- **The login must work without a prompt,** as the last command above checks.
+- **The login must work without a prompt,** as the last command above checks, or through a
+  connection that `open_connection` opened.
 - **`cores`** lists the cores that your runs may use, or is `hpc.ALL_CORES` for all the cores
   of the server. Each run is pinned to its share of them, and two of your runs never share a
   core. When none are free, `start` raises

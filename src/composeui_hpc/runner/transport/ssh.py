@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shlex
 import stat
+import subprocess
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
@@ -12,7 +14,9 @@ from typing import TYPE_CHECKING, Optional
 from typing_extensions import override
 
 from composeui_hpc.runner.transport.errors import (
+    CommandTimeoutError,
     ConnectionFailedError,
+    SSHErrorKind,
     TransportError,
     classify_ssh_error,
     decode_output,
@@ -26,8 +30,21 @@ if TYPE_CHECKING:
 _SSH_FAILED = 255
 # a Unix socket's path: 104 bytes on macOS, 108 on Linux, its last byte a NUL
 _SOCKET_PATH_LIMIT = 104
+# seconds that a shared connection stays open without use
+_PERSIST_S = 60
 # ssh's %C: the SHA-1 of the connection, in hex
 _HASH_LENGTH = 40
+# seconds that ssh gets to read its configuration, with no connection
+_CONFIG_S = 15
+# what NEVER_DIRECT writes on ssh's error output: no version of OpenSSH writes it
+_LOGIN_NEEDED = "composeui-hpc: a person must log in"
+# what ssh writes when the machine takes no more command on a connection (MaxSessions)
+_TOO_MANY = "Session open refused by peer"
+NEVER_DIRECT = f"ProxyCommand=sh -c 'echo \"{_LOGIN_NEEDED}\" >&2; exit 1'"
+"""The option of a machine that needs a person: ``ssh`` uses the connection that is open, or fails.
+
+It never reaches the machine by itself: many refused logins can make a machine block the address.
+``ssh`` runs a ``ProxyCommand`` in place of a new connection, and only then."""
 
 
 def control_folder() -> Optional[Path]:
@@ -61,6 +78,26 @@ def control_folder() -> Optional[Path]:
     return folder
 
 
+def login_mark(target: str) -> Path:
+    """Return the file that says that ``target`` needs a person to log in.
+
+    It outlives a restart of this computer, unlike the connections: the machine then still needs
+    a person.
+    """
+    state = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state"
+    name = hashlib.sha256(target.encode()).hexdigest()
+    return Path(state, "composeui-hpc", "logins", name)
+
+
+def needs_person(target: str) -> bool:
+    """Return whether ``target`` is noted as needing a person to log in."""
+    try:
+        login_mark(target).stat()
+    except OSError:  # no mark, or a folder that the user can't read: no login could write there
+        return False
+    return True
+
+
 class SSHTransport(ProcessTransport):
     """Runs each command on a machine through ``ssh``, with no prompt ever.
 
@@ -80,35 +117,21 @@ class SSHTransport(ProcessTransport):
         self.verbose = verbose
 
     def options(self) -> list[str]:
-        """Return the options that every ``ssh`` of this transport gets."""
-        options = [
-            # never a prompt: no password, no passphrase, no host key accepted for the user
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ConnectTimeout=15",
-            "-o",
-            "ServerAliveInterval=15",
-            "-o",
-            "ServerAliveCountMax=4",
-        ]
-        folder = control_folder()
-        # None on Windows only, where no test runs ssh
-        if folder is not None:  # pragma: no branch
-            # ssh expands "%" in the path: only %C, the hash of the connection, is ours
-            socket = str(folder).replace("%", "%%") + "/%C"
-            options += [
-                "-o",
-                "ControlMaster=auto",
-                "-o",
-                f"ControlPath={socket}",
-                "-o",
-                "ControlPersist=60",
-            ]
-        if self.compress:
-            options.append("-C")
-        if self.verbose:
-            options.append("-v")
+        """Return the options that every ``ssh`` of this transport gets.
+
+        Once a person had to log in to the machine, with ``open_connection``, ``ssh`` only uses
+        the connection that is open: it never connects by itself.
+        """
+        # never a prompt: no password, no passphrase, no host key accepted for the user
+        options = ["-o", "BatchMode=yes", *connection_options(self)]
+        # Windows shares no connection: nobody can open one there
+        if sys.platform != "win32" and needs_person(self.target):
+            # first, as ssh keeps the first value of an option. The path as ssh works it out
+            # without NEVER_DIRECT, which would change the hash of a machine behind a ProxyJump
+            path = ssh_config(self, options)["controlpath"].replace("%", "%%")
+            # ControlPersist hides what a ProxyCommand writes on the error output
+            own = (NEVER_DIRECT, f"ControlPath={path}", "ControlMaster=no", "ControlPersist=no")
+            options = [word for option in own for word in ("-o", option)] + options
         return options
 
     @override
@@ -125,4 +148,72 @@ class SSHTransport(ProcessTransport):
     def _check_connection(self, argv: Sequence[str], returncode: int, stderr: bytes) -> None:
         if returncode == _SSH_FAILED:
             text = decode_output(stderr)
-            raise ConnectionFailedError(classify_ssh_error(text), text)
+            kind = classify_ssh_error(text)
+            # a machine that has too many commands at once on the open connection refuses one:
+            # ssh then tries a connection of its own too, but the user has nothing to do
+            if _LOGIN_NEEDED in text and _TOO_MANY not in text:
+                kind = SSHErrorKind.login_needed
+            raise ConnectionFailedError(kind, text)
+
+
+def run_ssh(args: Sequence[str], *, timeout: float) -> subprocess.CompletedProcess[bytes]:
+    """Run ``ssh`` with ``args`` and no input, whatever its exit code."""
+    argv = ["ssh", *args]
+    try:
+        return subprocess.run(  # noqa: S603 (an argv list, no shell on this computer)
+            argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, check=False
+        )
+    except subprocess.TimeoutExpired:
+        raise CommandTimeoutError(argv, timeout) from None
+
+
+def ssh_config(transport: SSHTransport, options: Sequence[str]) -> dict[str, str]:
+    """Return what ``ssh`` reads for the machine, with ``options`` first: each name, lower case."""
+    done = run_ssh([*options, "-G", "--", transport.target], timeout=_CONFIG_S)
+    if done.returncode != 0:
+        raise ConnectionFailedError(SSHErrorKind.unknown, decode_output(done.stderr))
+    lines = (line.partition(" ") for line in decode_output(done.stdout).splitlines())
+    return {name: value for name, _, value in lines}
+
+
+def connection_options(transport: SSHTransport, *, persist: int = _PERSIST_S) -> list[str]:
+    """Return the options of a connection, kept for ``persist`` seconds without use."""
+    options = [
+        "-o",
+        "ConnectTimeout=15",
+        "-o",
+        "ServerAliveInterval=15",
+        "-o",
+        "ServerAliveCountMax=4",
+    ]
+    folder = control_folder()
+    # None on Windows only, where no test runs ssh
+    if folder is not None:  # pragma: no branch
+        # ssh expands "%" in the path: only %C, the hash of the connection, is ours
+        socket = str(folder).replace("%", "%%") + "/%C"
+        options += [
+            "-o",
+            "ControlMaster=auto",
+            "-o",
+            f"ControlPath={socket}",
+            "-o",
+            f"ControlPersist={persist}",
+        ]
+    if transport.compress:
+        options.append("-C")
+    if transport.verbose:
+        options.append("-v")
+    return options
+
+
+def key_is_enough(transport: SSHTransport, timeout: float) -> bool:
+    """Return whether the machine lets the user in without a person, by a new connection.
+
+    The connection that a person opened is left out: it would answer for the key.
+    """
+    options = ["-o", "BatchMode=yes", "-o", "ControlPath=none", *connection_options(transport)]
+    try:
+        done = run_ssh([*options, "--", transport.target, "true"], timeout=timeout)
+    except CommandTimeoutError:
+        return False
+    return done.returncode == 0

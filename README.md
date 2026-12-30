@@ -123,9 +123,9 @@ To send the same run to a server, only the machine and its transport change:
 - **On your computer:** Python 3.9 or newer. To get results back,
   [3.9.17, 3.10.12, 3.11.4 or newer][install], which unpack files
   safely. To run on your computer, Linux or Windows.
-- **On the server:** Linux, with `python3` and its usual tools, and an SSH login with a key that
-  needs no prompt. Test connection checks the rest, and says what to do when something is
-  missing.
+- **On the server:** Linux, with `python3` and its usual tools, and an SSH login: with a key that
+  needs no prompt or, from Linux or macOS, with [a password or a code][login] that your app asks
+  for. Test connection checks the rest, and says what to do when something is missing.
 
 > **Status:** pre-alpha. Runs on a Linux server over SSH, on a SLURM cluster and on your computer
 > work, with or without ComposeUI.
@@ -157,6 +157,7 @@ ComposeUI HPC is under the MIT license, as ComposeUI is. See [LICENSE][license].
 [pypi]: https://pypi.org/project/composeui-hpc/
 [examples]: https://ehmoussi.github.io/composeui-hpc/examples-guide.html
 [server]: https://ehmoussi.github.io/composeui-hpc/getting-started.html#run-it-on-a-server-over-ssh
+[login]: https://ehmoussi.github.io/composeui-hpc/user-guide/test-connection.html#log-in-with-a-password-or-a-code
 [install]: https://ehmoussi.github.io/composeui-hpc/getting-started.html#install
 [start]: https://ehmoussi.github.io/composeui-hpc/getting-started.html
 [guide]: https://ehmoussi.github.io/composeui-hpc/user-guide.html

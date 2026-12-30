@@ -65,6 +65,8 @@ def ssh_failure_label(kind: SSHErrorKind) -> str:  # noqa: C901, PLR0911
     """
     if kind is SSHErrorKind.login_refused:
         return T("the login was refused")
+    if kind is SSHErrorKind.login_needed:
+        return T("it needs you to log in")
     if kind is SSHErrorKind.key_locked:
         return T("the key is locked")
     if kind is SSHErrorKind.key_permissions:

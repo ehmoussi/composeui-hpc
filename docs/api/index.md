@@ -30,6 +30,7 @@ provider = hpc.PlainProvider(machine, hpc.LocalTransport())
 | Core lists | `parse_cores`, `format_cores` | [cores](cores.md) |
 | Core counts | `CoreCount`, `Provider.cores`, `Provider.free_cores` | [bookings](bookings.md), [providers](providers.md) |
 | Runs and states | `RunRequest`, `Command`, `Resources`, `LocalPath`, `Run`, `Attempt`, `RunRef`, `new_run_id`, `RunState`, `ExecutionState`, `TransferState`, `ConnectionState`, `Provider`, `provider_for`, `PlainProvider`, `SlurmProvider` | [model](model.md), [providers](providers.md) |
+| Logging in with a password | `open_connection`, `close_connection`, `LoginQuestion` | [login](login.md) |
 | Transports | `SSHTransport`, `LocalTransport`, `LoggingTransport`, `Transport` | [transport](transport.md) |
 | Transfers | `build_file_list`, `FileList`, `list_results`, `machine_path`, `RemoteFile` | [transfers](transfers.md) |
 | Inputs from an earlier run | `EarlierInput`, `earlier_path`, `Provider.check_earlier` | [model](model.md), [runfolder](runfolder.md), [providers](providers.md) |
@@ -57,6 +58,7 @@ machines
 :caption: Runs on a machine
 
 transport
+login
 providers
 runfolder
 transfers

@@ -15,6 +15,7 @@ class SSHErrorKind(enum.Enum):
     """Why ``ssh`` couldn't run a command. Each kind has its own help."""
 
     login_refused = "login_refused"
+    login_needed = "login_needed"
     key_locked = "key_locked"
     key_permissions = "key_permissions"
     host_unknown = "host_unknown"

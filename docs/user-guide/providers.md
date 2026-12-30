@@ -220,7 +220,9 @@ cancels and retrieves a run stays the same.
 
 **The fields of `hpc.Slurm`:**
 
-- **`address`** is the login node's: anything that `ssh` accepts.
+- **`address`** is the login node's: anything that `ssh` accepts. A cluster that asks for a password
+  or a code needs a person: see
+  [Log in with a password or a code](test-connection.md#log-in-with-a-password-or-a-code).
 - **`partition`, `account`, `qos` and `constraint`** go to `sbatch`. `None` leaves the cluster's
   default.
 - **`options`** are other long options of `sbatch`, such as `--gres=gpu:1` or `--exclusive`, for

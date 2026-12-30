@@ -94,17 +94,17 @@ coverage of lines and branches.
 | Level | Where | What it covers |
 | --- | --- | --- |
 | Unit | `tests/test_*.py` | The model, serialization, core lists, machines, file lists, tar checks, help texts |
-| Transport | `tests/test_transport.py`, `tests/test_ssh_*.py` | The fake `ssh`: each error kind, a drop after N bytes, timeouts |
+| Transport | `tests/test_transport.py`, `tests/test_ssh_*.py`, `tests/test_login.py` | The fake `ssh`: each error kind, a drop after N bytes, timeouts, the logins of a person |
 | Provider contract | `tests/contract/` | Start, states, cancel and take over, the same tests on each transport |
 | End to end | `tests/sshd/` | A real `sshd`: a real run, its caps, its cores |
 | Real SLURM | `tests/slurm/` | The provider of a cluster on a real SLURM: its queue, its signals, its accounts |
 
-- **No network in the ordinary tests.** `composeui_hpc.testing` ships a fake `ssh`, `_ssh.py`,
-  for the apps' tests too. The `fake_ssh` fixture puts it first on `PATH`. It skips the options
-  and the target, and runs the command with `sh -c` in a temporary folder that plays the machine.
-  `FAKE_SSH_FAIL` makes it fail as OpenSSH does, with the real error output of
-  `testing/ssh_errors/`: `login_refused`, `key_locked`, `hang`, `drop_after=<bytes>`, and the
-  others.
+- **No network in the ordinary tests.** `composeui_hpc.testing` ships a fake `ssh`, `_ssh.py`, for
+  the apps' tests too. The `fake_ssh` fixture puts it first on `PATH`. It reads only the options of
+  the shared connection and of the login, and runs the command with `sh -c` in a temporary folder
+  that plays the machine. `FAKE_SSH_FAIL` makes it fail as OpenSSH does, with the real error output
+  of `testing/ssh_errors/`: `login_refused`, `key_locked`, `hang`, `drop_after=<bytes>`, and the
+  others. `FAKE_SSH_LOGIN` makes it ask for answers.
 - **The end-to-end tests** are marked `sshd`. They start the image of `tests/sshd/` with Docker,
   or use the machine of the `ssh` config file that `COMPOSEUI_HPC_SSHD_CONFIG` names, with
   `Host composeui-hpc-sshd`. Without either, they are skipped. Their `ssh` never reads your own
@@ -115,7 +115,7 @@ coverage of lines and branches.
   Without the variable, they are skipped. The other tests of the provider use the fake SLURM of
   `composeui_hpc.testing`, `_slurm.py`.
 - **The client-side tests** (paths, names, tar, help texts) also pass on Windows.
-  The CI job `macos` runs those of the write to the disk.
+  The CI job `macos` runs those of the write to the disk and of the login with a password.
 - **A packaged app:** `tests/windows/test_packaged.py` packages one with PyInstaller, on Windows,
   where PyInstaller is installed: `uv run --with pyinstaller pytest tests/windows/test_packaged.py`.
   Nuitka takes minutes: after a change of `runner/windows/packaged.py`, package an app with it by
@@ -138,6 +138,8 @@ and what they decide from it. `specs/Retries.tla` takes the same steps with a se
 the line of the runs that wait for their cores, and "Start next". It also checks that the run
 started next starts in the end, not only that nothing wrong happens. `specs/MachineEdit.tla` models
 the edit of a machine while a run starts on it, is taken over or is followed again.
+`specs/Login.tla` models the connection that a person opens with a password, and that every app of
+the computer uses.
 `specs/RunEnd.tla` models the end of a run, by itself, at its time limit or by cancels, and the
 state that shows it. `specs/SlurmStart.tla` and `specs/SlurmEnd.tla` model the start and the end of
 a run on a SLURM cluster. `specs/WindowsStart.tla` and `specs/WindowsEnd.tla` model the start and
@@ -159,6 +161,7 @@ out and what it assumes.
   `WindowsProvider` and its watcher, on the fake Windows of `tests/windows/fake.py`.
   `specs/slurm_start_traces.py` and `specs/slurm_end_traces.py` record the real `SlurmProvider`, on
   the fake SLURM. `specs/retrieval_traces.py` and `specs/two_apps_traces.py` run on both providers.
+  `specs/login_traces.py` records the real `open_connection` and `SSHTransport`, on the fake `ssh`.
   Then everystate checks that the spec allows each. A run that it refuses means that the spec no
   longer describes the code.
 - **everystate is downloaded once** into `specs/vendor/`, which is not committed. Its version and

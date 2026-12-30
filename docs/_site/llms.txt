@@ -34,7 +34,7 @@ These pages describe the `main` branch, which can have changes that no release h
 
 ## Reference
 
-- [API reference](https://ehmoussi.github.io/composeui-hpc/api/index.html): the names of `hpc` by topic, and a page for each module, built from the docstrings (bookings, check, checks, cores, hooks, inputs, jobs, locks, machines, model, providers, records, reports, runfolder, serialization, testing, transfers, transport, views)
+- [API reference](https://ehmoussi.github.io/composeui-hpc/api/index.html): the names of `hpc` by topic, and a page for each module, built from the docstrings (bookings, check, checks, cores, hooks, inputs, jobs, locks, login, machines, model, providers, records, reports, runfolder, serialization, testing, transfers, transport, views)
 
 ## Contributing
 
