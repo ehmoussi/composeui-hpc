@@ -24,6 +24,10 @@ release until version 1.0.
   connection and the machine selector explain. `hpc.close_connection` closes it. In your app's
   tests, `FakeSSH.require_login` makes the fake `ssh` ask. On Windows, whose `ssh` can't keep a
   connection open, a key is still needed.
+- **Install your key on a machine from the app.** The new `hpc.install_key` asks for the password or
+  the code once, adds your key to the account of the machine, and returns `True` when the key alone
+  logs in. Without a key, it makes one without a passphrase. It never changes a key that exists. On
+  Windows, install the key with the command that Test connection shows.
 - **An input file that the machine already has isn't sent again.** An SSH machine or a SLURM cluster
   keeps the inputs of 1 MB or more in the hidden folder `.inputs` of its workspace, and gives each
   run a copy of its own. The new setting `keep_inputs_gb` of `Machine`, also in the Machines screen,

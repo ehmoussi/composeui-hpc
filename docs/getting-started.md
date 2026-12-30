@@ -273,6 +273,9 @@ ssh user@server.example.org true          # must print nothing and ask nothing
 If you gave the key a passphrase, unlock it once per session with `ssh-add`: the commands of
 ComposeUI HPC never ask for it.
 
+On Linux and macOS, an app can make the key and install it for its user, with
+[`install_key`](user-guide/test-connection.md#install-your-key-and-type-the-password-once).
+
 A server that takes no key alone, but asks for a password or a code, needs
 [a login from the app](user-guide/test-connection.md#log-in-with-a-password-or-a-code).
 

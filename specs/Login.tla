@@ -2,8 +2,9 @@
 (***************************************************************************)
 (* The connection that a person opens with a password or a code, and that  *)
 (* the commands of every app of the computer then use, in                  *)
-(* src/composeui_hpc: runner/login.py, and `SSHTransport` of               *)
-(* runner/transport/ssh.py. See ROADMAP.md, section 8.                     *)
+(* src/composeui_hpc: runner/login.py, runner/keys.py, and `SSHTransport`  *)
+(* of runner/transport/ssh.py. See ROADMAP.md, section 8. The files of the *)
+(* keys are left out: `key` changes at any time.                           *)
 (*                                                                         *)
 (* `key`: the machine takes the user's key alone. `mark`: the file that    *)
 (* says that the machine needs a person (`login_mark`). `socket`: whose    *)
@@ -120,7 +121,7 @@ Go(c) ==
        ELSE blind' = (blind \/ check[c].after) /\ UNCHANGED <<socket, lost>>
     /\ UNCHANGED <<key, mark, needs, app, ssh, test>>
 
-\* Test connection, a login that asked nothing, or the end of "Install my key"
+\* Test connection, a login that asked nothing, or the end of `install_key`
 TestPasses(a) ==
     /\ app[a] /\ ssh[a] = "none" /\ test[a] = "none" /\ mark
     /\ key \/ (~TestsDirect /\ socket # "none")
@@ -148,7 +149,7 @@ Spec == Init /\ [][Next]_vars
 \* "Log out" reaches every connection still open
 EachCanBeClosed == lost = 0
 \* after a person had to answer, no command tries to log in without one,
-\* apart from `key_is_enough`, once each time that the user tests the connection or
-\* logs in without a question
+\* apart from `key_is_enough`, when the user tests the connection, logs in without a
+\* question, or installs a key: once before the login, and once after it
 NoBlindLogin == ~blind
 =============================================================================

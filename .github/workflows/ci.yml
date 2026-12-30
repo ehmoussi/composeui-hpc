@@ -194,9 +194,9 @@ jobs:
           uv run --locked --extra ui pytest tests/app/test_windows.py tests/app/test_example.py
           -n auto --no-cov
 
-  # the login of a person uses the pipes, the signals and the shell of the system. And macOS keeps
-  # what fsync writes in the disk's own cache: only a run there tests the request
-  # that empties this cache, before the last other copy of the results goes
+  # the login of a person and the installation of a key use the pipes, the signals and the shell of
+  # the system. And macOS keeps what fsync writes in the disk's own cache: only a run there tests the
+  # request that empties this cache, before the last other copy of the results goes
   macos:
     if: github.ref_type != 'tag'
     runs-on: macos-latest
@@ -215,6 +215,7 @@ jobs:
       - run: >-
           uv run --locked pytest
           tests/test_login.py
+          tests/test_keys.py
           tests/test_transfers.py::test_the_files_and_their_new_folders_are_put_on_the_disk
           tests/test_transfers.py::test_a_file_system_without_a_sync_of_folders_isn_t_a_disk_that_refuses
           tests/test_transfers.py::test_on_macos_a_file_leaves_the_disk_s_own_cache

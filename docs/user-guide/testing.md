@@ -125,7 +125,8 @@ def test_a_locked_key_tells_what_to_do(ssh: FakeSSH, server: hpc.Machine) -> Non
 
 ## A machine that asks for a password
 
-`require_login` makes the machine ask for answers at each new login, in their order, until `work`:
+`require_login` makes the machine ask for answers at each new login, in their order, until `work`,
+or until `install_key` installs a key:
 
 ```python
 def test_the_user_logs_in(ssh: FakeSSH, server: hpc.Machine) -> None:
@@ -143,6 +144,12 @@ def test_the_user_logs_in(ssh: FakeSSH, server: hpc.Machine) -> None:
 
 - **The questions are the names of the answers,** such as "Password:". The fake asks nothing about
   the host key.
+- **`hpc.install_key` works too,** with your computer's `ssh-keygen`. The fake keeps the user's key
+  in a temporary folder, never in your `~/.ssh`. The machine asks nothing once it has this key.
+- **`with_key` names the answers that the machine still asks for once it has the key.** With
+  `require_login(password="secret", code="123456", with_key=["code"])`, `install_key` installs the
+  key, then raises `ConnectionFailedError` with the kind `login_needed`. The next login asks for the
+  code alone.
 - **`fake_ssh` changes `XDG_STATE_HOME`** for the whole process: the machines that need a person are
   noted there, away from your own.
 

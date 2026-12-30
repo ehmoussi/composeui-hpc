@@ -278,6 +278,9 @@ Pitfalls:
   folder beside `SSH_ASKPASS`'s program: `ssh` closes the descriptors that it inherits, and the
   `ssh` of a `ProxyJump` shares neither the input nor the error output of the first one. The program
   opens each pipe without a wait, then keeps one end only: an app that crashes ends it.
+- **`runner/keys.py` reads the keys with `ssh-keygen -y -P ""`:** it gives the public half, also
+  without the `.pub` file, and fails on a key with a passphrase instead of asking. `ssh -G` gives a
+  line `identityfile` for each key that `ssh` offers, also for a file that doesn't exist.
 - **`ConnectTimeout` also counts the login on a gateway:** the machine behind it answers only after.
   `open_connection` makes it longer when `ssh -G` shows a `ProxyJump` or a `ProxyCommand`. A first
   value of `none` changes nothing: `ssh` then keeps the next one.
@@ -302,13 +305,14 @@ Pitfalls:
   An entry that can't be written is left out with a warning: raised, its error would make a send
   that worked remove its folder.
 
-Tests: `tests/test_transport.py` runs the same tests on `LocalTransport` and on `SSHTransport`
-over a minimal fake `ssh` (`testing/_ssh.py`, which runs the command with `sh -c`): arguments
-through the remote shell (a Hypothesis property), standard input, timeouts, tar both ways and
-their failures. `tests/test_ssh_transport.py` checks the exact `ssh` command line and the
-sockets' folder; `tests/test_ssh_errors.py` the samples; `tests/test_remote_log.py` the log;
-`tests/test_login.py` and `tests/sshd/test_login.py` the logins of a person.
-The fake `ssh`'s failure modes came with step 6.
+Tests: `tests/test_transport.py` runs the same tests on `LocalTransport` and on `SSHTransport` over
+a minimal fake `ssh` (`testing/_ssh.py`, which runs the command with `sh -c`): arguments through the
+remote shell (a Hypothesis property), standard input, timeouts, tar both ways and their failures.
+`tests/test_ssh_transport.py` checks the exact `ssh` command line and the sockets' folder;
+`tests/test_ssh_errors.py` the samples; `tests/test_remote_log.py` the log; `tests/test_login.py`
+and `tests/sshd/test_login.py` the logins of a person; `tests/test_keys.py` and
+`tests/sshd/test_keys.py` the installation of a key. The fake `ssh`'s failure modes came with step
+6.
 
 ### Step 4: the run folder and `run.sh` (§9, §10)
 
@@ -879,7 +883,8 @@ tests.
   bytes have passed, standard input and output together. The fake sends `HUP` to the command's
   process group, as `sshd` does, prints the `connection_lost` sample, and exits with 255.
 - `FAKE_SSH_LOGIN` holds the answers that the machine asks for, set with `FakeSSH.require_login`. A
-  file plays the open connection.
+  file plays the open connection. Once its `authorized_keys` has the key that `FAKE_SSH_KEY` names,
+  the machine asks only for those of `with_key`.
 - An app chooses a failure with `FakeSSH.fail`, typed by the `SSHFailure` literal. `hang` and
   `drop_after` stay internal, until an app needs them.
 

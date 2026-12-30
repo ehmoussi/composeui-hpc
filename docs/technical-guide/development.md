@@ -94,7 +94,7 @@ coverage of lines and branches.
 | Level | Where | What it covers |
 | --- | --- | --- |
 | Unit | `tests/test_*.py` | The model, serialization, core lists, machines, file lists, tar checks, help texts |
-| Transport | `tests/test_transport.py`, `tests/test_ssh_*.py`, `tests/test_login.py` | The fake `ssh`: each error kind, a drop after N bytes, timeouts, the logins of a person |
+| Transport | `tests/test_transport.py`, `tests/test_ssh_*.py`, `tests/test_login.py`, `tests/test_keys.py` | The fake `ssh`: each error kind, a drop after N bytes, timeouts, the logins of a person, the installation of a key |
 | Provider contract | `tests/contract/` | Start, states, cancel and take over, the same tests on each transport |
 | End to end | `tests/sshd/` | A real `sshd`: a real run, its caps, its cores |
 | Real SLURM | `tests/slurm/` | The provider of a cluster on a real SLURM: its queue, its signals, its accounts |
@@ -114,8 +114,9 @@ coverage of lines and branches.
   a cluster of two nodes in one container, and starts it with the capabilities that `slurmd` needs.
   Without the variable, they are skipped. The other tests of the provider use the fake SLURM of
   `composeui_hpc.testing`, `_slurm.py`.
-- **The client-side tests** (paths, names, tar, help texts) also pass on Windows.
-  The CI job `macos` runs those of the write to the disk and of the login with a password.
+- **The client-side tests** (paths, names, tar, help texts) also pass on Windows. The CI job `macos`
+  runs those of the write to the disk, of the login with a password and of the installation of a
+  key.
 - **A packaged app:** `tests/windows/test_packaged.py` packages one with PyInstaller, on Windows,
   where PyInstaller is installed: `uv run --with pyinstaller pytest tests/windows/test_packaged.py`.
   Nuitka takes minutes: after a change of `runner/windows/packaged.py`, package an app with it by
@@ -161,9 +162,9 @@ out and what it assumes.
   `WindowsProvider` and its watcher, on the fake Windows of `tests/windows/fake.py`.
   `specs/slurm_start_traces.py` and `specs/slurm_end_traces.py` record the real `SlurmProvider`, on
   the fake SLURM. `specs/retrieval_traces.py` and `specs/two_apps_traces.py` run on both providers.
-  `specs/login_traces.py` records the real `open_connection` and `SSHTransport`, on the fake `ssh`.
-  Then everystate checks that the spec allows each. A run that it refuses means that the spec no
-  longer describes the code.
+  `specs/login_traces.py` records the real `open_connection`, `install_key` and `SSHTransport`, on
+  the fake `ssh`. Then everystate checks that the spec allows each. A run that it refuses means that
+  the spec no longer describes the code.
 - **everystate is downloaded once** into `specs/vendor/`, which is not committed. Its version and
   the SHA-256 of its archives are in the `Makefile`: change them together.
 - **CI also checks the specs with TLC,** TLA+'s first model checker. It must find the same numbers.

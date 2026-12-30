@@ -18,12 +18,14 @@ prints the samples of Windows' OpenSSH instead.
   passed, standard input and output together. The command's process group gets ``HUP``, as
   ``sshd`` sends it; a process that left the group, such as a detached run, goes on.
 
-``$FAKE_SSH_LOGIN`` holds the answers that the machine wants at each new login, as JSON: the name
-and the value of each. The fake asks for them through ``$SSH_ASKPASS``, three times at most, as
+``$FAKE_SSH_LOGIN`` holds, as JSON, the ``answers`` that the machine wants at each new login, and
+those that it still wants ``with_key``, once it has the user's key: the name and the value of each.
+The fake asks for them through ``$SSH_ASKPASS``, three times at most, as
 OpenSSH does. A login that passes leaves the connection open: a file of
 ``$FAKE_SSH_CONNECTIONS``, named after the ``ControlPath``. The next commands with this path use
 it, and ``-O exit`` closes it. ``open_connection`` leaves it open with a key alone too. Without an
-open connection, a ``ProxyCommand`` runs in its place.
+open connection, a ``ProxyCommand`` runs in its place. The machine asks nothing once its
+``.ssh/authorized_keys`` has the user's key, ``$FAKE_SSH_KEY``.
 """
 
 from __future__ import annotations
@@ -147,6 +149,15 @@ def _log_in(answers: dict[str, str]) -> None:
     fail("login_refused")
 
 
+def _takes_key() -> bool:
+    """Return whether the machine has the user's key among those that it accepts."""
+    key = Path(f"{os.environ['FAKE_SSH_KEY']}.pub")
+    accepted = Path(os.environ["FAKE_SSH_ROOT"], ".ssh", "authorized_keys")
+    if not (key.exists() and accepted.exists()):
+        return False
+    return key.read_text().split()[1] in accepted.read_text().split()
+
+
 def _connect_anew(options: list[str], *, verbose: bool) -> None:
     """Reach the machine: fail as the environment says, or log in."""
     failure = os.environ.get("FAKE_SSH_FAIL", "")
@@ -154,7 +165,8 @@ def _connect_anew(options: list[str], *, verbose: bool) -> None:
         time.sleep(3600)
     if failure and not failure.startswith("drop_after="):
         fail(failure, verbose=verbose)
-    answers = json.loads(os.environ.get("FAKE_SSH_LOGIN", "{}"))
+    login = json.loads(os.environ.get("FAKE_SSH_LOGIN", "{}"))
+    answers = login.get("with_key" if _takes_key() else "answers")
     if answers:
         if _option(options, "BatchMode") == "yes":
             fail("login_refused", verbose=verbose)
@@ -165,7 +177,9 @@ def _connect(options: list[str], target: str, *, verbose: bool) -> None:
     """Use the connection that is open, or log in, as the options say; do what ``-O`` asks."""
     path = _option(options, "ControlPath").replace("%C", hashlib.sha1(target.encode()).hexdigest())  # noqa: S324 (ssh's own hash)
     if "-G" in options:  # no connection: ssh only works out its options
-        sys.stdout.write(f"host {target}\ncontrolpath {path}\n")
+        # one key, of the test's own: never those of the tester's account or agent
+        key = f"identityfile {os.environ['FAKE_SSH_KEY']}\nidentityagent none"
+        sys.stdout.write(f"host {target}\ncontrolpath {path}\n{key}\n")
         sys.exit(0)
     connection = Path(os.environ["FAKE_SSH_CONNECTIONS"], Path(path).name)
     shared = path not in {"", "none"} and connection.exists()

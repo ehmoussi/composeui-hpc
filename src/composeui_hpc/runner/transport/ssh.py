@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import shlex
+import signal
 import stat
 import subprocess
 import sys
@@ -128,7 +130,7 @@ class SSHTransport(ProcessTransport):
         if sys.platform != "win32" and needs_person(self.target):
             # first, as ssh keeps the first value of an option. The path as ssh works it out
             # without NEVER_DIRECT, which would change the hash of a machine behind a ProxyJump
-            path = ssh_config(self, options)["controlpath"].replace("%", "%%")
+            path = ssh_config(self, options)["controlpath"][0].replace("%", "%%")
             # ControlPersist hides what a ProxyCommand writes on the error output
             own = (NEVER_DIRECT, f"ControlPath={path}", "ControlMaster=no", "ControlPersist=no")
             options = [word for option in own for word in ("-o", option)] + options
@@ -167,13 +169,19 @@ def run_ssh(args: Sequence[str], *, timeout: float) -> subprocess.CompletedProce
         raise CommandTimeoutError(argv, timeout) from None
 
 
-def ssh_config(transport: SSHTransport, options: Sequence[str]) -> dict[str, str]:
-    """Return what ``ssh`` reads for the machine, with ``options`` first: each name, lower case."""
+def ssh_config(transport: SSHTransport, options: Sequence[str]) -> dict[str, tuple[str, ...]]:
+    """Return what ``ssh`` reads for the machine, with ``options`` first.
+
+    Each name, in lower case, has its values: ``identityfile`` can have several.
+    """
     done = run_ssh([*options, "-G", "--", transport.target], timeout=_CONFIG_S)
     if done.returncode != 0:
         raise ConnectionFailedError(SSHErrorKind.unknown, decode_output(done.stderr))
-    lines = (line.partition(" ") for line in decode_output(done.stdout).splitlines())
-    return {name: value for name, _, value in lines}
+    config: dict[str, tuple[str, ...]] = {}
+    for line in decode_output(done.stdout).splitlines():
+        name, _, value = line.partition(" ")
+        config[name] = (*config.get(name, ()), value)
+    return config
 
 
 def connection_options(transport: SSHTransport, *, persist: int = _PERSIST_S) -> list[str]:
@@ -206,14 +214,36 @@ def connection_options(transport: SSHTransport, *, persist: int = _PERSIST_S) ->
     return options
 
 
-def key_is_enough(transport: SSHTransport, timeout: float) -> bool:
+def key_is_enough(transport: SSHTransport, timeout: float, *, key_only: bool = False) -> bool:
     """Return whether the machine lets the user in without a person, by a new connection.
 
-    The connection that a person opened is left out: it would answer for the key.
+    The connection that a person opened is left out: it would answer for the key. ``key_only``
+    leaves out the other ways to log in without a person, such as a Kerberos ticket, which ends.
     """
     options = ["-o", "BatchMode=yes", "-o", "ControlPath=none", *connection_options(transport)]
+    if key_only:
+        options = ["-o", "GSSAPIAuthentication=no", "-o", "HostbasedAuthentication=no", *options]
+    argv = ["ssh", *options, "--", transport.target, "true"]
+    # the ssh of a gateway doesn't know BatchMode: without a terminal or a program to ask with, it
+    # fails, instead of asking where the app doesn't see it. Versions before 8.4 need the last two
+    environment = {**os.environ, "SSH_ASKPASS_REQUIRE": "never"}
+    for name in ("SSH_ASKPASS", "DISPLAY"):
+        environment.pop(name, None)
+    process = subprocess.Popen(  # noqa: S603 (an argv list, no shell on this computer)
+        argv,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=environment,
+        start_new_session=True,
+    )
     try:
-        done = run_ssh([*options, "--", transport.target, "true"], timeout=timeout)
-    except CommandTimeoutError:
+        return process.wait(timeout) == 0
+    except subprocess.TimeoutExpired:
         return False
-    return done.returncode == 0
+    finally:
+        if process.poll() is None:
+            # with the ssh of its gateway. macOS refuses the signal when it has just ended
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(process.pid, signal.SIGKILL)
+            process.wait()

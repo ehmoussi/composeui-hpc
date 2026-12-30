@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Literal, Optional
 import attrs
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterator, Sequence
 
     from composeui_hpc.testing import _slurm
 
@@ -58,16 +58,21 @@ class FakeSSH:
         """
         os.environ[_FAILURE] = failure
 
-    def require_login(self, **answers: str) -> None:
+    def require_login(self, *, with_key: Sequence[str] = (), **answers: str) -> None:
         """Make the machine ask for these answers at each new login, in their order.
 
         ``require_login(password="secret", code="123456")`` asks for a password, then a code: use
-        ``hpc.open_connection``. The machine takes no key alone: a command before the first
-        login fails with ``login_refused``. After it, a command without the connection fails with
-        ``login_needed``: ``hpc.close_connection`` plays a connection that drops.
-        ``work`` makes the machine take the key again.
+        ``hpc.open_connection``. The machine takes no key alone, until ``hpc.install_key`` installs
+        one: a command before the first login fails with ``login_refused``. After it, a command
+        without the connection fails with ``login_needed``: ``hpc.close_connection`` plays a
+        connection that drops. ``work`` makes the machine ask nothing again.
+
+        ``with_key`` names the answers that the machine still asks for once it has the key, such as
+        ``["code"]``: ``hpc.install_key`` then installs the key, and raises ``login_needed``.
         """
-        os.environ[_LOGIN] = json.dumps(answers)
+        os.environ[_LOGIN] = json.dumps(
+            {"answers": answers, "with_key": {name: answers[name] for name in with_key}}
+        )
 
     def work(self) -> None:
         """Make each later ``ssh`` reach the machine again, with no question.
@@ -109,6 +114,7 @@ def fake_ssh(folder: Path) -> Iterator[FakeSSH]:
             "FAKE_SSH_ROOT": str(folder),
             _FAILURE: None,
             _LOGIN: None,
+            "FAKE_SSH_KEY": str(Path(tools, "keys", "id_ed25519")),
             "FAKE_SSH_CONNECTIONS": str(Path(tools, "connections")),
             "XDG_STATE_HOME": str(Path(tools, "state")),
         }
