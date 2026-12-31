@@ -5,15 +5,28 @@ description: "Invoke whenever writing, changing, reviewing, or sweeping ComposeU
 
 # Test Audit
 
-Three modes, one value bar. Authoring mode gates every new or changed test at
-write time. Audit mode runs focused sweeps of tests that re-assert source,
-duplicate stronger proof, couple behavior to implementation, or keep test-only
-production seams alive. Campaign mode prunes one whole layer's test surface; see
-[Campaign mode](#campaign-mode). Optimize for confidence, not deletion count.
+Every new or changed test passes the gate below when you write it. Read [audit.md](audit.md) too
+before you look for tests to remove or merge: tests that re-assert the source, duplicate a stronger
+proof, couple behavior to the implementation, or keep code that only tests use. The campaign mode
+of `audit.md` covers a whole layer. Read its retention bar when a new test matches a junk pattern.
 
 The test levels and the cases already known to matter are in `ROADMAP.md` §16;
 the order the modules are built in is in `docs/implementation-guide.md` §2. Read
-both before judging a test.
+both before judging a test. How to run each kind of test is in the technical guide, in ["The
+tests"](../../../docs/technical-guide/development.md#the-tests).
+
+## Rules of every test
+
+- **It depends on no other test's state or order:** `make test` runs the tests in parallel, a worker
+  per CPU (pytest-xdist).
+- **It uses no network, unless it needs a real machine.** The fake `ssh` of
+  `composeui_hpc.testing`, and later the fake `wsl.exe` of `tests/fake/` (ROADMAP §16), play the
+  machine in a temporary folder, and a test makes them fail in a given way. Tests that need the
+  `sshd` or the SLURM image are marked, and skip without it. Those that need ComposeUI skip without
+  the `ui` extra.
+- **Coverage must not depend on scheduling.** The threshold is `fail_under` in `pyproject.toml`. For
+  concurrent code, arrange the waiting, cancellation or cleanup state that the test protects, such
+  as two bookings at once, and check that it was reached.
 
 ## Authoring gate
 
@@ -45,7 +58,7 @@ add it yet:
    on a machine or the order between processes.
 
 Then check the test against every [junk pattern](#junk-patterns); a match fails
-the gate unless the [retention bar](#retention-bar) names the contract it
+the gate unless the [retention bar](audit.md#retention-bar) names the contract it
 independently guards. A test that would break under behavior-preserving
 refactoring is asserting implementation, not behavior; rewrite it at the
 owning boundary before landing it.
@@ -180,7 +193,7 @@ client-side tests (paths, names, tar, help texts) to run there.
 
 ## Property-based tests (Hypothesis)
 
-Add `hypothesis` to the `dev` group with the first property test. Use one where:
+Use one where:
 
 - **A pure rule covers a wide space of inputs:** `parse_cores` and `format_cores`
   round trip; serialization round trip of every model class; the tar member
@@ -189,6 +202,7 @@ Add `hypothesis` to the `dev` group with the first property test. Use one where:
   quoting through the fake `ssh` (the remote side receives the argv sent).
 - **A state machine has a small model:** bookings (book, release, stale, "Start
   next") on a fake clock, or a run's execution and transfer states.
+- **Two implementations must agree.**
 
 Don't copy the rule from the code under test: compare with an oracle of the
 test's own (`shlex.split`, `os.path.realpath` of the unpacked file, a set of
@@ -202,7 +216,7 @@ cores). Write it so it can fail:
 
 ## Junk patterns
 
-The shared checklist for both modes: the authoring gate rejects a new test that
+The checklist of the gate and of an audit: the authoring gate rejects a new test that
 matches one, and audits hunt for existing tests that do.
 
 - assertion-free coverage probes (build a request, serialize it, assert nothing);
@@ -216,7 +230,8 @@ matches one, and audits hunt for existing tests that do.
 - whole-text snapshots of `run.sh` or a command line used as the only proof of
   behavior the script's run should show;
 - exact source, import, or string greps where a behavioral check exists (the
-  boundary test is the exception: see the retention bar);
+  boundary test is the exception: see the
+  [retention bar](audit.md#retention-bar));
 - the same contract replayed per provider outside the contract tests;
 - a fake `ssh` or fake solver that implements the asserted behavior: one that
   writes `exit_code` itself, answers `states()` from a table, or skips the remote
@@ -240,94 +255,6 @@ matches one, and audits hunt for existing tests that do.
   inputs never reach the case their name promises;
 - assertions of an invariant that a type already holds, such as an `attempt` that
   is not `None` on a class whose `attempt` can't be `None`.
-
-## Value bar
-
-Tests justify their maintenance cost by protecting behavior, a credible
-regression, or an independently meaningful contract. In an audit, an existing
-test that must change for behavior-preserving source reorganization is suspect,
-not automatically deletable; the authoring gate still rejects new ones.
-
-Before judging a candidate, read the complete test and production owner, its
-callers and callees, the other providers or transports, overlapping tests
-(including `examples/` the tests drive), the relevant ROADMAP section and
-implementation-guide step, and `git log -p` history. When the test claims
-dependency-backed behavior (cattrs hooks, `tarfile` filters, `shlex`, OpenSSH
-messages, GNU `timeout` process groups), check the dependency's source under
-`.venv/` or its documentation directly.
-
-## Discovery
-
-Keep discovery read-only and report evidence before editing. For broad scope,
-split discovery into lanes (parallel agents only when the user asks for them):
-
-- model and machines (`runner/model.py`, `runner/serialization.py`,
-  `runner/machines.py`);
-- transports and the fake `ssh` (`runner/transport/`, `testing/`);
-- run folder and providers (`runner/runfolder.py`, `runner/providers/`,
-  `tests/contract/`);
-- transfers, check and bookings (`runner/transfers.py`, `runner/check.py`,
-  `runner/bookings.py`);
-- end to end (`tests/sshd/`);
-- app layer (`app/`);
-- a cross-cutting sweep (the same contract asserted at several levels, examples
-  used as fixtures, coverage-only tests).
-
-Use `make test` coverage output (`--cov-report=term-missing`) to find untested
-branches, but never write a test just to cover a line. Outside campaign mode,
-prefer a few high-confidence candidates over a large speculative inventory.
-
-## Retention bar
-
-Keep a test when it independently enforces a public runner API, the provider
-contract, the stored formats (`request.json`, `machines.json`, the run folder's
-files, `FORMAT_VERSION` handling), what export leaves out (user name, workspace,
-cores), command-line quoting, tar unpacking safety, booking exclusion, the
-error kinds and their help, Python 3.9 compatibility, Windows client-side
-behavior, or an architecture rule. Also keep:
-
-- order when order is observable (`exit_code` written before `state` says
-  `ended`);
-- regressions with a credible failure mode, and each case listed in ROADMAP §16;
-- source or import inspection when it is the cheapest independent guard, such
-  as `tests/test_boundaries.py`: it fails when the contract changes and survives
-  an identifier-only refactor;
-- a retained test that fails on the baseline: treat it as a possible product
-  bug, reproduce it, and repair the owner rather than deleting it.
-
-Static or slow is not a deletion reason. A test that resembles implementation
-may still be the independent contract; prove otherwise before removing it.
-
-## Candidate evidence
-
-Record every field below before editing. A missing field means the candidate is
-not ready for deletion:
-
-- exact test name and location (`tests/<file>.py::<test>`);
-- what failure it can actually detect;
-- non-test callers of the covered production or support seam;
-- stronger remaining owner-boundary proof, or why no proof is needed;
-- relevant history (`git log -L` / `git log -S`) and why the test or seam exists;
-- production or test-support deletion unlocked;
-- risk and the focused validation command.
-
-## Edit shape
-
-Choose one coherent batch, usually one module or one test level. Delete obsolete
-test-only exports, globals, wrappers, and dead production paths instead of
-preserving aliases. Move retained regressions to their canonical owners (pure
-rules to unit tests, provider behavior to the contract tests). Prefer
-net-negative production LOC. Keep `ruff` (`select = ["ALL"]`) and `mypy
---strict` clean without new `noqa`; tests stay fully annotated and target
-Python 3.9 (`Optional[...]` in `attrs` classes, no `match`).
-
-## Campaign mode
-
-Campaign mode sweeps every test of one layer or level in a single pass. Before
-starting, list every test in scope with a one-line verdict (keep, rewrite at
-owner boundary, merge into parametrized case, delete) plus its evidence fields,
-and get the user's go-ahead on that inventory before editing. Land it as several
-focused commits, each passing validation on its own.
 
 ## Validation
 
@@ -362,22 +289,3 @@ focused commits, each passing validation on its own.
     tar refusal. Once it passes, compare the coverage in the log of the job
     `check (3.9)` with that of the last run on `main`, and explain any drop.
     Report each job that did not run, such as `macos` without a Mac.
-
-## Landing and continuation
-
-Commit, push, or open a PR only as AGENTS.md says in "Pull requests". Commit
-subjects are short, imperative and capitalized, one focused change per commit.
-After landing, refresh from the current branch and rerun
-read-only discovery for the next high-confidence batch.
-
-## Handoff
-
-Report:
-
-- root cause and removed low-value categories;
-- production owner simplifications;
-- retained false positives and why they remain valuable;
-- focused and full proof actually run, with coverage before and after;
-- production versus test LOC;
-- commit or PR state;
-- named follow-ups.
