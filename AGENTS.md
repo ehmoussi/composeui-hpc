@@ -224,7 +224,7 @@ to change.
 - **Check a draft alone,** with `specs/vendor/everystate-*/everystate -config specs/Name.cfg
   specs/Name.tla`. `make specs` downloads everystate. It also compares the specs with the code, so
   it can fail until the code follows the new design.
-- **A draft needs no permission.** Commit it with the code, once the plan is approved. The plan says
+- **A draft needs no approval.** Commit it with the code, once the plan is approved. The plan says
   in plain words what the spec checks, which wrong orders the checker found, how the design avoids
   them, and what the spec leaves out. For a new spec, it also names the recorder to add to
   `RECORDERS` of `specs/check_specs.py`, and the documents that describe the specs. When the change
@@ -264,9 +264,10 @@ it without them:
   worse on every point, or that the decision can wait. Then drop the question.
 
 Ask the plan's open questions as "Questions to the user" says. Once the user approves the plan,
-do all of it, tests and documentation included, without asking again. Ask again only when the
-work must leave the plan: another design, a public name that the plan did not name, a test or
-a document that the plan did not name, or a finding that "Handle a finding" says to ask about.
+do all of it without asking again. Never ask for permission to change tests or documentation: write
+those that the change needs, also when the plan did not name them. Ask again only when the work must
+leave the plan: another design, a public name that the plan did not name, or a finding that "Handle
+a finding" says to ask about.
 
 ## Handle a finding
 
@@ -295,8 +296,7 @@ write or review, also when your work has nothing to do with it.
   an issue that says what to check. Don't change code before the check.
 - **Ask at once when the answer can change the design.** Keep the other questions, and the issues to
   open, for one list, after the last review and before you ask to open the pull request. Say for
-  each one what a user does to meet it, and your advice. Name the tests and the documents that a fix
-  changes and that the plan did not name. Open the issues once the user agrees.
+  each one what a user does to meet it, and your advice. Open the issues once the user agrees.
 - **Never open an issue for a security hole:** issues are public. Tell the user only.
 
 **Do each check that you can do before the pull request:** those of the plan and of the skills that
@@ -381,15 +381,6 @@ this order, in the same message as the question:
   one is written, and what would change. A quote or a "§N" alone is not enough.
 - If the user doesn't understand, don't rephrase the choices. Start again from the situation, and
   check that the question is still needed.
-
-## Permission for documentation and tests
-
-- Ask the user for explicit permission before creating, editing, moving, or deleting
-  documentation or tests. The draft of a TLA+ spec needs none (see "Start with the TLA+ spec").
-- Permission to implement a feature or fix a bug does not authorize documentation or test
-  changes. Ask first when those changes are needed by the rules below.
-- A plan or a fix that the user approves covers its tests and documentation, when the proposal
-  names them. Ask again only for a change that the proposal did not name.
 
 ## Testing
 
@@ -485,8 +476,7 @@ skill. It holds the writing rules, which document owns what, and the checks.
 - **Write the docs with each code change,** a fix included, not only with a new feature. Check
   each document that describes the code you change: the user guide, `ROADMAP.md` (§13's
   recovery rules for a new case), the implementation guide (its pitfalls and tests), the
-  docstrings. Say what changes, and the limits that remain. Ask for permission first (see
-  "Permission for documentation and tests"), then write them.
+  docstrings. Say what changes, and the limits that remain.
 - **Change the docs in the commit that changes the behavior.** A change that users see gets a
   line under "Unreleased" in `CHANGELOG.md`, written as the `documentation-style` skill says.
 - **One authoritative copy.** The design lives in `ROADMAP.md`; the implementation guide links
