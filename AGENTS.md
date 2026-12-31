@@ -117,6 +117,19 @@ specs/             # TLA+ specs, checked by everystate (`make specs`; it lands i
 docs/              # the guides, the API reference and the screenshots (built)
 ```
 
+## Skills
+
+Load the skill of `.agents/skills/` before you start the work that it covers, and again in a new
+session. It holds rules that this file doesn't repeat.
+
+| Before you | Load |
+| --- | --- |
+| Change code that holds state over time: a run's states, the run folder's files, a booking, a queue, a retry, a ComposeUI job, or a TLA+ spec of `specs/` | `state-machines` |
+| Write, change or review a test | `test-audit` |
+| Report a change as done, or decide what to do with a problem that you found | `review-findings` |
+| Push a branch, or open, rebase or follow a pull request | `pull-request` |
+| Write or review documentation: `README.md`, `ROADMAP.md`, `docs/`, `CHANGELOG.md`, a docstring, a help text of the runner, this file or a skill | `documentation-style` |
+
 ## Architecture rules
 
 - **Two layers (§4).** `composeui_hpc.runner` never imports `composeui` or
@@ -138,9 +151,7 @@ docs/              # the guides, the API reference and the screenshots (built)
   (§2), not into a local copy.
 - **Keep the four states apart (§6):** execution, transfer, connection and request. The native
   state of a provider stays beside them. A dropped connection is a connection state, never a
-  failed run. Load the `state-machines` skill before you add, change or review code that holds
-  state over time: a run's states, the run folder's files, a booking, a queue, a retry, a
-  ComposeUI job.
+  failed run.
 - **JSON for the files the companion writes, not TOML:** Python has no TOML writer, and
   `tomllib` needs Python 3.11.
 - **The system's OpenSSH, as a process (§8, §17).** Never an SSH library: `~/.ssh/config`, the
@@ -212,9 +223,9 @@ to change.
 - **It needs none** for a pure function, a view, a text, or a state that a single thread changes and
   that no interruption leaves half done. When you hesitate, the `state-machines` skill says how to
   decide.
-- **A draft needs no approval.** Load the `state-machines` skill to write it. The plan then says what
-  the spec checks and which wrong orders it found. When the change touches code that holds state over
-  time and needs no spec, the plan says why in one line.
+- **A draft needs no approval.** Load the `state-machines` skill to write it. The plan then says
+  what the spec checks and which wrong orders it found. When the change touches code that holds
+  state over time and needs no spec, the plan says why in one line.
 
 ## Plan before you change the code
 
@@ -249,99 +260,14 @@ it without them:
 Ask the plan's open questions as "Questions to the user" says. Once the user approves the plan,
 do all of it without asking again. Never ask for permission to change tests or documentation: write
 those that the change needs, also when the plan did not name them. Ask again only when the work must
-leave the plan: another design, a public name that the plan did not name, or a finding that "Handle
-a finding" says to ask about.
+leave the plan: another design, a public name that the plan did not name, or a finding that the
+`review-findings` skill says to ask about.
 
-## Handle a finding
-
-A finding is a defect, a limitation or a slowness that you or a subagent found, while you plan,
-write or review, also when your work has nothing to do with it.
-
-- **Fix it** when the fix is small. Fix it too when your change made the problem or made it worse,
-  unless the problem is both rare and not severe. The fix of a problem that was there before gets a
-  commit of its own. "It takes long" and "the tests must run again" are no reasons to leave one.
-- **A fix is small** when it changes a few lines, in a file that the change already touches, without
-  a change of the API.
-- **Ask the user first** only when the fix has a tradeoff, such as a change of the API, a behavior
-  lost or something else made slower, when something prevents it, or when another rule or a skill
-  says to propose it first.
-- **Else propose an issue,** with your advice. The user decides. A limitation that the approved
-  plan states is decided already: don't propose it again.
-- **Rare** means that real use needs several coincidences to meet it, such as two computers that
-  take over the same run in the same second while the connection drops, or that you found no real
-  use that meets it. One credible situation, such as a connection that drops during a transfer or a
-  machine that restarts during a run, is not rare. Nor is a broken rule of this file or of a skill,
-  a text or a screenshot that no longer matches the code, or a test that fails by chance: CI runs it
-  each time. When you hesitate, it is not rare.
-- **Severe** means lost results, a security hole, a wrong state or result that nothing signals,
-  cores that stay booked, a run that nobody can stop, or an app that stops or stays blocked.
-- **Only suspected:** check it. When the check is long and the problem isn't in your change, propose
-  an issue that says what to check. Don't change code before the check.
-- **Ask at once when the answer can change the design.** Keep the other questions, and the issues to
-  open, for one list, after the last review and before you ask to open the pull request. Say for
-  each one what a user does to meet it, and your advice. Open the issues once the user agrees.
-- **Never open an issue for a security hole:** issues are public. Tell the user only.
-
-**Do each check that you can do before the pull request:** those of the plan and of the skills that
-apply, and a try in the real app, such as in a browser, when the diff changes what its user sees or
-does. "It takes long" and "the tests cover it" are no reasons to skip one. When something prevents a
-check, tell the user before you ask to open the pull request. A check that only the CI can run waits
-for the CI: look there that it ran and passed.
-
-### Label an issue
-
-An issue for a finding holds what a user does to meet it, its likelihood and severity, its cause in
-the code and what a fix needs. Search the open issues first. When the problem is already there,
-propose what to add, and open nothing. Give an issue these labels:
-
-- **Its kind:** `bug`, `enhancement`, `performance`, `documentation` or `tests`.
-- **Its part:** `runner`, `app`, both, or no label when it is in neither.
-- **Its likelihood:** `common` when normal use meets it, `occasional` when it needs a particular but
-  credible situation, such as a connection that drops during a transfer, or `rare`.
-- **Its severity:** `severe`, or no label.
-- **Its origin:** `found in review`, for one that an agent found and no user reported.
-
-## Have the diff reviewed by subagents
-
-Before you report the work done, start subagents to review the branch's whole diff, not only the
-last step. The diff includes the changes not committed yet: add the new files with
-`git add -N <file>`, then use `git diff $(git merge-base origin/main HEAD)`. Give each subagent
-the diff and its task, not your conclusions, so that it does not only confirm them.
-
-- **One subagent per skill that applies, except `documentation-style`.** A skill applies when the
-  diff changes what its description names, such as `state-machines` for a run's state, a lock or
-  a ComposeUI job, and `test-audit` for a test. Skip the others.
-- **One subagent for the documentation, also when the diff changes no document.** It checks that
-  the documentation matches the code:
-  - **The text.** It searches `README.md`, `ROADMAP.md`, `docs/`, the docstrings, the help texts,
-    `CHANGELOG.md`, this file and `.agents/skills/` for each name and behavior that the diff
-    changes, and reports the text that no longer matches the code.
-  - **The screenshots.** When the diff changes what a view shows (a view, a label, a message, a
-    state, `examples/app.py` or `docs/screenshots.py`), it finds the scenes of `docs/screenshots.py`
-    that show it, opens their images in `docs/images/`, and reports each image that no longer
-    matches the code, with its scene. It also checks the steps of the tutorial of
-    `docs/getting-started.md` against the example app. Take the reported scenes again with
-    `make screenshots SCENES="..."`. A scene that the diff doesn't change, but that was wrong before
-    the branch, is a finding to handle. Then compare the new images with the old ones before you
-    commit them: keep the old ones when they show the same.
-  - **The changelog.** It reads the whole "Unreleased" section of `CHANGELOG.md`, and reports two
-    lines that contradict each other or say the same change twice.
-
-  It applies the `documentation-style` skill to the text that it reads.
-
-Check each finding yourself, in the code: a subagent can be wrong. Reject one only when it is false,
-or when it is a matter of taste that breaks no written rule. Then handle it as "Handle a finding"
-says.
-
-Put each fix in the commit that it belongs to.
-
-**Review twice at most, with one exception.** The first review reads the whole diff. Start the
-second one only when a fix changes behavior or adds code. It reads those fixes only, with the
-subagents whose skill they concern. After it, check your fixes yourself. The exception is the fix of
-a finding that is severe or not rare: start a subagent again for it.
-
-Report which subagents ran, what you fixed, which findings you rejected, with the reason, and which
-ones you propose as an issue.
+Before you report the work done, load the `review-findings` skill, and have the branch's whole diff
+reviewed by subagents as it says. Each time you or a subagent find a defect, a limitation or a
+slowness, also outside your work, decide with this skill whether to fix it or to propose an issue.
+Don't leave it as a remark. Never open an issue for a security hole, as issues are public: tell the
+user only.
 
 ## Questions to the user
 
@@ -355,8 +281,8 @@ this order, in the same message as the question:
    the calling code before and after.
 4. **Your recommendation,** its reason and its cost.
 
-- Ask one question at a time. Don't list the later ones. The list of findings of "Handle a finding"
-  is the exception.
+- Ask one question at a time. Don't list the later ones. The list of findings of the
+  `review-findings` skill is the exception.
 - Explain a class, a state or a function before you use its name.
 - Repeat what the question needs: don't write "point 3" or "option B" alone.
 - When a request goes against a written rule (`ROADMAP.md`, the guide, this file), say so first.
@@ -378,12 +304,12 @@ test passes, and says which test owns which behavior. The rules of every change:
   with a `# pragma: no cover` or `# pragma: no branch` that says why no test reaches it.
 - No network in the ordinary tests: the fake `ssh` of `composeui_hpc.testing` plays the machine.
 - The client-side tests (paths, names, tar, help texts) must also pass on Windows.
-- When you change code that a TLA+ spec of `specs/` models, change the spec in the same commit and run
-  `make specs`. To know whether one does, search the names that you change in
+- When you change code that a TLA+ spec of `specs/` models, change the spec in the same commit and
+  run `make specs`. To know whether one does, search the names that you change in
   `.agents/skills/state-machines/specs.md`.
 - While you work, run the tests of the files that you change and of what depends on them. Run
   `make format lint_fix` before a commit. The whole suite runs once, in the pull request's CI: don't
-  run it before (see "Test before you push").
+  run it before.
 
 ## Documentation
 
@@ -406,8 +332,6 @@ skill. It holds the writing rules, which document owns what, and the checks.
 
 ## Commits
 
-- Before you say that a change is done, have its diff reviewed (see "Have the diff reviewed by
-  subagents") and handle what the subagents find. Then ask the user as "Pull requests" says.
 - A branch's name uses hyphens, not slashes (`step-3-transports`). A commit's message is its
   subject alone: short, imperative, capitalized, no trailing period (`Add the domain model`).
 - Never add AI attribution or signatures anywhere: no `Co-Authored-By` or "Generated with"
@@ -424,62 +348,14 @@ skill. It holds the writing rules, which document owns what, and the checks.
 - **A fix to a commit that is not merged goes into that commit,** not into a new commit such as
   "Fix mypy". Commit it with `git commit --fixup=<commit>`, then fold it in with
   `git rebase --autosquash $(git merge-base HEAD origin/main)`. This base keeps the branch where
-  it starts: a rebase on a newer `origin/main` is a separate decision (see "Pull requests").
+  it starts: a rebase on a newer `origin/main` is a separate decision (see the `pull-request`
+  skill).
 
 ## Pull requests
 
-Every change goes through a pull request. Never commit or push on `main`. The user merges each
-pull request; never merge one yourself.
-
-- **First handle each finding, and do each check that you can do,** as "Handle a finding" says.
+- Every change goes through a pull request. Never commit or push on `main`. Never merge a pull
+  request: the user merges it.
 - **Ask once, before you open the pull request:** "Open the pull request?", with the commit's
-  subject, once the tests of "Test before you push" pass. The later pushes, which fix what its CI
-  and its review find, need no question.
-- A pull request holds closely related changes, a commit each. Put unrelated changes in separate
-  pull requests, except the small fix of a finding (see "Handle a finding"). One step of the
-  implementation guide is one pull request, with its tests. Don't start step N+1 while step N's
-  contract tests fail.
-- Start the branch from an up-to-date `origin/main`.
-- When pull requests depend on each other, open one at a time. Push the next once the previous one
-  merges, rebased on `origin/main` and tested again.
-- Of two pull requests that conflict, the one with the lower number goes first. Rebase yours on the
-  other's branch at once, and open it as a draft on `main`. Rebase it again when that branch
-  changes. Once the other merges, rebase only your commits on `origin/main`, push, and take yours
-  out of draft. A pull request without a conflict merges as it is, also when `main` has moved.
-- After you push, follow the pull request's CI until it passes, or until each failure left is one
-  that the branch does not cause. Fold each fix into the commit that it belongs to, test it as "Test
-  before you push" says, push with `git push --force-with-lease`, and follow the CI again. Review
-  comments are handled in the same way.
-- When a check fails for an unrelated reason, such as a flaky test, show that `main` fails the same
-  way before you say so.
-
-### Test before you push
-
-The pull request's CI is the whole suite: the tests on Linux with each Python from 3.9 to 3.15, a
-part of them on Windows and macOS, the end-to-end tests, a real SLURM, the specs, the type checks
-and the documentation's build. Don't run the whole suite before it, here or on GitHub. Before you
-push, run here:
-
-- the tests of the files that you changed and of what depends on them;
-- `make mypy` after a change to Python code, and `make pyright pyrefly ty` after a change to
-  `tests/` or to the package's `__init__.py`;
-- `make specs` after a change to `specs/` or to the code that a spec models;
-- `make docs` after a change to `docs/`, the README, `CHANGELOG.md` or a docstring, and
-  `make docs docs_release` after a change to `docs/conf.py`, `docs/_static/` or `docs/_templates/`,
-  which the pages of the latest release use too.
-
-Run them again after a rebase, unless its only conflicts were in `CHANGELOG.md` or other Markdown
-files. Then push to the pull request's own branch, also when it is already open: the new run cancels
-the older one.
-
-Start `ci.yml` by hand, with `gh workflow run ci.yml --ref <branch>`, only to test a change to what
-it does when started by hand: no pull request runs that part.
-
-### Title and body
-
-- The title is the commit's subject, or for several commits, one subject that covers them. The
-  body says what was wrong or missing, what changes, and which tests cover it, commit by commit,
-  without AI attribution (see "Commits").
-- Write the body for a reviewer who did not see the conversation, not as a reply to the user:
-  no "I", "you", "as asked" or "as discussed". Describe the code and its behavior, in the style
-  of the documentation (see the `documentation-style` skill).
+  subject. The later pushes, which fix what its CI and its review find, need no question.
+- Load the `pull-request` skill before you push, open, rebase or update one. It holds the tests to
+  run first, and what to do with two that conflict.
