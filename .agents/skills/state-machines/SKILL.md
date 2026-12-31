@@ -159,8 +159,7 @@ These are common answers, grouped by kind. Your table can need another one.
 
 ## Prove it
 
-Ask the user before you add or change a test, as `AGENTS.md` requires. Follow the `test-audit`
-skill: each test must fail without the fix, for the intended reason.
+Follow the `test-audit` skill: each test must fail without the fix, for the intended reason.
 
 - **Drive each order through the fake `ssh`, `wsl.exe` and solver.** A fake that
   fails in a given way, at a given byte, makes a drop or a timeout happen at the exact step.
