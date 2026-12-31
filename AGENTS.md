@@ -207,31 +207,14 @@ to change.
 
 - **A change needs a spec** when several actors read or change the same state, and a wrong order of
   their steps can lose results, start a run twice, show a wrong state, or leave a file, a process or
-  a booking behind. The actors can be two apps, two computers, two jobs of an app, or a run and its
-  cancel. They can also be one process that a crash or a dropped connection interrupts, and the
-  cleanup or the retry that comes after it. For example, a cleanup removes a file that a run is
-  about to read.
-- **It needs none** for a pure function, a view, a text, or a state that a single thread reads and
-  changes and that no interruption leaves half done. Nor does a change to code that a spec models,
-  when the steps and their order stay the same. When you hesitate, write the table of the
-  `state-machines` skill: the change needs a spec when a "cannot happen" or an "ignore" of the table
-  relies on an order between actors, and a wrong answer there has one of the effects above.
-- **Extend the spec that models this state,** if there is one ("Testing" lists them). Else write a
-  new one, with its `.cfg`. For a bug, first make the checker find it in the spec.
-- **Turn off each rule that the design relies on,** with a constant such as `OneCommand` of
-  `specs/Bookings.cfg`: the check must then fail. Else the rule isn't needed, or the spec doesn't
-  check it.
-- **Check a draft alone,** with `specs/vendor/everystate-*/everystate -config specs/Name.cfg
-  specs/Name.tla`. `make specs` downloads everystate. It also compares the specs with the code, so
-  it can fail until the code follows the new design.
-- **A draft needs no approval.** Commit it with the code, once the plan is approved. The plan says
-  in plain words what the spec checks, which wrong orders the checker found, how the design avoids
-  them, and what the spec leaves out. For a new spec, it also names the recorder to add to
-  `RECORDERS` of `specs/check_specs.py`, and the documents that describe the specs. When the change
-  touches code that holds state over time and needs no spec, the plan says why in one line.
-- **Refine the spec while you write the code.** When the code needs a step, a state or a failure
-  that the spec doesn't have, change the spec and check it again, then write the code. "Testing"
-  says how to keep the spec true to the code.
+  a booking behind. An actor can be an app, a computer, a job, a run, its cancel, or the cleanup
+  that follows a crash or a dropped connection.
+- **It needs none** for a pure function, a view, a text, or a state that a single thread changes and
+  that no interruption leaves half done. When you hesitate, the `state-machines` skill says how to
+  decide.
+- **A draft needs no approval.** Load the `state-machines` skill to write it. The plan then says what
+  the spec checks and which wrong orders it found. When the change touches code that holds state over
+  time and needs no spec, the plan says why in one line.
 
 ## Plan before you change the code
 
@@ -395,59 +378,9 @@ test passes, and says which test owns which behavior. The rules of every change:
   with a `# pragma: no cover` or `# pragma: no branch` that says why no test reaches it.
 - No network in the ordinary tests: the fake `ssh` of `composeui_hpc.testing` plays the machine.
 - The client-side tests (paths, names, tar, help texts) must also pass on Windows.
-- **TLA+ specs:** when you change code that a spec of `specs/` models, change the spec in the same
-  commit and run `make specs`. `Bookings.tla` models the core bookings and the start of a run:
-  `runner/bookings.py`, `runner/bookings_remote.py`, and `launch` in `runner/providers/plain.py`.
-  It models how a run's end frees its cores too: `chpc_finish` of `run.sh` in
-  `runner/runfolder.py`, and `cancel` and `remove` in `runner/providers/plain.py`.
-  `RunFolder.tla` models a run folder from its send to its removal: `run.sh` in
-  `runner/runfolder.py`, and `send`, `launch`, `cancel`, `take_over` and `remove` in
-  `runner/providers/plain.py`.
-  `Inputs.tla` models the inputs that a machine keeps: `runner/inputs.py`,
-  `runner/inputs_remote.py`, `send` and `remove_kept_inputs` in `runner/providers/plain.py`, and
-  the `send_id` of `create_run_folder` in `runner/runfolder.py`.
-  `Records.tla` models what the apps of two computers record of a run: the send, Open, the check,
-  the takeover and the clicks of `app/jobs.py`, `app/checks.py`, and the rules of `app/records.py`.
-  It models the attempts that the machine refuses too: `_CREATE` in `runner/runfolder.py`, and the
-  `NEVER_SENT` file that `remove` leaves in `runner/providers/plain.py`.
-  `Retries.tla` takes the same steps with a second attempt.
-  `Retrieval.tla` models the files of an ended run, from its machine to the studies: the retrieval,
-  the takeover, `relocate`, the copies and their claims in `app/jobs.py`, `note_before` in
-  `app/records.py`, and `retrieve`, `take_over` and `remove` in `runner/providers/plain.py` and in
-  `runner/windows/provider.py`, and `refresh_results` in `runner/slurm_remote.py`.
-  `TwoApps.tla` takes the same steps with a second app on the computer. The recorders of these two
-  run on both providers.
-  `Queue.tla` models the line of the runs that wait for their cores: `read_states` and
-  `_launch_line` in `app/checks.py`, `_launch` in `app/jobs.py`, and `move_ahead` and
-  `started_next` in `app/records.py`.
-  `MachineEdit.tla` models the edit of a machine while a job makes a run hold it:
-  `refuse_changed` in `app/checks.py`, its callers there and in `app/jobs.py`, `withdraw` and
-  `put_back` in `app/records.py`, and `check_change`, `load_machines` and `update_machines` in
-  `runner/machines.py`.
-  `Login.tla` models the connection that a person opens to a machine that asks for a password, and
-  that every app of the computer uses: `runner/login.py`, `runner/keys.py`, and `login_mark`,
-  `SSHTransport.options` and `key_is_enough` in `runner/transport/ssh.py`.
-  `RunEnd.tla` models the end of a run and the state that shows it: `run.sh` in
-  `runner/runfolder.py`, `runner/watch_remote.py`, `cancel` and `_STATES` in
-  `runner/providers/plain.py`, and `folder_state` in `runner/providers/shared.py`.
-  `SlurmStart.tla` models the submission of a run to a SLURM cluster, its cancel and its removal:
-  `launch`, `cancel`, `settle` and `over` in `runner/slurm_remote.py`, and `_CLAIM` in
-  `runner/runfolder.py`.
-  `SlurmEnd.tla` models the end of such a run and the state that shows it: `slurm_script` in
-  `runner/runfolder.py`, `runner/watch_remote.py`, `states`, `note_end`, `use_noted_end`,
-  `end_doubt` and `end_jobs` in `runner/slurm_remote.py`, and `_state` in
-  `runner/providers/slurm.py`. Their recorders run on the fake SLURM of `composeui_hpc.testing`.
-  `WindowsStart.tla` models the start of the runs of this computer under Windows, their bookings and
-  their removal: `_begin` in `runner/windows/watcher.py`, `runner/windows/bookings.py`, and `cancel`
-  and `_remove` in `runner/windows/provider.py`.
-  `WindowsEnd.tla` models the end of such a run: `_Run` in `runner/windows/watcher.py`, and
-  `cancel`, `_end_instead` and `_observe` in `runner/windows/provider.py`. Their recorders run on
-  the fake Windows of `tests/windows/fake.py`.
-  - The spec's `.cfg` records what checking it finds (`\* checked: N distinct states, depth D`).
-    Change the line with the spec: a checker that misses states passes a broken spec.
-  - The `specs/*_traces.py` record runs of the real code, and everystate checks that the spec allows
-    each. When it refuses one, the spec no longer describes the code: fix the spec or the code, not
-    the trace.
+- When you change code that a TLA+ spec of `specs/` models, change the spec in the same commit and run
+  `make specs`. To know whether one does, search the names that you change in
+  `.agents/skills/state-machines/specs.md`.
 - While you work, run the tests of the files that you change and of what depends on them. Run
   `make format lint_fix` before a commit. The whole suite runs once, in the pull request's CI: don't
   run it before (see "Test before you push").

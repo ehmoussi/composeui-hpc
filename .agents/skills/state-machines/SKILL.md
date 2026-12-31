@@ -1,6 +1,6 @@
 ---
 name: state-machines
-description: "Use before adding, changing or reviewing a state machine in ComposeUI HPC, explicit or implicit: code that holds state over time, even when nobody calls it one. Signs: a run's execution, transfer, connection or request state; a file of the run folder (state, pid, exit_code, retrieved) that another process reads; a detached process, a stream or a check that ends later than the code that started it; start, cancel, retry, take over or find again after Open; a booking under flock; a queue of runs or transfers; a partial folder moved into place; a format version; a ComposeUI job or Task that drives the runner. Also when fixing a bug in such code."
+description: "Use before adding, changing or reviewing a state machine in ComposeUI HPC, explicit or implicit: code that holds state over time, even when nobody calls it one. Signs: a run's execution, transfer, connection or request state; a file of the run folder (state, pid, exit_code, retrieved) that another process reads; a detached process, a stream or a check that ends later than the code that started it; start, cancel, retry, take over or find again after Open; a booking under flock; a queue of runs or transfers; a partial folder moved into place; a format version; a ComposeUI job or Task that drives the runner. Also when a change needs a TLA+ spec, or touches one of specs/ or the code that it models, and when fixing a bug in such code."
 ---
 
 # State Machines
@@ -66,8 +66,8 @@ Do these steps before you write the code, and keep the table in your notes or in
 4. **List what must never be true together:** two runs on the same cores, a remote copy removed
    while a file is not retrieved, a run started twice after a crash, a dropped connection shown as
    a failed run.
-5. **Decide whether the change needs a TLA+ spec:** `AGENTS.md`, "Start with the TLA+ spec", says
-   when. If it does, write the spec from this table now, before the plan and the code.
+5. **Decide whether the change needs a TLA+ spec** (see [below](#decide-whether-it-needs-a-tla-spec)).
+   If it does, write the spec from this table now, before the plan and the code.
 
 For example, a run on a plain machine, in part (ROADMAP §9, §11, §13):
 
@@ -83,6 +83,23 @@ The transfer state of an ended run is a table of its own: `waiting_to_retrieve`,
 `retrieved`, `partly_retrieved`, `failed`, `destination_missing`, against a retry, a drop, the
 destination moved, and another computer that retrieves the same run. Write the table of the code
 in front of you.
+
+## Decide whether it needs a TLA+ spec
+
+- **A change needs a spec** when several actors read or change the same state, and a wrong order of
+  their steps can lose results, start a run twice, show a wrong state, or leave a file, a process or
+  a booking behind. The actors can be two apps, two computers, two jobs of an app, or a run and its
+  cancel. They can also be one process that a crash or a dropped connection interrupts, and the
+  cleanup or the retry that comes after it. For example, a cleanup removes a file that a run is
+  about to read.
+- **It needs none** for a pure function, a view, a text, or a state that a single thread reads and
+  changes and that no interruption leaves half done. Nor does a change to code that a spec models,
+  when the steps and their order stay the same.
+- **When you hesitate, look at the table:** the change needs a spec when a "cannot happen" or an
+  "ignore" relies on an order between actors, and a wrong answer there has one of the effects above.
+
+Read [specs.md](specs.md) before you write or change a spec, or code that a spec models. It says how
+to write one, how to keep it true to the code, and which code each spec models.
 
 ## Answers that often apply
 
@@ -177,8 +194,8 @@ Follow the `test-audit` skill: each test must fail without the fix, for the inte
 - **Test an event against each state that it can reach,** not only the normal order.
 - **Check the order between several actors with a TLA+ spec** (step 5 of "Write the table"), such as
   `specs/Bookings.tla`. The checker tries every order, also those that no table names. Say in
-  the spec what it leaves out and what it assumes. `AGENTS.md`, "Testing", says how the specs are
-  kept true to the code.
+  the spec what it leaves out and what it assumes. [specs.md](specs.md) says how the specs are kept
+  true to the code.
 - **Use a `RuleBasedStateMachine` when states combine,** such as bookings on a fake clock, or a
   run's execution and transfer states. See "Property-based tests (Hypothesis)" in the
   `test-audit` skill.
