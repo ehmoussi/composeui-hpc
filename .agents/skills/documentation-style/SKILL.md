@@ -1,6 +1,6 @@
 ---
 name: documentation-style
-description: "Use before creating, editing, moving, or reviewing ComposeUI HPC documentation: README.md, ROADMAP.md, docs/ (the implementation guide, and later the user guide), CHANGELOG.md, docstrings, the help texts the runner shows (Test connection, error kinds), and skills under .agents/skills/, including documentation updates within coding tasks such as a new module, step, or behavior change. Applies ASD-STE100 writing principles, the repo's document split, and technical accuracy against the code while allowing structure and content to evolve with the task."
+description: "Use before creating, editing, moving, or reviewing ComposeUI HPC documentation: README.md, ROADMAP.md, docs/ (the user guide, the technical guide, the implementation guide), CHANGELOG.md, docstrings, the help texts the runner shows (Test connection, error kinds), AGENTS.md, and skills under .agents/skills/, including documentation updates within coding tasks such as a new module, step, or behavior change. Applies ASD-STE100 writing principles, the repo's document split, and technical accuracy against the code while allowing structure and content to evolve with the task."
 ---
 
 # Documentation Style
@@ -65,10 +65,12 @@ Each document has one audience:
 | `docs/implementation-guide.md` | Whoever builds the companion | The build order and, per step, what to write, the pitfalls, and the tests that prove it |
 | `docs/getting-started.md` | App developers, on their first day | Installation and a first run, block by block, on this computer then over SSH. Its steps run as one script, then again over SSH |
 | `docs/user-guide*.md` | App developers who use the companion | Tasks first (machines, runs, transfers, then Test connection for when a run can't start), then the concepts and how runs work. Later the views |
+| `docs/technical-guide/*.md` | Contributors | The modules and how they fit together, the checks, the tests, the specs, the documentation's build, a release |
 | `docs/_site/llms.txt` | Language models that read the site | A link to each page, with one line on what it holds |
 | `docs/_site/skills/composeui-hpc/SKILL.md` | The coding agents of app developers | A script and an app to start from, the rules to keep, and links to the pages. No rule for this repository |
 | `CHANGELOG.md` | Users who upgrade | The changes users see, one section per release, with "Unreleased" at the top |
-| `.agents/skills/*/SKILL.md` | Coding agents | A focused workflow, such as `test-audit` |
+| `AGENTS.md` | Coding agents | The rules that most tasks need. Each session reads it whole: a test limits its length |
+| `.agents/skills/*/SKILL.md` | Coding agents | A focused workflow, such as `test-audit`. A part that few tasks need goes to a file beside it, which it links |
 | Docstrings | Users of the API | What each module, class and function is or does |
 
 - **ROADMAP sections are referenced by number.** The implementation guide, the skills,
@@ -86,7 +88,7 @@ Each document has one audience:
 - **Solver-specific words stay out.** The library's documents use the fake solver of
   `examples/` as their example. Code_Aster Studio, OpenFOAM or a Python script appear as
   use cases, never as the only way to read a section (implementation guide §0).
-- Put agent-only rules in a skill. Do not put them in the user documentation.
+- Put agent-only rules in `AGENTS.md` or in a skill. Do not put them in the user documentation.
 - Keep contents lists and in-page links such as `[Providers](#9-providers)` consistent
   with the headings. GitHub builds the anchors from the heading text, numbers included:
   renaming a heading breaks its links.
@@ -253,5 +255,4 @@ can't drift from the code:
 10. Report the changes and checks briefly. Do not claim checks that were not run.
 
 Documentation-only changes do not require `make test` or `make check`.
-Do not commit changes unless the user requests a commit. When documentation belongs to a
-step, commit it with that step.
+When documentation belongs to a step, commit it with that step.

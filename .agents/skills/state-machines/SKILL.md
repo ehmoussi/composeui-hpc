@@ -66,8 +66,9 @@ Do these steps before you write the code, and keep the table in your notes or in
 4. **List what must never be true together:** two runs on the same cores, a remote copy removed
    while a file is not retrieved, a run started twice after a crash, a dropped connection shown as
    a failed run.
-5. **Decide whether the change needs a TLA+ spec** (see [below](#decide-whether-it-needs-a-tla-spec)).
-   If it does, write the spec from this table now, before the plan and the code.
+5. **Decide whether the change needs a TLA+ spec,** as [the next
+   section](#decide-whether-it-needs-a-tla-spec) says. If it does, write the spec from this table
+   now, before the plan and the code.
 
 For example, a run on a plain machine, in part (ROADMAP §9, §11, §13):
 

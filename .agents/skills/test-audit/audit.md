@@ -93,7 +93,7 @@ focused commits, each passing validation on its own.
 
 ## Landing and continuation
 
-Commit, push, or open a PR only as AGENTS.md says in "Pull requests". Commit
+Commit, push, or open a PR only as the `pull-request` skill says. Commit
 subjects are short, imperative and capitalized, one focused change per commit.
 After landing, refresh from the current branch and rerun
 read-only discovery for the next high-confidence batch.
