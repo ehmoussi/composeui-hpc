@@ -17,7 +17,7 @@ the run records, the jobs and the views. The command line and WSL are planned.
 | `runner.transport` | The `Transport` protocol, `SSHTransport`, `LocalTransport`, the error kinds, `LoggingTransport` (§8) |
 | `runner.login` | `open_connection` and `close_connection`: the login of a person who types a password or a code, and the connection that it keeps (§8) |
 | `runner.keys` | `install_key`: the user's key, made if there is none, and added to the account of a machine (§8) |
-| `runner.providers` | The `Provider` protocol, `provider_for`, which chooses one, `PlainProvider` for plain machines, and `SlurmProvider` for a SLURM cluster (§9) |
+| `runner.providers` | The `Provider` protocol, `provider_for`, which chooses one, `PlainProvider` for plain machines, and `SlurmProvider` for a SLURM cluster; `shared`, the rules that they share (§9) |
 | `runner.windows` | The provider of this computer under Windows, and the watcher of its runs (§9) |
 | `runner.runfolder` | `run.sh`, `request.json`, the run folder's creation (§10) |
 | `runner.transfers` | File lists, free space, safe unpacking, the transfer queue (§11) |
@@ -37,7 +37,7 @@ the run records, the jobs and the views. The command line and WSL are planned.
 | `app.records` | `RunRecords`: the local record of each run, in a `shared` ComposeUI database (§12) |
 | `app.checks` | `RunChecks`: how this computer reaches the machines, and the app's service that checks the machines' runs (§13) |
 | `app.jobs` | `RunJobs`: the ComposeUI jobs that start the runs, retrieve them, and find them after Open (§13) |
-| `app.views` | The views: the runs and their log, the progress of a solver, the details of a run, the machines, Test connection, the choice of a machine and its resources, the transfers (§14) |
+| `app.views` | The views: the runs and their log, the progress of a solver, the details of a run, the machines, Test connection, the choice of a machine and its resources, the preview of a request, the inputs that a machine keeps, the transfers (§14) |
 
 ## The rules between the parts
 

@@ -6,21 +6,8 @@ WSL. The app follows the run, closes, and finds the run again when the study
 opens. See `ROADMAP.md` for the plan and the design of each part, and
 `docs/implementation-guide.md` for the build order and what each step writes and tests.
 
-**Status:** early. The repository holds the layers' packages, the domain model and its
-serialization (step 1), the machines (step 2), the transports (step 3), the run folder
-(step 4), the plain-machine provider and the fake solver (step 5), the fake `ssh` and its
-failures (step 6), Test connection (step 7), sending and retrieving (step 8), the core
-bookings (step 9), the `sshd` image (step 10), the stored runs and takeover (step 11), the run
-records and jobs of the app layer (step 12), the run table and the log with Cancel and the
-log streams, the Machines screen and Test connection, the retrieval and its views, the machine
-selector, the resources and the preview of a request, the details of a run and Retry (step 13),
-the reference app `examples/app.py` (step 14), the app's files in the run folder and the
-inputs' paths (step 15), the local machine's settings (step 16), the local machine on
-Windows (step 17), the runs of this computer under Windows (step 18), Test connection, the app and
-the packaged apps there (step 19), the runs on a SLURM cluster (step 20), the progress and
-the metrics that a solver reports (step 21), the inputs that a machine keeps (step 22), and their
-tests.
-Some of the layout below is planned, not built: the command line and WSL.
+**Status:** early. The table of the implementation guide marks the steps that are built ("done").
+The command line, WSL and the other providers of `ROADMAP.md` are planned, not built.
 
 ## Setup
 
@@ -33,10 +20,8 @@ Some of the layout below is planned, not built: the command line and WSL.
   ```
 
 - Always run tools through `uv run` (or the `make` targets below), never a global Python.
-- Run `make hooks` once in a clone: the hooks of `.githooks/` refuse a commit on `main`, a
-  branch name with a slash or the name Claude, in any case, a message with a body or trailers
-  (so no `Co-Authored-By`), and a subject that is not capitalized or ends with a period. In a
-  pull request, the workflow `pull-request.yml` also refuses a `fixup!` commit.
+- Run `make hooks` once in a clone: the hooks of `.githooks/` refuse a commit on `main`, a branch
+  name with a slash or the name Claude, and a message that breaks a part of the rules of "Commits".
 
 ## Commands
 
@@ -51,6 +36,8 @@ make ty        # ty, every rule an error, on the tests only
 make check     # format + lint_fix + mypy + pyright + pyrefly + ty
 make test      # pytest in parallel (pytest-xdist), with coverage of src/
 make specs     # the TLA+ specs of specs/, and runs of the code against them (Linux, no Java)
+make docs      # the documentation site, any warning an error; docs_release: the latest release's
+make screenshots SCENES="..."  # the views' images of the user guide, in docs/images/
 make hooks     # git's hooks of .githooks/ in this clone (core.hooksPath)
 ```
 
@@ -64,57 +51,30 @@ Set fewer test workers on a machine short of memory: `make test PYTEST_WORKERS=8
 
 ## Project layout
 
-The layout to grow into (`ROADMAP.md` §17), made a module at a time as the steps of the
-implementation guide need it. Only the modules marked "built" exist today.
+"The modules" in `docs/technical-guide/architecture.md` says what each module holds. `ROADMAP.md`
+§17 has the layout to grow into: make a module when the step that needs it comes, not before.
 
 ```
 src/composeui_hpc/
-  __init__.py      # `import composeui_hpc as hpc`: the public names, imported on first use (built)
-  errors.py        # every error, in one place (built)
-  _pyinstaller/    # the hooks that PyInstaller finds, for a packaged app (built)
-  runner/          # the runner layer: attrs, cattrs, typing-extensions (built: __init__.py)
-    model.py       # machines, environments, requests, runs, states (built)
-    serialization.py  # the one cattrs Converter and its hooks, format versions (built)
-    cores.py       # core lists in taskset syntax: pure functions (built)
-    machines.py    # machines.json, export and import, a study's choice (built)
-    transport/     # ssh, local, error kinds, remote.log (built); later wsl
-    login.py       # the login of a person: a password, a code, the connection kept (built)
-    keys.py        # the installation of the user's key (built)
-    providers/     # the protocol, plain machine, slurm (built); later psij and submitit
-                   # (shared.py: what the providers share)
-    slurm.py       # the options of sbatch, and the command of slurm_remote.py (built)
-    slurm_remote.py  # the script that drives SLURM, run by the login node's python3 (built)
-    windows/       # the provider of this computer under Windows, and its watcher (built)
-    runfolder.py   # run.sh, request.json, the folder's creation (built)
-    watch_remote.py  # watch.py of the run folder, run by the machine's python3 (built)
-    transfers.py   # file lists, tar streams and their checks, the queue (built)
-    inputs.py      # the big inputs that a machine keeps for the next runs (built)
-    inputs_remote.py  # the script that keeps and gives them, run by the machine's python3 (built)
-    bookings.py    # cores under flock, the queue of waiting runs (built)
-    bookings_remote.py  # the booking script, run by the machine's python3 (built)
-    locks.py       # file locks of this computer, which a crash releases (built)
-    check.py       # Test connection and its help (built)
-    hooks.py       # the app's version probe and checks (built)
-    worker.py      # report_progress, report_metrics: standard library only (built)
-    reports.py     # reads what a solver reports in its log (built)
-  testing/         # the fake ssh and the fake SLURM, for these tests and the apps' (built:
-                   # __init__.py, _ssh.py, _slurm.py, and ssh_errors/, what OpenSSH prints)
-  app/             # the app layer on ComposeUI, `ui` extra (built: __init__.py)
-    records.py     # RunRecords (built)
-    checks.py      # RunChecks: the machines, and the service that checks their runs (built)
-    jobs.py        # the ComposeUI jobs that drive the runner (built)
-    views/         # the views (built: runs.py, machines.py, connection.py, transfers.py,
-                   # selector.py, resources.py, preview.py, details.py, progress.py, kept.py,
-                   # texts.py)
-  cli.py           # the `composeui-hpc` command
-examples/          # the reference app (built: app.py) and its fake solver (built: solver.py)
-tests/             # unit, transport, provider contract (built: contract/), records and jobs
-                   # (built: app/), composeui, end to end (built: sshd/, and slurm/ on a real
-                   # SLURM), the runs of this computer under Windows (built: windows/, with a
-                   # fake Windows for Linux)
-  fake/            # later wsl.exe
+  __init__.py      # `import composeui_hpc as hpc`: the public names, imported on first use
+  errors.py        # every error, in one place
+  runner/          # the runner layer, without a UI: attrs, cattrs, typing-extensions
+    transport/     # how a command reaches the machine: ssh, local, the error kinds
+    providers/     # how a run starts there: the protocol, plain machine, SLURM
+    windows/       # the provider of this computer under Windows, and its watcher
+    *_remote.py    # the scripts that the machine's own python3 runs
+  app/             # the app layer on ComposeUI, `ui` extra: records, checks, jobs
+    views/         # its views, a module per family
+  testing/         # the fake ssh and the fake SLURM, for these tests and the apps'
+  _pyinstaller/    # the hooks that PyInstaller finds, for a packaged app
+examples/          # the reference app (app.py) and its fake solver (solver.py)
+tests/             # unit and transport tests, a module per subject
+  contract/        # what every provider keeps, the same tests on each
+  app/             # the records, the jobs and the views
+  sshd/ slurm/     # end to end, on a real sshd and a real SLURM (Docker)
+  windows/         # the runs of this computer under Windows, with a fake Windows for Linux
 specs/             # TLA+ specs, checked by everystate (`make specs`; it lands in specs/vendor/)
-docs/              # the guides, the API reference and the screenshots (built)
+docs/              # the guides, the API reference and the screenshots
 ```
 
 ## Skills
@@ -124,7 +84,7 @@ session. It holds rules that this file doesn't repeat.
 
 | Before you | Load |
 | --- | --- |
-| Change code that holds state over time: a run's states, the run folder's files, a booking, a queue, a retry, a ComposeUI job, or a TLA+ spec of `specs/` | `state-machines` |
+| Change or review code that holds state over time: a run's states, the run folder's files, a booking, a queue, a retry, a ComposeUI job, or a TLA+ spec of `specs/` | `state-machines` |
 | Write, change or review a test | `test-audit` |
 | Report a change as done, or decide what to do with a problem that you found | `review-findings` |
 | Push a branch, or open, rebase or follow a pull request | `pull-request` |
@@ -218,20 +178,19 @@ to change.
 
 - **A change needs a spec** when several actors read or change the same state, and a wrong order of
   their steps can lose results, start a run twice, show a wrong state, or leave a file, a process or
-  a booking behind. An actor can be an app, a computer, a job, a run, its cancel, or the cleanup
-  that follows a crash or a dropped connection.
-- **It needs none** for a pure function, a view, a text, or a state that a single thread changes and
-  that no interruption leaves half done. When you hesitate, the `state-machines` skill says how to
-  decide.
+  a booking behind. An actor can be an app, a computer, a job, a run, its cancel, or the cleanup or
+  the retry that follows a crash or a dropped connection.
+- **It needs none** for a pure function, a view or a text. For the other cases, and when you
+  hesitate, the `state-machines` skill says how to decide.
 - **A draft needs no approval.** Load the `state-machines` skill to write it. The plan then says
-  what the spec checks and which wrong orders it found. When the change touches code that holds
-  state over time and needs no spec, the plan says why in one line.
+  what the spec checks and which wrong orders the checker found. When the change touches code that
+  holds state over time and needs no spec, the plan says why in one line.
 
 ## Plan before you change the code
 
-Before you change code, tests or documentation, give the user a plan and wait for their
-approval. For a bug fix, the plan is the cause that you found, the fix, and its test. Only the draft
-of a TLA+ spec comes before the plan (see "Start with the TLA+ spec").
+Before you change code, give the user a plan and wait for their approval. A change to tests or
+documentation alone needs none. For a bug fix, the plan is the cause that you found, the fix, and
+its test. Only the draft of a TLA+ spec comes before the plan (see "Start with the TLA+ spec").
 
 The user does not have the code or the documents in mind. Write the plan so that they can judge
 it without them:
@@ -304,9 +263,9 @@ test passes, and says which test owns which behavior. The rules of every change:
   with a `# pragma: no cover` or `# pragma: no branch` that says why no test reaches it.
 - No network in the ordinary tests: the fake `ssh` of `composeui_hpc.testing` plays the machine.
 - The client-side tests (paths, names, tar, help texts) must also pass on Windows.
-- When you change code that a TLA+ spec of `specs/` models, change the spec in the same commit and
-  run `make specs`. To know whether one does, search the names that you change in
-  `.agents/skills/state-machines/specs.md`.
+- When you change code that a TLA+ spec of `specs/` models, run `make specs`. When the steps or
+  their order change, change the spec in the same commit. To know whether a spec models the code,
+  search the names that you change in `.agents/skills/state-machines/specs.md`.
 - While you work, run the tests of the files that you change and of what depends on them. Run
   `make format lint_fix` before a commit. The whole suite runs once, in the pull request's CI: don't
   run it before.
@@ -329,6 +288,9 @@ skill. It holds the writing rules, which document owns what, and the checks.
 - **When a step lands** and a name in its sketch differs from the code, change the guide to
   match the code. Update the status in `README.md` when a step that a user can try lands.
 - **Keep user docs for users.** Rules for agents go here or in a skill.
+- **Keep this file short.** Each session reads it whole. Put a rule here only when most tasks need
+  it, and the others in the skill of their subject (`tests/test_agent_instructions.py` limits its
+  length).
 
 ## Commits
 
@@ -343,8 +305,8 @@ skill. It holds the writing rules, which document owns what, and the checks.
   if users see the change.
 - Stage the files of the change by name: never `git add -A`, which takes unrelated files.
 - The hooks of `.githooks/` (`make hooks`) and the workflow
-  `.github/workflows/pull-request.yml` check a part of these rules (see "Setup"). The others,
-  such as a short and imperative subject, are yours to keep.
+  `.github/workflows/pull-request.yml` check a part of these rules. The others, such as a short and
+  imperative subject, are yours to keep.
 - **A fix to a commit that is not merged goes into that commit,** not into a new commit such as
   "Fix mypy". Commit it with `git commit --fixup=<commit>`, then fold it in with
   `git rebase --autosquash $(git merge-base HEAD origin/main)`. This base keeps the branch where
@@ -355,6 +317,8 @@ skill. It holds the writing rules, which document owns what, and the checks.
 
 - Every change goes through a pull request. Never commit or push on `main`. Never merge a pull
   request: the user merges it.
+- Start the branch from an up-to-date `origin/main`. A pull request holds closely related changes,
+  such as one step of the implementation guide.
 - **Ask once, before you open the pull request:** "Open the pull request?", with the commit's
   subject. The later pushes, which fix what its CI and its review find, need no question.
 - Load the `pull-request` skill before you push, open, rebase or update one. It holds the tests to
