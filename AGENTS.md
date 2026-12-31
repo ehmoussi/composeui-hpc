@@ -384,22 +384,17 @@ this order, in the same message as the question:
 
 ## Testing
 
-Load the `test-audit` skill before you write, change or review a test. The test levels and the
-cases already known to matter are in `ROADMAP.md` §16.
+Load the `test-audit` skill before you write, change or review a test. It holds the gate that a new
+test passes, and says which test owns which behavior. The rules of every change:
 
 - Every behavior change needs a test in `tests/`.
-- `make test` runs the tests in parallel, a worker per CPU (pytest-xdist): a test must not
-  depend on another's state or order.
-- **The documentation's samples run in `tests/test_docs.py`.** A `python` block of `README.md`
-  or `docs/` runs there, or follows `<!-- not run -->`. The `documentation-style` skill says
-  how to write one.
-- `make test` fails below 100% coverage of lines and branches (`fail_under` in
-  `pyproject.toml`). A new line or branch comes with its test, or with a `# pragma: no cover` or
-  `# pragma: no branch` that says why no test reaches it.
-- **No network in the ordinary tests.** The fake `ssh` of `composeui_hpc.testing`, and later the
-  fake `wsl.exe` of `tests/fake/` (§16), play the machine in a temporary folder, and a test makes
-  them fail in a given way. Tests that need the `sshd` image, the SLURM image
-  or ComposeUI are marked, and skip without it.
+- A test must fail without the change that it protects. Break the code to see it.
+- A test that reads what another process or thread does waits for that state, never for a fixed
+  sleep: a slow CI runner fails it. It must not depend on another test's state or order.
+- `make test` fails below 100% coverage of lines and branches. A new line comes with its test, or
+  with a `# pragma: no cover` or `# pragma: no branch` that says why no test reaches it.
+- No network in the ordinary tests: the fake `ssh` of `composeui_hpc.testing` plays the machine.
+- The client-side tests (paths, names, tar, help texts) must also pass on Windows.
 - **TLA+ specs:** when you change code that a spec of `specs/` models, change the spec in the same
   commit and run `make specs`. `Bookings.tla` models the core bookings and the start of a run:
   `runner/bookings.py`, `runner/bookings_remote.py`, and `launch` in `runner/providers/plain.py`.
@@ -453,16 +448,6 @@ cases already known to matter are in `ROADMAP.md` §16.
   - The `specs/*_traces.py` record runs of the real code, and everystate checks that the spec allows
     each. When it refuses one, the spec no longer describes the code: fix the spec or the code, not
     the trace.
-- **Provider contract tests** run the same tests on each provider: start, states, cancel, take
-  over.
-- **Wait for the work, not for a time.** A test that reads what another process or thread does
-  waits for that state explicitly, never for a fixed sleep: a slow CI runner fails it.
-- Concurrency coverage must not depend on scheduling. Explicitly arrange and verify the
-  waiting, cancellation, or cleanup state that a test protects, such as two bookings at once.
-- Use a Hypothesis property test for a rule of a pure function, such as the parsing of a core
-  list, or when two implementations must agree. Pin each input that found a bug with
-  `@example(...)`, and break the code to show the property fails.
-- The client-side tests (paths, names, tar, help texts) must also pass on Windows.
 - While you work, run the tests of the files that you change and of what depends on them. Run
   `make format lint_fix` before a commit. The whole suite runs once, in the pull request's CI: don't
   run it before (see "Test before you push").
