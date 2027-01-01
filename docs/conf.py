@@ -90,7 +90,10 @@ html_theme_options = {
     "dark_css_variables": {"color-brand-primary": "#f1f3f0", "color-brand-content": "#86aad6"},
 }
 # short enough for the header of a phone, which shows it on two lines
-html_title = f"ComposeUI HPC: send long computations to a server ({_DOCS_REF})"
+# the pages of v0.2.0, which has no SLURM, take this file too: remove its case once it isn't the
+# latest release
+_PLACES = "SSH" if _DOCS_REF == "v0.2.0" else "SSH or SLURM"
+html_title = f"ComposeUI HPC: long runs over {_PLACES} ({_DOCS_REF})"
 html_baseurl = _SITE_ROOT + ("" if _DOCS_REF == "main" else "stable/")
 sitemap_url_scheme = "{link}"
 # Sphinx asks the search engines to leave out its search page

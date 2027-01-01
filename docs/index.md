@@ -1,4 +1,4 @@
-# ComposeUI HPC: send long computations to a server, and get the results back later
+# ComposeUI HPC: send long computations to a server or a SLURM cluster, and get the results back later
 
 A scientific app often starts a computation that takes hours: a finite element solve, a CFD
 run, a model training. ComposeUI HPC runs it on another machine, detached from the app. The app
