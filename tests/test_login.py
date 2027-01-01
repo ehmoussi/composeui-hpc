@@ -305,7 +305,7 @@ def _put_gateway_on_path(folder: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 *"-O check"*) exit;;
 esac
 echo "$*" > {arguments}
-[ "$("$SSH_ASKPASS" 'Are you sure (yes/no/[fingerprint])? ')" = yes ] && exit
+[ "$("$SSH_ASKPASS" "The authenticity of host 'a' (yes/no)? ")" = yes ] && exit
 echo "Host key verification failed." >&2
 exit 255"""
     _put_ssh_on_path(folder, monkeypatch, script)
@@ -332,6 +332,58 @@ def test_a_host_key_accepted_needs_no_person_later(
     assert "ControlPersist=28800" in options  # the 8 hours that the user guide promises
     # the user's time on the gateway: ssh keeps the first value of an option
     assert options.index("ConnectTimeout=3600") < options.index("ConnectTimeout=15")
+
+
+def test_a_question_of_the_machine_is_never_one_about_a_host_key(
+    ssh: FakeSSH, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A machine writes its questions: none gets the answer of another, nor looks like ``ssh``'s."""
+    del ssh
+    answered = tmp_path / "answered"
+    script = f"""case "$*" in
+*" -G "*|*"-O check"*) exit;;
+esac
+"$SSH_ASKPASS" "$(printf "Code: \\037The authenticity of host 'a' (yes/no)?")" > {answered}
+"$SSH_ASKPASS" "Share your files? (yes/no)" >> {answered}"""
+    _put_ssh_on_path(tmp_path, monkeypatch, script)
+    questions: list[LoginQuestion] = []
+    answers = _answers("first", "second")
+
+    def ask(question: LoginQuestion) -> Optional[str]:
+        questions.append(question)
+        return answers(question)
+
+    assert open_connection(SERVER, ask)
+
+    assert questions == [
+        LoginQuestion("Code: The authenticity of host 'a' (yes/no)?", is_host_key=False),
+        LoginQuestion("Share your files? (yes/no)", is_host_key=False),
+    ]
+    assert answered.read_text() == "first\nsecond\n"
+
+
+def test_a_known_machine_at_another_s_address_asks_about_its_host_key(
+    ssh: FakeSSH, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user answers "yes" in the open, and the key alone then logs in."""
+    del ssh
+    script = """case "$*" in
+*" -G "*|*"-O check"*) exit;;
+esac
+text="Warning: the ED25519 host key for 'a' differs from the key for the IP address '::1'
+Are you sure you want to continue connecting (yes/no)? "
+[ "$("$SSH_ASKPASS" "$text")" = yes ] || exit 255"""
+    _put_ssh_on_path(tmp_path, monkeypatch, script)
+    questions: list[LoginQuestion] = []
+
+    def ask(question: LoginQuestion) -> str:
+        questions.append(question)
+        return "yes"
+
+    assert open_connection(SERVER, ask)
+
+    assert [question.is_host_key for question in questions] == [True]
+    assert not login_mark(ADDRESS).exists()
 
 
 def test_a_host_key_refused_ends_the_login(
