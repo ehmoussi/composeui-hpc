@@ -1908,6 +1908,11 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   as the answer of `ssh` is one line.
 - The stored runs are one table, `StoredRow`, sorted by folder: `StoredRuns.runs` and
   `StoredRuns.unreadable` in their place by time, with a "Problem" column.
+- `MachinesScreen.show` reads the runs again when the attempts followed or retrieved on the machine
+  shown change, or while the list misses one that is followed.
+- Pitfall: a run is recorded before its folder exists, and `retrieved` before its folder goes. A
+  read between the two misses the run, or reads half a folder as `machine_stopped`. So a change
+  during a read starts another one after it, and the first shows nothing of a run let go meanwhile.
 - The screen reads the sizes in a second task, `sizing`, which starts once the runs show. Its
   failure changes only the line of the total. Another machine selected cancels it.
 - Pitfall: a canceled task doesn't stop its `du` on the machine. So runs read again while the

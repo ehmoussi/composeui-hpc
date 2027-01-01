@@ -62,7 +62,7 @@ from composeui_hpc.runner.transport import SSHTransport
 from composeui_hpc.runner.transport.errors import ConnectionFailedError, SSHErrorKind
 from composeui_hpc.testing import FakeSSH
 from tests.app.machines import MachinesApp
-from tests.app.runs import DEADLINE_S, GATE, SOLVER, App, request
+from tests.app.runs import DEADLINE_S, GATE, SOLVER, App, end_jobs, request
 from tests.conftest import remote_path
 
 if TYPE_CHECKING:
@@ -143,12 +143,7 @@ def machines_app(
     save_machines(path, local, [server])
     app = MachinesApp(records, path, local, Hooks())
     yield app
-    app.screen.reading.cancel()
-    app.screen.sizing.cancel()
-    app.screen.removing.cancel()
-    app.screen.kept_inputs.reading.cancel()
-    app.screen.connection.stop()
-    app.main_view.jobs.wait()
+    end_jobs(app.main_view)
 
 
 def _select(screen: MachinesScreen, name: str) -> None:
@@ -1174,6 +1169,117 @@ def test_runs_removed_once_the_user_confirms_leave_the_table(
 
     assert _stored(machines_app) == []
     assert screen.stored_notice.text == "No run on this machine."
+
+
+def _ended_run(records: RunRecordTable, server: Machine) -> tuple[App, str]:
+    runs = App(records, server)
+    run_id = runs.run("--steps", "1")
+    runs.wait_for(run_id, ExecutionState.completed)
+    return runs, run_id
+
+
+def _shown_runs(app: MachinesApp) -> list[str]:
+    return [cells[0] for _, cells in app.screen.stored.rows(0, 100)]
+
+
+def test_a_run_that_starts_shows_without_refresh(
+    machines_app: MachinesApp, records: RunRecordTable, server: Machine
+) -> None:
+    """The list was read before the run: it would say that the machine has none."""
+    assert _stored(machines_app) == []
+    _, run_id = _ended_run(records, server)
+
+    machines_app.show()
+    machines_app.wait(lambda: not machines_app.screen.reading.is_running)
+
+    assert _shown_runs(machines_app) == [run_id]
+    machines_app.show()  # nothing changed since
+    assert not machines_app.screen.reading.is_running
+
+
+def test_a_run_that_the_list_misses_is_looked_for_at_the_next_change(
+    machines_app: MachinesApp, records: RunRecordTable, server: Machine
+) -> None:
+    """A run is recorded before its folder is on the machine: the first read misses it."""
+    _, run_id = _ended_run(records, server)
+    machines_app.show()
+    folder = Path(records.get(run_id).ref.folder.as_posix())
+    hidden = folder.rename(folder.with_name(".not-there-yet"))
+    assert _stored(machines_app) == []
+    hidden.rename(folder)
+
+    machines_app.show()
+    machines_app.wait(lambda: not machines_app.screen.reading.is_running)
+
+    assert _shown_runs(machines_app) == [run_id]
+
+
+def test_a_run_let_go_during_a_read_is_read_again(
+    machines_app: MachinesApp, records: RunRecordTable, server: Machine
+) -> None:
+    """Its folder may be going as it is read: what that read says of it doesn't show."""
+    _, run_id = _ended_run(records, server)
+    machines_app.show()
+    screen = machines_app.screen
+    assert len(_stored(machines_app)) == 1
+    shown: list[list[str]] = []
+    screen.reading.finished.connect(lambda _stored: shown.append(_shown_runs(machines_app)))
+
+    screen.refresh()
+    records.set_transfer(
+        records.get(run_id).attempt, TransferState.taken_over, datetime.now(timezone.utc)
+    )
+    machines_app.show()
+    machines_app.wait(lambda: len(shown) == 2)
+
+    assert shown == [[], [run_id]]  # taken over: its folder is still there
+
+
+def test_a_machine_that_doesn_t_answer_isn_t_asked_at_each_change(
+    machines_app: MachinesApp, records: RunRecordTable, server: Machine, fake_ssh: Path
+) -> None:
+    """Each try waits for the network: the user clicks "Refresh" once it is back."""
+    _ended_run(records, server)
+    machines_app.show()
+    FakeSSH(fake_ssh).fail("refused")
+    assert _stored(machines_app) == []
+
+    machines_app.show()
+
+    assert not machines_app.screen.reading.is_running
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        (
+            "server",
+            (
+                "No run folder on server now. A run leaves the machine once its results are on "
+                "your computer."
+            ),
+        ),
+        (
+            "local",
+            (
+                "No run folder on this computer now. The folder of a run goes once its results are "
+                "retrieved."
+            ),
+        ),
+    ],
+    ids=["server", "local"],
+)
+def test_an_empty_list_says_that_the_runs_leave_the_machine(
+    machines_app: MachinesApp, server: Machine, name: str, text: str
+) -> None:
+    """The user looks for a run that ended: it is gone from here, not lost."""
+    removes = attrs.evolve(server, remove_after_retrieval=True)
+    save_machines(machines_app.path, machines_app.local, [removes])
+    machines_app.show()
+
+    assert _stored(machines_app, name) == []
+
+    assert machines_app.screen.stored_notice.text == text
 
 
 def test_the_runs_retrieved_here_are_removed_together_once_the_user_confirms(
