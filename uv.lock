@@ -458,8 +458,8 @@ wheels = [
 
 [[package]]
 name = "composeui"
-version = "0.7.0"
-source = { registry = "https://pypi.org/simple" }
+version = "0.7.1.dev155+g953b1d28f"
+source = { git = "https://github.com/ehmoussi/composeui?rev=953b1d28f32323b6db9c976bf004c2868d77ff80#953b1d28f32323b6db9c976bf004c2868d77ff80" }
 dependencies = [
     { name = "attrs" },
     { name = "cattrs", version = "25.3.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
@@ -467,10 +467,6 @@ dependencies = [
     { name = "narwhals", version = "2.21.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
     { name = "narwhals", version = "2.29.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
     { name = "typing-extensions" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/95/50/9d9a4d466340a0c025d564371ef06e7041e450d79a033d5e2fa5081d1e54/composeui-0.7.0.tar.gz", hash = "sha256:f033a8940db45b446844a018bd55ccc7ebdcff714f13501058d12c8ae19b9ccd", size = 5728138, upload-time = "2026-12-27T15:14:37.944Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/4f/6a/8ce6f886972c58c315957b7de45d3b065a404087e842935483f72722b614/composeui-0.7.0-py3-none-any.whl", hash = "sha256:86a1427fafe4ac4b54c46bce14a9a306bca99cce4fc4529486605a423f7444aa", size = 2597794, upload-time = "2026-12-27T15:14:35.889Z" },
 ]
 
 [package.optional-dependencies]
@@ -545,7 +541,13 @@ dev = [
     { name = "pytest", version = "9.2.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
     { name = "pytest-cov" },
     { name = "pytest-xdist" },
+    { name = "python-multipart", version = "0.0.20", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
+    { name = "python-multipart", version = "0.0.32", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.10.*'" },
+    { name = "python-multipart", version = "0.0.34", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "ruff" },
+    { name = "starlette", version = "0.49.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
+    { name = "starlette", version = "1.7.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.10.*'" },
+    { name = "starlette", version = "1.10.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "ty" },
 ]
 docs = [
@@ -569,10 +571,10 @@ screenshots = [
 requires-dist = [
     { name = "attrs", specifier = ">=26.1.0" },
     { name = "cattrs", specifier = ">=25.3.0" },
-    { name = "composeui", marker = "extra == 'ui'", specifier = ">=0.7.0,<0.8" },
-    { name = "composeui", extras = ["pyside6"], marker = "extra == 'pyside6'", specifier = ">=0.7.0,<0.8" },
-    { name = "composeui", extras = ["tui"], marker = "extra == 'tui'", specifier = ">=0.7.0,<0.8" },
-    { name = "composeui", extras = ["web"], marker = "extra == 'web'", specifier = ">=0.7.0,<0.8" },
+    { name = "composeui", marker = "extra == 'ui'", git = "https://github.com/ehmoussi/composeui?rev=953b1d28f32323b6db9c976bf004c2868d77ff80" },
+    { name = "composeui", extras = ["pyside6"], marker = "extra == 'pyside6'", git = "https://github.com/ehmoussi/composeui?rev=953b1d28f32323b6db9c976bf004c2868d77ff80" },
+    { name = "composeui", extras = ["tui"], marker = "extra == 'tui'", git = "https://github.com/ehmoussi/composeui?rev=953b1d28f32323b6db9c976bf004c2868d77ff80" },
+    { name = "composeui", extras = ["web"], marker = "extra == 'web'", git = "https://github.com/ehmoussi/composeui?rev=953b1d28f32323b6db9c976bf004c2868d77ff80" },
     { name = "typing-extensions", specifier = ">=4.16.0" },
 ]
 provides-extras = ["ui", "web", "pyside6", "tui"]
@@ -586,7 +588,9 @@ dev = [
     { name = "pytest", specifier = ">=8.4.2" },
     { name = "pytest-cov", specifier = ">=7.1.0" },
     { name = "pytest-xdist", specifier = ">=3.8.0" },
+    { name = "python-multipart", specifier = ">=0.0.20" },
     { name = "ruff", specifier = ">=0.17.6" },
+    { name = "starlette", specifier = ">=0.49.3" },
     { name = "ty", specifier = ">=1.2.0" },
 ]
 docs = [

@@ -381,7 +381,7 @@ class RunsPage(cui.PageView):
 
     route = "runs"
     page_title = cui.T("Runs")
-    width = cui.PageWidth.WIDE
+    web = cui.WebPage(width=cui.PageWidth.WIDE)
 
     runs: RunTable = Factory(RunTable)
     tabs: RunTabs = Factory(RunTabs)
@@ -393,7 +393,7 @@ class MachinesPage(cui.PageView):
 
     route = "machines"
     page_title = cui.T("Machines")
-    width = cui.PageWidth.WIDE
+    web = cui.WebPage(width=cui.PageWidth.WIDE)
 
     machines: MachinesScreen = Factory(MachinesScreen)
     connection: TestConnection = Factory(TestConnection)
@@ -413,7 +413,9 @@ class ExampleMainView(cui.MainView):
 
     app_title = cui.T("ComposeUI HPC example")
     extension = ".hpcexample"
-    width = cui.PageWidth.WIDE
+    web = cui.WebPage(width=cui.PageWidth.WIDE)
+    # the tables and the tabs under them show without scrolling
+    qt = cui.QtWindow(size=(1200, 800))
 
     case: CaseSidebar = Factory(CaseSidebar)
     pages: Pages = Factory(Pages)
