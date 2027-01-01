@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "composeui-hpc"
 dynamic = ["version"]
-description = "Send long computations to a server, and get the results back later"
+description = "Send long computations to a server or a SLURM cluster, and get the results back later"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -13,7 +13,18 @@ authors = [
     { name = "El Hadi Moussi", email = "50993404+ehmoussi@users.noreply.github.com" },
 ]
 requires-python = ">=3.9"
-keywords = ["ssh", "hpc", "remote", "solver", "simulation", "composeui", "attrs", "cattrs"]
+keywords = [
+    "ssh",
+    "slurm",
+    "hpc",
+    "cluster",
+    "remote",
+    "job-scheduling",
+    "solver",
+    "simulation",
+    "scientific-computing",
+    "composeui",
+]
 classifiers = [
     "Development Status :: 2 - Pre-Alpha",
     "Intended Audience :: Developers",
