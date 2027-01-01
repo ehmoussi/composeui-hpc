@@ -451,7 +451,7 @@ def test_a_key_accepted_already_only_needs_the_trust_in_the_machine(
     real = shutil.which("ssh")
     # ssh refuses an unknown machine without a question, or asks when a person logs in
     unknown = "echo 'Host key verification failed.' >&2; exit 255"
-    ask = '[ "$("$SSH_ASKPASS" "fingerprint (yes/no/[fingerprint])? ")" = yes ]'
+    ask = '[ "$("$SSH_ASKPASS" "The authenticity of host \'a\' (yes/no)? ")" = yes ]'
     _put_on_path(
         "ssh",
         f"""case "$*" in

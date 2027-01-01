@@ -65,19 +65,26 @@ _CHUNK = 1 << 16
 # pipes beside it: the ssh of a ProxyJump asks too, and shares no stream with the app. So no answer
 # is on the disk, in an argument or in the environment. "<>" opens a pipe without a wait, and the
 # program then keeps the end that it uses only: an app that crashes ends it, and no ssh waits for
-# ever. A security key's "touch me" (SSH_ASKPASS_PROMPT=none) wants no answer
+# ever. The question loses the character that ends it: a machine could else write two questions in
+# one, and get the answer of the second for the next question of ssh. A security key's "touch me"
+# (SSH_ASKPASS_PROMPT=none) wants no answer
 _ASK = """#!/bin/sh
 [ "$SSH_ASKPASS_PROMPT" = none ] && exit 0
 folder=${0%/*}
 exec 3<>"$folder/questions" 4>"$folder/questions" 3>&-
 exec 3<>"$folder/answers" 5<"$folder/answers" 3>&-
-printf '%s\\037' "$1" >&4
+{ printf '%s' "$1" | LC_ALL=C tr -d '\\037'; printf '\\037'; } >&4
 IFS= read -r answer <&5 || exit 1
 printf '%s\\n' "$answer"
 """
 _QUESTION_END = b"\x1f"
-# what ssh asks about a host key, and asks again after another answer than yes or no
-_HOST_KEY = re.compile(r"\(yes/no|^Please type 'yes'")
+# what ssh asks about a host key, and asks again after another answer than yes or no. From its first
+# words: a machine can write "(yes/no)" in a question of its own. The warning comes when the address
+# of a known machine had another key
+_HOST_KEY = re.compile(
+    r"(The authenticity of host '|Warning: the \S+ host key for ').*\(yes/no|Please type 'yes'",
+    re.DOTALL,
+)
 
 
 @attrs.frozen
@@ -131,7 +138,7 @@ def open_connection(
     answered = False
     with _Login(argv, mark.parent) as login:
         while (text := login.question(timeout)) is not None:
-            question = LoginQuestion(text, is_host_key=_HOST_KEY.search(text) is not None)
+            question = LoginQuestion(text, is_host_key=_HOST_KEY.match(text) is not None)
             answer = ask(question)
             if answer is None:
                 return False

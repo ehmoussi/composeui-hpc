@@ -278,7 +278,9 @@ Pitfalls:
   nothing could close it. The question and the answer go through two named pipes, in a private
   folder beside `SSH_ASKPASS`'s program: `ssh` closes the descriptors that it inherits, and the
   `ssh` of a `ProxyJump` shares neither the input nor the error output of the first one. The program
-  opens each pipe without a wait, then keeps one end only: an app that crashes ends it.
+  opens each pipe without a wait, then keeps one end only: an app that crashes ends it. A machine
+  writes its questions: the program removes the character that ends one, and only the first words of
+  `ssh` make a question about a host key.
 - **`runner/keys.py` reads the keys with `ssh-keygen -y -P ""`:** it gives the public half, also
   without the `.pub` file, and fails on a key with a passphrase instead of asking. `ssh -G` gives a
   line `identityfile` for each key that `ssh` offers, also for a file that doesn't exist.
