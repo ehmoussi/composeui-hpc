@@ -161,7 +161,8 @@ For another place, the calls stay the same. Change the machine: its `kind`, and 
   their `~/.ssh/config` and their keys. For a machine that asks for a password or a code,
   `hpc.open_connection` asks the user, keeps the connection open for the next commands, and stores
   no answer. When the machine accepts a key, `hpc.install_key` asks once and installs the user's
-  key, on Linux and macOS.
+  key, on Linux and macOS. In a ComposeUI app, `can_log_in` of `TestConnection` shows the buttons for
+  both: leave it out of a web app.
 - **Ask the user before you start, cancel or remove a run on a real machine.** It can use their
   hours on a cluster, or delete results.
 

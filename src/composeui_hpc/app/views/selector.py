@@ -34,10 +34,10 @@ from typing_extensions import assert_never, override
 
 from composeui_hpc.app.jobs import NotReachable, Reach, Reachable, check_reachable
 from composeui_hpc.app.views.machines import kind_label
-from composeui_hpc.app.views.texts import text_column
+from composeui_hpc.app.views.texts import ssh_failure_label, text_column
 from composeui_hpc.runner.machines import match_choice
 from composeui_hpc.runner.model import Machine
-from composeui_hpc.runner.transport.errors import ConnectionFailedError, SSHErrorKind
+from composeui_hpc.runner.transport.errors import ConnectionFailedError
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -54,38 +54,6 @@ def is_tested(version: str, tested: Sequence[str]) -> bool:
     An app that gives no pattern tested every version.
     """
     return not tested or any(fnmatch.fnmatchcase(version, pattern) for pattern in tested)
-
-
-# one branch per kind, so that mypy refuses a new kind without its text
-def ssh_failure_label(kind: SSHErrorKind) -> str:  # noqa: C901, PLR0911
-    """Return why ``ssh`` failed, in a few words, such as "it didn't answer".
-
-    ``kind`` is that of a ``ConnectionFailedError``. The text follows the language of the view
-    that keeps it. Test connection tells what to do.
-    """
-    if kind is SSHErrorKind.login_refused:
-        return T("the login was refused")
-    if kind is SSHErrorKind.login_needed:
-        return T("it needs you to log in")
-    if kind is SSHErrorKind.key_locked:
-        return T("the key is locked")
-    if kind is SSHErrorKind.key_permissions:
-        return T("the key file is open to others")
-    if kind is SSHErrorKind.host_unknown:
-        return T("the host is unknown")
-    if kind is SSHErrorKind.host_changed:
-        return T("the host's key changed")
-    if kind is SSHErrorKind.name_not_found:
-        return T("its name wasn't found")
-    if kind is SSHErrorKind.timeout:
-        return T("it didn't answer")
-    if kind is SSHErrorKind.refused:
-        return T("it refused the connection")
-    if kind is SSHErrorKind.connection_lost:
-        return T("the connection was lost")
-    if kind is SSHErrorKind.unknown:
-        return T("ssh failed")
-    assert_never(kind)
 
 
 def reach_label(reach: Optional[Reach]) -> str:

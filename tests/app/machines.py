@@ -14,7 +14,7 @@ from composeui.core.model import RefusedError
 from composeui.core.view import MainView, define_view
 
 from composeui_hpc.app import RunJobs
-from composeui_hpc.app.views import MachinesScreen, TestConnection
+from composeui_hpc.app.views import MachinesScreen
 from composeui_hpc.runner.machines import (
     MachinesError,
     check_change,
@@ -39,10 +39,9 @@ if TYPE_CHECKING:
 
 @define_view
 class MachinesMainView(MainView):
-    """The Machines screen and Test connection, in a main view."""
+    """The Machines screen, with its Test connection, in a main view."""
 
     machines: MachinesScreen = Factory(MachinesScreen)
-    connection: TestConnection = Factory(TestConnection)
 
 
 class MachinesApp:
@@ -73,8 +72,8 @@ class MachinesApp:
             lambda runs: self._then_read(self.jobs.remove_retrieved(runs))
         )
         screen.take_over_clicked.connect(self._take_over)
-        self.main_view.connection.versions_found.connect(self._save_versions)
-        self.main_view.connection.cores_found.connect(screen.show_cores)
+        self.screen.connection.versions_found.connect(self._save_versions)
+        self.screen.connection.cores_found.connect(screen.show_cores)
         self.show()
 
     def machines(self) -> tuple[Machine, ...]:
@@ -126,7 +125,7 @@ class MachinesApp:
         self.show()
 
     def _test(self, machine: Machine) -> None:
-        self.main_view.connection.start(machine, self.hooks)
+        self.screen.connection.start(machine, self.hooks)
 
     def _save_versions(self, name: str, versions: dict[str, str]) -> None:
         def change(machines: tuple[Machine, ...]) -> Sequence[Machine]:

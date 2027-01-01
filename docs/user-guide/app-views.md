@@ -637,20 +637,25 @@ The files of a run that goes on, with "Fetch a copy":
 
 ## Manage the machines
 
-`MachinesScreen` shows the machines and the runs stored on the machine selected.
-`TestConnection` shows each step of Test connection as it ends. Put them in your main view:
+`MachinesScreen` shows the machines. Under them, two tabs are about the machine selected: the runs
+stored on it, and Test connection, which shows each step as it ends. Put the screen in your main
+view:
 
 <!-- not run -->
 ```python
-from composeui_hpc.app.views import MachinesScreen, TestConnection
+from composeui_hpc.app.views import MachinesScreen
 
 
 @cui.define_view
 class AppView(cui.MainView):
     ...  # the fields above, then:
     machines: MachinesScreen = Factory(MachinesScreen)
-    connection: TestConnection = Factory(TestConnection)
 ```
+
+On Qt, a window opens too small to show the tabs whole. Set a larger size in your main view, such as
+`qt = cui.QtWindow(size=(1200, 800))`: the user can still make the window smaller.
+
+`screen.connection` is its `TestConnection`.
 
 Your app holds `machines.json`, the records and `RunJobs`, and connects the views' signals to
 them. Give the screen the machines, with the runs that hold each one:
@@ -720,8 +725,8 @@ class App:
         screen.stored_runs_wanted.connect(self.read_stored)
         screen.remove_runs_clicked.connect(self.remove_runs)
         screen.remove_retrieved_clicked.connect(self.remove_retrieved)
-        main_view.connection.versions_found.connect(self.save_versions)
-        main_view.connection.cores_found.connect(screen.show_cores)
+        screen.connection.versions_found.connect(self.save_versions)
+        screen.connection.cores_found.connect(screen.show_cores)
         model.runs.records.changed.connect(self.show_machines)
         self.show_machines()
 
@@ -760,7 +765,7 @@ class App:
             self.main_view.machines.show_error(str(error))
 
     def test(self, machine: hpc.Machine) -> None:
-        self.main_view.connection.start(machine, self.hooks)
+        self.main_view.machines.connection.start(machine, self.hooks)
 
     def save_versions(self, name: str, versions: dict[str, str]) -> None:
         """Save the versions that Test connection found."""
@@ -847,6 +852,11 @@ The dialog of Edit, on its Connection tab and its Environments tab:
 
 ### Test connection
 
+- **A test opens the tab "Test connection", and selects its machine** when it isn't, such as one
+  just added.
+- **The result goes when the user selects another machine, or edits this one.** A test that goes on
+  stops. The tab stays open, for the test of the next machine. A connection opened by "Log in…"
+  stays open too: test the machine again to see "Disconnect". A study keeps neither the result nor the machine selected.
 - **Test connection stops at the first failure.** Each command of a help shows in a field: the
   user selects it and copies it. Stop ends the test once its step has ended.
 - **A successful test emits `versions_found`** with the machine's name and the versions found.
@@ -868,12 +878,72 @@ Test connection on the local machine:
 | --- | --- | --- |
 | ![Test connection on the web](../images/test-connection-web.png) | ![Test connection on Qt](../images/test-connection-qt.png) | ![Test connection on Textual](../images/test-connection-textual.png) |
 
+### Log in and install a key from Test connection
+
+An app that runs on its user's computer can let them log in from Test connection, on Linux and
+macOS:
+
+<!-- not run -->
+```python
+class App:
+    def __init__(self, main_view: AppView, model: Model) -> None:
+        ...  # as above, then:
+        on_the_web = cui.current_backend() is cui.RendererType.WEB
+        main_view.machines.connection.can_log_in = not on_the_web
+```
+
+Buttons then show under the result of a test, when they can help:
+
+- **"Log in…"** opens a connection that stays open, as `open_connection` does. It shows when the
+  machine refuses the login, asks for a person, or is unknown, when the key is locked, and when a
+  gateway closes the connection.
+- **"Install my key…"** calls `install_key`. It shows in the same cases, except for a locked key. It
+  also shows while a connection that a person opened is in use.
+- **"Disconnect"** calls `close_connection`. It shows while a connection that a person opened is in
+  use. A command or a transfer that uses it fails. Then "Log in…" and "Install my key…" show.
+
+When the user has only to log in, the result is a warning that names the button, such as "This
+computer has never connected to server. Click “Log in…” to check its fingerprint and log in." The
+command for a terminal shows only without the buttons.
+
+Each question of `ssh` opens a window, such as the password, then the code:
+
+| Web | Qt | Textual |
+| --- | --- | --- |
+| ![The question of a password on the web](../images/login-dialog-web.png) | ![The question of a password on Qt](../images/login-dialog-qt.png) | ![The question of a password on Textual](../images/login-dialog-textual.png) |
+
+- **The answer is hidden, unless the user clicks the button that shows it.** It leaves the field as
+  soon as the user sends it. The study never holds it.
+- **For a machine never seen before, the window shows the fingerprint of its key.** The user
+  compares it with the one that the machine's administrator gives, then clicks "Trust this
+  machine". "Cancel" is the default button.
+- **After a login that works, the test starts again.** Once the key alone is enough, no button
+  shows.
+- **"Cancel" ends the login at once.** "Stop", between two questions, ends it at the next question,
+  or when the `ssh` that runs ends: 120 s at most for each step. When the login works before that,
+  the connection stays open and the test starts again: "Disconnect" closes it.
+- **Another machine selected, New and Open close the question,** and end the login.
+- **Leave `can_log_in` at `False` in a web app:** the connection is the server's, and every user of
+  the app would use it. `App.__init__`, above, asks for the app's backend. In a class body,
+  `cui.current_backend()` is still `None`, and the web would get the buttons.
+- **On Windows, no button shows:** its `ssh` can't keep a connection open. Test connection shows the
+  command that installs the key.
+- **These buttons are in Test connection only.** When the connection that a person opened drops, the
+  runs of the machine show "Connection lost", without the reason. The machine selector says "it
+  needs you to log in". Tell the user to run Test connection, which then shows "Log in…".
+
+See [Limits of the login](test-connection.md#limits-of-the-login).
+
 ### The runs stored on a machine
 
 The screen asks for the runs when a machine is selected, with `stored_runs_wanted`. Give it the
 machine's provider, as `read_stored` does: it reads the runs in a job. Another machine selected
 cancels the read.
 
+- **A machine that only needs a login says so in a warning:** "Log in to server to see its runs:
+  click “Test connection”." It is no error: each new machine starts there. Other failures of `ssh`
+  show their reason in red, such as "it didn't answer". The app's log gets a line for each, without
+  a traceback. The screen asks for the runs again once the test logs in.
 - **One table shows the run folders, sorted by name:** by label, then by date. A folder that can't
   be read, such as one from a newer version, has its reason in the "Problem" column. So does a run
   that can't start yet, such as on a full disk: it shows "Can't start yet". The run folder keeps the

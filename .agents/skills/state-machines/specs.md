@@ -69,6 +69,10 @@ change needs one.
 - **`Login.tla`** models the connection that a person opens to a machine that asks for a password,
   and that every app of the computer uses: `runner/login.py`, `runner/keys.py`, and `login_mark`,
   `SSHTransport.options` and `key_is_enough` in `runner/transport/ssh.py`.
+- **`LoginScreen.tla`** models the questions of this login in Test connection, from the job's thread
+  to the user's answer: `use_connection` and `AskedQuestion` in `app/login.py`, and the task, the
+  dialogs and the buttons of `TestConnection` in `app/views/connection.py`. The machine selected is
+  that of `MachinesScreen` in `app/views/machines.py`.
 - **`RunEnd.tla`** models the end of a run and the state that shows it: `run.sh` in
   `runner/runfolder.py`, `runner/watch_remote.py`, `cancel` and `_STATES` in
   `runner/providers/plain.py`, and `folder_state` in `runner/providers/shared.py`.

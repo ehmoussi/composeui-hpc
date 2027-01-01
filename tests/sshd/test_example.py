@@ -140,11 +140,10 @@ def _start(opened: list[Example], case: Path) -> Example:
 
 
 def _test(app: Example, machine: Machine) -> tuple[CheckResult, ...]:
-    connection = app.main_view.pages.machines.connection
+    connection = app.main_view.pages.machines.machines.connection
     app.app.test(machine)
     app.wait(lambda: not connection.task.is_running)
-    assert connection.task.result is not None
-    return connection.task.result
+    return tuple(connection.steps.items)
 
 
 def _commands(result: CheckResult) -> list[str]:

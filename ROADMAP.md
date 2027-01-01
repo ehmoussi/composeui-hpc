@@ -177,7 +177,7 @@ The app layer uses these as they are:
 | Stop on study switch and close | `Jobs` cancels running jobs on New, Open and closing the app |
 | No double submission | A `Task` runs once at a time; `start_latest` for refreshes |
 | Logs, state, progress | `ConsoleView` (`max_lines`), `LogView`, `MetricView`, `ProgressBarView`, `ChartView` |
-| Forms and dialogs | Form rows, `FormView`, `FormDialogView`, `ContentDialogView`, `OkCancelDialogView` |
+| Forms and dialogs | Form rows, `FormView`, `FormDialogView`, `ContentDialogView`, `OkCancelDialogView`, `DialogView`, `PasswordInputView` |
 | Lists to choose files | `CheckListView`, `SourceTableView`, `FolderPathInputView` |
 | Downloads on the web | `DownloadView` |
 | In-app messages | `MainView.notify` |
@@ -464,6 +464,11 @@ ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAli
   key that exists is never changed: a new one is made beside, then linked to its name, which fails
   when the name is taken. Not on Windows: its `ssh` asks through a program only, and a batch file
   would pass the text of the server to `cmd`, which can run it.
+- **Test connection asks these questions in a window,** in an app that allows it (`can_log_in`). Not
+  on the web, where the connection is the server's and would serve every user. Five rules, checked
+  by `specs/LoginScreen.tla`: a question gets one answer; no question shows once its login is
+  canceled; none stays after the end of its login; another machine, or another study, cancels the
+  login; and a cancel wakes the login that waits for the user.
 - **The sockets' folder** is `$XDG_RUNTIME_DIR/chpc`, or `/tmp/chpc-<uid>` when that path is
   too long: a socket's path is limited to 104 bytes on macOS and 108 on Linux. The folder must
   belong to the account and have mode 700, or `ssh` isn't run: another account could use the
@@ -1574,14 +1579,15 @@ command that started in another folder than on a server.
 Compositions of ComposeUI's views, in `composeui_hpc.app.views`, behind the `ui` extra or a
 renderer's:
 
-- **`MachinesScreen`**: the machines, add (step by step), edit with its rules, remove, test,
-  export, import, and the runs stored on each machine, in one table sorted by folder, with
-  Remove and Take over. A folder that can't be read shows its reason. The table shows each
-  folder's size and, above it, the workspace's total with its warning. Until ComposeUI's wizard
-  comes, one form dialog adds, edits and imports.
+- **`MachinesScreen`**: the machines, add (step by step), edit with its rules, remove, test, export,
+  import. Two tabs are about the machine selected: the runs stored on it, in one table sorted by
+  folder, with Remove and Take over, and Test connection. A folder that can't be read shows its
+  reason. The table shows each folder's size and, above it, the workspace's total with its warning.
+  Until ComposeUI's wizard comes, one form dialog adds, edits and imports.
 - **`TestConnection`**: the checks and their help, with copy buttons. Until ComposeUI's copy
   button comes, each command is in a field to select. A successful test gives the versions
-  found, and shows those that changed.
+  found, and shows those that changed. When the app allows it, "Log in…", "Install my key…" and
+  "Disconnect" show when they can help (section 8).
 - **`MachineSelector`**: machines with their state (reachable, not reachable with the reason,
   checking), checked when the list opens; then the environments, `stable — 18.1.0`, with a
   warning for a version the app wasn't tested with. It opens on the study's choice, found as
@@ -1717,19 +1723,20 @@ from the first version:
   the edit of a machine while a run starts on it, is taken over or is followed again (section 7): a
   run that this computer follows is where its machine is. `Login.tla` holds the connection that a
   person opens with a password or a code (section 8): the user can close each one that stays open,
-  and once a person had to answer, no command tries to log in by itself. `RunEnd.tla` holds the end
-  of a run, by itself, at its time limit or by cancels, and the state that shows it (sections 9 and
-  13): a run that succeeded never shows `canceled`, and one that its time limit ended shows
-  `timeout`, also when `run.sh` is killed. In both cases, the command gets one `TERM`, and a
-  cancel's `KILL` comes only a grace after it, also when `run.sh`, `watch.py` or an earlier cancel
-  was killed on the way. A second `TERM` never comes in the grace of an earlier one, except from an
-  older app's cancel (section 13). `WindowsStart.tla` and `WindowsEnd.tla` hold the start and the
-  end of the runs of this computer under Windows (section 9). `SlurmStart.tla` holds the submission
-  of a run to SLURM, its cancel and its removal (section 9): its command starts once at most, also
-  when SLURM makes two jobs or starts one again, and never after a cancel. `SlurmEnd.tla` holds the
-  end of such a run: the command gets one `TERM` from ComposeUI HPC, and the state shown is the true
-  one, though `squeue`, `sacct` and the files are late, each in its own way. Runs of the real code
-  are checked against each spec.
+  and once a person had to answer, no command tries to log in by itself. `LoginScreen.tla` holds the
+  questions that Test connection shows: each answer goes to the question that the user read.
+  `RunEnd.tla` holds the end of a run, by itself, at its time limit or by cancels, and the state
+  that shows it (sections 9 and 13): a run that succeeded never shows `canceled`, and one that its
+  time limit ended shows `timeout`, also when `run.sh` is killed. In both cases, the command gets
+  one `TERM`, and a cancel's `KILL` comes only a grace after it, also when `run.sh`, `watch.py` or
+  an earlier cancel was killed on the way. A second `TERM` never comes in the grace of an earlier
+  one, except from an older app's cancel (section 13). `WindowsStart.tla` and `WindowsEnd.tla` hold
+  the start and the end of the runs of this computer under Windows (section 9). `SlurmStart.tla`
+  holds the submission of a run to SLURM, its cancel and its removal (section 9): its command starts
+  once at most, also when SLURM makes two jobs or starts one again, and never after a cancel.
+  `SlurmEnd.tla` holds the end of such a run: the command gets one `TERM` from ComposeUI HPC, and
+  the state shown is the true one, though `squeue`, `sacct` and the files are late, each in its own
+  way. Runs of the real code are checked against each spec.
 - **The fake SLURM** plays `sbatch`, `squeue`, `sacct`, `scancel`, `sinfo` and `scontrol`. A job
   really runs, and a test holds the queue, loses an answer or ends a job. The provider's contract
   tests run on it, and it ships in `composeui_hpc.testing`, as the fake `ssh` does.
@@ -1839,6 +1846,7 @@ composeui-hpc/
 │   ├── app/             # ComposeUI (`ui` extra)
 │   │   ├── records.py   # RunRecords
 │   │   ├── jobs.py      # the jobs that drive the runner
+│   │   ├── login.py     # the job of Test connection, which asks the user
 │   │   └── views/
 │   └── cli.py
 ├── examples/            # a small solver: local, over SSH, in WSL

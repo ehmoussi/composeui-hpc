@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Callable
 
 import attrs
 import pytest
+from composeui.core.registry import RendererType
 from composeui.core.study import new_study, open_study, save_study
 
 from composeui_hpc.runner.check import CheckFailed, CheckStep, CheckSucceeded
@@ -448,13 +449,12 @@ def test_test_connection_tells_how_to_install_the_solver_on_a_server(
     app = open_app()
     solver = fake_ssh / "opt" / "solver" / "bin" / example.SOLVER_NAME
     solver.unlink()
-    connection = app.main_view.pages.machines.connection
+    connection = app.main_view.pages.machines.machines.connection
     server = next(m for m in app.app.machines() if m.name == machine)
 
     app.app.test(server)
     app.wait(lambda: not connection.task.is_running)
-    assert connection.task.result is not None
-    failed = connection.task.result[-1]
+    failed = connection.steps.items[-1]
 
     assert isinstance(failed, CheckFailed)
     assert (failed.step, failed.subject) == (CheckStep.extra, f"{example.SOLVER_NAME} in dev")
@@ -470,12 +470,27 @@ def test_test_connection_tells_how_to_install_the_solver_on_a_server(
     app.app.test(server)
     app.wait(lambda: not connection.task.is_running)
 
-    assert connection.task.result is not None
-    ready = connection.task.result[-1]
+    ready = connection.steps.items[-1]
     assert isinstance(ready, CheckSucceeded)
     assert ready.step is CheckStep.ready
     saved = next(m for m in app.app.machines() if m.name == machine)
     assert saved.environments[0].version == "fake solver 1.0"
+
+
+@pytest.mark.parametrize(
+    ("backend", "allowed"), [(RendererType.QT, True), (RendererType.WEB, False)]
+)
+def test_the_user_logs_in_from_the_app_of_their_computer_alone(
+    open_app: Callable[[], Example],
+    monkeypatch: pytest.MonkeyPatch,
+    backend: RendererType,
+    *,
+    allowed: bool,
+) -> None:
+    """On the web, the connection is the server's: every user of the app would use it."""
+    monkeypatch.setattr("examples.app.cui.current_backend", lambda: backend)
+
+    assert open_app().main_view.pages.machines.machines.connection.can_log_in is allowed
 
 
 def test_test_connection_finds_the_solver_that_the_app_installed_here(
@@ -483,13 +498,12 @@ def test_test_connection_finds_the_solver_that_the_app_installed_here(
 ) -> None:
     """On your computer, nothing is left to install, also on Windows."""
     app = open_app()
-    connection = app.main_view.pages.machines.connection
+    connection = app.main_view.pages.machines.machines.connection
 
     app.app.test(app.app.machines()[0])
     app.wait(lambda: not connection.task.is_running)
 
-    assert connection.task.result is not None
-    assert connection.task.result[-1].step is CheckStep.ready
+    assert connection.steps.items[-1].step is CheckStep.ready
     assert app.app.machines()[0].environments[0].version == "fake solver 1.0"
 
 

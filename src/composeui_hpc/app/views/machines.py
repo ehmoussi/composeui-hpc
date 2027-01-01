@@ -7,8 +7,9 @@ ComposeUI's guide).
 
 from __future__ import annotations
 
+import logging
 from pathlib import PurePosixPath, PureWindowsPath
-from typing import TYPE_CHECKING, Callable, Optional, Union
+from typing import TYPE_CHECKING, Callable, Optional, Union, cast
 
 import attrs
 from attrs import Factory
@@ -50,11 +51,12 @@ from composeui.core.view import (
 from typing_extensions import assert_never, override
 
 from composeui_hpc.app.jobs import read_stored_runs, read_stored_sizes, remove_kept_inputs
-from composeui_hpc.app.views.connection import translatable
+from composeui_hpc.app.views.connection import TestConnection, clear_test, translatable
 from composeui_hpc.app.views.kept import KeptInputsDialog
 from composeui_hpc.app.views.runs import execution_label
-from composeui_hpc.app.views.texts import RowSource
+from composeui_hpc.app.views.texts import RowSource, login_invitation, ssh_failure_label
 from composeui_hpc.app.views.transfers import size_text
+from composeui_hpc.runner.check import CheckStep, CheckSucceeded
 from composeui_hpc.runner.cores import CoreListError, format_cores, parse_cores
 from composeui_hpc.runner.machines import (
     MachinesError,
@@ -81,13 +83,16 @@ from composeui_hpc.runner.providers.base import (
     UnreadableFolder,
 )
 from composeui_hpc.runner.serialization import UnreadableError
+from composeui_hpc.runner.transport.errors import ConnectionFailedError, SSHErrorKind
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
+    from composeui.core.jobs import Job
     from composeui.core.view import UploadedFile
     from typing_extensions import TypeAlias
 
+    from composeui_hpc.app.login import ConnectionProgress
     from composeui_hpc.runner.inputs import KeptStudy
 
     _Kind: TypeAlias = Union[Local, SSH, WSL, Slurm]
@@ -98,6 +103,7 @@ if TYPE_CHECKING:
 
 __all__ = ["MachineDialog", "MachineRow", "MachinesScreen", "StoredRow"]
 
+_LOGGER = logging.getLogger(__name__)
 _MB = 1024 * 1024
 _GB = 1024 * _MB
 _ALL = "all"  # the cores field's text for ALL_CORES
@@ -135,6 +141,45 @@ def _editable(kind: _Kind) -> bool:
     if isinstance(kind, WSL):
         return False
     assert_never(kind)
+
+
+def _read_runs(
+    job: Job[Union[StoredRuns, ConnectionFailedError], None], provider: Provider
+) -> Union[StoredRuns, ConnectionFailedError]:
+    """Return the runs, or why ``ssh`` failed: the function of a job.
+
+    A machine that can't be reached is an everyday case, such as before the first login. An error
+    of the job would log it as a bug of the app, with its traceback.
+    """
+    try:
+        return read_stored_runs(cast("Job[StoredRuns, None]", job), provider)
+    except ConnectionFailedError as error:
+        reason = ssh_failure_label(error.kind)
+        _LOGGER.warning("The runs of %s couldn't be read: %s", provider.machine.name, reason)
+        return error
+
+
+def _read_sizes(
+    job: Job[Union[StoredSizes, ConnectionFailedError], None], provider: Provider
+) -> Union[StoredSizes, ConnectionFailedError]:
+    """Return the sizes, or why ``ssh`` failed, as ``_read_runs`` does."""
+    try:
+        return read_stored_sizes(cast("Job[StoredSizes, None]", job), provider)
+    except ConnectionFailedError as error:
+        reason = ssh_failure_label(error.kind)
+        _LOGGER.warning("The sizes on %s couldn't be read: %s", provider.machine.name, reason)
+        return error
+
+
+def _same_settings(one: Machine, other: Machine) -> bool:
+    """Return whether they are one machine, whatever the versions that Test connection found."""
+    bare = [
+        attrs.evolve(
+            machine, environments=tuple(attrs.evolve(e, version=None) for e in machine.environments)
+        )
+        for machine in (one, other)
+    ]
+    return bare[0] == bare[1]
 
 
 def _shared(kind: _Kind) -> bool:
@@ -1086,19 +1131,53 @@ class StoredButtons(HorizontalView):
 
 
 @define_view
+class StoredTab(TabPage):
+    """The runs stored on the machine selected."""
+
+    stored_title: LabelView = child(LabelView, role=TextRole.SUBTITLE)
+    stored_total: LabelView = child(LabelView, is_visible=False)
+    stored: SourceTableView = child(
+        SourceTableView,
+        selection_mode=SelectionMode.MULTIPLE,
+        column_formats={"size_mb": ",.2f"},
+    )
+    stored_notice: LabelView = child(LabelView, is_visible=False)
+    stored_buttons: StoredButtons = Factory(StoredButtons)
+
+
+@define_view
+class TestTab(TabPage):
+    """Test connection of the machine selected."""
+
+    connection: TestConnection = Factory(TestConnection)
+
+
+@define_view
+class SelectionTabs(TabView):
+    """What the screen shows of the machine selected: its runs, and Test connection."""
+
+    stored: StoredTab = child(StoredTab, title=T("Stored runs"))
+    connection: TestTab = child(TestTab, title=T("Test connection"))
+
+
+@define_view
 class MachinesScreen(VerticalView):
-    """The machines, their editing, and the runs stored on the machine selected.
+    """The machines, their editing, and two tabs about the machine selected.
+
+    The tabs are the runs stored on it, and ``connection``, its Test connection. Another machine
+    selected, or an edit of this one, clears the test and ends it.
 
     Give it the machines with ``show``, with the runs that hold each one, again after each
-    change. The app does the work that its signals ask for:
+    change, and before the test of a new one. The app does the work that its signals ask for:
 
     - ``machine_saved`` gives the old name, ``None`` for a new machine, and the machine to
       save. The app saves it under the rules of ``check_change``: a ``RefusedError`` that it
       raises shows in the dialog, which stays open.
     - ``machine_removed`` gives the name of the machine to remove, once the user confirms.
-    - ``test_clicked`` gives the machine to test. Give ``show_cores`` what the test found.
+    - ``test_clicked`` gives the machine to test: the app calls ``connection.start``, which opens
+      the tab. Give ``show_cores`` what the test found.
     - ``stored_runs_wanted`` gives the machine whose runs to read: the app calls
-      ``read_stored`` with its provider.
+      ``read_stored`` with its provider. It comes again once a test logs in, when ``ssh`` failed.
     - ``remove_runs_clicked`` and ``take_over_clicked`` give the runs to remove, once the
       user confirms, and the run to take over.
     - ``remove_retrieved_clicked`` gives the runs of "Remove all retrieved", once the user
@@ -1113,18 +1192,12 @@ class MachinesScreen(VerticalView):
     user ticks.
     """
 
-    machines: SourceTableView = Factory(SourceTableView)
-    machine_buttons: MachineButtons = Factory(MachineButtons)
+    # the machine selected and what the tabs show of it stay out of the study: they are about the
+    # machines of this computer, and Open would select one and leave the runs of another
+    machines: SourceTableView = attrs.field(factory=SourceTableView, metadata={OMIT: True})
+    machine_buttons: MachineButtons = attrs.field(factory=MachineButtons, metadata={OMIT: True})
     notice: LabelView = child(LabelView, role=TextRole.ERROR, is_visible=False)
-    stored_title: LabelView = child(LabelView, role=TextRole.SUBTITLE)
-    stored_total: LabelView = child(LabelView, is_visible=False)
-    stored: SourceTableView = child(
-        SourceTableView,
-        selection_mode=SelectionMode.MULTIPLE,
-        column_formats={"size_mb": ",.2f"},
-    )
-    stored_notice: LabelView = child(LabelView, is_visible=False)
-    stored_buttons: StoredButtons = Factory(StoredButtons)
+    tabs: SelectionTabs = attrs.field(factory=SelectionTabs, metadata={OMIT: True})
     editor: MachineDialog = Factory(MachineDialog)
     confirm: DialogView = child(DialogView, kind=DialogKind.CONFIRM, is_destructive=True)
     kept_inputs: KeptInputsDialog = Factory(KeptInputsDialog)
@@ -1225,16 +1298,22 @@ class MachinesScreen(VerticalView):
         self.stored_buttons.remove.clicked.connect(self._remove_runs)
         self.stored_buttons.remove_retrieved.clicked.connect(self._remove_retrieved)
         self.stored_buttons.remove_kept_inputs.clicked.connect(self._remove_kept_inputs)
-        task: Task[StoredRuns, [Provider], None] = self.build_task(read_stored_runs, debounce=0)
+        task: Task[Union[StoredRuns, ConnectionFailedError], [Provider], None] = self.build_task(
+            _read_runs, debounce=0
+        )
         task.finished.connect(self._show_stored)
         task.failed.connect(self._stored_failed)
+        task.changed.connect(self._reading_changed)
         task.disables(self.stored_buttons.refresh)
         #: the task that reads the runs stored on a machine. Not a field: the state never
         #: saves it, and its type can't be read at run time on Python 3.9
         self.reading = task
-        sizing: Task[StoredSizes, [Provider], None] = self.build_task(read_stored_sizes, debounce=0)
+        sizing: Task[Union[StoredSizes, ConnectionFailedError], [Provider], None] = self.build_task(
+            _read_sizes, debounce=0
+        )
         sizing.finished.connect(self._show_sizes)
         sizing.failed.connect(self._sizes_failed)
+        sizing.changed.connect(self._sizing_changed)
         #: the task that reads the sizes, apart: ``du`` can be slow, and the runs don't wait
         self.sizing = sizing
         removing: Task[None, [Provider, tuple[KeptStudy, ...]], None] = self.build_task(
@@ -1246,6 +1325,46 @@ class MachinesScreen(VerticalView):
         #: the task that removes the inputs that a machine keeps
         self.removing = removing
         self.kept_inputs.reading.finished.connect(self._kept_inputs_read)
+        clear_test(self.connection)
+        #: the machine whose test the tab was last opened for, and the machine last selected
+        self._tested: Optional[Machine] = None
+        self._selected: Optional[str] = None
+        #: whether the runs are being read; whether they couldn't be, as ``ssh`` failed; and
+        #: whether the machine let Test connection in since that read started
+        self._reads = self._unread = self._lets_in = False
+        self.connection.task.changed.connect(self._test_changed)
+        self.connection.task.progress_reported.connect(self._step_ended)
+        self.connection.task.finished.connect(self._test_ended)
+
+    @property
+    def stored_title(self) -> LabelView:
+        """Return the title above the runs stored."""
+        return self.tabs.stored.stored_title
+
+    @property
+    def stored_total(self) -> LabelView:
+        """Return the text of what the workspace holds."""
+        return self.tabs.stored.stored_total
+
+    @property
+    def stored(self) -> SourceTableView:
+        """Return the table of the runs stored."""
+        return self.tabs.stored.stored
+
+    @property
+    def stored_notice(self) -> LabelView:
+        """Return the text under the runs, such as why they can't be read."""
+        return self.tabs.stored.stored_notice
+
+    @property
+    def stored_buttons(self) -> StoredButtons:
+        """Return the buttons under the runs."""
+        return self.tabs.stored.stored_buttons
+
+    @property
+    def connection(self) -> TestConnection:
+        """Return Test connection of the machine selected, in its tab."""
+        return self.tabs.connection.connection
 
     @property
     def selected_machine(self) -> Optional[Machine]:
@@ -1291,7 +1410,8 @@ class MachinesScreen(VerticalView):
         reasons = {name: dict(runs) for name, runs in (cannot_start_yet or {}).items()}
         changed = reasons != self._cannot_start_yet
         self._cannot_start_yet = reasons
-        self._machines = {machine.name: machine for machine in machines}
+        before, self._machines = self._machines, {machine.name: machine for machine in machines}
+        self._clear_edited(before)
         self._holding = {name: tuple(runs) for name, runs in (holding or {}).items() if runs}
         self._retrieved = {name: frozenset(runs) for name, runs in (retrieved or {}).items()}
         self._followed = {name: frozenset(runs) for name, runs in (followed or {}).items()}
@@ -1345,6 +1465,7 @@ class MachinesScreen(VerticalView):
         self.stored_notice.role = TextRole.BODY
         self.stored_notice.text = self.tr("Reading the runs…")
         self.stored_notice.is_visible = True
+        self._reads, self._unread, self._lets_in = True, False, False
         self.reading.start_latest(provider)
 
     def refresh(self) -> None:
@@ -1365,9 +1486,17 @@ class MachinesScreen(VerticalView):
         )
         self.stored_buttons.refresh.is_enabled = machine is not None
         name = None if machine is None else machine.name
-        if name == self._stored_machine:
+        self._leave_test(name)
+        read = None if self._provider is None else self._provider.machine
+        if read is machine is None or (
+            read is not None
+            and machine is not None
+            and (read.name, read.kind, read.workspace)
+            == (machine.name, machine.kind, machine.workspace)
+        ):
             return
         self.reading.cancel()
+        self._reads = self._unread = False
         self._provider = None
         self._clear_stored()
         self.stored_title.text = ""
@@ -1383,7 +1512,65 @@ class MachinesScreen(VerticalView):
     def _test(self) -> None:
         machine = self.selected_machine
         if machine is not None:
+            self._tested = None  # its tab opens, also for a second test
             self.test_clicked.emit(machine)
+
+    def _test_changed(self) -> None:
+        """Open the tab of a test that starts, and select its machine, such as one just added.
+
+        The test that follows a login opens nothing: the user may look at the runs meanwhile.
+        """
+        machine, task = self.connection.machine, self.connection.task
+        if machine is not None and not task.is_running and task.result is None:
+            if task.error is None:  # New or Open dropped the test
+                clear_test(self.connection)
+            return
+        if machine is self._tested:
+            return
+        self._tested = machine
+        if machine is None:
+            return
+        if machine.name in self._machines and machine.name != self._selected:
+            self.machines.selected_ids = [machine.name]
+            self._machine_selected()
+        self.tabs.current_index = self.tabs.tabs.index(self.tabs.connection)
+
+    def _leave_test(self, name: Optional[str]) -> None:
+        """Clear the test once the user selects another machine. The tab stays as they chose."""
+        left, self._selected = name != self._selected, name
+        tested = self.connection.machine
+        if left and tested is not None and name != tested.name:
+            clear_test(self.connection)
+            self._tested = None
+
+    def _clear_edited(self, before: Mapping[str, Machine]) -> None:
+        """Clear the test of a machine that changed since ``before``.
+
+        "Log in…" would reach the old address, and the test after it the old environments. The
+        app can test a machine that the list doesn't hold as such: only a change of it counts.
+        """
+        tested = self.connection.machine
+        if tested is None:
+            return
+        old, now = before.get(tested.name), self._machines.get(tested.name)
+        if old is None or now is None or _same_settings(old, now) or _same_settings(tested, now):
+            return
+        clear_test(self.connection)
+        self._tested = None
+
+    def _step_ended(self, progress: ConnectionProgress) -> None:
+        """Read the runs again once the machine lets the app in, if they couldn't be read."""
+        if self.connection.machine is None or not isinstance(progress, CheckSucceeded):
+            return  # without a machine, the step is about the one that the user left
+        if progress.step is CheckStep.login:
+            self._lets_in = True
+            if self._unread:
+                self.refresh()
+
+    def _test_ended(self) -> None:
+        """Let the next test open the tab, also of the same machine."""
+        if not self.connection.task.is_running:  # else the test that follows a login goes on
+            self._tested = None
 
     def _export(self) -> DownloadedFile:
         machine = self.selected_machine
@@ -1423,7 +1610,11 @@ class MachinesScreen(VerticalView):
         self.confirm.accept_text = self.tr("Remove")
         self.confirm.ask(lambda: self.machine_removed.emit(name))
 
-    def _show_stored(self, stored: StoredRuns) -> None:
+    def _show_stored(self, stored: Union[StoredRuns, ConnectionFailedError]) -> None:
+        self._reads = False
+        if isinstance(stored, ConnectionFailedError):
+            self._show_unreachable(stored.kind)
+            return
         self._show_runs(stored)
         self.stored_notice.role = TextRole.BODY
         self.stored_notice.text = self.tr("No run on this machine.")
@@ -1441,6 +1632,19 @@ class MachinesScreen(VerticalView):
         if self._provider is not None and not self._sizes_outdated:
             self.sizing.start_latest(self._provider)
         self._show_total()
+
+    def _reading_changed(self) -> None:
+        """Leave "Reading the runs…" once New or Open dropped the read: Refresh reads them."""
+        task = self.reading
+        if self._reads and not task.is_running and task.result is None and task.error is None:
+            self._reads = False
+            self.stored_notice.is_visible = False
+
+    def _sizing_changed(self) -> None:
+        """Leave "Reading the sizes…", as ``_reading_changed`` does."""
+        task = self.sizing
+        if not task.is_running and task.result is None and task.error is None:
+            self._show_total()
 
     def _clear_stored(self) -> None:
         """Show no runs and no sizes: those shown are another machine's."""
@@ -1529,8 +1733,31 @@ class MachinesScreen(VerticalView):
     def _stored_failed(self, error: Exception) -> None:
         if isinstance(error, JobCanceledError):
             return  # another machine selected, or read again
+        self._reads = False
         self.stored_notice.role = TextRole.ERROR
         self.stored_notice.text = self.tr("The runs couldn't be read: {error}").format(error=error)
+        self.stored_notice.is_visible = True
+
+    def _show_unreachable(self, kind: SSHErrorKind) -> None:
+        """Say why ``ssh`` failed, or ask the user to log in when that is all it takes."""
+        if self._lets_in:  # meanwhile: once, as a read that starts forgets it
+            self.refresh()
+            return
+        self._unread = True
+        # a warning: as plain text, it would pass for "No run"
+        if login_invitation(kind) is not None:
+            self.stored_notice.role = TextRole.WARNING
+            text = self.tr("Log in to {name} to see its runs: click “Test connection”.").format(
+                name=self._stored_machine
+            )
+        else:
+            self.stored_notice.role = TextRole.ERROR
+            text = self.tr(
+                T(
+                    "The runs couldn't be read: {reason}. Click “Test connection” to see why."
+                ).format(reason=ssh_failure_label(kind))
+            )
+        self.stored_notice.text = text
         self.stored_notice.is_visible = True
 
     def _removable(self, run: StoredRun) -> bool:
