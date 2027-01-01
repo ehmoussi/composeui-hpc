@@ -36,7 +36,7 @@ from composeui_hpc.runner.windows.system import ProcessId, this_system
 from examples import app as example
 from tests.app.example import Example, close_apps
 from tests.app.runs import run_service, stop_apps
-from tests.conftest import remote_path
+from tests.conftest import posix_only, remote_path
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -115,7 +115,8 @@ def open_app(home: Path, case: Path, opened: list[Example]) -> Callable[[], Exam
     return start
 
 
-@pytest.fixture(params=["local", "server"])
+# skipped before the fixtures: under Windows, ``home`` would start the app's service for nothing
+@pytest.fixture(params=["local", pytest.param("server", marks=posix_only)])
 def machine(request: pytest.FixtureRequest, home: Path) -> str:
     """Return the machine of the runs: this computer, or a server over the fake ``ssh``.
 
@@ -183,6 +184,7 @@ def test_the_run_selected_shows_its_progress_and_its_residual(
     assert (progress.bar.is_visible, progress.chart.is_visible) == (False, False)
 
 
+@posix_only
 @pytest.mark.parametrize("machine", ["server"], indirect=True)
 def test_a_solver_installed_without_its_worker_still_runs(
     open_app: Callable[[], Example], machine: str, fake_ssh: Path
@@ -407,6 +409,7 @@ def test_a_run_held_here_that_no_record_follows_can_be_taken_over(
     assert take_over.is_enabled
 
 
+@posix_only
 def test_a_retry_refused_is_shown_and_forgotten(
     open_app: Callable[[], Example], home: Path, fake_ssh: Path
 ) -> None:
@@ -438,6 +441,7 @@ def test_a_retry_refused_is_shown_and_forgotten(
     assert app.main_view.notification.message == message
 
 
+@posix_only
 @pytest.mark.parametrize("machine", ["server"], indirect=True)
 def test_test_connection_tells_how_to_install_the_solver_on_a_server(
     open_app: Callable[[], Example], machine: str, fake_ssh: Path
