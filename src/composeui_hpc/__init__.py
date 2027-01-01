@@ -1,4 +1,4 @@
-"""Send long computations to a server, and get the results back later.
+"""Send long computations to a server or a SLURM cluster, and get the results back later.
 
 Import it as ``hpc``: ``import composeui_hpc as hpc``, then ``hpc.Machine``, ``hpc.PlainProvider``,
 ``hpc.list_results``. Every error is also in ``hpc.errors``.
