@@ -75,6 +75,7 @@ from playwright.sync_api import Page, sync_playwright  # noqa: E402
 from qtpy.QtWidgets import QAbstractScrollArea, QApplication  # noqa: E402
 
 import composeui_hpc as hpc  # noqa: E402
+from composeui_hpc.testing import FakeSSH, fake_ssh  # noqa: E402
 from examples import app as example  # noqa: E402
 
 if TYPE_CHECKING:
@@ -85,6 +86,9 @@ if TYPE_CHECKING:
 
     from composeui_hpc.app import RunRecord
 
+
+#: the fake ``ssh``, which plays the cluster
+_CLUSTER = FakeSSH(_HOME / "cluster")
 
 # ---------------------------------------------------------------------------------------------
 # The study: real runs of the fake solver, started from the app
@@ -329,6 +333,8 @@ class Scene:
     ready: Callable[[example.ExampleMainView], bool] = lambda _main_view: True
     #: the dialog that is the scene's image on Qt, in place of the window
     dialog: Optional[Callable[[example.ExampleMainView], View]] = None
+    #: the dialog's size on Qt, in pixels
+    size: tuple[int, int] = DIALOG
 
 
 def _runs(driver: Driver, study: Study) -> None:
@@ -435,6 +441,18 @@ def _connection(driver: Driver, study: Study) -> None:
     driver.app.test(local)
 
 
+def _login(driver: Driver, study: Study) -> None:
+    """Test the cluster, which asks for a password here, and click "Log in…"."""
+    _machines(driver, study)
+    connection = driver.main_view.pages.machines.machines.connection
+    connection.can_log_in = True  # also for the web's image: an app on its user's computer
+    _CLUSTER.work()
+    _CLUSTER.require_login(password="secret")  # noqa: S106 (the fake's)
+    # as a user does, once the test has failed: its button shows then
+    connection.task.finished.connect(lambda _outcome: connection.login.log_in.clicked.emit())
+    driver.app.test(study.cluster)
+
+
 def _machine_dialog(driver: Driver, study: Study) -> None:
     _machines(driver, study)
     # the dialog of Edit, on the cluster: no machine answers at its address, so its runs
@@ -501,7 +519,17 @@ def scenes() -> list[Scene]:
             "test-connection",
             _connection,
             MACHINES,
-            lambda v: _machines_read(v) and not v.pages.machines.connection.task.is_running,
+            lambda v: (
+                _machines_read(v) and not v.pages.machines.machines.connection.task.is_running
+            ),
+        ),
+        Scene(
+            "login-dialog",
+            _login,
+            MACHINES,
+            lambda v: _machines_read(v) and v.pages.machines.machines.connection.answer.is_visible,
+            dialog=lambda v: v.pages.machines.machines.connection.answer,
+            size=(480, 130),
         ),
         Scene(
             "machine-dialog",
@@ -522,6 +550,8 @@ def scenes() -> list[Scene]:
 
 def _opened(main_view: Any, model: Any, scene: Scene, study: Study) -> Driver:  # noqa: ANN401 (the app's views and model, as a renderer's app types them)
     """Open the study in the app, then set the scene up."""
+    _CLUSTER.work()
+    _CLUSTER.fail("name_not_found")  # except in the scene of the login
     driver = Driver(main_view, model)
     open_study(driver.main_view, driver.model, study.file)
     scene.prepare(driver, study)
@@ -618,7 +648,7 @@ def qt_screenshot(scene: Scene, study: Study, path: Path) -> None:
         # sized once shown: Qt sizes a dialog to its content as it shows it
         for _ in range(10):
             step()
-        target.resize(*DIALOG)
+        target.resize(*scene.size)
         for _ in range(10):
             step()
     _qt_unscroll(target, step)
@@ -886,7 +916,8 @@ def main() -> None:
     chosen = [scene for scene in available if not names or scene.name in names]
     IMAGES.mkdir(parents=True, exist_ok=True)
     # the apps of the scenes are built without run(): the block runs the check of their runs
-    with running_services(example.CHECKS.service):
+    with fake_ssh(_CLUSTER.folder), running_services(example.CHECKS.service):
+        _CLUSTER.fail("name_not_found")
         study = make_study()
         try:
             capture(chosen, study, args.renderer)

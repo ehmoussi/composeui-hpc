@@ -274,7 +274,9 @@ If you gave the key a passphrase, unlock it once per session with `ssh-add`: the
 ComposeUI HPC never ask for it.
 
 On Linux and macOS, an app can make the key and install it for its user, with
-[`install_key`](user-guide/test-connection.md#install-your-key-and-type-the-password-once).
+[`install_key`](user-guide/test-connection.md#install-your-key-and-type-the-password-once), or with
+the buttons of
+[Test connection](user-guide/app-views.md#log-in-and-install-a-key-from-test-connection).
 
 A server that takes no key alone, but asks for a password or a code, needs
 [a login from the app](user-guide/test-connection.md#log-in-with-a-password-or-a-code).
@@ -326,7 +328,9 @@ ComposeUI app. It shows every view of the app layer: the run table, the log, the
 the details of a run, its files, and the Machines page. Its code is the wiring that
 [In a ComposeUI app](user-guide/app.md) describes, in one file: start from it for your own app.
 
-The images below show the app on the web. Qt and Textual show the same views.
+The images below show the app on the web. Qt and Textual show the same views. On Linux and
+macOS, their Test connection also has the buttons that log in to a server and install your key. The
+web has none: its connection would serve every user.
 
 ### 1. Start the app
 

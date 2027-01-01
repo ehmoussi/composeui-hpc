@@ -10,8 +10,11 @@ The repository uses [uv](https://docs.astral.sh/uv/). `.python-version` pins Pyt
 you develop on the oldest version that ComposeUI HPC supports.
 
 ```bash
-uv sync --group dev --extra ui   # ComposeUI from PyPI, without a renderer
+uv sync --group dev --extra ui   # ComposeUI, without a renderer
 ```
+
+`[tool.uv.sources]` in `pyproject.toml` can take ComposeUI from a commit of its repository, while
+the code needs a change that no release of ComposeUI has.
 
 Always run the tools through `uv run`, or the `make` targets below, never a global Python.
 
@@ -140,7 +143,8 @@ the line of the runs that wait for their cores, and "Start next". It also checks
 started next starts in the end, not only that nothing wrong happens. `specs/MachineEdit.tla` models
 the edit of a machine while a run starts on it, is taken over or is followed again.
 `specs/Login.tla` models the connection that a person opens with a password, and that every app of
-the computer uses.
+the computer uses. `specs/LoginScreen.tla` models the questions of this login in Test connection,
+and the clicks that answer, cancel or replace it.
 `specs/RunEnd.tla` models the end of a run, by itself, at its time limit or by cancels, and the
 state that shows it. `specs/SlurmStart.tla` and `specs/SlurmEnd.tla` model the start and the end of
 a run on a SLURM cluster. `specs/WindowsStart.tla` and `specs/WindowsEnd.tla` model the start and
@@ -163,8 +167,9 @@ out and what it assumes.
   `specs/slurm_start_traces.py` and `specs/slurm_end_traces.py` record the real `SlurmProvider`, on
   the fake SLURM. `specs/retrieval_traces.py` and `specs/two_apps_traces.py` run on both providers.
   `specs/login_traces.py` records the real `open_connection`, `install_key` and `SSHTransport`, on
-  the fake `ssh`. Then everystate checks that the spec allows each. A run that it refuses means that
-  the spec no longer describes the code.
+  the fake `ssh`. `specs/login_screen_traces.py` records the clicks of a user in the real
+  `TestConnection`. Then everystate checks that the spec allows each. A run that it refuses means
+  that the spec no longer describes the code.
 - **everystate is downloaded once** into `specs/vendor/`, which is not committed. Its version and
   the SHA-256 of its archives are in the `Makefile`: change them together.
 - **CI also checks the specs with TLC,** TLA+'s first model checker. It must find the same numbers.
@@ -232,7 +237,8 @@ make screenshots SCENES="runs copies"  # some of them
 - **The script makes a study first, for real.** It runs the fake solver of `examples/` on your
   computer through `RunJobs`: a run retrieved, a run that failed, one waiting for the choice of
   its files, one partly retrieved, and one that goes on. Its folders are in a temporary folder,
-  with its own `HOME`: your bookings and your machines are not read.
+  with its own `HOME`: your bookings and your machines are not read. The fake `ssh` of
+  `composeui_hpc.testing` plays the server `cluster`.
 - **Each scene is a main view set up on these runs,** captured once its views have read what
   they show. A scene's image is `docs/images/<scene>-<renderer>.png`. Add a scene to `scenes()`
   for a new view, then show its images in the guide.
@@ -263,7 +269,9 @@ To release a version, for example 0.2.0:
    `## [0.2.0] - 2027-01-20`, with the day's date, below `## [Unreleased]`. At the end of the
    file, add the version's link, and make the `[Unreleased]` link start at `v0.2.0`. In
    `docs/getting-started.md`, change the versions that an app should depend on, such as
-   `composeui-hpc>=0.2.0,<0.3`.
+   `composeui-hpc>=0.2.0,<0.3`. If `pyproject.toml` has a `[tool.uv.sources]` for ComposeUI, first
+   wait for the release of ComposeUI that has this commit: the published package ignores this table.
+   Then remove it, raise the lower bounds of the extras to that release, and run `uv lock`.
 2. Once the pull request is merged, run the Release workflow by hand on `main`, in the
    repository's Actions, and approve the deployment to `testpypi`. This dry run stops after the
    install from TestPyPI. It publishes a development version, such as `0.1.1.dev12` after

@@ -28,6 +28,12 @@ release until version 1.0.
   the code once, adds your key to the account of the machine, and returns `True` when the key alone
   logs in. Without a key, it makes one without a passphrase. It never changes a key that exists. On
   Windows, install the key with the command that Test connection shows.
+- **Log in and install your key from Test connection.** With `can_log_in` of `TestConnection`, the
+  buttons "Log in…", "Install my key…" and "Disconnect" show when they can help. Each question of
+  `ssh` opens a window: a hidden field for a password or a code, and the fingerprint of a machine
+  never seen before. The result names the button to click when a login is all it takes. After a
+  login that works, the test starts again. By default, no button shows:
+  in a web app, the connection would serve every user. On Windows, none shows either.
 - **An input file that the machine already has isn't sent again.** An SSH machine or a SLURM cluster
   keeps the inputs of 1 MB or more in the hidden folder `.inputs` of its workspace, and gives each
   run a copy of its own. The new setting `keep_inputs_gb` of `Machine`, also in the Machines screen,
@@ -61,6 +67,15 @@ release until version 1.0.
 - **`Provider.free_cores` can return `None`,** on a cluster, where SLURM books the cores. Check for
   it before you read `free` or `total`, or a type checker refuses it.
 - **`SSHErrorKind` has a new value, `login_needed`:** add it where your app handles each kind.
+- **`MachinesScreen` holds Test connection, in a tab beside the runs stored on the machine.** Remove
+  your own `TestConnection` from your main view, and use the new `MachinesScreen.connection` in its
+  place. A test opens its tab. Its result goes when you select another machine or edit this one,
+  where it stayed before. A study no longer keeps the machine selected: Open showed one machine with
+  the runs of another. Runs that can't be read say why in plain words, and are read again once Test
+  connection logs in. A machine that only needs a login shows a warning that asks to log in, not an
+  error, and your app's log gets a line instead of a traceback.
+- **`TestConnection.task.result` is no longer the tuple of the steps,** as the task also logs in.
+  Read the steps in `connection.steps.items`.
 - **A machine's `kind` can be `hpc.Slurm`, which has no `cores`.** Check the kind before you read
   them.
 - **A log stream can report a `LogReports`,** the new kind of `LogEvent`: add it where your app

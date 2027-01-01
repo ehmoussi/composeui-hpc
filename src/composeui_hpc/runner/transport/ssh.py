@@ -100,6 +100,15 @@ def needs_person(target: str) -> bool:
     return True
 
 
+def failure_kind(text: str) -> SSHErrorKind:
+    """Return why ``ssh``, run with the options of ``SSHTransport``, failed with ``text``."""
+    # a machine that has too many commands at once on the open connection refuses one:
+    # ssh then tries a connection of its own too, but the user has nothing to do
+    if _LOGIN_NEEDED in text and _TOO_MANY not in text:
+        return SSHErrorKind.login_needed
+    return classify_ssh_error(text)
+
+
 class SSHTransport(ProcessTransport):
     """Runs each command on a machine through ``ssh``, with no prompt ever.
 
@@ -150,12 +159,7 @@ class SSHTransport(ProcessTransport):
     def _check_connection(self, argv: Sequence[str], returncode: int, stderr: bytes) -> None:
         if returncode == _SSH_FAILED:
             text = decode_output(stderr)
-            kind = classify_ssh_error(text)
-            # a machine that has too many commands at once on the open connection refuses one:
-            # ssh then tries a connection of its own too, but the user has nothing to do
-            if _LOGIN_NEEDED in text and _TOO_MANY not in text:
-                kind = SSHErrorKind.login_needed
-            raise ConnectionFailedError(kind, text)
+            raise ConnectionFailedError(failure_kind(text), text)
 
 
 def run_ssh(args: Sequence[str], *, timeout: float) -> subprocess.CompletedProcess[bytes]:

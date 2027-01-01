@@ -1171,7 +1171,7 @@ def _key_permissions(failure: _Failure) -> tuple[Message, tuple[HelpLine, ...]]:
 def _host_unknown(failure: _Failure) -> tuple[Message, tuple[HelpLine, ...]]:
     return (
         Message(
-            "The host key of {machine} is unknown: ssh never accepts one alone.",
+            "This computer has never connected to {machine}.",
             machine=failure.machine.name,
         ),
         (

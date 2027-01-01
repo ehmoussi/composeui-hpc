@@ -56,6 +56,8 @@ _GATEWAY_S = 3600
 _GATEWAY_HINT = "\nThe gateway may have refused the login: ssh doesn't show its answer."
 # seconds that ssh gets to ask or end the open connection, on this computer
 _CLOSE_S = 60
+# seconds that it gets to say whether the connection is open: it answers from this computer
+_CHECK_S = 10
 # seconds between two looks at whether ssh has ended
 _POLL_S = 0.1
 _CHUNK = 1 << 16
@@ -160,6 +162,20 @@ def close_connection(machine: Machine) -> None:
     options = connection_options(transport)
     # ssh fails when no connection is open, which is what the caller wants
     _ask_connection(transport, options, "exit")
+
+
+def is_connected(machine: Machine) -> bool:
+    """Return whether a connection to ``machine`` is open, which its commands share.
+
+    One that doesn't answer is open: without any, ``ssh`` says so at once. Raise ``MachinesError``
+    as ``open_connection`` does, and ``OSError`` without the ``ssh`` command.
+    """
+    transport = login_transport(machine)
+    argv = [*connection_options(transport), "-O", "check", "--", transport.target]
+    try:
+        return run_ssh(argv, timeout=_CHECK_S).returncode == 0
+    except CommandTimeoutError:
+        return True
 
 
 def _ask_connection(

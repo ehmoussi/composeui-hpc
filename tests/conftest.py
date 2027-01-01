@@ -28,7 +28,9 @@ if TYPE_CHECKING:
 # the app layer's tests and the reference app's need ComposeUI, in the `ui` extra: without it,
 # they are left out
 collect_ignore: list[str] = (
-    [] if importlib.util.find_spec("composeui") else ["app", "sshd/test_example.py"]
+    []
+    if importlib.util.find_spec("composeui")
+    else ["app", "sshd/test_example.py", "sshd/test_login_views.py"]
 )
 
 # A property test checks a rule, not a time: on a runner slowed by an antivirus or by parallel

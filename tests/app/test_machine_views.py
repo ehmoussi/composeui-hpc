@@ -11,6 +11,7 @@ import hashlib
 import os
 import shutil
 import sys
+import threading
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Callable, Optional, Union
@@ -18,6 +19,7 @@ from typing import TYPE_CHECKING, Callable, Optional, Union
 import attrs
 import pytest
 from composeui.core.jobs import JobCanceledError
+from composeui.core.study import new_study, open_study, save_study
 from composeui.core.view import (
     FormComboBoxView,
     FormInputView,
@@ -31,7 +33,7 @@ from composeui.core.view import (
 from composeui_hpc.app.records import note_launch
 from composeui_hpc.app.views.connection import CheckView
 from composeui_hpc.app.views.machines import MachineRow
-from composeui_hpc.runner.check import CheckStep
+from composeui_hpc.runner.check import CheckFailed, CheckStep, CheckSucceeded
 from composeui_hpc.runner.cores import format_cores
 from composeui_hpc.runner.hooks import ExtraCheck, HelpLine, Message
 from composeui_hpc.runner.inputs import study_text
@@ -57,6 +59,8 @@ from composeui_hpc.runner.model import (
 )
 from composeui_hpc.runner.providers import PlainProvider
 from composeui_hpc.runner.transport import SSHTransport
+from composeui_hpc.runner.transport.errors import ConnectionFailedError, SSHErrorKind
+from composeui_hpc.testing import FakeSSH
 from tests.app.machines import MachinesApp
 from tests.app.runs import DEADLINE_S, GATE, SOLVER, App, request
 from tests.conftest import remote_path
@@ -64,6 +68,7 @@ from tests.conftest import remote_path
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, Sequence
 
+    from composeui.core.jobs import Job
     from composeui.core.view import MainView
 
     from composeui_hpc.app import RunRecordTable
@@ -142,7 +147,7 @@ def machines_app(
     app.screen.sizing.cancel()
     app.screen.removing.cancel()
     app.screen.kept_inputs.reading.cancel()
-    app.main_view.connection.stop()
+    app.screen.connection.stop()
     app.main_view.jobs.wait()
 
 
@@ -153,7 +158,7 @@ def _select(screen: MachinesScreen, name: str) -> None:
 
 def _test(app: MachinesApp) -> TestConnection:
     """Wait until the test that runs has ended, and return the view."""
-    connection = app.main_view.connection
+    connection = app.screen.connection
     app.wait(lambda: not connection.task.is_running)
     return connection
 
@@ -210,7 +215,7 @@ def test_the_cores_found_leave_the_table_once_the_machine_changes(
     machines_app: MachinesApp, server: Machine, local: Machine, kind: SSH
 ) -> None:
     """Another address may allow other cores; a core list shows alone, as the runs book it."""
-    machines_app.main_view.connection.start(server, Hooks())
+    machines_app.screen.connection.start(server, Hooks())
     _test(machines_app)
     assert machines_app.screen.machines.rows(1, 2)[0][1][3].startswith("all — ")
 
@@ -242,7 +247,7 @@ def test_a_version_that_changed_since_the_last_test_is_shown(
     environment = attrs.evolve(server.environments[0], version="0.9")
     machine = attrs.evolve(server, environments=(environment,))
 
-    machines_app.main_view.connection.start(machine, Hooks())
+    machines_app.screen.connection.start(machine, Hooks())
     connection = _test(machines_app)
 
     assert connection.versions.is_visible
@@ -253,7 +258,7 @@ def test_an_app_without_a_version_probe_gets_no_version_to_save(
     machines_app: MachinesApp, server: Machine
 ) -> None:
     """Test connection passes, and the app doesn't write ``machines.json`` for nothing."""
-    connection = machines_app.main_view.connection
+    connection = machines_app.screen.connection
     found: list[dict[str, str]] = []
     connection.versions_found.connect(lambda _name, versions: found.append(versions))
 
@@ -271,7 +276,7 @@ def test_a_warning_shows_its_help_with_each_command_in_a_field_to_copy(
     workspace = Path(server.workspace.as_posix())
     workspace.chmod(0o755)
 
-    machines_app.main_view.connection.start(server, Hooks())
+    machines_app.screen.connection.start(server, Hooks())
     view = _views(_test(machines_app))[CheckStep.workspace]
 
     assert view.message.role is TextRole.WARNING
@@ -288,7 +293,7 @@ def test_a_failure_ends_the_test_with_its_help_and_output(
     """The steps stop at the failure; its output shows, and the cores read before it."""
     environment = attrs.evolve(server.environments[0], path=PurePosixPath("/nonexistent/solver"))
 
-    machines_app.main_view.connection.start(attrs.evolve(server, environments=(environment,)))
+    machines_app.screen.connection.start(attrs.evolve(server, environments=(environment,)))
     connection = _test(machines_app)
 
     assert connection.steps.items[-1].step is CheckStep.environment
@@ -334,7 +339,7 @@ def test_the_steps_and_the_app_s_check_show_in_the_app_s_language(
         ),
     )
 
-    machines_app.main_view.connection.start(server, Hooks(checks=[check]))
+    machines_app.screen.connection.start(server, Hooks(checks=[check]))
     connection = _test(machines_app)
 
     views = _views(connection)
@@ -358,7 +363,7 @@ def test_stop_ends_the_test_once_the_step_that_runs_has_ended(
     """The steps shown stay; no later step runs, and the test says it stopped."""
     gate = tmp_path / GATE
     probe = Command("sh", ("-c", f"while [ ! -e {gate} ]; do sleep 0.05; done; echo 1.0"))
-    connection = machines_app.main_view.connection
+    connection = machines_app.screen.connection
     connection.start(server, Hooks(probe))
     machines_app.wait(lambda: any(r.step is CheckStep.tmpdir for r in connection.steps.items))
 
@@ -379,7 +384,7 @@ def test_a_machine_this_version_can_t_reach_says_so(machines_app: MachinesApp) -
         tmpdir=PurePosixPath("/tmp"),  # noqa: S108 (a folder of the machine)
     )
 
-    machines_app.main_view.connection.start(machine)
+    machines_app.screen.connection.start(machine)
     connection = _test(machines_app)
 
     assert connection.outcome.role is TextRole.ERROR
@@ -434,7 +439,7 @@ def test_a_late_click_on_edit_or_test_does_nothing(
     screen.machine_buttons.test.clicked.emit()
 
     assert not screen.editor.is_visible
-    assert machines_app.main_view.connection.machine is None
+    assert machines_app.screen.connection.machine is None
 
 
 def _fill(screen: MachinesScreen, **texts: str) -> None:
@@ -489,7 +494,7 @@ def test_a_machine_added_is_saved_then_tested(
         ),
         memory_cgroup=PurePosixPath("/sys/fs/cgroup/runs"),
     )
-    assert machines_app.main_view.connection.machine == cluster
+    assert machines_app.screen.connection.machine == cluster
     _test(machines_app)
     _select(screen, "cluster")
     screen.machine_buttons.edit.clicked.emit()
@@ -1296,16 +1301,361 @@ def test_a_refused_removal_says_why_and_reads_the_runs_again(
 
 @pytest.mark.usefixtures("server")
 def test_runs_that_can_t_be_read_say_why(
-    machines_app: MachinesApp, monkeypatch: pytest.MonkeyPatch
+    machines_app: MachinesApp, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The machine doesn't answer: the screen says so where the runs would show."""
+    """The machine doesn't answer: the screen says so where the runs would show.
+
+    The log says it in a line, without the traceback of a bug.
+    """
     monkeypatch.setenv("FAKE_SSH_FAIL", "refused")
 
     assert _stored(machines_app) == []
 
     notice = machines_app.screen.stored_notice
     assert notice.role is TextRole.ERROR
-    assert notice.text.startswith("The runs couldn't be read: ")
+    assert notice.text == (
+        "The runs couldn't be read: it refused the connection. Click “Test connection” to see why."
+    )
+    assert [(record.getMessage(), record.exc_info) for record in caplog.records] == [
+        ("The runs of server couldn't be read: it refused the connection", None)
+    ]
+
+
+@pytest.mark.usefixtures("server")
+@pytest.mark.parametrize("failure", ["host_unknown", "login_refused"])
+def test_a_machine_that_only_needs_a_login_shows_no_error(
+    machines_app: MachinesApp, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """Nothing is broken before the first login: a warning says what to do."""
+    monkeypatch.setenv("FAKE_SSH_FAIL", failure)
+
+    assert _stored(machines_app) == []
+
+    notice = machines_app.screen.stored_notice
+    assert notice.is_visible
+    assert notice.role is TextRole.WARNING
+    assert notice.text == "Log in to server to see its runs: click “Test connection”."
+
+
+@pytest.mark.usefixtures("server")
+def test_sizes_that_a_lost_connection_hides_say_why_in_a_line(
+    machines_app: MachinesApp, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The connection drops once the runs are read."""
+
+    def lost(_provider: object) -> None:
+        raise ConnectionFailedError(SSHErrorKind.connection_lost, "")
+
+    monkeypatch.setattr(PlainProvider, "stored_sizes", lost)
+    _stored(machines_app)
+    machines_app.wait(lambda: not machines_app.screen.sizing.is_running)
+
+    assert machines_app.screen.stored_total.text.startswith("The sizes couldn't be read: ")
+    assert [(record.getMessage(), record.exc_info) for record in caplog.records] == [
+        ("The sizes on server couldn't be read: the connection was lost", None)
+    ]
+
+
+@pytest.mark.usefixtures("server")
+def test_runs_that_another_problem_hides_say_which(
+    machines_app: MachinesApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The connection works: Test connection wouldn't help."""
+
+    def broken(_provider: object) -> None:
+        msg = "the listing is broken"
+        raise ValueError(msg)
+
+    monkeypatch.setattr(PlainProvider, "stored_runs", broken)
+
+    assert _stored(machines_app) == []
+
+    text = machines_app.screen.stored_notice.text
+    assert text == "The runs couldn't be read: the listing is broken"
+
+
+def test_the_runs_are_read_again_once_the_test_reaches_the_machine(
+    machines_app: MachinesApp,
+    records: RunRecordTable,
+    server: Machine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The user has nothing to click, also when a later step fails. A test that fails reads none."""
+    runs = App(records, server)
+    run_id = runs.run("--steps", "1")
+    runs.wait_for(run_id, ExecutionState.completed)
+    monkeypatch.setenv("FAKE_SSH_FAIL", "refused")
+    assert _stored(machines_app) == []
+    screen = machines_app.screen
+    wanted: list[str] = []
+    screen.stored_runs_wanted.connect(wanted.append)
+    screen.machine_buttons.test.clicked.emit()
+    _test(machines_app)
+    assert wanted == []
+    monkeypatch.delenv("FAKE_SSH_FAIL")
+    Path(server.workspace.as_posix(), "file").touch()
+    monkeypatch.setattr(machines_app, "hooks", Hooks(probe=Command("false")))
+
+    screen.machine_buttons.test.clicked.emit()
+    connection = _test(machines_app)
+    machines_app.wait(lambda: not screen.reading.is_running)
+
+    assert isinstance(connection.steps.items[-1], CheckFailed)
+    assert [cells[0] for _, cells in screen.stored.rows(0, 9)] == [run_id]
+    assert wanted == ["server"]
+    screen.machine_buttons.test.clicked.emit()  # the runs show: nothing to read again
+    _test(machines_app)
+    assert wanted == ["server"]
+
+
+def test_runs_that_fail_after_the_test_let_the_app_in_are_read_once_more(
+    machines_app: MachinesApp, server: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read was slower than the test. It stops there: the second failure shows."""
+    tested = threading.Event()
+    reads: list[int] = []
+
+    def slow(_provider: object) -> None:
+        reads.append(1)
+        assert tested.wait(DEADLINE_S)
+        raise ConnectionFailedError(SSHErrorKind.timeout, "")
+
+    monkeypatch.setattr(PlainProvider, "stored_runs", slow)
+    screen = machines_app.screen
+    _select(screen, server.name)
+    screen.machine_buttons.test.clicked.emit()
+    _test(machines_app)
+    tested.set()
+
+    machines_app.wait(lambda: not screen.reading.is_running)
+
+    assert len(reads) == 2
+    assert screen.stored_notice.text.startswith("The runs couldn't be read: it didn't answer.")
+
+
+def _tab(screen: MachinesScreen) -> str:
+    """Return the title of the tab that shows."""
+    tab = screen.tabs.current_tab
+    assert tab is not None
+    return tab.title
+
+
+@pytest.mark.usefixtures("server")
+def test_test_connection_opens_its_tab_which_stays_for_another_machine(
+    machines_app: MachinesApp,
+) -> None:
+    """Its result goes with the selection, and doesn't come back: the user tests the next one."""
+    screen = machines_app.screen
+    _select(screen, "server")
+    assert _tab(screen) == "Stored runs"
+    screen.machine_buttons.test.clicked.emit()
+    assert _tab(screen) == "Test connection"
+    _test(machines_app)
+    assert screen.connection.title.text == "Test connection: server"
+    screen.tabs.current_index = 0
+    screen.machine_buttons.test.clicked.emit()  # again: its tab opens again
+    assert _tab(screen) == "Test connection"
+    _test(machines_app)
+
+    _select(screen, "local")
+
+    connection = screen.connection
+    assert _tab(screen) == "Test connection"
+    assert (connection.title.text, connection.steps.items) == ("", [])
+    assert connection.outcome.text == "Select a machine, then click “Test connection”."
+    assert not connection.versions.is_visible
+    _select(screen, "server")
+    assert connection.steps.items == []
+
+
+@pytest.mark.usefixtures("server")
+def test_a_test_that_goes_on_as_the_user_selects_another_machine_shows_nothing(
+    machines_app: MachinesApp,
+) -> None:
+    """ComposeUI hands over what a canceled job reports: it is about the other machine."""
+    screen, connection = machines_app.screen, machines_app.screen.connection
+    _select(screen, "server")
+    screen.machine_buttons.test.clicked.emit()
+    machines_app.wait(lambda: len(connection.steps.items) > 0)
+
+    _select(screen, "local")
+    assert connection.task.is_running
+    _test(machines_app)
+
+    assert connection.steps.items == []
+    assert connection.outcome.text == "Select a machine, then click “Test connection”."
+
+
+@pytest.mark.usefixtures("server")
+def test_what_a_test_reported_before_its_machine_is_left_shows_nothing(
+    machines_app: MachinesApp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A step on its way to the main thread, then an error: both are about the other machine."""
+    screen, connection = machines_app.screen, machines_app.screen.connection
+    reported, left = threading.Event(), threading.Event()
+
+    def broken(job: Job[object, CheckSucceeded], *_args: object) -> None:
+        job.report_progress(CheckSucceeded(CheckStep.ssh_client, Message("It is installed.")))
+        reported.set()
+        assert left.wait(DEADLINE_S)
+        msg = "broken"
+        raise ValueError(msg)
+
+    monkeypatch.setattr("composeui_hpc.app.login.check_connection", broken)
+    _select(screen, "server")
+    screen.machine_buttons.test.clicked.emit()
+    assert reported.wait(DEADLINE_S)
+    _select(screen, "local")
+    left.set()
+    _test(machines_app)
+
+    assert connection.steps.items == []
+    assert connection.outcome.text == "Select a machine, then click “Test connection”."
+
+
+@pytest.mark.parametrize(
+    ("edit", "read_again"), [("address", ["server"]), ("workspace", ["server"]), ("setting", [])]
+)
+def test_an_edit_of_the_machine_clears_its_test(
+    machines_app: MachinesApp, server: Machine, edit: str, read_again: list[str]
+) -> None:
+    """Its buttons would use the old settings; the runs are read again where they are now.
+
+    The versions that the test finds change nothing.
+    """
+    screen = machines_app.screen
+    _select(screen, "server")
+    screen.machine_buttons.test.clicked.emit()
+    assert _test(machines_app).steps.items != []  # its versions were saved meanwhile
+    wanted: list[str] = []
+    screen.stored_runs_wanted.connect(wanted.append)
+    if edit == "address":
+        edited = attrs.evolve(server, kind=SSH(address="elsewhere", cores=(0, 1)))
+    elif edit == "workspace":
+        edited = attrs.evolve(server, workspace=PurePosixPath("/elsewhere"))
+    else:
+        environment = attrs.evolve(server.environments[0], path=PurePosixPath("/elsewhere"))
+        edited = attrs.evolve(server, environments=(environment,))
+
+    screen.show([machines_app.local, edited])
+
+    assert wanted == read_again
+    assert screen.connection.steps.items == []
+    assert _tab(screen) == "Test connection"
+
+
+def test_the_test_of_a_machine_just_added_selects_it(
+    machines_app: MachinesApp, server: Machine
+) -> None:
+    """The app tests it at once: the table, the runs and the test are about one machine."""
+    screen = machines_app.screen
+    _select(screen, "local")
+
+    screen.machine_saved.emit(None, attrs.evolve(server, name="added"))
+
+    assert screen.selected_machine is not None
+    assert screen.selected_machine.name == "added"
+    assert screen.stored_title.text == "Runs on added"
+    assert _tab(screen) == "Test connection"
+    assert _test(machines_app).title.text == "Test connection: added"
+
+
+@pytest.mark.usefixtures("server")
+def test_a_login_reads_the_runs_and_leaves_the_tab_that_the_user_chose(
+    machines_app: MachinesApp, fake_ssh: Path
+) -> None:
+    """The user looks at the runs while the test that follows the login goes on."""
+    FakeSSH(fake_ssh).require_login(password="secret")  # noqa: S106 (the fake's)
+    screen, connection = machines_app.screen, machines_app.screen.connection
+    connection.can_log_in = True
+    _stored(machines_app)
+    assert screen.stored_notice.text.startswith("Log in to server to see its runs")
+    screen.machine_buttons.test.clicked.emit()
+    _test(machines_app)
+    connection.login.log_in.clicked.emit()
+    machines_app.wait(lambda: connection.answer.is_visible)
+    connection.answer.content.text = "secret"
+    connection.answer.accept()
+    screen.tabs.current_index = 0
+
+    _test(machines_app)
+    machines_app.wait(lambda: not screen.reading.is_running)
+
+    assert _tab(screen) == "Stored runs"
+    assert screen.stored_notice.text == "No run on this machine."
+
+
+@pytest.mark.usefixtures("server")
+@pytest.mark.parametrize("opens", [True, False], ids=["Open", "New"])
+def test_another_study_shows_no_old_test(
+    machines_app: MachinesApp, tmp_path: Path, *, opens: bool
+) -> None:
+    """A test that another study ends doesn't show "Testing…" for ever, nor does its study."""
+    screen, study = machines_app.screen, tmp_path / "study.machines"
+    _select(screen, "server")
+    screen.machine_buttons.test.clicked.emit()
+    _test(machines_app)
+    screen.machine_buttons.test.clicked.emit()
+    save_study(machines_app.main_view, None, study)
+
+    if opens:
+        open_study(machines_app.main_view, None, study)
+    else:
+        new_study(machines_app.main_view, None)
+
+    assert not screen.connection.task.is_running
+    assert screen.connection.steps.items == []
+    assert screen.connection.outcome.text == "Select a machine, then click “Test connection”."
+
+
+@pytest.mark.usefixtures("server")
+@pytest.mark.parametrize("opens", [True, False], ids=["Open", "New"])
+def test_another_study_keeps_the_machine_selected_with_its_runs(
+    machines_app: MachinesApp, tmp_path: Path, *, opens: bool
+) -> None:
+    """The study was saved on another machine: the table, the runs and the test stay on one."""
+    screen, study = machines_app.screen, tmp_path / "study.machines"
+    _stored(machines_app, "local")
+    save_study(machines_app.main_view, None, study)
+    _stored(machines_app)
+
+    if opens:
+        open_study(machines_app.main_view, None, study)
+    else:
+        new_study(machines_app.main_view, None)
+
+    assert screen.selected_machine is not None
+    assert screen.selected_machine.name == "server"
+    assert screen.stored_title.text == "Runs on server"
+    assert screen.stored_notice.text == "No run on this machine."
+    assert screen.stored_notice.is_visible
+    assert screen.machine_buttons.test.is_enabled
+    assert screen.machine_buttons.edit.is_enabled
+
+
+@pytest.mark.parametrize("reads", ["the runs", "the sizes"])
+def test_another_study_leaves_no_read_that_it_ended(
+    machines_app: MachinesApp, server: Machine, monkeypatch: pytest.MonkeyPatch, reads: str
+) -> None:
+    """Nothing reads any more: "Reading…" goes, and Refresh is there."""
+    release = threading.Event()
+
+    def held(*_args: object) -> None:
+        assert release.wait(DEADLINE_S)
+
+    method = "stored_runs" if reads == "the runs" else "stored_sizes"
+    monkeypatch.setattr(PlainProvider, method, held)
+    screen = machines_app.screen
+    _select(screen, server.name)
+    shown = screen.stored_notice if reads == "the runs" else screen.stored_total
+    machines_app.wait(lambda: shown.is_visible and shown.text == f"Reading {reads}…")
+
+    try:
+        new_study(machines_app.main_view, None)
+        assert not shown.is_visible
+        assert screen.stored_buttons.refresh.is_enabled
+    finally:
+        release.set()
 
 
 def test_a_machine_left_while_its_runs_are_read_shows_no_error(

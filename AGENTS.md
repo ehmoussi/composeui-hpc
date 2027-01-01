@@ -16,7 +16,7 @@ The command line, WSL and the other providers of `ROADMAP.md` are planned, not b
 - Install everything needed for development:
 
   ```bash
-  uv sync --group dev --extra ui   # ui: ComposeUI from PyPI, without a renderer
+  uv sync --group dev --extra ui   # ui: ComposeUI, without a renderer
   ```
 
 - Always run tools through `uv run` (or the `make` targets below), never a global Python.

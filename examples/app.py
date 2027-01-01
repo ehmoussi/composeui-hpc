@@ -46,7 +46,6 @@ from composeui_hpc.app.views import (
     RunTable,
     SendDialog,
     SubmissionPreview,
-    TestConnection,
     confirms_send,
 )
 
@@ -396,7 +395,6 @@ class MachinesPage(cui.PageView):
     web = cui.WebPage(width=cui.PageWidth.WIDE)
 
     machines: MachinesScreen = Factory(MachinesScreen)
-    connection: TestConnection = Factory(TestConnection)
 
 
 @cui.define_view
@@ -787,7 +785,9 @@ class ExampleApp:
             lambda runs: self._then_read(self.jobs.remove_retrieved(runs))
         )
         screen.take_over_clicked.connect(self.take_over)
-        connection = self.main_view.pages.machines.connection
+        connection = screen.connection
+        # not on the web: the connection is the server's, and every user of the app would use it
+        connection.can_log_in = cui.current_backend() is not cui.RendererType.WEB
         connection.versions_found.connect(self.save_versions)
         connection.cores_found.connect(screen.show_cores)
         self.model.runs.records.changed.connect(self.show_machines)
@@ -845,7 +845,7 @@ class ExampleApp:
 
     def test(self, machine: hpc.Machine) -> None:
         """Test the connection to a machine, with the fake solver's checks."""
-        self.main_view.pages.machines.connection.start(machine, self.hooks)
+        self.machines_screen.connection.start(machine, self.hooks)
 
     def save_versions(self, name: str, versions: dict[str, str]) -> None:
         """Save the versions that Test connection found.

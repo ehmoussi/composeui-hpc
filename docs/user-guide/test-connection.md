@@ -297,13 +297,17 @@ message and the help of each kind:
 | `login_needed` | "{machine} needs you to log in: no connection to it is open." | Log in again from the app: see [Log in with a password or a code](#log-in-with-a-password-or-a-code) |
 | `key_locked` | "The key is locked by a passphrase, and no agent holds it unlocked." | `ssh-add`. On Windows, first start the "OpenSSH Authentication Agent" service |
 | `key_permissions` | "ssh ignores the key: other users can read its file." | `chmod 600 <key>`. On Windows, the `icacls` command that removes the other users |
-| `host_unknown` | "The host key of {machine} is unknown: ssh never accepts one alone." | `ssh <target>` in a terminal: check the key with the administrator, and accept it |
+| `host_unknown` | "This computer has never connected to {machine}." | `ssh <target>` in a terminal: check the key with the administrator, and accept it |
 | `host_changed` | "The host key of {machine} has changed. This can be an attack." | Ask the administrator before `ssh-keygen -R <host>` |
 | `name_not_found` | "The name of {machine} wasn't found: {target}." | Check the machine's address, the network or VPN, and `~/.ssh/config` |
 | `timeout` | "{machine} didn't answer." | The same |
 | `refused` | "{machine} refused the connection: no SSH server answers on its port." | The same |
 | `connection_lost` | "The connection to {machine} was lost." | The same |
 | `unknown` | "ssh couldn't reach {machine}." | `ssh <target>` in a terminal, to see more |
+
+When your app shows the login's buttons, `login_refused`, `login_needed` and `host_unknown` give a
+warning that names the button to click, without this help. See
+[the login's buttons](app-views.md#log-in-and-install-a-key-from-test-connection).
 
 Some actions of the help are yours to do by hand:
 
@@ -330,7 +334,9 @@ Three more points:
 
 ## Log in with a password or a code
 
-Some servers and clusters take no key alone: they ask for a password, a one-time code, or both. Call
+Some servers and clusters take no key alone: they ask for a password, a one-time code, or both. In a
+ComposeUI app, the view `TestConnection` has the buttons for it: see [Log in and install a key from
+Test connection](app-views.md#log-in-and-install-a-key-from-test-connection). Elsewhere, call
 `open_connection` when the user asks to log in, such as with a button. It gives your function each
 question of `ssh`, and keeps the connection open for the commands that follow:
 

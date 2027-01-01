@@ -52,8 +52,9 @@ there rather than here. Its choices that cost a day to find:
 - **`requires-python = ">=3.9"`**, and `.python-version` at `3.9`, so that you develop on the
   oldest version. CI runs each Python from 3.9 to 3.15, and 3.9.16 for the tar refusal (§21).
 - **The base dependencies are `attrs`, `cattrs` and `typing-extensions` only.** ComposeUI comes in
-  the `ui` extra, or with a renderer in `web`, `pyside6` or `tui`, from PyPI, below its next minor
-  version (§5, §17).
+  the `ui` extra, or with a renderer in `web`, `pyside6` or `tui`, below its next minor version
+  (§5, §17). `[tool.uv.sources]` takes a commit of its repository while the code needs a change that
+  no release has.
 - **Ruff selects `ALL`, with lines of 100 characters.** It ignores `UP007` and `UP045`: keep
   `Optional[...]` and `Union[...]` in the `attrs` classes, because `cattrs` evaluates their
   annotations at run time, and `X | Y` fails there on 3.9.
@@ -1877,14 +1878,32 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
 - Tests: `tests/app/test_views.py` shows records written by the test in `RunTable`, and the
   fake solver's log in `RunLog`, in a main view that no toolkit shows.
 - `MachinesScreen` and `TestConnection` (done, in `app/views/machines.py` and
-  `app/views/connection.py`). The screen emits `machine_saved`, `machine_removed`,
-  `test_clicked`, `stored_runs_wanted`, `remove_runs_clicked`, `remove_retrieved_clicked` and
-  `take_over_clicked`; the app gives it `show(machines, holding)` and
-  `read_stored(provider)`. `TestConnection.start(machine)`
-  runs `check_connection` in a task, and emits `versions_found`, and `cores_found` for a machine
-  without a core list. `MachinesScreen.show_cores` keeps those cores for the session, not in
-  `machines.json`: the "Cores" column shows `all — 0-5` while the machine keeps the kind and
-  the address that it was tested with.
+  `app/views/connection.py`). The screen emits `machine_saved`, `machine_removed`, `test_clicked`,
+  `stored_runs_wanted`, `remove_runs_clicked`, `remove_retrieved_clicked` and `take_over_clicked`;
+  the app gives it `show(machines, holding)` and `read_stored(provider)`. Its `connection` is a
+  `TestConnection`, in a tab.
+  `TestConnection.start(machine)` runs `check_connection` in a task, through `use_connection` of
+  `app/login.py`, and emits `versions_found`, and `cores_found` for a machine without a core list.
+  `MachinesScreen.show_cores` keeps those cores for the session, not in `machines.json`: the "Cores"
+  column shows `all — 0-5` while the machine keeps the kind and the address that it was tested with.
+- With `can_log_in`, `TestConnection` also logs in, installs a key and disconnects, through
+  `app/login.py` (§8). Its orders are those of `specs/LoginScreen.tla`. One task does these and the
+  test: the newer replaces the other. The job reports each question as an `AskedQuestion`, which
+  holds its own answer: an answer can't reach the question that comes next.
+- Pitfall: ComposeUI still hands the main thread what a canceled job reported before the cancel. So
+  the view looks at `is_canceled` before it shows a question.
+- Pitfall: an exception keeps the frames that it crossed, with what the user typed, and ComposeUI
+  logs the one that a job raises. So `use_connection` returns a `LoginFailed` with the text alone.
+- Pitfall: a login that failed or stopped can leave the connection open, such as when the key can't
+  be installed. So the job asks `ssh` at its end, and the buttons show what it answers.
+- Pitfall: a job canceled as the user selects another machine still reports its steps and its end.
+  So `clear_test` leaves the view without a machine, and the view then shows nothing. A result of
+  the machine before, with its "Disconnect", would look like the new one's.
+- Pitfall: `SimpleQueue.get(timeout=0)` now and then waits for ever, on Python 3.9 and 3.10: about
+  once in 20,000 calls. A login that the user stops would keep its thread and its `ssh`. Call
+  `get_nowait()`.
+- Pitfall: Qt's field keeps the line break of a password that the user pastes. The view removes it,
+  as the answer of `ssh` is one line.
 - The stored runs are one table, `StoredRow`, sorted by folder: `StoredRuns.runs` and
   `StoredRuns.unreadable` in their place by time, with a "Problem" column.
 - The screen reads the sizes in a second task, `sizing`, which starts once the runs show. Its
@@ -1948,10 +1967,12 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   the text is written: set after, it passes without the fix.
 - Pitfall: a list of a `ListView` is not study data. The help's command fields are editable
   `InputView`s there: ComposeUI has no field that can be selected and not edited (§2).
-- Tests: `tests/app/test_machine_views.py`, with the app of `tests/app/machines.py`, runs the
-  screen and Test connection over the fake `ssh`: the steps and their roles, a warning's
-  command, a stop, the dialog's checks, a refusal while runs hold the machine, export and
-  import, and the stored runs' actions. `tests/app/test_jobs.py` owns remove and take over.
+- Tests: `tests/app/test_machine_views.py`, with the app of `tests/app/machines.py`, runs the screen
+  and Test connection over the fake `ssh`: the steps and their roles, a warning's command, a stop,
+  the dialog's checks, a refusal while runs hold the machine, export and import, and the stored
+  runs' actions. `tests/app/test_login_views.py` owns the logins from Test connection, and
+  `tests/sshd/test_login_views.py` runs one on a real `sshd`. `tests/app/test_jobs.py` owns remove
+  and take over.
 - `SendDialog`, `RetrieveDialog` and `RemoteFiles` (done, in `app/views/transfers.py`), and
   Retrieve… in `RunTable`. The dialogs are ComposeUI `ContentDialogView`s: a check refuses a
   stale run, and `accepting` emits the signal. The files of a choice are a `RecordTableView`
