@@ -944,6 +944,13 @@ cancels the read.
   click “Test connection”." It is no error: each new machine starts there. Other failures of `ssh`
   show their reason in red, such as "it didn't answer". The app's log gets a line for each, without
   a traceback. The screen asks for the runs again once the test logs in.
+- **The screen asks for the runs again by itself** when one of its runs starts, is retrieved or
+  leaves the machine: call `show` at each change of the records, as `App.__init__` does above.
+  Between two reads, the state shown can be late: the run table follows a run live. When the machine
+  doesn't answer, the screen waits for "Refresh".
+- **An empty list says why:** "No run folder on server now. A run leaves the machine once its
+  results are on your computer." The run table still has the run. Without `remove_after_retrieval`,
+  it says "No run on this machine."
 - **One table shows the run folders, sorted by name:** by label, then by date. A folder that can't
   be read, such as one from a newer version, has its reason in the "Problem" column. So does a run
   that can't start yet, such as on a full disk: it shows "Can't start yet". The run folder keeps the

@@ -1177,7 +1177,8 @@ class MachinesScreen(VerticalView):
     - ``test_clicked`` gives the machine to test: the app calls ``connection.start``, which opens
       the tab. Give ``show_cores`` what the test found.
     - ``stored_runs_wanted`` gives the machine whose runs to read: the app calls
-      ``read_stored`` with its provider. It comes again once a test logs in, when ``ssh`` failed.
+      ``read_stored`` with its provider. It comes again once a test logs in, when ``ssh`` failed,
+      and when the runs given to ``show`` say that one started, was retrieved or left the machine.
     - ``remove_runs_clicked`` and ``take_over_clicked`` give the runs to remove, once the
       user confirms, and the run to take over.
     - ``remove_retrieved_clicked`` gives the runs of "Remove all retrieved", once the user
@@ -1332,6 +1333,10 @@ class MachinesScreen(VerticalView):
         #: whether the runs are being read; whether they couldn't be, as ``ssh`` failed; and
         #: whether the machine let Test connection in since that read started
         self._reads = self._unread = self._lets_in = False
+        #: whether the runs changed while they were being read: that read can have missed it
+        self._reads_again = False
+        #: the runs that the app followed there as that read started
+        self._followed_at_read: frozenset[str] = frozenset()
         self.connection.task.changed.connect(self._test_changed)
         self.connection.task.progress_reported.connect(self._step_ended)
         self.connection.task.finished.connect(self._test_ended)
@@ -1412,6 +1417,7 @@ class MachinesScreen(VerticalView):
         self._cannot_start_yet = reasons
         before, self._machines = self._machines, {machine.name: machine for machine in machines}
         self._clear_edited(before)
+        provider, listed = self._provider, self._listed()
         self._holding = {name: tuple(runs) for name, runs in (holding or {}).items() if runs}
         self._retrieved = {name: frozenset(runs) for name, runs in (retrieved or {}).items()}
         self._followed = {name: frozenset(runs) for name, runs in (followed or {}).items()}
@@ -1421,6 +1427,28 @@ class MachinesScreen(VerticalView):
             self._show_runs(self._stored_runs)
         self._update_stored_buttons()
         self._show_total()  # the machine's workspace_warn_gb may have changed
+        if provider is self._provider:  # else another read has just started
+            self._read_if_changed(listed)
+
+    def _listed(self) -> tuple[frozenset[str], frozenset[str]]:
+        """Return the attempts that the app follows on the machine shown, and those retrieved."""
+        name = self._stored_machine or ""
+        return self._followed.get(name, frozenset()), self._retrieved.get(name, frozenset())
+
+    def _read_if_changed(self, before: tuple[frozenset[str], frozenset[str]]) -> None:
+        """Read the runs again when one started, was retrieved or left the machine since ``before``.
+
+        A run is followed before its folder is there: while the list misses it, each change of the
+        records reads again, unless the machine couldn't be reached.
+        """
+        now = self._listed()
+        folders = {row.folder for row in self._stored_source.records}
+        if now == before and (self._unread or now[0] <= folders):
+            return
+        if self._reads:
+            self._reads_again = True
+        else:
+            self.refresh()
 
     def show_cores(self, machine: Machine, cores: tuple[int, ...]) -> None:
         """Show ``cores`` as those that ``machine``, as tested, lets the account use.
@@ -1466,6 +1494,7 @@ class MachinesScreen(VerticalView):
         self.stored_notice.text = self.tr("Reading the runs…")
         self.stored_notice.is_visible = True
         self._reads, self._unread, self._lets_in = True, False, False
+        self._reads_again, self._followed_at_read = False, self._listed()[0]
         self.reading.start_latest(provider)
 
     def refresh(self) -> None:
@@ -1615,13 +1644,37 @@ class MachinesScreen(VerticalView):
         if isinstance(stored, ConnectionFailedError):
             self._show_unreachable(stored.kind)
             return
+        # a run that left meanwhile was read as its folder went: its state can be wrong
+        left = self._followed_at_read - self._listed()[0]
+        stored = StoredRuns(
+            runs=tuple(run for run in stored.runs if run.ref.folder.name not in left),
+            unreadable=tuple(f for f in stored.unreadable if f.ref.folder.name not in left),
+        )
         self._show_runs(stored)
         self.stored_notice.role = TextRole.BODY
-        self.stored_notice.text = self.tr("No run on this machine.")
+        self.stored_notice.text = self._no_run()
         self.stored_notice.is_visible = not stored.runs and not stored.unreadable
+        if self._reads_again:
+            self.refresh()
+            return
         # after the runs, over the connection that they opened; a machine that doesn't answer
         # says so once
         self._read_sizes()
+
+    def _no_run(self) -> str:
+        """Return what shows without a run: a run that ended is no longer there by default."""
+        machine = self._machines.get(self._stored_machine or "")
+        if machine is None or not machine.remove_after_retrieval:
+            return self.tr("No run on this machine.")
+        if isinstance(machine.kind, Local):
+            return self.tr(
+                "No run folder on this computer now. The folder of a run goes once its results "
+                "are retrieved."
+            )
+        return self.tr(
+            "No run folder on {name} now. A run leaves the machine once its results are on your "
+            "computer."
+        ).format(name=machine.name)
 
     def _read_sizes(self) -> None:
         """Read the sizes, after the read that goes on, if any.

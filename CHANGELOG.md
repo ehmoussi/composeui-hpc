@@ -74,6 +74,9 @@ release until version 1.0.
   the runs of another. Runs that can't be read say why in plain words, and are read again once Test
   connection logs in. A machine that only needs a login shows a warning that asks to log in, not an
   error, and your app's log gets a line instead of a traceback.
+- **The runs stored on a machine are read again by themselves** when one of your runs starts there, is
+  retrieved or leaves it, once your app calls `MachinesScreen.show` at each change of the records. An
+  empty list says that a run leaves the machine once its results are on your computer.
 - **`TestConnection.task.result` is no longer the tuple of the steps,** as the task also logs in.
   Read the steps in `connection.steps.items`.
 - **A machine's `kind` can be `hpc.Slurm`, which has no `cores`.** Check the kind before you read
