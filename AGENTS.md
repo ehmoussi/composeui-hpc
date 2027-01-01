@@ -176,15 +176,18 @@ When a change needs a TLA+ spec, start with the spec, without being asked: befor
 and the tests. The model checker then finds a wrong order of events while the design is still easy
 to change.
 
+- **Check the need in the code before you propose a plan,** never from the request alone. Unless the
+  change is one of those below that need none, do the check of the `state-machines` skill.
 - **A change needs a spec** when several actors read or change the same state, and a wrong order of
-  their steps can lose results, start a run twice, show a wrong state, or leave a file, a process or
-  a booking behind. An actor can be an app, a computer, a job, a run, its cancel, or the cleanup or
-  the retry that follows a crash or a dropped connection.
-- **It needs none** for a pure function, a view or a text. For the other cases, and when you
-  hesitate, the `state-machines` skill says how to decide.
+  their steps can lose results, start a run twice, show a wrong state, send a secret to the wrong
+  place, or leave a file, a process or a booking behind. An actor can be an app, a computer, a job,
+  a run, its cancel, or the cleanup or the retry that follows a crash or a dropped connection.
+- **It needs none** for a pure function, a text, or a view that only shows a state. A view that
+  starts or cancels a job, or that asks the user something, needs the check.
 - **A draft needs no approval.** Load the `state-machines` skill to write it. The plan then says
-  what the spec checks and which wrong orders the checker found. When the change touches code that
-  holds state over time and needs no spec, the plan says why in one line.
+  what the spec checks and which wrong orders the checker found. When the change needs no spec, the
+  plan gives the worst order that you looked for and what prevents it, or says that the change is
+  one of those that need none.
 
 ## Plan before you change the code
 

@@ -87,15 +87,36 @@ in front of you.
 
 ## Decide whether it needs a TLA+ spec
 
+Check the need in the code before you propose a plan. The request alone, or the size of the change,
+does not show it:
+
+1. **Name the actors.** Search for each reader and each writer of the state that the change touches:
+   its files, its fields and its functions. Count a crash, a dropped connection, and the cleanup or
+   the retry that follows. Count each job, and the person too: they click twice, cancel, open
+   another study or change the machine while a job runs.
+2. **Look for a wrong order.** Write the order of their steps that would have the worst effect, as
+   if no lock or rename prevented it. Then read the code that prevents it. A lock or an atomic
+   rename does not remove the need for a spec: the spec checks that it is enough. A single thread
+   that no interruption leaves half done removes it.
+3. **Look for a spec that models this code,** in [specs.md](specs.md#what-each-spec-models). If the
+   change alters the steps or their order, the answer is yes: that spec changes first. A spec
+   answers for its own actors only. When the change adds one, such as a screen that calls code
+   already modeled, do steps 1 and 2 for what the new actor exchanges with the others.
+4. **Give the result in the plan.** Without a spec, give the actors, the worst order that you found,
+   and the code that makes it harmless. With one,
+   [specs.md](specs.md#write-a-spec) says what the plan says.
+
+Then decide:
+
 - **A change needs a spec** when several actors read or change the same state, and a wrong order of
-  their steps can lose results, start a run twice, show a wrong state, or leave a file, a process or
-  a booking behind. The actors can be two apps, two computers, two jobs of an app, or a run and its
-  cancel. They can also be one process that a crash or a dropped connection interrupts, and the
-  cleanup or the retry that comes after it. For example, a cleanup removes a file that a run is
-  about to read.
-- **It needs none** for a pure function, a view, a text, or a state that a single thread reads and
-  changes and that no interruption leaves half done. Nor does a change to code that a spec models,
-  when the steps and their order stay the same.
+  their steps can lose results, start a run twice, show a wrong state, send a secret to the wrong
+  place, or leave a file, a process, a connection or a booking behind. The actors can be two apps,
+  two computers, two jobs of an app, a person and a job, or a run and its cancel. They can also be
+  one process that a crash or a dropped connection interrupts, and the cleanup or the retry that
+  comes after it. For example, a cleanup removes a file that a run is about to read.
+- **It needs none** for a pure function, a text, a view that only shows a state, or a state that a
+  single thread reads and changes and that no interruption leaves half done. Nor does a change to
+  code that a spec models, when the actors, the steps and their order stay the same.
 - **When you hesitate, look at the table:** the change needs a spec when a "cannot happen" or an
   "ignore" relies on an order between actors, and a wrong answer there has one of the effects above.
 
