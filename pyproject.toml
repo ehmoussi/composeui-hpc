@@ -54,6 +54,11 @@ web = ["composeui[web]>=0.7.0,<0.8"]
 pyside6 = ["composeui[pyside6]>=0.7.0,<0.8"]
 tui = ["composeui[tui]>=0.7.0,<0.8"]
 
+# ComposeUI's password field and window size are in no release yet: take the next one from PyPI once
+# it is out, and raise the lower bounds above, before the next release of ComposeUI HPC
+[tool.uv.sources]
+composeui = { git = "https://github.com/ehmoussi/composeui", rev = "953b1d28f32323b6db9c976bf004c2868d77ff80" }
+
 [dependency-groups]
 dev = [
     "hypothesis>=6.141.1",
@@ -65,6 +70,10 @@ dev = [
     "pytest-xdist>=3.8.0",
     "ruff>=0.17.6",
     "ty>=1.2.0",
+    # ComposeUI's web page (tests/app/test_page_locks.py) imports them; its `web` extra sets their
+    # versions
+    "python-multipart>=0.0.20",
+    "starlette>=0.49.3",
 ]
 # the screenshots of the views (`make screenshots`): Chromium through Playwright, for the web and
 # for Textual's SVG (`uv run --group screenshots playwright install chromium` once). ComposeUI's
