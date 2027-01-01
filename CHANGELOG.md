@@ -58,6 +58,8 @@ release until version 1.0.
   version in the menu "Documentation version". The pages of `main` describe changes that no release
   has yet. A coding agent finds the right page with the site's index,
   <https://ehmoussi.github.io/composeui-hpc/llms.txt>.
+- **An image of the documentation site changes its size** once a click opened it, with the wheel,
+  the + and - keys or the buttons. A drag moves it.
 - **A skill for coding agents** gives your agent a whole script and the rules of the library:
   [Using a coding agent](https://ehmoussi.github.io/composeui-hpc/user-guide/coding-agents.html)
   says how to install it.

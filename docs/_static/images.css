@@ -1,27 +1,70 @@
-/* The popup of an image: the image at its own size, at most the window's. */
+/* The popup of an image (images.js): it fills the window, over the darkened page. */
 .image-popup-link {
   cursor: zoom-in;
 }
 
 .image-popup {
-  max-width: 95vw;
-  max-height: 95vh;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
   padding: 0;
   border: none;
-  border-radius: 0.5rem;
-  background: transparent;
-  box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.7);
-  cursor: zoom-out;
+  background: rgba(0, 0, 0, 0.7);
 }
 
-/* the page behind, darkened by the popup's own shadow: a backdrop isn't drawn everywhere */
 .image-popup::backdrop {
   background: transparent;
 }
 
-.image-popup img {
-  display: block;
-  max-width: 95vw;
-  max-height: 95vh;
-  object-fit: contain;
+.image-popup-view {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+  outline: none;
+  cursor: zoom-out;
+  /* a drag moves the image, and must not select it */
+  scrollbar-width: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* auto margins center the image, and keep its edges in reach when it is larger than the window */
+.image-popup-view img {
+  flex: none;
+  height: auto;
+  max-width: none;
+  margin: auto;
+  cursor: grab;
+}
+
+/* the page's background, under a diagram that has none; a screenshot keeps its round corners */
+.image-popup-view img[src$=".svg"] {
+  background: var(--color-background-primary, Canvas);
+}
+
+.image-popup-view img:active {
+  cursor: grabbing;
+}
+
+.image-popup-buttons {
+  position: absolute;
+  top: 0.75rem;
+  right: 0.75rem;
+  display: flex;
+  gap: 0.25rem;
+}
+
+.image-popup-buttons button {
+  width: 2.5rem;
+  height: 2.5rem;
+  border: 1px solid rgba(255, 255, 255, 0.4);
+  border-radius: 0.5rem;
+  background: #141615;
+  color: #f1f3f0;
+  font-size: 1.25rem;
+  line-height: 1;
+  cursor: pointer;
 }
