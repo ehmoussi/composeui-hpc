@@ -31,10 +31,12 @@ from composeui.core.view import (
     FormFolderPathInputView,
     HorizontalView,
     LabelView,
+    PageWidth,
     RecordTableView,
     T,
     TextRole,
     VerticalView,
+    WebDialog,
     child,
     define_view,
 )
@@ -157,6 +159,7 @@ class SendDialog(ContentDialogView[SendChoice]):
     def __attrs_post_init__(self) -> None:
         """Name the dialog, and follow the boxes."""
         super().__attrs_post_init__()
+        self.web = WebDialog(width=PageWidth.WIDE)
         self.title = T("Send the inputs?")
         self.accept_text = T("Send")
         self.content.files.cell_edit_applied.connect(lambda *_: self._show_total())
@@ -252,6 +255,7 @@ class RetrieveDialog(ContentDialogView[RetrieveChoice]):
     def __attrs_post_init__(self) -> None:
         """Name the dialog, build the reading task, and check the choice."""
         super().__attrs_post_init__()
+        self.web = WebDialog(width=PageWidth.WIDE)
         self.title = T("Choose the files to retrieve")
         self.accept_text = T("Retrieve")
         files = self.content.files

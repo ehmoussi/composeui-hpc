@@ -16,10 +16,12 @@ from composeui.core.view import (
     OMIT,
     ContentDialogView,
     LabelView,
+    PageWidth,
     T,
     TextEditorView,
     TextRole,
     VerticalView,
+    WebDialog,
     child,
     define_view,
 )
@@ -40,7 +42,15 @@ class PreviewContent(VerticalView):
     """What the preview says of the script, and the script, to read and copy."""
 
     notice: LabelView = child(LabelView, role=TextRole.CAPTION)
-    script: TextEditorView = child(TextEditorView, is_read_only=True, export_filename="run.sh")
+    script: TextEditorView = child(
+        TextEditorView,
+        is_read_only=True,
+        export_filename="run.sh",
+        # 25 rows in a terminal. Without it, Qt opens the dialog small, and a terminal shows the
+        # buttons below the screen
+        height=400,
+        can_enlarge=True,  # with a height, it doesn't follow its window on Qt
+    )
 
 
 @define_view
@@ -65,6 +75,7 @@ class SubmissionPreview(ContentDialogView[PreviewContent]):
     def __attrs_post_init__(self) -> None:
         """Name the dialog, and check the request before it runs."""
         super().__attrs_post_init__()
+        self.web = WebDialog(width=PageWidth.FULL)
         self.title = T("Preview of the run")
         self.accept_text = T("Run")
         self.reject_text = T("Close")

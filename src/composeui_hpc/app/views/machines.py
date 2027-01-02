@@ -36,6 +36,7 @@ from composeui.core.view import (
     FormView,
     HorizontalView,
     LabelView,
+    PageWidth,
     SelectionMode,
     SourceTableView,
     T,
@@ -45,6 +46,7 @@ from composeui.core.view import (
     TextRole,
     TypedFormDialogView,
     VerticalView,
+    WebDialog,
     child,
     define_view,
 )
@@ -911,6 +913,7 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
     def __attrs_post_init__(self) -> None:
         """Check that the name is free, and the environments' names and folders."""
         super().__attrs_post_init__()
+        self.web = WebDialog(width=PageWidth.WIDE)
         self.accept_text = T("Save")
         self.add_check(self._name_is_free, self.form.name.text_edited)
         self.add_check(self._environments_refused)

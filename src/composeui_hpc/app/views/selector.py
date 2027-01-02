@@ -23,10 +23,12 @@ from composeui.core.view import (
     ContentDialogView,
     HorizontalView,
     LabelView,
+    PageWidth,
     RecordTableView,
     T,
     TextRole,
     VerticalView,
+    WebDialog,
     child,
     define_view,
 )
@@ -162,6 +164,7 @@ class MachineSelector(ContentDialogView[MachineChoice]):
     def __attrs_post_init__(self) -> None:
         """Name the dialog, build the checking task, and check the choice."""
         super().__attrs_post_init__()
+        self.web = WebDialog(width=PageWidth.WIDE)
         self.title = T("Choose a machine")
         self.accept_text = T("Choose")
         content = self.content
