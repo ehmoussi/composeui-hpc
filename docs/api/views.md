@@ -20,4 +20,6 @@
 .. automodule:: composeui_hpc.app.views.preview
 
 .. automodule:: composeui_hpc.app.views.details
+
+.. automodule:: composeui_hpc.app.views.attempts
 ```

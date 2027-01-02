@@ -12,7 +12,7 @@ import attrs
 import pytest
 
 from composeui_hpc.app import LogReports, LogText, stream_log
-from composeui_hpc.app.views.details import detail_rows
+from composeui_hpc.app.views.attempts import AttemptRow
 from composeui_hpc.runner.model import Command, ExecutionState, Slurm, TransferState
 from composeui_hpc.runner.reports import Progress
 from composeui_hpc.testing import fake_slurm
@@ -58,16 +58,17 @@ def cluster(
 def test_a_run_waits_in_slurm_s_queue_then_its_results_come_back(
     cluster: App, slurm: FakeSlurm
 ) -> None:
-    """The record is ``pending``, and its details give SLURM's reason; the study gets its files."""
+    """The record is ``pending``, its attempt gives SLURM's reason, and the study gets its files."""
     slurm.hold("QOSMaxCpuPerUserLimit")
 
     run_id = cluster.run()
     state = cluster.wait_for(run_id, ExecutionState.pending)
-    rows = {str(row.name): str(row.value) for row in detail_rows(cluster.records.get(run_id))}
+    attempt = AttemptRow.of(cluster.records.get(run_id))
     slurm.go()
 
     assert state.reason == "SLURM: QOSMaxCpuPerUserLimit"
-    assert (rows["Execution"], rows["Reason"]) == ("Pending", state.reason)
+    reasons = [row.value for row in attempt.details if row.name == "Reason"]
+    assert (attempt.execution, reasons) == ("Pending", [state.reason])
     cluster.wait_for(run_id, ExecutionState.completed)
     cluster.wait_for_transfer(run_id, TransferState.retrieved)
     assert cluster.case is not None

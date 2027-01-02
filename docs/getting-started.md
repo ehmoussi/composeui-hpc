@@ -325,7 +325,7 @@ server step by step, and says what to do at each failure.
 
 The reference app, [`examples/app.py`](../examples/app.py), runs the same fake solver from a
 ComposeUI app. It shows every view of the app layer: the run table, the log, the progress and
-the details of a run, its files, and the Machines page. Its code is the wiring that
+the details of a run, its attempts, its files, and the Machines page. Its code is the wiring that
 [In a ComposeUI app](user-guide/app.md) describes, in one file: start from it for your own app.
 
 The images below show the app on the web. Qt and Textual show the same views. On Linux and
@@ -433,16 +433,19 @@ The solver's settings play the cases that an app must handle:
 - **A time limit shorter than the steps**, in the resources, makes the run `timeout`.
 - **More memory used than the memory limit** makes the machine kill the run. In a cgroup of the
   machine's `memory_cgroup`, the run is then `out_of_memory`. Under `systemd-run --user`, it is
-  `failed`. Without either, the run isn't capped, and the **Details** tab says so.
+  `failed`. Without either, the run isn't capped, and the **Attempts** tab says so.
 
-Set **Exit code** to 3, then start a run. Once it has failed, select it. The **Details** tab
-shows each attempt, and why the run ended.
+Set **Exit code** to 3, then start a run. Once it has failed, select it. The **Attempts** tab
+shows each attempt, and why it ended.
 
-![The details of a run that failed twice](images/run-details-web.png)
+![The attempts of a run that failed twice](images/run-attempts-web.png)
 
 Click **Retry…**. Change its resources, such as the time limit, then click **Continue**. The
-run's next attempt starts on the same machine, with the case folder as it is now.
-**Run again on…** starts a new run from the same request, on the machine that you choose.
+run's next attempt starts on the same machine, with the case folder as it is now. The **Log** and
+**Progress** tabs then have a list of the attempts, to see an earlier one again.
+
+In the **Details** tab, **Run again on…** starts a new run from the same request, on the machine
+that you choose.
 
 ### 8. Add a server
 

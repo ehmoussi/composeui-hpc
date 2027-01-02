@@ -1596,14 +1596,17 @@ renderer's:
   the number of its last attempt, the machine, the environment, the cores, the execution,
   transfer and connection states each in a column, and the time the state was last read.
   "Cancel run" acts on the run selected.
-- **`RunDetails`**: the request, the attempts, the execution, transfer and connection states and
-  the native state, with "Cancel run", Retry and "Run again on…", and Retrieve for the attempt
-  selected.
+- **`RunDetails`**: who started the run, where, its command and its inputs, with "Cancel run",
+  "Abandon run…", "Follow again" and "Run again on…".
+- **`RunAttempts`**: a table of the run's attempts, with their resources, their execution state and
+  their transfer state, and Retry. Each row opens on the details of its attempt, such as its
+  folder, its native state and its reason, with its log and its Retrieve.
 - **`RunLog`**: a `ConsoleView` of the run's log, with "Connection lost, reconnecting…", read
   from its retrieved copy once the run folder is gone. It leaves out the lines in which the solver
-  reports its progress and its metrics.
-- **`RunProgress`**: what the solver of the run selected reports in its log: a `ProgressBarView`
-  when it gives its total, and a `ChartView` with a curve per metric (section 19).
+  reports its progress and its metrics. A run tried again has a list of its attempts, for the one
+  to show: the last one, until the user chooses another.
+- **`RunProgress`**: what the solver reports in this log, with the same list of attempts: a
+  `ProgressBarView` when it gives its total, and a `ChartView` with a curve per metric (section 19).
 - **`TransferDialogs`**: the size confirmation before sending, and the file choice before
   retrieving.
 - **`RemoteFiles`**: the files left on the machine, each with a box, with "Retrieve", and "Fetch a
@@ -1725,6 +1728,9 @@ from the first version:
   person opens with a password or a code (section 8): the user can close each one that stays open,
   and once a person had to answer, no command tries to log in by itself. `LoginScreen.tla` holds the
   questions that Test connection shows: each answer goes to the question that the user read.
+  `AttemptLog.tla` holds the log of a run tried again, as the views read it (section 14): the
+  attempt that the user chose stays until a later one comes, and no view says that a log is gone
+  while its attempt is sent.
   `RunEnd.tla` holds the end of a run, by itself, at its time limit or by cancels, and the state
   that shows it (sections 9 and 13): a run that succeeded never shows `canceled`, and one that its
   time limit ended shows `timeout`, also when `run.sh` is killed. In both cases, the command gets

@@ -281,9 +281,9 @@ def make_study() -> Study:
     driver.transfer(study.retrieved, hpc.TransferState.retrieved)
     study.failed = driver.run(steps=2, step_time=0.1, exit_code=3)
     driver.transfer(study.failed, hpc.TransferState.retrieved)
-    # Retry… in its details, with a time limit: it fails again, as its case does
+    # Retry… under its attempts, with a time limit: it fails again, as its case does
     driver.select(study.failed, 0)
-    driver.main_view.pages.runs.tabs.details.details.buttons.retry.clicked.emit()
+    driver.main_view.pages.runs.tabs.attempts.attempts.buttons.retry.clicked.emit()
     driver.main_view.resources.content.time_limit.value = 3600
     driver.main_view.resources.accept()
     driver.wait(lambda: driver.record(study.failed).attempt.number > 1)
@@ -341,9 +341,16 @@ def _runs(driver: Driver, study: Study) -> None:
     driver.select(study.going_on, 2)
 
 
+def _log(driver: Driver, study: Study) -> None:
+    # the first of its two attempts, as its "Log…" shows it
+    driver.select(study.failed, 1)
+    table = driver.main_view.pages.runs.tabs.attempts.attempts.table
+    table.log_clicked.emit(table.records[0].name)
+
+
 def _progress(driver: Driver, study: Study) -> None:
     # not the run that goes on: its residual falls too low for a readable axis
-    driver.select(study.retrieved, 1)
+    driver.select(study.retrieved, 3)
 
 
 def _log_gone(driver: Driver, study: Study) -> None:
@@ -354,13 +361,17 @@ def _details(driver: Driver, study: Study) -> None:
     driver.select(study.failed, 0)
 
 
+def _attempts(driver: Driver, study: Study) -> None:
+    driver.select(study.failed, 1)
+
+
 def _files(driver: Driver, study: Study) -> None:
-    driver.select(study.partly, 3)
+    driver.select(study.partly, 4)
     _tick(driver, "fields/displacement.vtu", "fields/stress.vtu")
 
 
 def _copies(driver: Driver, study: Study) -> None:
-    driver.select(study.going_on, 3)
+    driver.select(study.going_on, 4)
     _tick(driver, "log")
 
 
@@ -414,7 +425,7 @@ def _selector(driver: Driver, study: Study) -> None:
 def _resources(driver: Driver, study: Study) -> None:
     # Retry… on the failed run: the user gives it more memory
     driver.select(study.failed, 0)
-    driver.main_view.pages.runs.tabs.details.details.buttons.retry.clicked.emit()
+    driver.main_view.pages.runs.tabs.attempts.attempts.buttons.retry.clicked.emit()
     driver.main_view.resources.content.memory.value = 8192
 
 
@@ -481,16 +492,9 @@ MACHINES = example.MachinesPage.route
 def scenes() -> list[Scene]:
     """Return the scenes, in the order of the user guide."""
     return [
-        Scene(
-            "runs",
-            _runs,
-            ready=lambda v: "step 8/" in v.pages.runs.tabs.log.log.console.text,
-        ),
-        Scene(
-            "log-gone",
-            _log_gone,
-            ready=lambda v: v.pages.runs.tabs.log.log.notice.is_visible,
-        ),
+        Scene("runs", _runs, ready=lambda v: "step 8/" in v.pages.runs.tabs.log.log.console.text),
+        Scene("run-log", _log, ready=lambda v: "done" in v.pages.runs.tabs.log.log.console.text),
+        Scene("log-gone", _log_gone, ready=lambda v: v.pages.runs.tabs.log.log.notice.is_visible),
         Scene(
             "progress",
             _progress,
@@ -504,6 +508,7 @@ def scenes() -> list[Scene]:
             dialog=lambda v: v.choice,
         ),
         Scene("run-details", _details),
+        Scene("run-attempts", _attempts),
         Scene(
             "machine-selector",
             _selector,
@@ -586,14 +591,14 @@ def _wait_until(ready: Callable[[], bool], step: Callable[[], None]) -> None:
 _GROWTHS = 5
 
 
-#: the log's console scrolls by design: its lines grow as the run writes them
-_CONSOLE = ("QConsoleBox", "ComposeConsoleBox")
+#: a log and a script scroll by design, at the height that their window gives them
+_TEXT_BOXES = ("QConsoleBox", "ComposeConsoleBox", "QTextEditorBox", "ComposeTextEditorBox")
 
 
-def _in_console(widget: Any, parent: str) -> bool:  # noqa: ANN401 (a widget of either toolkit)
-    """Return whether ``widget`` is a log's console, or in one, by its ``parent`` attribute."""
+def _in_text(widget: Any, parent: str) -> bool:  # noqa: ANN401 (a widget of either toolkit)
+    """Return whether ``widget`` is a log or a script, or in one, by its ``parent`` attribute."""
     while widget is not None:
-        if type(widget).__name__ in _CONSOLE:
+        if type(widget).__name__ in _TEXT_BOXES:
             return True
         widget = getattr(widget, parent)
         widget = widget() if callable(widget) else widget
@@ -601,13 +606,13 @@ def _in_console(widget: Any, parent: str) -> bool:  # noqa: ANN401 (a widget of 
 
 
 def _qt_unscroll(target: Any, step: Callable[[], None]) -> None:  # noqa: ANN401 (a Qt widget)
-    """Make ``target`` taller by what its scroll areas hide, until none but a log scrolls."""
+    """Make ``target`` taller by what its scroll areas hide, other than a log or a script."""
     for _ in range(_GROWTHS):
         hidden = max(
             (
                 area.verticalScrollBar().maximum()
                 for area in target.findChildren(QAbstractScrollArea)
-                if area.isVisible() and not _in_console(area, "parentWidget")
+                if area.isVisible() and not _in_text(area, "parentWidget")
             ),
             default=0,
         )
@@ -648,7 +653,7 @@ def qt_screenshot(scene: Scene, study: Study, path: Path) -> None:
         # sized once shown: Qt sizes a dialog to its content as it shows it
         for _ in range(10):
             step()
-        target.resize(*scene.size)
+        target.resize(scene.size[0], max(scene.size[1], target.height()))
         for _ in range(10):
             step()
     _qt_unscroll(target, step)
@@ -673,7 +678,7 @@ async def _textual_unscroll(textual_app: Any, pilot: Any) -> None:  # noqa: ANN4
                 int(widget.max_scroll_y)
                 for widget in (screen, *screen.query("*"))
                 if widget.show_vertical_scrollbar
-                and not _in_console(widget, "parent")
+                and not _in_text(widget, "parent")
                 and all(node.display for node in widget.ancestors_with_self)
             ),
             default=0,

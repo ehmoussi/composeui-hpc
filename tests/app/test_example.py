@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 import shlex
 import subprocess
 import sys
@@ -225,13 +226,15 @@ def test_a_run_past_its_time_limit_is_tried_again_without_it(
 ) -> None:
     """Retry… opens the resources of the run's attempt; the next attempt runs with the new ones."""
     app = open_app()
-    run_id = app.run(machine, time_limit_s=1, steps=3, step_time=0.5)
+    run_id = app.run(machine, time_limit_s=5, steps=60, step_time=0.1)
     app.wait_for_transfer(run_id, TransferState.retrieved)
     assert app.record(run_id).execution is not None
 
     app.select(run_id)
-    details = app.main_view.pages.runs.tabs.details.details
-    details.buttons.retry.clicked.emit()
+    progress = app.main_view.pages.runs.tabs.progress.progress
+    app.wait(lambda: re.match(r"[1-5]?\d / 60 · Solving", str(progress.label.text)) is not None)
+    attempts = app.main_view.pages.runs.tabs.attempts.attempts
+    attempts.buttons.retry.clicked.emit()
     resources = app.main_view.resources
     assert resources.is_visible
     resources.content.time_limit.value = None
@@ -245,6 +248,17 @@ def test_a_run_past_its_time_limit_is_tried_again_without_it(
     assert (second.attempt.number, second.attempt.request.resources.time_limit_s) == (2, None)
     assert record.execution is not None
     assert record.execution.execution is ExecutionState.completed
+    # the last attempt shows by itself
+    app.wait(lambda: str(progress.label.text) == "60 / 60 · Solving")
+    attempts.log_clicked.emit(first)
+    tabs = app.main_view.pages.runs.tabs
+    assert tabs.current_tab is tabs.log
+    log = tabs.log.log
+    app.wait(lambda: not log.task.is_running)
+    assert log.choice.attempt.value == 1
+    assert "step 1/60" in log.console.text
+    assert "step 60/60" not in log.console.text  # its own log, cut by the time limit
+    app.wait(lambda: re.match(r"[1-5]?\d / 60 · Solving", str(progress.label.text)) is not None)
 
 
 def _results_wait_for_a_choice(home: Path, machine: str, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -332,6 +346,26 @@ def test_a_study_opened_again_finds_its_run_and_retrieves_it(
     assert len(second.model.runs.records.attempts(run_id)) == 1
 
 
+def test_the_progress_goes_on_after_open_in_the_same_app(
+    open_app: Callable[[], Example], tmp_path: Path
+) -> None:
+    """Open stops the log of the run selected: the app reads it again."""
+    app = open_app()
+    run_id = app.run("local", steps=2)
+    app.wait_for_transfer(run_id, TransferState.retrieved)
+    app.select(run_id)
+    progress = app.main_view.pages.runs.tabs.progress.progress
+    app.wait(lambda: str(progress.label.text) == "2 / 2 · Solving")
+    study = tmp_path / f"study{example.ExampleMainView.extension}"
+    save_study(app.main_view, app.model, study)
+    progress.label.text = ""
+
+    open_study(app.main_view, app.model, study)
+
+    assert app.main_view.pages.runs.runs.selected_run == run_id
+    app.wait(lambda: str(progress.label.text) == "2 / 2 · Solving")
+
+
 def test_a_study_opens_on_a_computer_that_did_not_record_its_selected_run(
     open_app: Callable[[], Example], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -415,7 +449,7 @@ def test_a_retry_refused_is_shown_and_forgotten(
 ) -> None:
     """A run's machine removed since it ended: Retry says so, and leaves no retry waiting.
 
-    The log of an attempt selected in the details says so too.
+    The log of the run selected again says so too.
     """
     (fake_ssh / "workspace").mkdir()
     save_machines(home / "machines.json", example.local_machine(home), [_server(fake_ssh)])
@@ -424,21 +458,24 @@ def test_a_retry_refused_is_shown_and_forgotten(
     run_id = app.run("server", steps=1, exit_code=3)
     app.wait_for_transfer(run_id, TransferState.retrieved)
     app.select(run_id)
-    progress = app.main_view.pages.runs.tabs.progress.progress
-    app.wait(lambda: str(progress.label.text) == "1 / 1 · Solving")
+    attempts = app.main_view.pages.runs.tabs.attempts.attempts
     app.app.remove_machine("server")  # no run holds it: its results are retrieved
+    message = "The machine server is no longer in the list of machines."
+    table = app.main_view.pages.runs.runs.table
+    table.selected_ids = []
+    table.selection_changed.emit([])
+    app.main_view.notification.message = ""
 
-    app.select(run_id)
-    assert str(progress.label.text) == "The solver has reported no progress."
-    app.main_view.pages.runs.tabs.details.details.buttons.retry.clicked.emit()
+    table.selected_ids = [run_id]
+    app.app.show_runs()
+    assert app.main_view.pages.runs.tabs.log.log.notice.text == f"The log stopped: {message}"
+    assert app.main_view.notification.message == ""
 
-    message = app.main_view.notification.message
-    assert message == "The machine server is no longer in the list of machines."
+    attempts.buttons.retry.clicked.emit()
+
+    assert app.main_view.notification.message == message
     assert not app.main_view.resources.is_visible
     assert app.app.retrying is None
-    app.main_view.notification.message = ""
-    app.main_view.pages.runs.tabs.details.details.attempt_selected.emit(app.app.record(run_id))
-    assert app.main_view.notification.message == message
 
 
 @posix_only

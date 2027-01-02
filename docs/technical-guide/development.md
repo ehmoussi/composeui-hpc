@@ -144,7 +144,9 @@ started next starts in the end, not only that nothing wrong happens. `specs/Mach
 the edit of a machine while a run starts on it, is taken over or is followed again.
 `specs/Login.tla` models the connection that a person opens with a password, and that every app of
 the computer uses. `specs/LoginScreen.tla` models the questions of this login in Test connection,
-and the clicks that answer, cancel or replace it.
+and the clicks that answer, cancel or replace it. `specs/AttemptLog.tla` models the log of a run
+tried again, as the views read it while the new attempt is sent, fails or is forgotten, and the
+attempt that the user chooses.
 `specs/RunEnd.tla` models the end of a run, by itself, at its time limit or by cancels, and the
 state that shows it. `specs/SlurmStart.tla` and `specs/SlurmEnd.tla` model the start and the end of
 a run on a SLURM cluster. `specs/WindowsStart.tla` and `specs/WindowsEnd.tla` model the start and
@@ -168,8 +170,9 @@ out and what it assumes.
   the fake SLURM. `specs/retrieval_traces.py` and `specs/two_apps_traces.py` run on both providers.
   `specs/login_traces.py` records the real `open_connection`, `install_key` and `SSHTransport`, on
   the fake `ssh`. `specs/login_screen_traces.py` records the clicks of a user in the real
-  `TestConnection`. Then everystate checks that the spec allows each. A run that it refuses means
-  that the spec no longer describes the code.
+  `TestConnection`, and `specs/attempt_log_traces.py` a retry in the real `RunAttempts` and
+  `RunLog`. Then everystate checks that the spec allows each. A run that it
+  refuses means that the spec no longer describes the code.
 - **everystate is downloaded once** into `specs/vendor/`, which is not committed. Its version and
   the SHA-256 of its archives are in the `Makefile`: change them together.
 - **CI also checks the specs with TLC,** TLA+'s first model checker. It must find the same numbers.
@@ -245,10 +248,10 @@ make screenshots SCENES="runs copies"  # some of them
 - **Qt renders offscreen.** Textual's screen is exported as an SVG, then drawn as a PNG by
   Chromium. Chromium shows the web page too.
 - **A dialog's image shows the dialog alone, whole.** The script makes the window or the
-  terminal taller until nothing in the dialog scrolls, then cuts the image to the dialog's frame.
-  On the web, the script hides the page under the dialog, so the round corners are transparent.
-  On Textual, the image stops inside the frame's border, whose color lets the screen under the
-  dialog show through.
+  terminal taller until only a script scrolls in the dialog, then cuts the image to the dialog's
+  frame. On the web, the script hides the page under the dialog, so the round corners are
+  transparent. On Textual, the image stops inside the frame's border, whose color lets the screen
+  under the dialog show through. On Qt, a dialog is wider in its image than it opens.
 
 ## Release a version
 

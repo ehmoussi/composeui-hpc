@@ -814,8 +814,8 @@ with refusals_shown():
 
 ## Next
 
-- [The views](app-views.md): the progress of a solver, the details of a run with Retry, the
-  choice of a machine and its resources, the preview, the confirmations of the transfers, the
-  files of a run, and the Machines screen.
+- [The views](app-views.md): the progress of a solver, the details of a run, its attempts
+  with Retry, the choice of a machine and its resources, the preview, the confirmations of the
+  transfers, the files of a run, and the Machines screen.
 - [Several sessions and computers](app-sessions.md): what changes when the app runs in several
   sessions, or the study on several computers.

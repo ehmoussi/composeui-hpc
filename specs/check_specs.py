@@ -29,6 +29,7 @@ SPECS = Path(__file__).resolve().parent
 #: the module of specs/ that records runs of the real code, for each spec that has one: its
 #: `record(folder)` writes each run as a trace that `everystate conform` reads
 RECORDERS = {
+    "AttemptLog": "attempt_log_traces",
     "Bookings": "bookings_traces",
     "Inputs": "inputs_traces",
     "Login": "login_traces",

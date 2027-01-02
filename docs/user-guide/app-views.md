@@ -46,11 +46,11 @@ of the run selected. Show the bytes of each transfer in the run's row too:
 self.jobs.transfer_progress.connect(main_view.runs.show_progress)
 ```
 
-The run table, with the log of the run selected, which goes on:
+The run table of the reference app, with the log of the run selected, which goes on:
 
 | Web | Qt | Textual |
 | --- | --- | --- |
-| ![The run table and the log on the web](../images/runs-web.png) | ![The run table and the log on Qt](../images/runs-qt.png) | ![The run table and the log on Textual](../images/runs-textual.png) |
+| ![The run table on the web](../images/runs-web.png) | ![The run table on Qt](../images/runs-qt.png) | ![The run table on Textual](../images/runs-textual.png) |
 
 - **`RunTable` shows the records that you give it,** a row each, in their order, with the
   number of each run's last attempt. Give it the study's records again after each change.
@@ -59,9 +59,9 @@ The run table, with the log of the run selected, which goes on:
 - **Each state is in a column of its own:** execution, transfer and connection. "Last seen" is
   the time the execution state was read.
 - **A run that waits shows "Waiting for cores",** or "Can't start yet" when its last launch failed,
-  such as on a full disk. The run's details give the reason: see
-  [The details of a run](#the-details-of-a-run). On a SLURM cluster, a run in the queue shows
-  "Pending", and its details give SLURM's reason.
+  such as on a full disk. The details of its attempt give the reason: see
+  [The attempts of a run](#the-attempts-of-a-run). On a SLURM cluster, a run in the queue shows
+  "Pending", and the same details give SLURM's reason.
 - **A run that shows "Running while the app is open" ends with the app.** Only a run on your
   computer under Windows can: see
   [Your computer under Windows](providers.md#your-computer-under-windows).
@@ -76,9 +76,52 @@ The run table, with the log of the run selected, which goes on:
 - **`RunLog.follow(stream)` shows a run's log from its start,** in place of the log shown.
   While the stream reconnects, "Connection lost, reconnecting…" shows above the log.
 - **A stream that fails shows "The log stopped:" and the reason.** `RunLog.stop()` stops the
-  stream and keeps the text.
+  stream and keeps the text, until `follow`, `choose` or another attempt.
 - **A log that is nowhere says so:** "No more log: the run folder is gone from the machine, and
   no copy of its log is on this computer."
+
+### The log of each attempt
+
+A run tried again has a log for each attempt. `follow_attempts` shows the last one, with a list
+above the log to choose another. Call it in place of `follow`, again after each change of the
+records, and remove `show_log` of the minimal app. In `App`:
+
+<!-- not run -->
+```python
+class App:
+    def __init__(self, main_view: AppView, model: Model) -> None:
+        ...  # as in the minimal app, without the connection to show_log, then:
+        main_view.runs.table.selection_changed.connect(self.show_attempts)
+        model.runs.records.changed.connect(self.show_attempts)
+
+    def show_attempts(self) -> None:
+        """Show the log of the run selected: of its last attempt, or of the one chosen."""
+        run_id = self.main_view.runs.selected_run
+        records = () if run_id is None else self.model.runs.records.attempts(run_id)
+        self.main_view.log.follow_attempts(records, self.jobs.log)
+```
+
+- **The list shows only for a run with several attempts.** The last one is chosen, until the user
+  chooses another.
+- **The user's choice stays when the records change.** A later attempt shows as it comes, such as
+  after a Retry. So does the last attempt of another run selected.
+- **`RunLog.choose(number)` chooses an attempt,** as the user does in the list, such as for
+  "Log…" of [The attempts of a run](#the-attempts-of-a-run).
+- **The log of an attempt is read once it is sent.** Before, or when its send failed or was
+  canceled, the view says "No log: this attempt has not been sent." For a run abandoned before its
+  state was read, it says so, until "Follow again".
+- **A log that `jobs.log` refuses shows why,** such as for a machine removed from the list: you
+  don't need `refusals_shown()`. `choose` tries it again, and so does a log that stopped.
+- **After Open, call `show_attempts` in `opened`:** Open stops the stream, and the log is read
+  again.
+- **In a terminal, the list is as wide as the page.** On the web and on Qt, it is as wide as its
+  text.
+
+The first attempt of a run tried again, then a log that is gone:
+
+| Web | Qt | Textual |
+| --- | --- | --- |
+| ![The log of an attempt on the web](../images/run-log-web.png) | ![The log of an attempt on Qt](../images/run-log-qt.png) | ![The log of an attempt on Textual](../images/run-log-textual.png) |
 
 | Web | Qt | Textual |
 | --- | --- | --- |
@@ -88,7 +131,7 @@ The run table, with the log of the run selected, which goes on:
 
 `RunProgress` shows what the solver of the run selected reports: its progress, and a curve per
 metric. [Report the progress of a solver](runs.md#report-the-progress-of-a-solver) says how a
-solver does it. Add the view beside the log, and connect the two:
+solver does it. Add the view, and connect it once to the `RunLog` of the page:
 
 <!-- not run -->
 ```python
@@ -104,7 +147,7 @@ class AppView(cui.MainView):
 class App:
     def __init__(self, main_view: AppView, model: Model) -> None:
         ...  # as in the minimal app, then:
-        main_view.log.reported.connect(main_view.progress.show)
+        main_view.progress.follow(main_view.log)
         # residuals go down by powers of ten
         main_view.progress.chart.y = cui.Axis(cui.T("Residual"), scale=cui.Scale.LOG)
 ```
@@ -116,11 +159,15 @@ To try it with the fake solver, copy `src/composeui_hpc/runner/worker.py` into t
 | --- | --- | --- |
 | ![The progress of a run on the web](../images/progress-web.png) | ![The progress of a run on Qt](../images/progress-qt.png) | ![The progress of a run on Textual](../images/progress-textual.png) |
 
-- **The reports come with the log that `RunLog` follows,** also from its retrieved copy. Another run
-  selected starts from nothing. The console leaves the reports out, and the log's file keeps them.
-- **New and Open leave the last run shown.** Once no run is selected, call
-  `main_view.progress.show(LogReports((), restarts=True))`, with `LogReports` of
-  `composeui_hpc.app`.
+- **`RunProgress.follow(log)` shows what the log read by this `RunLog` reports:** the log is read
+  once for the two views, also from its retrieved copy.
+- **The progress has the same list of attempts as the log.** A choice in one shows in the other, so
+  that the curves of an earlier attempt are still there after a Retry. The two views can be in two
+  tabs, as in the reference app.
+- **"Connection lost, reconnecting…" and the other notices of the log** show above the progress too.
+- **New leaves the last run shown:** call `follow_attempts((), self.jobs.log)` once no run is
+  selected, as `show_attempts` above does.
+- **The console of `RunLog` leaves the reports out,** and the log's file keeps them.
 - **The bar shows only when the solver gives its total.** Without it, the step reached shows alone.
 - **A curve keeps at most 2000 points.** Past that, one point out of two goes, over the whole curve:
   a short peak can go too. The last point always shows.
@@ -189,12 +236,13 @@ class App:
 
 ## Choose where to run, and see a run
 
-Four more views come before a run, or show one run:
+Five more views come before a run, or show one run:
 
 - `MachineSelector`, the choice of a machine and of its environment;
 - `ResourcesDialog`, the resources of the request;
 - `SubmissionPreview`, the *preview*: the script that starts the run, before anything is sent;
-- `RunDetails`, the details of the run selected, with Retry.
+- `RunDetails`, the details of the run selected: who started it, where, its command and its inputs;
+- `RunAttempts`, the attempts of this run, each with its states and its log, and Retry.
 
 Put them in your main view:
 
@@ -203,6 +251,7 @@ Put them in your main view:
 from composeui_hpc.app.views import (
     MachineSelector,
     ResourcesDialog,
+    RunAttempts,
     RunDetails,
     SubmissionPreview,
 )
@@ -215,6 +264,7 @@ class AppView(cui.MainView):
     resources: ResourcesDialog = Factory(ResourcesDialog)
     preview: SubmissionPreview = Factory(SubmissionPreview)
     details: RunDetails = Factory(RunDetails)
+    attempts: RunAttempts = Factory(RunAttempts)
 ```
 
 Run now opens the choice of a machine. The app keeps two values while a dialog is open: the
@@ -242,8 +292,8 @@ class App:
         details = main_view.details
         details.cancel_clicked.connect(self.cancel)
         details.run_again_clicked.connect(self.choose_machine)
-        details.retry_clicked.connect(self.retry)
-        details.attempt_selected.connect(self.show_attempt_log)
+        main_view.attempts.retry_clicked.connect(self.retry)
+        main_view.attempts.log_clicked.connect(self.choose_log)
 
     def start(self) -> None:
         """Choose the machine of a new run of the case's folder."""
@@ -307,15 +357,15 @@ class App:
         self.retrying = None
 
     def show_details(self) -> None:
-        """Show the details of the run selected."""
+        """Show the details and the attempts of the run selected."""
         run_id = self.main_view.runs.selected_run
         records = () if run_id is None else self.model.runs.records.attempts(run_id)
         self.main_view.details.show(records)
+        self.main_view.attempts.show(records)
 
-    def show_attempt_log(self, record: RunRecord) -> None:
-        """Show the log of the attempt that the user selected in the details."""
-        with self.refusals_shown():
-            self.main_view.log.follow(self.jobs.log(record.run.id, record.attempt.number))
+    def choose_log(self, record: RunRecord) -> None:
+        """Show the log of the attempt whose "Log…" the user clicked."""
+        self.main_view.log.choose(record.attempt.number)
 ```
 
 - **`inputs` holds the case file:** the user can edit it while the send waits. `holding` raises
@@ -407,17 +457,9 @@ class App:
 ### The details of a run
 
 - **`RunDetails.show(records)` shows the details of a run,** from the records of its attempts,
-  in place of those shown. `show(())` shows no run. The details are:
-  - who started it, its machine and environment, its command and its input folder;
-  - its cores, its allowed cores when it has them, its memory and its time limit;
-  - its attempt and its folder;
-  - each state apart: the execution state, with the native state, its reason, the exit code and
-    the time it was read; the transfer state, with its reason; the connection state.
-- **From two attempts, a table lists them,** each with its resources and its states. The
-  details are those of the attempt selected: the last one first, and a later one that comes
-  takes its place.
-- **An earlier attempt that the user selects stays selected,** and `attempt_selected` gives its
-  record: show its log.
+  in place of those shown. `show(())` shows no run. The details are who started it, its machine and
+  environment, its command, its input folder and what was sent with it. They are the same for every
+  attempt.
 - **"Cancel run" is enabled only for a run that `can_cancel` accepts.** `cancel_clicked` gives the
   run's ID.
 - **"Abandon run…" is enabled while an attempt holds its machine** (`can_abandon`). It asks the
@@ -426,20 +468,41 @@ class App:
   `follow_again_clicked` gives its ID.
 - **"Run again on…" emits `run_again_clicked`** with the request of the run's last attempt:
   choose a machine, change its resources, then start a new run. The first run doesn't change.
-- **"Retry…" is enabled for a run that `can_retry` accepts,** and for one whose choice of files
-  waits: `retry_clicked` gives the run's ID. Open the choice of its files first if it waits,
-  then the resources, then call `jobs.retry`. The preview doesn't come: it would draw another
-  run's ID.
-- **"Retrieve…" acts on the attempt selected,** once `can_retrieve` accepts it, such as an
-  earlier attempt whose retrieval failed: `retrieve_clicked` gives its record.
-- **The request state, `cancel_requested`, isn't recorded on your computer:** the details don't
-  show it.
-
-The details of a failed run tried again, with its two attempts:
 
 | Web | Qt | Textual |
 | --- | --- | --- |
 | ![The details of a run on the web](../images/run-details-web.png) | ![The details of a run on Qt](../images/run-details-qt.png) | ![The details of a run on Textual](../images/run-details-textual.png) |
+
+### The attempts of a run
+
+- **`RunAttempts.show(records)` lists the attempts of a run,** from the same records, also when it
+  has only one. Each row shows the attempt's cores, memory and time limit, its execution state and
+  its transfer state.
+- **A click on a row opens it on the details of the attempt,** under it, or closes it. In a
+  terminal, the details show under the table. They are:
+  - its folder, its allowed cores when it has them, and how its memory was capped;
+  - the native state, its reason, the exit code and the time the state was read;
+  - the reason of the transfer state, and the connection state.
+- **The last attempt opens by itself,** and so does a later one that comes. The others stay as the
+  user left them.
+- **"Log…" gives the record of its attempt** with `log_clicked`: call `RunLog.choose`, and
+  show the log's tab if it has one. It is disabled
+  while the attempt is being sent, and when its send failed or was canceled: it has no log then. It
+  is disabled too for a run abandoned before its state was read, until **Follow again**.
+- **"Retrieve…" acts on its attempt too,** once `can_retrieve` accepts it, such as an earlier
+  attempt whose retrieval failed: `retrieve_clicked` gives its record.
+- **"Retry…" is enabled for a run that `can_retry` accepts,** and for one whose choice of files
+  waits: `retry_clicked` gives the run's ID. Open the choice of its files first if it waits,
+  then the resources, then call `jobs.retry`. The preview doesn't come: it would draw another
+  run's ID.
+- **The request state, `cancel_requested`, isn't recorded on your computer:** the attempts don't
+  show it.
+
+A failed run tried again, with its two attempts:
+
+| Web | Qt | Textual |
+| --- | --- | --- |
+| ![The attempts of a run on the web](../images/run-attempts-web.png) | ![The attempts of a run on Qt](../images/run-attempts-qt.png) | ![The attempts of a run on Textual](../images/run-attempts-textual.png) |
 
 ## Choose and see the results
 
@@ -474,7 +537,7 @@ class App:
         ...  # as above, then:
         main_view.send.send_clicked.connect(self.run_inputs)
         main_view.runs.retrieve_clicked.connect(self.choose_run)
-        main_view.details.retrieve_clicked.connect(self.choose)
+        main_view.attempts.retrieve_clicked.connect(self.choose)
         main_view.choice.retrieve_clicked.connect(self.retrieve)
         main_view.choice.rejected.connect(self.forget_retry)
         files = main_view.files

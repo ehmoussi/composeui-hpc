@@ -12,12 +12,13 @@ from typing import TYPE_CHECKING, Optional
 import attrs
 from attrs import Factory
 from composeui.core.jobs import JobCanceledError, Task
-from composeui.core.signal import Signal
+from composeui.core.signal import Signal, SignalNoArgs
 from composeui.core.view import (
     OMIT,
     Align,
     ButtonVariant,
     ButtonView,
+    ComboBoxView,
     ConsoleView,
     HorizontalView,
     LabelView,
@@ -27,6 +28,7 @@ from composeui.core.view import (
     VerticalView,
     child,
     define_view,
+    field,
 )
 from typing_extensions import assert_never, override
 
@@ -38,6 +40,7 @@ from composeui_hpc.app.jobs import (
     LogStream,
     LogText,
     can_cancel,
+    can_read_log,
     can_retrieve,
     stream_log,
 )
@@ -45,11 +48,13 @@ from composeui_hpc.app.records import RunRecord
 from composeui_hpc.app.views.texts import RowSource
 from composeui_hpc.app.views.transfers import size_text
 from composeui_hpc.runner.bookings import cores_wanted
+from composeui_hpc.runner.machines import MachinesError
 from composeui_hpc.runner.model import ConnectionState, ExecutionState, RunState, TransferState
+from composeui_hpc.runner.providers.base import RequestRefusedError
 from composeui_hpc.runner.windows.provider import ENDS_WITH_THE_APP
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable, Sequence
 
 
 __all__ = ["RunLog", "RunRow", "RunTable"]
@@ -118,7 +123,7 @@ def execution_label(state: Optional[RunState]) -> str:  # noqa: C901, PLR0911
     if execution is ExecutionState.pending:
         return T("Pending")
     if execution is ExecutionState.running:
-        # it would be lost without a word: the other reasons show in the details only
+        # it would be lost without a word: the other reasons show in the attempt's details only
         ends = state.reason == ENDS_WITH_THE_APP
         return T("Running while the app is open") if ends else T("Running")
     if execution is ExecutionState.completed:
@@ -283,20 +288,111 @@ class RunTable(VerticalView):
 
 
 @define_view
+class LogNotice(LabelView):
+    """What a stream of a log says of itself: its connection, its end, or its error."""
+
+    #: it says something else, or nothing any more
+    changed: SignalNoArgs = Factory(SignalNoArgs)
+
+    def clear(self) -> None:
+        """Say nothing, such as for another log."""
+        self.is_visible = False
+        self.changed.emit()
+
+    def copy(self, other: LogNotice) -> None:
+        """Say what ``other`` says."""
+        self.role, self.text, self.is_visible = other.role, other.text, other.is_visible
+
+    def show_connection(self, state: ConnectionState) -> None:
+        """Say that the connection is lost, until it comes back."""
+        if state is ConnectionState.reconnecting or state is ConnectionState.lost:
+            self._say(TextRole.WARNING, self.tr("Connection lost, reconnecting…"))
+        elif state is ConnectionState.connected:
+            self.clear()
+        else:
+            assert_never(state)
+
+    def show_gone(self) -> None:
+        """Say that there is no more log: not a failure, as the run folder was removed."""
+        self._say(
+            TextRole.BODY,
+            self.tr(
+                "No more log: the run folder is gone from the machine, "
+                "and no copy of its log is on this computer."
+            ),
+        )
+
+    def show_no_log(self, transfer: TransferState) -> None:
+        """Say why the log of an attempt in ``transfer`` can't be read (``can_read_log``)."""
+        if transfer is TransferState.abandoned:
+            text = self.tr("No log: this run was abandoned before its state was read.")
+        else:
+            text = self.tr("No log: this attempt has not been sent.")
+        self._say(TextRole.BODY, text)
+
+    def show_failure(self, error: Exception) -> None:
+        """Say why the log stopped; nothing when the app stopped it, or shows another one."""
+        if not isinstance(error, JobCanceledError):
+            self._say(TextRole.ERROR, self.tr("The log stopped: {error}").format(error=error))
+
+    def _say(self, role: TextRole, text: str) -> None:
+        self.role = role
+        self.text = text
+        self.is_visible = True
+        self.changed.emit()
+
+
+@define_view
+class AttemptChoice(HorizontalView):
+    """The list of a run's attempts, for the one to show; hidden while there is only one."""
+
+    # no wider than its choices
+    attempt: ComboBoxView[int] = field(
+        child(ComboBoxView[int], tooltip=T("The attempt shown")), stretch=0
+    )
+    #: it shows other attempts, or has another one chosen
+    changed: SignalNoArgs = Factory(SignalNoArgs)
+
+    def show(self, numbers: Sequence[int], chosen: Optional[int]) -> None:
+        """List the attempts ``numbers``, with ``chosen`` chosen."""
+        values = {self._label(number, numbers[-1]): number for number in numbers}
+        if values != self.attempt.values:
+            self.attempt.value = None  # before the values: the old one may be gone
+            self.attempt.values = values
+        if chosen != self.attempt.value:
+            self.attempt.value = chosen
+        self.is_visible = len(numbers) > 1
+        self.changed.emit()
+
+    def copy(self, other: AttemptChoice) -> None:
+        """Show what ``other`` shows."""
+        self.show(list(other.attempt.values.values()), other.attempt.value)
+
+    def _label(self, number: int, last: int) -> str:
+        if number == last:
+            return self.tr("Attempt {number} (last)").format(number=number)
+        return self.tr("Attempt {number}").format(number=number)
+
+
+@define_view
 class RunLog(VerticalView):
-    """The log of one run, as it comes, with the state of its connection.
+    """The log of one attempt of a run, as it comes, with the state of its connection.
 
-    ``follow`` shows another run's log, from its start. A dropped connection shows
-    "Connection lost, reconnecting…" above the log, and the log goes on where it stopped. Once
-    the run folder is gone from the machine, the log comes from its copy on this computer, or
-    the view says that there is none.
+    ``follow_attempts`` shows the log of the run selected: call it again after each change of the
+    records. With several attempts, a list above the log chooses the one to show, as ``choose``
+    does. ``follow`` shows the log of a stream alone, without the list.
 
-    ``reported`` gives what the solver reports in its log, whose lines the console leaves out:
-    connect it to ``RunProgress.show``.
+    A dropped connection shows "Connection lost, reconnecting…" above the log, and the log goes on
+    where it stopped. Once the run folder is gone from the machine, the log comes from its copy on
+    this computer, or the view says that there is none.
+
+    The console leaves out what the solver reports in its log: ``RunProgress.follow`` shows it.
+    ``reported`` gives it to a view of your own.
     """
 
-    notice: LabelView = child(LabelView, is_visible=False)
-    console: ConsoleView = child(ConsoleView, max_lines=10_000)
+    choice: AttemptChoice = field(child(AttemptChoice, is_visible=False), omit=True)
+    notice: LogNotice = field(child(LogNotice, is_visible=False), omit=True)
+    console: ConsoleView = child(ConsoleView, max_lines=10_000, can_enlarge=True)
     reported: Signal[LogReports] = Factory(Signal[LogReports])
 
     @override
@@ -306,20 +402,126 @@ class RunLog(VerticalView):
         task: Task[None, [LogStream], LogEvent] = self.build_task(stream_log, debounce=0)
         task.progress_reported.connect(self._show)
         task.failed.connect(self._failed)
+        task.changed.connect(self._changed)
         #: the task that streams the log: it runs while the log comes. Not a field: the
         #: state never saves it, and its type can't be read at run time on Python 3.9
         self.task = task
+        #: whether the task reads the log that shows, not one that was stopped
+        self._reads = False
+        #: the attempts of the run shown, by number, and how to read the log of each
+        self._records: tuple[RunRecord, ...] = ()
+        self._log: Optional[Callable[[str, int], LogStream]] = None
+        #: the names of the last attempts given: a new one shows by itself
+        self._names: tuple[str, ...] = ()
+        #: the attempt that shows, by name, and its transfer when its log can't be read
+        self._followed: Optional[tuple[str, Optional[TransferState]]] = None
+        #: the attempt to show, by number
+        self._number: Optional[int] = None
+        self.choice.attempt.value_changed.connect(self.choose)
 
     def follow(self, stream: LogStream) -> None:
         """Show the log of ``stream``'s run from its start, in place of the log shown."""
-        self.console.clear()
-        self.notice.is_visible = False
-        self.reported.emit(LogReports((), restarts=True))
-        self.task.start_latest(stream)
+        self._records, self._names, self._followed = (), (), None
+        self.choice.show((), None)
+        self._clear()
+        self._read(stream)
+
+    def follow_attempts(
+        self, records: Sequence[RunRecord], log: Callable[[str, int], LogStream]
+    ) -> None:
+        """Show the log of an attempt among ``records``, those of a run by number, or no run.
+
+        The last attempt shows, until the user chooses another one. A later attempt shows as it
+        comes, such as after a Retry. ``log`` is ``RunJobs.log``, called once for each attempt that
+        shows: a log followed already goes on. The log of an attempt is read once the record says
+        that it is sent. When ``log`` refuses, the view says why.
+        """
+        self._records, self._log = tuple(records), log
+        if not self._records:
+            # the names stay: the same run shown again, such as after Open, keeps its choice
+            self._followed = None
+            self.choice.show((), None)
+            self._clear()
+            return
+        names = tuple(record.attempt.name for record in self._records)
+        numbers = [record.attempt.number for record in self._records]
+        is_new = names != self._names[: len(names)]
+        self._names = names
+        if is_new or self._number not in numbers:
+            self._number = numbers[-1]
+        self._show_attempt()
+
+    def choose(self, number: Optional[int]) -> None:
+        """Show the log of the attempt ``number``, as the user does in the list.
+
+        A log that stopped, or that was refused, is read again; one that goes on isn't. Nothing
+        changes when the attempt isn't among those given, such as one forgotten meanwhile.
+        """
+        if any(record.attempt.number == number for record in self._records):
+            self._number = number
+            if not self._reads or self.task.error is not None:
+                self._followed = None
+            self._show_attempt()
 
     def stop(self) -> None:
-        """Stop following the log; the text shown stays."""
+        """Stop following the log; the text shown stays.
+
+        ``follow_attempts`` leaves it stopped, until another attempt shows. ``choose`` and
+        ``follow`` read again.
+        """
+        self._reads = False
         self.task.cancel()
+        self.notice.clear()
+
+    def _show_attempt(self) -> None:
+        """Show the attempt chosen in the list, and read its log unless it is followed already."""
+        self.choice.show([record.attempt.number for record in self._records], self._number)
+        record = next(record for record in self._records if record.attempt.number == self._number)
+        unread = None if can_read_log(record) else record.transfer
+        followed = (record.attempt.name, unread)
+        if followed == self._followed:
+            return
+        self._followed = followed  # first: a refusal of the log isn't asked again at each change
+        self._clear()
+        if unread is not None:
+            self.notice.show_no_log(unread)
+            return
+        assert self._log is not None  # noqa: S101 (given with the records)
+        try:
+            stream = self._log(record.run.id, record.attempt.number)
+        except KeyError:
+            return  # forgotten meanwhile: the change of the records that comes shows it
+        except (MachinesError, RequestRefusedError) as error:
+            self.notice.show_failure(error)
+            return
+        self._read(stream)
+
+    def _clear(self) -> None:
+        """Forget the log shown, and stop reading it."""
+        self._reads = False
+        self.task.cancel()
+        self.console.clear()
+        self.notice.clear()
+        self.reported.emit(LogReports((), restarts=True))
+
+    def _read(self, stream: LogStream) -> None:
+        self.task.start_latest(stream)
+        self._reads = True
+
+    def _failed(self, error: Exception) -> None:
+        # a stream that was stopped can still fail: its log no longer shows
+        if self._reads:
+            self.notice.show_failure(error)
+
+    def _changed(self) -> None:
+        # New and Open forget the stream: nothing else would say that it no longer reconnects, and
+        # the same attempt must be read again
+        if self._reads and not (
+            self.task.is_running or self.task.has_result or self.task.error is not None
+        ):
+            self._reads = False
+            self._followed = None
+            self.notice.clear()
 
     def _show(self, event: LogEvent) -> None:
         if self.task.is_canceled:
@@ -329,32 +531,8 @@ class RunLog(VerticalView):
         elif isinstance(event, LogReports):
             self.reported.emit(event)
         elif isinstance(event, LogConnection):
-            self._show_connection(event)
+            self.notice.show_connection(event.state)
         elif isinstance(event, LogGone):
-            # not a failure: the run folder was removed, and no copy of its log is here
-            self.notice.role = TextRole.BODY
-            self.notice.text = self.tr(
-                "No more log: the run folder is gone from the machine, "
-                "and no copy of its log is on this computer."
-            )
-            self.notice.is_visible = True
+            self.notice.show_gone()
         else:
             assert_never(event)
-
-    def _show_connection(self, event: LogConnection) -> None:
-        state = event.state
-        if state is ConnectionState.reconnecting or state is ConnectionState.lost:
-            self.notice.role = TextRole.WARNING
-            self.notice.text = self.tr("Connection lost, reconnecting…")
-            self.notice.is_visible = True
-        elif state is ConnectionState.connected:
-            self.notice.is_visible = False
-        else:
-            assert_never(state)
-
-    def _failed(self, error: Exception) -> None:
-        if isinstance(error, JobCanceledError):
-            return  # stopped, or replaced by another run's log
-        self.notice.role = TextRole.ERROR
-        self.notice.text = self.tr("The log stopped: {error}").format(error=error)
-        self.notice.is_visible = True

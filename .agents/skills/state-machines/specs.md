@@ -73,6 +73,9 @@ change needs one.
   to the user's answer: `use_connection` and `AskedQuestion` in `app/login.py`, and the task, the
   dialogs and the buttons of `TestConnection` in `app/views/connection.py`. The machine selected is
   that of `MachinesScreen` in `app/views/machines.py`.
+- **`AttemptLog.tla`** models the log of a run tried again, as the views read it: `can_read_log` and
+  `_retry` in `app/jobs.py`, `RunAttempts` in `app/views/attempts.py`, and `RunLog` in
+  `app/views/runs.py`.
 - **`RunEnd.tla`** models the end of a run and the state that shows it: `run.sh` in
   `runner/runfolder.py`, `runner/watch_remote.py`, `cancel` and `_STATES` in
   `runner/providers/plain.py`, and `folder_state` in `runner/providers/shared.py`.
