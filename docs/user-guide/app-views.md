@@ -448,6 +448,8 @@ class App:
   request.
 - **A request that the machine refuses,** such as for an environment that it lacks, shows why,
   and can't run.
+- **The script is 400 pixels high,** 25 rows in a terminal. **Enlarge** makes it fill the page, or
+  its dialog on Qt.
 - **The preview stops a double click on Run:** each call of `jobs.run` starts a run.
 
 | Web | Qt | Textual |

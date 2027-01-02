@@ -15,9 +15,11 @@ from composeui.core.view import (
     Column,
     ContentDialogView,
     LabelView,
+    PageWidth,
     RecordTableView,
     T,
     VerticalView,
+    WebDialog,
     define_view,
 )
 from typing_extensions import override
@@ -91,6 +93,7 @@ class KeptInputsDialog(ContentDialogView[KeptChoice]):
     def __attrs_post_init__(self) -> None:
         """Name the dialog, build the reading task, and follow the boxes."""
         super().__attrs_post_init__()
+        self.web = WebDialog(width=PageWidth.WIDE)
         self.accept_text = T("Remove kept inputs")
         self.is_destructive = True
         self.content.studies.cell_edit_applied.connect(lambda *_: self._show_total())

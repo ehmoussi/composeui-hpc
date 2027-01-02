@@ -82,6 +82,11 @@ release until version 1.0.
   are gone with `attempts`, `selected` and `attempt_selected`. In place of `attempt_selected`,
   connect the new `log_clicked`, which gives the record of the attempt, to a
   method that calls `RunLog.choose(record.attempt.number)`.
+- **On the web, the dialogs that show a script, a table or a path are wider:** `SubmissionPreview`
+  takes the width of the page. `MachineSelector`, `SendDialog`, `RetrieveDialog`, `MachineDialog` and
+  the choice of the kept inputs to remove are wider too. Qt and a terminal keep their
+  widths. The script is 400 pixels high: on Qt, its dialog opens taller, and in a terminal of 48
+  rows, its buttons no longer go below the screen. Its new button "Enlarge" gives it more room.
 - **A notice above a log is no longer saved in the study,** such as "Connection lost,
   reconnecting…": a dropped connection doesn't make your app ask to save.
 - **`MachinesScreen` holds Test connection, in a tab beside the runs stored on the machine.** Remove
