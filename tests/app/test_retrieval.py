@@ -1901,18 +1901,26 @@ def test_a_run_whose_retrieval_can_t_be_recorded_waits_longer_each_time(
     app.wait_for(held, ExecutionState.running)
     full = threading.Event()
     full.set()
+    # a try that starts on the full disk ends on it: with room again in between, its record would
+    # say ``failed``, and the looks would leave the run
+    refuses = threading.Event()
     tries: list[float] = []
     note, set_transfer = note_before, RunRecordTable.set_transfer
     results = PlainProvider.results
 
     def refuse(run_id: str) -> None:
-        if run_id == held and full.is_set():
+        if run_id == held and refuses.is_set():
             msg = "database or disk is full"
             raise sqlite3.OperationalError(msg)
 
     def tried(run_id: str) -> None:
-        if run_id == held and full.is_set():
+        if run_id != held:
+            return
+        if full.is_set():
+            refuses.set()
             tries.append(time.monotonic())
+        else:
+            refuses.clear()
 
     def noted(records: RunRecordTable, attempt: Attempt, before: Any) -> None:  # noqa: ANN401 (that of note_before)
         tried(attempt.run_id)
