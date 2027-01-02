@@ -32,9 +32,11 @@ from composeui.core.view import (
     HorizontalView,
     LabelView,
     PageWidth,
+    QtDialog,
     RecordTableView,
     T,
     TextRole,
+    TextualDialog,
     VerticalView,
     WebDialog,
     child,
@@ -159,6 +161,8 @@ class SendDialog(ContentDialogView[SendChoice]):
     def __attrs_post_init__(self) -> None:
         """Name the dialog, and follow the boxes."""
         super().__attrs_post_init__()
+        self.qt = QtDialog(size=(900, None))
+        self.textual = TextualDialog(width=130)
         self.web = WebDialog(width=PageWidth.WIDE)
         self.title = T("Send the inputs?")
         self.accept_text = T("Send")
@@ -255,7 +259,10 @@ class RetrieveDialog(ContentDialogView[RetrieveChoice]):
     def __attrs_post_init__(self) -> None:
         """Name the dialog, build the reading task, and check the choice."""
         super().__attrs_post_init__()
+        self.qt = QtDialog(size=(900, None))
+        self.textual = TextualDialog(width=130)
         self.web = WebDialog(width=PageWidth.WIDE)
+        self.max_height = 600  # a long list scrolls, before it fills the screen
         self.title = T("Choose the files to retrieve")
         self.accept_text = T("Retrieve")
         files = self.content.files

@@ -37,8 +37,6 @@ IMAGES = ROOT / "docs" / "images"
 WINDOW = (1400, 860)
 #: the terminal's size on Textual, in columns and rows
 TERMINAL = (160, 48)
-#: a dialog's size on Qt, in pixels
-DIALOG = (760, 460)
 RENDERERS = ("qt", "textual", "web")
 #: how long a scene may take to read what it shows
 DEADLINE_S = 60.0
@@ -56,7 +54,10 @@ if sys.platform != "win32":  # Playwright's browsers, in the user's cache, found
     os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(_CACHE / "ms-playwright"))
 os.environ["HOME"] = str(_HOME)
 os.environ["COMPOSEUI_HPC_EXAMPLE_HOME"] = str(_HOME / "app")
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+# a screen wider than Qt's own of 800 pixels, which would cut the dialogs. Relative: Qt would take
+# the colon of a Windows drive for the end of the path
+_SCREEN = ROOT / "docs" / "qt_screen.json"
+os.environ["QT_QPA_PLATFORM"] = f"offscreen:configfile={os.path.relpath(_SCREEN)}"
 # the providers name this computer after its host: the images show a name of the docs' own
 platform.node = lambda: COMPUTER
 sys.path.insert(0, str(ROOT))  # the reference app, from the clone
@@ -334,8 +335,6 @@ class Scene:
     ready: Callable[[example.ExampleMainView], bool] = lambda _main_view: True
     #: the dialog that is the scene's image on Qt, in place of the window
     dialog: Optional[Callable[[example.ExampleMainView], View]] = None
-    #: the dialog's size on Qt, in pixels
-    size: tuple[int, int] = DIALOG
 
 
 def _runs(driver: Driver, study: Study) -> None:
@@ -535,7 +534,6 @@ def scenes() -> list[Scene]:
             MACHINES,
             lambda v: _machines_read(v) and v.pages.machines.machines.connection.answer.is_visible,
             dialog=lambda v: v.pages.machines.machines.connection.answer,
-            size=(480, 130),
         ),
         Scene(
             "machine-dialog",
@@ -649,12 +647,8 @@ def qt_screenshot(scene: Scene, study: Study, path: Path) -> None:
         step()
     target = window
     if scene.dialog is not None:
-        # a dialog opens at its smallest: the size of the web's, to show its rows
         target = _renderer(scene.dialog(driver.main_view)).qt_object
         # sized once shown: Qt sizes a dialog to its content as it shows it
-        for _ in range(10):
-            step()
-        target.resize(scene.size[0], max(scene.size[1], target.height()))
         for _ in range(10):
             step()
     _qt_unscroll(target, step)

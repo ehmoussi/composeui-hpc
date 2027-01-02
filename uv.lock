@@ -458,8 +458,8 @@ wheels = [
 
 [[package]]
 name = "composeui"
-version = "0.7.1.dev155+g953b1d28f"
-source = { git = "https://github.com/ehmoussi/composeui?rev=953b1d28f32323b6db9c976bf004c2868d77ff80#953b1d28f32323b6db9c976bf004c2868d77ff80" }
+version = "0.7.1.dev207+g839549aa0"
+source = { git = "https://github.com/ehmoussi/composeui?rev=839549aa0d243ad4fc1f7937b1dc57f35ba57b6c#839549aa0d243ad4fc1f7937b1dc57f35ba57b6c" }
 dependencies = [
     { name = "attrs" },
     { name = "cattrs", version = "25.3.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
@@ -571,10 +571,10 @@ screenshots = [
 requires-dist = [
     { name = "attrs", specifier = ">=26.1.0" },
     { name = "cattrs", specifier = ">=25.3.0" },
-    { name = "composeui", marker = "extra == 'ui'", git = "https://github.com/ehmoussi/composeui?rev=953b1d28f32323b6db9c976bf004c2868d77ff80" },
-    { name = "composeui", extras = ["pyside6"], marker = "extra == 'pyside6'", git = "https://github.com/ehmoussi/composeui?rev=953b1d28f32323b6db9c976bf004c2868d77ff80" },
-    { name = "composeui", extras = ["tui"], marker = "extra == 'tui'", git = "https://github.com/ehmoussi/composeui?rev=953b1d28f32323b6db9c976bf004c2868d77ff80" },
-    { name = "composeui", extras = ["web"], marker = "extra == 'web'", git = "https://github.com/ehmoussi/composeui?rev=953b1d28f32323b6db9c976bf004c2868d77ff80" },
+    { name = "composeui", marker = "extra == 'ui'", git = "https://github.com/ehmoussi/composeui?rev=839549aa0d243ad4fc1f7937b1dc57f35ba57b6c" },
+    { name = "composeui", extras = ["pyside6"], marker = "extra == 'pyside6'", git = "https://github.com/ehmoussi/composeui?rev=839549aa0d243ad4fc1f7937b1dc57f35ba57b6c" },
+    { name = "composeui", extras = ["tui"], marker = "extra == 'tui'", git = "https://github.com/ehmoussi/composeui?rev=839549aa0d243ad4fc1f7937b1dc57f35ba57b6c" },
+    { name = "composeui", extras = ["web"], marker = "extra == 'web'", git = "https://github.com/ehmoussi/composeui?rev=839549aa0d243ad4fc1f7937b1dc57f35ba57b6c" },
     { name = "typing-extensions", specifier = ">=4.16.0" },
 ]
 provides-extras = ["ui", "web", "pyside6", "tui"]

@@ -450,6 +450,11 @@ class App:
   and can't run.
 - **The script is 400 pixels high,** 25 rows in a terminal. **Enlarge** makes it fill the page, or
   its dialog on Qt.
+- **Set `qt`, `textual` or `web` of a dialog to change the size at which it opens,** such as
+  `main_view.preview.qt = cui.QtDialog(size=(1200, 700))`, or `cui.TextualDialog(width=150)`. On Qt,
+  a dialog is as high as its content, such as its files, unless you set a height. The user can still
+  resize it there. `MachineSelector`, `RetrieveDialog` and `MachinesScreen.kept_inputs` stop at 600
+  pixels high: set their `max_height` to change it.
 - **The preview stops a double click on Run:** each call of `jobs.run` starts a run.
 
 | Web | Qt | Textual |

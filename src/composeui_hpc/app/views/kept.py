@@ -16,8 +16,10 @@ from composeui.core.view import (
     ContentDialogView,
     LabelView,
     PageWidth,
+    QtDialog,
     RecordTableView,
     T,
+    TextualDialog,
     VerticalView,
     WebDialog,
     define_view,
@@ -51,7 +53,7 @@ def _day_text(moment: datetime) -> str:
 
 
 def _columns() -> list[Column]:
-    # a dialog is narrow: what the user decides on comes first, the rest scrolls, or shows once the
+    # what the user decides on comes first: in a small window, the rest scrolls, or shows once the
     # table is enlarged. No text above the boxes: the dialog says what they do
     box = Column("chosen", "", editable=True, widget=CellWidget.check_box(check_all=True))
     return [
@@ -93,7 +95,10 @@ class KeptInputsDialog(ContentDialogView[KeptChoice]):
     def __attrs_post_init__(self) -> None:
         """Name the dialog, build the reading task, and follow the boxes."""
         super().__attrs_post_init__()
+        self.qt = QtDialog(size=(900, None))
+        self.textual = TextualDialog(width=130)
         self.web = WebDialog(width=PageWidth.WIDE)
+        self.max_height = 600  # a long list scrolls, before it fills the screen
         self.accept_text = T("Remove kept inputs")
         self.is_destructive = True
         self.content.studies.cell_edit_applied.connect(lambda *_: self._show_total())

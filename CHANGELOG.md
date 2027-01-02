@@ -82,11 +82,15 @@ release until version 1.0.
   are gone with `attempts`, `selected` and `attempt_selected`. In place of `attempt_selected`,
   connect the new `log_clicked`, which gives the record of the attempt, to a
   method that calls `RunLog.choose(record.attempt.number)`.
-- **On the web, the dialogs that show a script, a table or a path are wider:** `SubmissionPreview`
-  takes the width of the page. `MachineSelector`, `SendDialog`, `RetrieveDialog`, `MachineDialog` and
-  the choice of the kept inputs to remove are wider too. Qt and a terminal keep their
-  widths. The script is 400 pixels high: on Qt, its dialog opens taller, and in a terminal of 48
-  rows, its buttons no longer go below the screen. Its new button "Enlarge" gives it more room.
+- **The dialogs that show a script, a table or a path are wider,** on Qt, in a terminal and on the
+  web: `SubmissionPreview`, `MachineSelector`, `SendDialog`, `RetrieveDialog`, `MachineDialog` and the
+  choice of the kept inputs to remove. Set `qt`, `textual` or `web` of a dialog for another size,
+  such as `main_view.preview.qt = cui.QtDialog(size=(1200, 700))`. On Qt, each is as high as its
+  content: a list of files that comes after the dialog opens makes it higher. The lists of
+  machines, of files to retrieve and of kept inputs scroll once their dialog is 600 pixels high. The
+  script is 400 pixels high: in a terminal of 48 rows, its buttons no longer go below the screen. On
+  Qt and the web, its new button "Enlarge" gives it more room. On Qt, the dialog that asks for a
+  password is wider too.
 - **A notice above a log is no longer saved in the study,** such as "Connection lost,
   reconnecting…": a dropped connection doesn't make your app ask to save.
 - **`MachinesScreen` holds Test connection, in a tab beside the runs stored on the machine.** Remove
