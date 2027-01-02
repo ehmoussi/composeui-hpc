@@ -245,13 +245,15 @@ make screenshots SCENES="runs copies"  # some of them
 - **Each scene is a main view set up on these runs,** captured once its views have read what
   they show. A scene's image is `docs/images/<scene>-<renderer>.png`. Add a scene to `scenes()`
   for a new view, then show its images in the guide.
-- **Qt renders offscreen.** Textual's screen is exported as an SVG, then drawn as a PNG by
-  Chromium. Chromium shows the web page too.
+- **Qt renders offscreen,** on the screen of 1920 x 1080 pixels of `docs/qt_screen.json`: Qt's own
+  offscreen screen is 800 pixels wide, and a dialog opens within its screen. Textual's screen is
+  exported as an SVG, then drawn as a PNG by Chromium. Chromium shows the web page too.
 - **A dialog's image shows the dialog alone, whole.** The script makes the window or the
   terminal taller until only a script scrolls in the dialog, then cuts the image to the dialog's
   frame. On the web, the script hides the page under the dialog, so the round corners are
   transparent. On Textual, the image stops inside the frame's border, whose color lets the screen
-  under the dialog show through. On Qt, a dialog is wider in its image than it opens.
+  under the dialog show through. On Qt, a dialog's image has the size
+  at which the dialog opens, or is taller when one of its tables scrolls.
 
 ## Release a version
 

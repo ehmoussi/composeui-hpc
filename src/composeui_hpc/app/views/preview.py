@@ -17,9 +17,11 @@ from composeui.core.view import (
     ContentDialogView,
     LabelView,
     PageWidth,
+    QtDialog,
     T,
     TextEditorView,
     TextRole,
+    TextualDialog,
     VerticalView,
     WebDialog,
     child,
@@ -46,8 +48,7 @@ class PreviewContent(VerticalView):
         TextEditorView,
         is_read_only=True,
         export_filename="run.sh",
-        # 25 rows in a terminal. Without it, Qt opens the dialog small, and a terminal shows the
-        # buttons below the screen
+        # 25 rows in a terminal, which would else show the buttons below the screen
         height=400,
         can_enlarge=True,  # with a height, it doesn't follow its window on Qt
     )
@@ -75,6 +76,8 @@ class SubmissionPreview(ContentDialogView[PreviewContent]):
     def __attrs_post_init__(self) -> None:
         """Name the dialog, and check the request before it runs."""
         super().__attrs_post_init__()
+        self.qt = QtDialog(size=(1000, None))
+        self.textual = TextualDialog(width=140)
         self.web = WebDialog(width=PageWidth.FULL)
         self.title = T("Preview of the run")
         self.accept_text = T("Run")

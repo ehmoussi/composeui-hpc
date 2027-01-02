@@ -37,6 +37,7 @@ from composeui.core.view import (
     HorizontalView,
     LabelView,
     PageWidth,
+    QtDialog,
     SelectionMode,
     SourceTableView,
     T,
@@ -44,6 +45,7 @@ from composeui.core.view import (
     TabPage,
     TabView,
     TextRole,
+    TextualDialog,
     TypedFormDialogView,
     VerticalView,
     WebDialog,
@@ -913,6 +915,8 @@ class MachineDialog(TypedFormDialogView[MachineForm]):
     def __attrs_post_init__(self) -> None:
         """Check that the name is free, and the environments' names and folders."""
         super().__attrs_post_init__()
+        self.qt = QtDialog(size=(700, None))
+        self.textual = TextualDialog(width=130)
         self.web = WebDialog(width=PageWidth.WIDE)
         self.accept_text = T("Save")
         self.add_check(self._name_is_free, self.form.name.text_edited)

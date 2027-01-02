@@ -120,7 +120,7 @@ docs_release:
 screenshots:
 	uv run --locked --all-extras --group screenshots mypy --config-file pyproject.toml \
 		docs/screenshots.py
-	QT_QPA_PLATFORM=offscreen uv run --all-extras --group screenshots python docs/screenshots.py $(SCENES)
+	uv run --all-extras --group screenshots python docs/screenshots.py $(SCENES)
 
 .PHONY: test
 # in parallel, a worker per CPU by default, with coverage of src/

@@ -27,6 +27,7 @@ from composeui.core.view import (
     LabelView,
     ListView,
     PasswordInputView,
+    QtDialog,
     T,
     TextRole,
     VerticalView,
@@ -239,6 +240,12 @@ class AnswerDialog(ContentDialogView[PasswordInputView]):
 
     content: PasswordInputView = Factory(PasswordInputView)
     accept_text: str = T("Answer")
+
+    @override
+    def __attrs_post_init__(self) -> None:
+        """Give Qt room for a long password, and for the dialog's title."""
+        super().__attrs_post_init__()
+        self.qt = QtDialog(size=(480, None))
 
 
 def host_key_text(text: str) -> str:
