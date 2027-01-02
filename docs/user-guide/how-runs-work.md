@@ -219,7 +219,7 @@ systemd-run --user --scope --quiet --unit=chpc-<run-id>-<attempt> \
   to the account, and puts `sshd` in a cgroup under it. Docker mounts the cgroups read-only:
   the entrypoint needs `--cap-add SYS_ADMIN` to mount them again writable.
 - **A cap that doesn't work is left out.** The run goes on without a memory cap, rather than
-  fail. `memory_cap` says which cap applies, and the details of the run show it.
+  fail. `memory_cap` says which cap applies, and the details of the attempt show it.
 - **The command gets its arguments as they are.** From systemd 258, `systemd-run` replaces `$$` and
   variables such as `${x}` in them: where it knows `--expand-environment=no`, `run.sh` adds it.
 - **`systemd-run --user` needs cgroup v2,** with the memory controller given to the account. In

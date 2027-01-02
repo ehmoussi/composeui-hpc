@@ -38,7 +38,7 @@ the run records, the jobs and the views. The command line and WSL are planned.
 | `app.checks` | `RunChecks`: how this computer reaches the machines, and the app's service that checks the machines' runs (§13) |
 | `app.jobs` | `RunJobs`: the ComposeUI jobs that start the runs, retrieve them, and find them after Open (§13) |
 | `app.login` | The job of Test connection: a test, a login, the installation of a key, or a disconnection, and the questions that it asks the user (§8) |
-| `app.views` | The views: the runs and their log, the progress of a solver, the details of a run, the machines, Test connection, the choice of a machine and its resources, the preview of a request, the inputs that a machine keeps, the transfers (§14) |
+| `app.views` | The views: the runs and their log, the progress of a solver, the details of a run, its attempts, the machines, Test connection, the choice of a machine and its resources, the preview of a request, the inputs that a machine keeps, the transfers (§14) |
 
 ## The rules between the parts
 

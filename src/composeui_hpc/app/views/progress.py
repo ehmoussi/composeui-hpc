@@ -18,15 +18,18 @@ from composeui.core.view import (
     VerticalView,
     child,
     define_view,
+    field,
 )
 from typing_extensions import assert_never, override
 
+from composeui_hpc.app.views.runs import AttemptChoice, LogNotice
 from composeui_hpc.runner.reports import Metrics, Progress
 
 if TYPE_CHECKING:
     from composeui.core.jobs import Job, Task
 
     from composeui_hpc.app.jobs import LogReports
+    from composeui_hpc.app.views.runs import RunLog
 
 __all__ = ["RunProgress"]
 
@@ -71,15 +74,16 @@ def _rest(job: Job[None, Any]) -> None:
 class RunProgress(VerticalView):
     """How far the solver of a run is, as it reports it: a bar, and a curve per metric.
 
-    Connect ``RunLog.reported`` to ``show``. The bar shows only when the solver gives its total:
-    no percentage is guessed. A curve keeps at most 2000 points: past that, one out of two goes.
-    The first 20 metrics have a curve. Set the axes of ``chart``, such as
-    ``chart.y = Axis(scale=Scale.LOG)`` for residuals.
+    Call ``follow`` once with the ``RunLog`` of the run selected, which reads the log for both. With
+    several attempts, the same list as above the log chooses the one to show.
 
-    New and Open leave the last run shown: once no run is selected, call ``show`` with
-    ``LogReports((), restarts=True)``.
+    The bar shows only when the solver gives its total: no percentage is guessed. A curve keeps at
+    most 2000 points: past that, one out of two goes. The first 20 metrics have a curve. Set the
+    axes of ``chart``, such as ``chart.y = Axis(scale=Scale.LOG)`` for residuals.
     """
 
+    choice: AttemptChoice = field(child(AttemptChoice, is_visible=False), omit=True)
+    notice: LogNotice = field(child(LogNotice, is_visible=False), omit=True)
     label: LabelView = child(LabelView, text=T("The solver has reported no progress."))
     # what the run reported, not study data
     bar: ProgressBarView = attrs.field(
@@ -102,8 +106,18 @@ class RunProgress(VerticalView):
         self._resting: Task[None, [], Any] = self.build_task(_rest, debounce=0)
         self._resting.finished.connect(self._rested)
 
+    def follow(self, log: RunLog) -> None:
+        """Show what the solver reports in ``log``, with the same attempt chosen; call it once.
+
+        The two lists of attempts go together: a choice in one shows in the other.
+        """
+        log.reported.connect(self.show)
+        log.notice.changed.connect(lambda: self.notice.copy(log.notice))
+        log.choice.changed.connect(lambda: self.choice.copy(log.choice))
+        self.choice.attempt.value_changed.connect(log.choose)
+
     def show(self, event: LogReports) -> None:
-        """Add what the solver reported, or start again for another run."""
+        """Add what the solver reported, or start again for another log."""
         if event.restarts:
             self._progress = None
             self._curves = {}

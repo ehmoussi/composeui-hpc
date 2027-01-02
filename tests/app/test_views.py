@@ -17,9 +17,16 @@ import pytest
 from attrs import Factory
 from composeui.core.view import MainView, TextRole, define_view
 
-from composeui_hpc.app.views import RunDetails, RunLog, RunTable, ssh_failure_label
+from composeui_hpc.app.views import (
+    RunAttempts,
+    RunDetails,
+    RunLog,
+    RunTable,
+    ssh_failure_label,
+)
+from composeui_hpc.app.views.attempts import AttemptDetails, attempt_rows, duration_text
 from composeui_hpc.app.views.connection import result_role, step_label
-from composeui_hpc.app.views.details import DetailRow, detail_rows, duration_text
+from composeui_hpc.app.views.details import DetailRow, detail_rows
 from composeui_hpc.app.views.machines import kind_label
 from composeui_hpc.app.views.runs import connection_label, execution_label, transfer_label
 from composeui_hpc.runner.check import CheckFailed, CheckStep, CheckSucceeded, CheckWarning
@@ -67,9 +74,21 @@ class RunsMainView(MainView):
 
 @define_view
 class DetailsMainView(MainView):
-    """The details of a run, in a main view."""
+    """The details of a run and its attempts, in a main view."""
 
     details: RunDetails = Factory(RunDetails)
+    attempts: RunAttempts = Factory(RunAttempts)
+
+
+def _opened(attempts: RunAttempts, number: int) -> AttemptDetails:
+    """Return what the row of the attempt ``number`` opens on."""
+    details = attempts.table.detail_view(number - 1)
+    assert isinstance(details, AttemptDetails)
+    return details
+
+
+def _facts(attempts: RunAttempts, number: int) -> dict[str, str]:
+    return {row.name: row.value for row in _opened(attempts, number).table.records}
 
 
 def _record(
@@ -368,7 +387,7 @@ def test_a_log_gone_from_the_machine_and_never_retrieved_says_so(
     assert log.console.text == ""
 
 
-def test_the_details_show_the_request_the_attempt_and_each_state_apart(
+def test_the_details_show_the_run_and_its_attempt_shows_each_state_apart(
     records: RunRecordTable,
 ) -> None:
     """A failed run shows its exit code beside its native state, and its transfer's reason."""
@@ -394,9 +413,11 @@ def test_the_details_show_the_request_the_attempt_and_each_state_apart(
     records.observe(attempt, failed)
     records.set_transfer(attempt, TransferState.failed, T0, reason="no space left")
     records.set_connection(attempt, ConnectionState.lost, T0)
-    details = DetailsMainView().details
+    main_view = DetailsMainView()
+    details, attempts = main_view.details, main_view.attempts
 
     details.show(records.attempts("run-1"))
+    attempts.show(records.attempts("run-1"))
 
     assert details.title.text == "Run run-1"
     assert details.table.records == [
@@ -405,13 +426,15 @@ def test_the_details_show_the_request_the_attempt_and_each_state_apart(
         DetailRow("Environment", "stable"),
         DetailRow("Command", "python3 solver.py --name 'my case'"),
         DetailRow("Input folder", "/home/me/study/case"),
-        DetailRow("Cores", "4: 4 threads"),
+    ]
+    assert attempts.table.rows == [
+        ["1", "4: 4 threads", "4096 MB", "1 h 30 min", "Failed", "Transfer failed"]
+    ]
+    assert attempts.table.expanded_rows == [0]
+    assert _opened(attempts, 1).table.records == [
+        DetailRow("Folder", "/w/run-1"),
         DetailRow("Allowed cores", "0-3,8"),
-        DetailRow("Memory", "4096 MB"),
         DetailRow("Memory cap", "Not applied: no memory cap worked when the run started"),
-        DetailRow("Time limit", "1 h 30 min"),
-        DetailRow("Attempt", "1, in /w/run-1"),
-        DetailRow("Execution", "Failed"),
         DetailRow("Native state", "ended"),
         DetailRow("Reason", "exit 3"),
         DetailRow("Exit code", "3"),
@@ -460,7 +483,7 @@ def test_the_details_show_the_inputs_from_earlier_runs_and_a_run_kept_on_the_mac
     rows = detail_rows(records.get("continued"))
     names = [row.name for row in rows]
 
-    assert rows[names.index("Input folder") + 1 : names.index("Cores")] == [
+    assert rows[names.index("Input folder") + 1 :] == [
         DetailRow("Inputs from earlier runs", "plate-1.2: results/base, plate-0: mesh.med"),
         DetailRow("Kept on the machine", "Yes, after its retrieval"),
     ]
@@ -475,7 +498,7 @@ def test_the_details_show_the_inputs_from_earlier_runs_and_a_run_kept_on_the_mac
         (MemoryCap.systemd, "Applied, by systemd-run"),
     ],
 )
-def test_the_details_say_how_a_run_s_memory_was_capped(
+def test_an_attempt_says_how_its_memory_was_capped(
     records: RunRecordTable, memory_cap: MemoryCap | None, text: str
 ) -> None:
     """A cap that the folder doesn't give, as before the start, is never shown as not applied."""
@@ -489,34 +512,36 @@ def test_the_details_say_how_a_run_s_memory_was_capped(
         execution=RunState(ExecutionState.running, T0, memory_cap=memory_cap),
     )
 
-    rows = {row.name: row.value for row in detail_rows(record)}
+    rows = {row.name: row.value for row in attempt_rows(record)}
 
     assert rows["Memory cap"] == text
 
 
-def test_the_details_of_a_run_being_sent_have_no_execution_state_yet(
+def test_an_attempt_being_sent_has_no_execution_state_and_no_log_yet(
     records: RunRecordTable,
 ) -> None:
-    """Before the machine is read, the run has no execution state. It can be canceled."""
-    details = DetailsMainView().details
+    """Before the machine is read, there is nothing to read there. The run can be canceled."""
+    main_view = DetailsMainView()
+    details, attempts = main_view.details, main_view.attempts
+    record = _record(records, "sending", TransferState.sending)
 
-    details.show([_record(records, "sending", TransferState.sending)])
+    details.show([record])
+    attempts.show([record])
 
-    rows = {row.name: row.value for row in details.table.records}
-    assert rows["Cores"] == "6: 2 threads, 3 ranks"
-    assert "Allowed cores" not in rows  # all the machine's
-    assert rows["Memory"] == rows["Time limit"] == "No limit"
-    assert "Memory cap" not in rows  # none asked
-    assert rows["Execution"] == "Not read on the machine yet"
-    assert "Exit code" not in rows
-    assert rows["Transfer"] == "Sending"
+    assert attempts.table.rows == [
+        ["1", "6: 2 threads, 3 ranks", "No limit", "No limit", "", "Sending"]
+    ]
+    facts = _facts(attempts, 1)
+    assert facts["Execution"] == "Not read on the machine yet"
+    assert not {"Allowed cores", "Memory cap", "Exit code", "Transfer"} & set(facts)
+    assert not _opened(attempts, 1).buttons.log.is_enabled
     assert details.buttons.run_again.is_enabled
     assert details.buttons.cancel.is_enabled
 
     details.show([])
+    attempts.show([])
 
-    assert details.title.text == ""
-    assert details.table.records == []
+    assert (details.title.text, details.table.records, attempts.table.records) == ("", [], [])
     assert not details.buttons.run_again.is_enabled
 
 
@@ -546,17 +571,24 @@ def test_the_details_cancel_a_run_that_goes_on_and_run_its_request_again(
     assert not details.buttons.cancel.is_enabled
 
 
-def test_a_late_click_in_the_details_does_nothing(records: RunRecordTable) -> None:
-    """The web can still show Retrieve… for a run that goes on, or "Run again on…" without a run."""
-    details = DetailsMainView().details
+def test_a_late_click_on_a_run_or_an_attempt_does_nothing(records: RunRecordTable) -> None:
+    """The web can still show a button that the run's last change disabled."""
+    main_view = DetailsMainView()
+    details, attempts = main_view.details, main_view.attempts
     clicked: list[object] = []
-    details.retrieve_clicked.connect(clicked.append)
     details.run_again_clicked.connect(clicked.append)
+    attempts.log_clicked.connect(clicked.append)
+    attempts.retrieve_clicked.connect(clicked.append)
+    attempts.retry_clicked.connect(clicked.append)
 
-    details.show([_record(records, "running", execution=ExecutionState.running)])
-    details.buttons.retrieve.clicked.emit()
-    details.show([])
-    details.buttons.retrieve.clicked.emit()
+    attempts.show([_record(records, "sending", TransferState.sending)])
+    buttons = _opened(attempts, 1).buttons
+    buttons.log.clicked.emit()
+    buttons.retrieve.clicked.emit()
+    attempts.show([])
+    buttons.log.clicked.emit()
+    buttons.retrieve.clicked.emit()
+    attempts.buttons.retry.clicked.emit()
     details.buttons.run_again.clicked.emit()
 
     assert clicked == []
@@ -624,52 +656,94 @@ def _tried_again(
     return records.attempt(first.run.id, 2)
 
 
-def test_the_details_of_a_run_tried_again_list_its_attempts_and_show_the_one_selected(
-    records: RunRecordTable,
-) -> None:
-    """The last attempt shows first; another selected shows in its place, with its log.
-
-    Retrieve… acts on the attempt selected, Retry… and Cancel on the last one. Another run
-    shows its own last attempt.
-    """
-    details = DetailsMainView().details
-    selected: list[RunRecord] = []
+def test_each_attempt_opens_on_its_own_details_log_and_files(records: RunRecordTable) -> None:
+    """The log and the files are those of the attempt whose button is clicked."""
+    main_view = DetailsMainView()
+    attempts = main_view.attempts
+    logs: list[RunRecord] = []
     retrieved: list[RunRecord] = []
-    details.attempt_selected.connect(selected.append)
-    details.retrieve_clicked.connect(retrieved.append)
+    attempts.log_clicked.connect(logs.append)
+    attempts.retrieve_clicked.connect(retrieved.append)
     first = _record(records, "run-1", TransferState.failed, ExecutionState.out_of_memory)
-    details.show(records.attempts("run-1"))
-    assert not details.attempts.is_visible
-    _tried_again(records, first, execution=ExecutionState.running)
+    second = _tried_again(records, first, execution=ExecutionState.running)
+    attempts.show(records.attempts("run-1"))
+    main_view.details.show(records.attempts("run-1"))
 
-    details.show(records.attempts("run-1"))
-    rows = {row.name: row.value for row in details.table.records}
-    assert details.attempts.is_visible
-    assert [(row.number, row.memory, row.execution) for row in details.attempts.records] == [
+    attempts.table.toggle_detail(0)
+
+    assert [(row.number, row.memory, row.execution) for row in attempts.table.records] == [
         (1, "No limit", "Out of memory"),
         (2, "8192 MB", "Running"),
     ]
-    assert details.attempts.selected_rows == [1]
-    assert rows["Attempt"] == "2, in /w/run-1.2"
-    assert (details.buttons.cancel.is_enabled, details.buttons.retrieve.is_enabled) == (True, False)
-    details.attempts.selection_changed.emit([1])  # the attempt selected already: nothing new
-    assert selected == []
-
-    details.attempts.selected_rows = [0]
-    details.attempts.selection_changed.emit([0])
-    details.show(records.attempts("run-1"))  # the records changed: the selection stays
-
-    rows = {row.name: row.value for row in details.table.records}
-    assert rows["Attempt"] == "1, in /w/run-1"
-    assert rows["Transfer"] == "Transfer failed"
-    assert selected == [records.attempt("run-1", 1)]
-    assert (details.buttons.retrieve.is_enabled, details.buttons.retry.is_enabled) == (True, False)
-    details.buttons.retrieve.clicked.emit()
+    assert [_facts(attempts, number)["Folder"] for number in (1, 2)] == ["/w/run-1", "/w/run-1.2"]
+    buttons = [_opened(attempts, number).buttons for number in (1, 2)]
+    assert [b.retrieve.is_enabled for b in buttons] == [True, False]
+    for shown in buttons:
+        shown.log.clicked.emit()
+    buttons[0].retrieve.clicked.emit()
+    assert logs == [records.attempt("run-1", 1), second]
     assert retrieved == [records.attempt("run-1", 1)]
-    other = _record(records, "run-2", TransferState.retrieved, ExecutionState.failed)
-    _tried_again(records, other, execution=ExecutionState.running)
-    details.show(records.attempts("run-2"))  # another run: its last attempt shows
-    assert details.attempts.selected_rows == [1]
+    # the run goes on, in its last attempt
+    assert not attempts.buttons.retry.is_enabled
+    assert main_view.details.buttons.cancel.is_enabled
+
+
+def test_the_last_attempt_opens_as_it_comes_and_the_others_stay_as_they_are(
+    records: RunRecordTable,
+) -> None:
+    """A change of the records closes no row, and opens none that the user closed."""
+    attempts = DetailsMainView().attempts
+    first = _record(records, "run-1", TransferState.retrieved, ExecutionState.failed)
+    attempts.show(records.attempts("run-1"))
+    assert attempts.table.expanded_rows == [0]
+
+    second = _tried_again(records, first, TransferState.sending)
+    attempts.show(records.attempts("run-1"))
+    assert attempts.table.expanded_rows == [0, 1]
+    shown = _opened(attempts, 2)
+
+    attempts.table.toggle_detail(0)
+    records.observe(second.attempt, RunState(ExecutionState.running, T0))
+    records.set_transfer(second.attempt, TransferState.sent, T0)
+    attempts.show(records.attempts("run-1"))
+    assert attempts.table.expanded_rows == [1]
+    assert _opened(attempts, 2) is shown  # changed in place: a click on it isn't lost
+    assert shown.buttons.log.is_enabled
+
+    attempts.table.toggle_detail(1)
+    attempts.show(records.attempts("run-1"))
+    assert attempts.table.expanded_rows == []
+
+    attempts.show([_record(records, "run-2", execution=ExecutionState.running)])
+    assert attempts.table.expanded_rows == [0]  # another run
+
+
+@pytest.mark.parametrize(
+    ("transfer", "execution", "reads"),
+    [
+        (TransferState.waiting_to_send, None, False),
+        (TransferState.sending, None, False),
+        (TransferState.send_canceled, None, False),
+        (TransferState.failed, None, False),  # its send
+        (TransferState.failed, ExecutionState.completed, True),  # its retrieval
+        (TransferState.sent, None, True),
+        (TransferState.taken_over, None, True),
+        (TransferState.abandoned, None, False),  # another session can still send it
+        (TransferState.abandoned, ExecutionState.running, True),
+    ],
+)
+def test_the_log_of_an_attempt_can_be_read_once_it_is_sent(
+    records: RunRecordTable,
+    transfer: TransferState,
+    execution: ExecutionState | None,
+    reads: bool,  # noqa: FBT001 (pytest parameter)
+) -> None:
+    """Before, its folder isn't on the machine: the log would say that it is gone for good."""
+    attempts = DetailsMainView().attempts
+
+    attempts.show([_record(records, "run-1", transfer, execution)])
+
+    assert _opened(attempts, 1).buttons.log.is_enabled is reads
 
 
 @pytest.mark.parametrize(
@@ -689,14 +763,14 @@ def test_retry_gives_the_run_that_its_last_attempt_lets_try_again(
     retries: bool,  # noqa: FBT001 (pytest parameter)
 ) -> None:
     """A click on a Retry… shown before the run's last change does nothing."""
-    details = DetailsMainView().details
+    attempts = DetailsMainView().attempts
     clicked: list[str] = []
-    details.retry_clicked.connect(clicked.append)
-    details.show([_record(records, "run-1", transfer, execution)])
+    attempts.retry_clicked.connect(clicked.append)
+    attempts.show([_record(records, "run-1", transfer, execution)])
 
-    details.buttons.retry.clicked.emit()
+    attempts.buttons.retry.clicked.emit()
 
-    assert details.buttons.retry.is_enabled is retries
+    assert attempts.buttons.retry.is_enabled is retries
     assert clicked == (["run-1"] if retries else [])
 
 
@@ -770,14 +844,15 @@ def test_the_details_show_in_the_app_s_language(
     speak_french(main_view, catalog)
     record = _record(records, "run-1", execution=ExecutionState.running)
     records.set_transfer(record.attempt, TransferState.failed, T0, reason="no space left")
-    details = main_view.details
+    details, attempts = main_view.details, main_view.attempts
 
     details.show(records.attempts("run-1"))
+    attempts.show(records.attempts("run-1"))
 
     assert details.title.text == "Calcul run-1"
-    rows = dict(details.table.rows)
+    rows = dict(_opened(attempts, 1).table.rows)
     assert rows["Transfert"] == "Transfert échoué : no space left"
-    assert details.attempts.rows == [
+    assert attempts.table.rows == [
         [
             "1",
             "6 : 2 threads, 3 rangs",
@@ -791,7 +866,7 @@ def test_the_details_show_in_the_app_s_language(
     details.buttons.abandon.clicked.emit()
     assert details.confirm.title == "Abandonner le calcul lost ?"
     main_view.set_language("en")
-    assert details.attempts.rows[0][4] == "Running"
+    assert attempts.table.rows[0][4] == "Running"
 
 
 @linux_only

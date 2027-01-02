@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from composeui_hpc.app.views.attempts import RunAttempts
 from composeui_hpc.app.views.connection import TestConnection
 from composeui_hpc.app.views.details import DetailRow, RunDetails
 from composeui_hpc.app.views.machines import MachineDialog, MachineRow, MachinesScreen, StoredRow
@@ -39,6 +40,7 @@ __all__ = [
     "RemoteFiles",
     "ResourcesDialog",
     "RetrieveDialog",
+    "RunAttempts",
     "RunDetails",
     "RunLog",
     "RunProgress",

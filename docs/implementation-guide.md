@@ -2037,11 +2037,22 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
 - Tests: `tests/app/test_jobs.py` owns Retry, on this computer and over the fake `ssh`, and
   `remove_retrieved`; `tests/app/test_machine_views.py` owns "Remove all retrieved" for a later
   attempt.
-- The views of Retry: `RunDetails.show(records)` takes a run's attempts, lists them from two,
-  and shows the one selected; Retry… emits `retry_clicked`, Retrieve… `retrieve_clicked` for the
-  attempt selected, and a selection `attempt_selected`, for its log. `RunTable` has the column
+- The views of Retry: `RunAttempts.show(records)` (`app/views/attempts.py`) takes a run's attempts,
+  and lists them. Each row opens on its `AttemptDetails`, the detail of a ComposeUI
+  `RecordTableView`. Retry… emits `retry_clicked`. In each detail, Retrieve… emits
+  `retrieve_clicked` and Log… `log_clicked`, for `RunLog.choose`. `RunTable` has the column
   of the last attempt's number. `RetrieveDialog`, `RemoteFiles` and `RunJobs.retrieve` name the
   `Attempt`, and `RunJobs.log(run_id, number)` reads an earlier attempt's log.
+- Pitfall: the records have the next attempt before the machine has its folder. A log read then says
+  that the folder is gone, and its stream ends for good while the attempt goes on. So
+  `can_read_log(record)` waits for the send, for Log… and for `RunLog.follow_attempts`.
+  `specs/AttemptLog.tla` checks the orders of a retry, its send and these views.
+- Pitfall: `RunLog.follow_attempts` is called at each change of the records. It keeps the attempt
+  that the user chose, until a later one comes, and comes back to the earlier attempt once the later
+  one is forgotten. It notes the attempt before it calls `jobs.log`: a refusal would otherwise be
+  asked again at each change.
+- Pitfall: an app gives no attempt for a moment as a study opens. `RunLog` then keeps the names of
+  the attempts: the same run shown again isn't a new one, and keeps the user's choice.
 - Pitfall: `RunTable`'s "Run" column is its source's `id_field`, the key of the selection: the
   attempt's number goes in a column of its own, never in the ID's text.
 - Pitfall: `transfer_progress` emits a run's ID, and its row shows the last attempt: an earlier
@@ -2054,7 +2065,7 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
 - Pitfall: `jobs.retrieve` recorded the user's choice only once its thread began. A Retry
   confirmed before then found the run still `waiting_for_choice`, and was refused. The call
   now records `waiting_to_retrieve` on the main thread, before the job starts.
-- Tests: `tests/app/test_views.py` owns the details of the attempts and Retry…;
+- Tests: `tests/app/test_views.py` owns the attempts, their details and Retry…;
   `tests/app/test_jobs.py` an earlier attempt retrieved again and its log.
 - `ResourcesDialog` (done, in `app/views/resources.py`): the resources of a request, between
   the choice of a machine and the preview, after "Run again on…". `provider.check` checks each
@@ -2071,8 +2082,8 @@ lowest version of the range the companion pins, §5) the real signatures of `Sql
   showing a blank cell.
 - The reference app (done, in `examples/app.py`): the views of §14 in one ComposeUI app, as
   `docs/user-guide/app.md` and `app-views.md` wire them. A `SidebarView` holds the case and Run…; a
-  `Router` has a Runs page (`RunTable`, then `RunDetails`, `RunProgress`, `RunLog` and
-  `RemoteFiles` in tabs) and a Machines page. The model has `RunRecords` as a `shared` database,
+  `Router` has a Runs page (`RunTable`, then `RunDetails`, `RunAttempts`, `RunLog`, `RunProgress`
+  and `RemoteFiles` in tabs) and a Machines page. The model has `RunRecords` as a `shared` database,
   and the study's run IDs as a `per_session` one: the study file holds them. `connect`
   is `run`'s `setup_model`: it builds `ExampleApp`, which holds `RunJobs` and the views' signals.
 - The three hooks: the command is `fake-solver ../inputs/case.json`. The version probe is
@@ -2428,8 +2439,8 @@ Done: the worker module, the reader of the reports, and the view `RunProgress`.
   writes nothing.
 - `ReportReader` (`runner/reports.py`) takes the reports out of the log's pieces, and returns the
   text to show. `stream_log` feeds it, and reports `LogReports`.
-- `RunLog.reported` gives the reports to `RunProgress`. `RunLog.follow` first gives a `LogReports`
-  that `restarts`: the view then forgets the run before.
+- `RunProgress.follow` connects the view to a `RunLog`, which reads the log for both. Another log
+  first gives a `LogReports` that `restarts`: the view then forgets the run before.
 - `RunJobs` takes `line_reader`, for a solver that writes only text. It is a class whose
   objects read a line, never a function. Each read of a log makes a new object, because a log is
   read again from its start at each selection, and by two web sessions at once.

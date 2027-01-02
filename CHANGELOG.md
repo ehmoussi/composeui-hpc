@@ -47,8 +47,13 @@ release until version 1.0.
   bar, and a curve per metric. The solver calls `report_progress` and `report_metrics` of
   `composeui_hpc.runner.worker`, a file to copy beside it, which uses the standard library only,
   or prints the same lines in any language. They go through the run's log, on every kind of
-  machine. Connect the new signal `RunLog.reported` to `RunProgress.show`: the log shown leaves
-  these lines out.
+  machine. Connect the view once to your `RunLog`, with `RunProgress.follow`. The log shown leaves
+  these lines out, and its new signal `RunLog.reported` gives them to a view of your own.
+- **The log and the progress of each attempt of a run.** Call the new `RunLog.follow_attempts` with
+  the attempts of the run selected, at each change of the records. A list above the log chooses the
+  attempt to show, and `RunProgress` has the same one. The last attempt shows first, and a later one
+  as it comes. `RunLog.follow` still shows one log alone.
+- **The log has a button "Enlarge",** which makes it fill the page.
 - **`RunJobs` takes `line_reader`,** for a solver that writes only text: a class whose objects are
   called with each line that isn't a report already, and return an `hpc.Progress`, an `hpc.Metrics`
   or `None`. Each read of a log makes a new object, which can keep a value between the lines.
@@ -67,6 +72,16 @@ release until version 1.0.
 - **`Provider.free_cores` can return `None`,** on a cluster, where SLURM books the cores. Check for
   it before you read `free` or `total`, or a type checker refuses it.
 - **`SSHErrorKind` has a new value, `login_needed`:** add it where your app handles each kind.
+- **The attempts of a run have a view of their own, `RunAttempts`.** `RunDetails` mixed the run and
+  its attempts: it now shows only who started the run, where, its command and its inputs. Add
+  `RunAttempts` to your main view, such as in a tab, and call its `show` with the same records. Each
+  attempt is a row that opens on its details and its resources, with "Log…" and "Retrieve…". Connect
+  `retry_clicked` and `retrieve_clicked` of `RunAttempts` in place of those of `RunDetails`, which
+  are gone with `attempts`, `selected` and `attempt_selected`. In place of `attempt_selected`,
+  connect the new `log_clicked`, which gives the record of the attempt, to a
+  method that calls `RunLog.choose(record.attempt.number)`.
+- **A notice above a log is no longer saved in the study,** such as "Connection lost,
+  reconnecting…": a dropped connection doesn't make your app ask to save.
 - **`MachinesScreen` holds Test connection, in a tab beside the runs stored on the machine.** Remove
   your own `TestConnection` from your main view, and use the new `MachinesScreen.connection` in its
   place. A test opens its tab. Its result goes when you select another machine or edit this one,

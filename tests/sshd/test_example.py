@@ -220,7 +220,7 @@ def test_a_run_past_its_time_limit_is_tried_again_once_its_files_are_chosen(
     app.wait_for_transfer(run_id, TransferState.waiting_for_choice)
 
     app.select(run_id)
-    app.main_view.pages.runs.tabs.details.details.buttons.retry.clicked.emit()
+    app.main_view.pages.runs.tabs.attempts.attempts.buttons.retry.clicked.emit()
     choice = app.main_view.choice
     app.wait(lambda: not choice.reading.is_running)
     choice.accept()  # the files of the first attempt, then its resources

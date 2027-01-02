@@ -290,8 +290,8 @@ class LogGone:
 class LogReports:
     """What the solver reported in a piece of its log, in order: its progress and its metrics.
 
-    ``restarts`` says that a view follows another run from now on: the reports before were those
-    of the run shown until then. A log stream never sets it.
+    ``restarts`` says that a view follows another log from now on, of another run or attempt: the
+    reports before were those of the log shown until then. A log stream never sets it.
     """
 
     reports: tuple[Report, ...]
@@ -809,6 +809,39 @@ def _never_launched(transfer: TransferState) -> bool:
         or transfer is TransferState.abandoned
     ):
         return False
+    assert_never(transfer)
+
+
+def can_read_log(record: RunRecord) -> bool:
+    """Return whether the attempt of ``record`` has a log to read: its send has ended well.
+
+    Before, its folder can be missing on the machine: ``stream_log`` would say that the log is gone,
+    and end, while the attempt goes on. An attempt abandoned before a check saw it can still be one
+    that another session sends.
+    """
+    if record.execution is not None:
+        return True
+    transfer = record.transfer
+    if (
+        transfer is TransferState.waiting_to_send
+        or transfer is TransferState.sending
+        or transfer is TransferState.send_canceled
+        or transfer is TransferState.failed
+        or transfer is TransferState.abandoned
+    ):
+        return False
+    if (
+        transfer is TransferState.sent
+        or transfer is TransferState.waiting_for_choice
+        or transfer is TransferState.waiting_to_retrieve
+        or transfer is TransferState.retrieving
+        or transfer is TransferState.retrieved
+        or transfer is TransferState.partly_retrieved
+        or transfer is TransferState.destination_missing
+        or transfer is TransferState.taken_over
+        or transfer is TransferState.removed
+    ):
+        return True
     assert_never(transfer)
 
 

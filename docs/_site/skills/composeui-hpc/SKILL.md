@@ -173,7 +173,7 @@ https://ehmoussi.github.io/composeui-hpc/user-guide/app.html#a-minimal-app, a wh
 
 ```python
 from composeui_hpc.app import RunChecks, RunJobs, RunRecords
-from composeui_hpc.app.views import MachinesScreen, RunDetails, RunLog, RunTable
+from composeui_hpc.app.views import MachinesScreen, RunAttempts, RunDetails, RunLog, RunTable
 ```
 
 - **One `RunChecks` for the whole app,** at the module's level. Give its service to ComposeUI:
@@ -200,8 +200,8 @@ from composeui_hpc.app.views import MachinesScreen, RunDetails, RunLog, RunTable
 - **`add_to_study` and `transfer_ended` run in a job's thread.** They write to a database, never to
   a view. `transfer_ended` can be called several times for one attempt.
 - **Look for a view before you draw one:** the run table, the log, the progress of a solver, the
-  details with Retry, the choice of a machine, the resources, the files to retrieve and the Machines
-  screen exist. See https://ehmoussi.github.io/composeui-hpc/user-guide/app-views.html.
+  details of a run, its attempts with Retry and their log, the choice of a machine, the resources,
+  the files to retrieve and the Machines screen exist. See https://ehmoussi.github.io/composeui-hpc/user-guide/app-views.html.
 
 For the rest of the app, use the skill of ComposeUI:
 https://ehmoussi.github.io/composeui/skills/composeui/SKILL.md.

@@ -33,13 +33,14 @@ from attrs import Factory
 from typing_extensions import override
 
 import composeui_hpc as hpc
-from composeui_hpc.app import LogReports, RunChecks, RunJobs, RunRecords
+from composeui_hpc.app import RunChecks, RunJobs, RunRecords
 from composeui_hpc.app.views import (
     MachineSelector,
     MachinesScreen,
     RemoteFiles,
     ResourcesDialog,
     RetrieveDialog,
+    RunAttempts,
     RunDetails,
     RunLog,
     RunProgress,
@@ -338,15 +339,22 @@ class DetailsTab(cui.TabPage):
 
 
 @cui.define_view
+class AttemptsTab(cui.TabPage):
+    """The attempts of the run selected, each with its details and its log."""
+
+    attempts: RunAttempts = Factory(RunAttempts)
+
+
+@cui.define_view
 class LogTab(cui.TabPage):
-    """The log of the run selected, as it comes."""
+    """The log of an attempt of the run selected: the last one, or the one chosen."""
 
     log: RunLog = Factory(RunLog)
 
 
 @cui.define_view
 class ProgressTab(cui.TabPage):
-    """How far the solver of the run selected is."""
+    """How far the solver of an attempt of the run selected is."""
 
     progress: RunProgress = Factory(RunProgress)
 
@@ -366,11 +374,12 @@ class FilesTab(cui.TabPage):
 
 @cui.define_view
 class RunTabs(cui.TabView):
-    """The run selected: its details, its progress, its log and its files."""
+    """The run selected: its details, its attempts, its log, its progress and its files."""
 
     details: DetailsTab = cui.child(DetailsTab, title=cui.T("Details"))
-    progress: ProgressTab = cui.child(ProgressTab, title=cui.T("Progress"))
+    attempts: AttemptsTab = cui.child(AttemptsTab, title=cui.T("Attempts"))
     log: LogTab = cui.child(LogTab, title=cui.T("Log"))
+    progress: ProgressTab = cui.child(ProgressTab, title=cui.T("Progress"))
     files: FilesTab = cui.child(FilesTab, title=cui.T("Files"))
 
 
@@ -511,7 +520,6 @@ class ExampleApp:
         model.runs.records.changed.connect(self.show_runs)
         model.study.runs.changed.connect(self.show_runs)
         page.runs.table.selection_changed.connect(self.show_selected)
-        page.tabs.log.log.reported.connect(page.tabs.progress.progress.show)
         page.runs.cancel_clicked.connect(self.cancel)
         page.runs.retrieve_clicked.connect(lambda run_id: self.choose(self.record(run_id)))
         jobs.transfer_progress.connect(page.runs.show_progress)
@@ -520,9 +528,11 @@ class ExampleApp:
         details.abandon_clicked.connect(self.abandon)
         details.follow_again_clicked.connect(self.follow_again)
         details.run_again_clicked.connect(self.choose_machine)
-        details.retry_clicked.connect(self.retry)
-        details.retrieve_clicked.connect(self.choose)
-        details.attempt_selected.connect(self.show_log)
+        page.tabs.progress.progress.follow(page.tabs.log.log)
+        attempts = page.tabs.attempts.attempts
+        attempts.log_clicked.connect(self.show_log)
+        attempts.retrieve_clicked.connect(self.choose)
+        attempts.retry_clicked.connect(self.retry)
         files = page.tabs.files.files
         files.files_wanted.connect(self.read_files)
         files.retrieve_clicked.connect(self.retrieve_files)
@@ -550,36 +560,31 @@ class ExampleApp:
     def show_runs(self) -> None:
         """Show the study's runs, and the run selected again: its states changed."""
         self.runs_page.runs.show(self.study_records())
-        self._show_details()
+        self._show_run()
 
     def show_selected(self) -> None:
-        """Show the details, the progress, the log and the files of the run selected."""
-        self._show_details()
+        """Show the details, the attempts, the log and the files of the run selected."""
+        self._show_run()
         run_id = self.runs_page.runs.selected_run
-        tabs = self.runs_page.tabs
-        self._leave_log()
         if run_id is None:
-            tabs.files.files.clear()
+            self.runs_page.tabs.files.files.clear()
             return
         with self.refusals_shown():
-            tabs.log.log.follow(self.jobs.log(run_id))
             self.read_files(run_id)
 
-    def _show_details(self) -> None:
+    def _show_run(self) -> None:
         run_id = self.runs_page.runs.selected_run
         records = () if run_id is None else self.model.runs.records.attempts(run_id)
-        self.runs_page.tabs.details.details.show(records)
-
-    def _leave_log(self) -> None:
-        """Forget the run shown before, also when the log of the next one is refused."""
-        self.runs_page.tabs.log.log.stop()
-        self.runs_page.tabs.progress.progress.show(LogReports((), restarts=True))
+        tabs = self.runs_page.tabs
+        tabs.details.details.show(records)
+        tabs.attempts.attempts.show(records)
+        tabs.log.log.follow_attempts(records, self.jobs.log)
 
     def show_log(self, record: RunRecord) -> None:
-        """Show the log of an attempt that the user selected in the details."""
-        self._leave_log()
-        with self.refusals_shown():
-            self.runs_page.tabs.log.log.follow(self.jobs.log(record.run.id, record.attempt.number))
+        """Open the Log tab on the log of an attempt."""
+        tabs = self.runs_page.tabs
+        tabs.log.log.choose(record.attempt.number)
+        tabs.current_index = tabs.tabs.index(tabs.log)
 
     def read_files(self, run_id: str) -> None:
         """Read the files of the run on its machine."""

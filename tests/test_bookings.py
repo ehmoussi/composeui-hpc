@@ -683,7 +683,7 @@ def test_a_booking_that_can_t_be_made_is_an_error(
 def test_a_booking_on_a_full_disk_is_an_error_that_says_so_in_one_line(
     transport: Transport, tmp_path: Path
 ) -> None:
-    """The run's details show the message: the system's reason, not the script's traceback.
+    """The attempt's details show the message: the system's reason, not the script's traceback.
 
     It names the file when the system does, such as for a run folder that is gone.
     """

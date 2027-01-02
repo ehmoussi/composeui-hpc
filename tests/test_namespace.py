@@ -29,8 +29,10 @@ def test_each_error_is_also_at_the_top(name: str) -> None:
     assert name == "SSHErrorKind" or (inspect.isclass(error) and issubclass(error, Exception))
 
 
-def test_hpc_errors_is_the_errors_module() -> None:
+def test_hpc_errors_is_the_errors_module(monkeypatch: pytest.MonkeyPatch) -> None:
     """``hpc.errors`` needs no import of its own: it is the module ``composeui_hpc.errors``."""
+    # as before its first use: a test that imports the module sets the name too
+    monkeypatch.delattr(hpc, "errors", raising=False)
     assert hpc.errors.__name__ == "composeui_hpc.errors"
 
 

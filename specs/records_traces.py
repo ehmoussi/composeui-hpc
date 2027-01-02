@@ -71,7 +71,12 @@ class Computer:
     """The app of one computer: its records, and the jobs that drive its runs."""
 
     def __init__(
-        self, name: str, home: Path, machine: Callable[[], Machine], app: str = ""
+        self,
+        name: str,
+        home: Path,
+        machine: Callable[[], Machine],
+        app: str = "",
+        main_view: Optional[MainView] = None,
     ) -> None:
         """Open the records of `app` on the computer `name`; `machine` gives the machine now."""
         file = home / f"{app or name}.sqlite"
@@ -83,7 +88,7 @@ class Computer:
         self.records = self.model.runs.records
         self.folder = home / name  # the input folder of its runs, where their results come
         self.folder.mkdir(exist_ok=True)  # another session of the app has it too
-        self.main_view = MainView()
+        self.main_view = MainView() if main_view is None else main_view
         self.checks = _AskedChecks(file, lambda: [machine()], computer=name)
         self._service = contextlib.ExitStack()
         self._service.enter_context(running_services(self.checks.service))
