@@ -20,8 +20,8 @@ import asyncio
 import contextlib
 import os
 import platform
-import signal
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -117,8 +117,9 @@ class Study:
         if not self.going_on:
             return
         pid = _HOME / "app" / "workspace" / self.going_on / "pid"
-        with contextlib.suppress(OSError, ValueError):
-            os.killpg(int(pid.read_text().strip()), signal.SIGKILL)
+        with contextlib.suppress(FileNotFoundError):
+            # the session, not the group: the solver has a group of its own, as `timeout` does
+            subprocess.run(["pkill", "-KILL", "-s", pid.read_text().strip()], check=False)  # noqa: S603, S607
 
 
 def _write(path: Path, size: int) -> None:
